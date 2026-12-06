@@ -5846,6 +5846,27 @@ destinations, error spans. Stored on `Transition` as
 If the backend is unreachable, the run still completes and the report
 says so (same principle as embeddings being unavailable).
 
+*Decided before starting (Dec 2026):*
+- **First acceptance criterion -- closes the end-to-end gap Stage 2 left
+  open.** Trace ids FlowScout injected in Stage 2 are found in Jaeger or
+  Tempo, and each has backend spans, against the OpenTelemetry demo (a
+  real multi-service app). The Stage 2 echo server only proves the
+  headers *left*, not that a backend picked them up; until this passes,
+  "propagation works on a real instrumented app" is unverified (so is
+  OrangeHRM).
+- **No new packages.** Tempo/Jaeger read-by-trace-id are plain GET + JSON,
+  so `urllib`, as `embeddings.py` does for Gemini (batching, 429 retry).
+  No `flowscout[otel]` extra yet; a config flag is enough.
+- **Auth:** basic/bearer for cloud Tempo/Jaeger, the secret read from
+  `.env.local` like the embedding keys -- never in the run config, never
+  in the report or `flows.json`.
+- **Ingestion delay** (seconds to minutes after the request): footprint
+  reading is a separate post-crawl pass with retries, not inline. An
+  unreachable backend, or traces still missing after the retries, mark the
+  footprint *partial* -- the run still completes.
+- Spans whose parent is a FlowScout-generated span show "missing root
+  span" -- not an error (see Stage 2 limits).
+
 **Stage 4 -- production heat.** Import aggregated production data
 (per route / per endpoint request counts over a chosen period, from
 the same trace backend or an exported CSV) and match it to FlowScout
@@ -6186,10 +6207,31 @@ reversed what the original plan assumed):
 - One full-suite run showed a single failed test right after a mutation was
   reverted; it was not reproduced in 14 later runs (6 full, 8 integration)
   and I could not identify which test it was. Treat as unexplained.
+- A second single failure, this time identified: 1 of 40 consecutive
+  full-suite runs (Dec 2026) failed
+  `test_api_calls_integration.py::test_handoff_steps_carry_their_calls` --
+  the `POST /api/items` was recorded as `failed` (a real `requestfailed`
+  event) instead of status 200. **Not reproduced**: 150 isolated runs, 8x40
+  parallel (CPU load) runs and 60 further full-suite runs (with a probe
+  logging `request.failure`) were all clean, i.e. 1 failure in ~100 full
+  runs. Cause unknown; an environmental blip and a rare real race in the
+  recording of a request that is cut off are both still possible. If it
+  recurs, the first thing to capture is `request.failure`.
 
 **Known limits.**
 - `route.fetch` buffers a document's whole body; a very large document
   download is not what it is built for.
+- A route that outlives its action would disable the HTTP cache and CORS
+  preflight and keep tagging. Audit result: the `finally` already removed it
+  when the action itself raised (two tests in
+  `tests/test_trace_route_cleanup.py` pin that; they would also pass on the
+  old code). The real gap was a *registration* that fails half-way (route
+  added, listener not): `_capture_trace_context` and `_capture_api_calls`
+  now take back what they added, and `perform_action` registers inside the
+  `try` so earlier listeners are removed too (two tests, mutation-checked).
+  `unroute` that fails while waiting is retried once without waiting. Still
+  outside `try`: the nav-status/dialog/new-page captures (pre-existing; the
+  page is discarded after such a failure anyway).
 - **Not verified:** the OrangeHRM public demo (its JS bundles hung from
   this network that day), a *real* SSO provider (only a local IDP), a real
   app with OpenTelemetry-instrumented backend (that is Stage 3), and

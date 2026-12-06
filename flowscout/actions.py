@@ -1816,6 +1816,10 @@ class ActionOutcome(NamedTuple):
     trace_note: str = ""
 
 
+def _noop():
+    return None
+
+
 def _capture_trace_context(page, injector):
     """Register / act / remove, fifth of its kind: for the duration of ONE
     action, tag same-domain document/xhr/fetch requests with a W3C trace
@@ -1826,25 +1830,32 @@ def _capture_trace_context(page, injector):
     routing has side effects (the HTTP cache is off while it's active and
     CORS preflight is skipped) that must not apply when propagation is off."""
     if injector is None:
-        return lambda: None
+        return _noop
     context = page.context
-    context.route("**/*", injector.handle)
-    context.on("request", injector.on_request)
 
     def _remove():
         try:
             context.unroute("**/*", injector.handle, behavior="wait")
-        except TypeError:
+        except Exception:
+            # Older Playwright (no `behavior`) or a failure while waiting for
+            # a running handler: ask once more, without waiting, so a route
+            # is never left behind just because the patient form failed.
             try:
                 context.unroute("**/*", injector.handle)
             except Exception:
                 pass
-        except Exception:
-            pass
         try:
             context.remove_listener("request", injector.on_request)
         except Exception:
             pass
+    # Registered AFTER _remove exists so a failure half-way (route added,
+    # listener not) takes the route back out instead of leaking it.
+    try:
+        context.route("**/*", injector.handle)
+        context.on("request", injector.on_request)
+    except BaseException:
+        _remove()
+        raise
     return _remove
 
 
@@ -1860,10 +1871,7 @@ def _capture_api_calls(page, recorder):
     steps pay nothing. Purely a side channel -- the recorder swallows its
     own errors, nothing here can change what the action does."""
     if recorder is None:
-        return lambda: None
-    page.on("request", recorder.on_request)
-    page.on("response", recorder.on_response)
-    page.on("requestfailed", recorder.on_failed)
+        return _noop
 
     def _remove():
         for event, handler in (("request", recorder.on_request), ("response", recorder.on_response),
@@ -1872,6 +1880,13 @@ def _capture_api_calls(page, recorder):
                 page.remove_listener(event, handler)
             except Exception:
                 pass
+    try:
+        page.on("request", recorder.on_request)
+        page.on("response", recorder.on_response)
+        page.on("requestfailed", recorder.on_failed)
+    except BaseException:
+        _remove()               # a half-registered set must not stay attached
+        raise
     return _remove
 
 
@@ -1944,9 +1959,10 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         holder, remove = _capture_nav_status(page)
         dlg_holder, dlg_remove = _capture_dialog(page)
         page_holder, page_remove = _capture_new_page(page)
-        api_remove = _capture_api_calls(page, api_recorder)
-        trace_remove = _capture_trace_context(page, trace_injector)
+        api_remove = trace_remove = _noop
         try:
+            api_remove = _capture_api_calls(page, api_recorder)
+            trace_remove = _capture_trace_context(page, trace_injector)
             page.goto(el_meta["href"], wait_until="load", timeout=timeout_ms)
             _settle(page)
             _wait_for_api_calls(page, api_recorder)
@@ -1978,9 +1994,10 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         holder, remove = _capture_nav_status(page)
         dlg_holder, dlg_remove = _capture_dialog(page)
         page_holder, page_remove = _capture_new_page(page)
-        api_remove = _capture_api_calls(page, api_recorder)
-        trace_remove = _capture_trace_context(page, trace_injector)
+        api_remove = trace_remove = _noop
         try:
+            api_remove = _capture_api_calls(page, api_recorder)
+            trace_remove = _capture_trace_context(page, trace_injector)
             _click_with_occlusion_retry(
                 lambda t: loc.select_option(value=el_meta["selectValue"], timeout=t), timeout_ms)
             try:
@@ -2010,9 +2027,10 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     holder, remove = _capture_nav_status(page)
     dlg_holder, dlg_remove = _capture_dialog(page)
     page_holder, page_remove = _capture_new_page(page)
-    api_remove = _capture_api_calls(page, api_recorder)
-    trace_remove = _capture_trace_context(page, trace_injector)
+    api_remove = trace_remove = _noop
     try:
+        api_remove = _capture_api_calls(page, api_recorder)
+        trace_remove = _capture_trace_context(page, trace_injector)
         _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
         try:
             page.wait_for_load_state("load", timeout=timeout_ms)
