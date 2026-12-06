@@ -25,6 +25,50 @@ def _esc(s) -> str:
     return html.escape(str(s), quote=True)
 
 
+def _api_call_is_error(c: dict) -> bool:
+    status = c.get("status")
+    return bool(c.get("failed")) or (isinstance(status, int) and status >= 400)
+
+
+def _api_call_line(c: dict) -> str:
+    """One recorded call as a line: method, normalized path, GraphQL
+    operation name if any, status (or failed / no response), repeat count."""
+    op = f' <span class="step-note">[{_esc(c["operation"])}]</span>' if c.get("operation") else ""
+    if c.get("failed"):
+        result = "request failed (no response)"
+    elif c.get("pending"):
+        result = "no response within the step window"
+    else:
+        result = f'HTTP {_esc(c.get("status"))}'
+    count = f' <span class="step-note">×{int(c["count"])}</span>' if c.get("count", 1) > 1 else ""
+    cls = "api-err" if _api_call_is_error(c) else ""
+    return (f'<li class="{cls}"><span class="mono">{_esc(c.get("method", ""))} {_esc(c.get("path", ""))}</span>'
+            f'{op} &rarr; {result}{count}</li>')
+
+
+def _api_calls_step_html(t) -> tuple[str, str]:
+    """(inline_note, block) for one step's recorded API calls. Not
+    recorded (None) renders nothing -- the run-level note says why; an
+    empty recording says so plainly ("no API calls"), since that is a
+    claim, unlike "not recorded". 4xx/5xx/failed calls are highlighted
+    the same way as the step-error notes, but never change the outcome."""
+    calls = getattr(t, "api_calls", None)
+    if calls is None:
+        return "", ""
+    if not calls:
+        return ' <span class="step-note">→ no same-domain API calls observed</span>', ""
+    total = sum(int(c.get("count", 1)) for c in calls)
+    bad = sum(int(c.get("count", 1)) for c in calls if _api_call_is_error(c))
+    label = f"API calls ({total}" + (f", {bad} failed or 4xx/5xx" if bad else "") + ")"
+    note = ""
+    if getattr(t, "api_calls_truncated", False):
+        note = ' <span class="step-note">(list truncated)</span>'
+    summary_cls = "step-error" if bad else "step-note"
+    items = "".join(_api_call_line(c) for c in calls)
+    return "", (f'<details class="api-calls"><summary class="{summary_cls}">{_esc(label)}</summary>'
+                f'{note}<ul>{items}</ul></details>')
+
+
 def _flow_steps_html(flow, states: dict) -> str:
     parts = []
     for i, t in enumerate(flow.transitions):
@@ -125,12 +169,14 @@ def _flow_steps_html(flow, states: dict) -> str:
                 f' <span class="step-note">→ left the app for {_esc(to_state.external_domain)} '
                 f'(approved excursion)</span>'
             )
+        api_note, api_block = _api_calls_step_html(t)
+        outcome_note += api_note
         parts.append(
             f'<li class="step"><span class="step-idx">{i + 1}</span>'
             f'<span class="step-page">{page}</span>'
             f'<span class="step-label">{_esc(t.action_label)}</span>'
             f'<span class="risk-chip {risk_class}">{risk_label}</span>'
-            f"{outcome_note}</li>"
+            f"{outcome_note}{api_block}</li>"
         )
     return "<ol class=\"steps\">" + "".join(parts) + "</ol>"
 
@@ -718,6 +764,76 @@ def _skipped_html(run: RunResult) -> str:
     </table>"""
 
 
+def _api_endpoints_html(run: RunResult) -> str:
+    """Run-level "UI step -> API endpoint" table: for each (method, path
+    [, GraphQL operation]) how many distinct UI steps hit it and in which
+    flows. Steps are keyed by (persona, from_fp, action signature), NOT
+    by object identity -- Transition objects are shared between flows in
+    memory but are separate copies after flows.json is reloaded, and a
+    regenerated report must show the same numbers. Empty string when
+    nothing was recorded (recording off, or an older flows.json)."""
+    endpoints: dict[tuple, dict] = {}
+    recorded_steps: set[tuple] = set()
+    for flow in run.flows:
+        for t in flow.transitions:
+            calls = getattr(t, "api_calls", None)
+            if calls is None:
+                continue
+            step_key = (flow.persona, t.from_fp, t.action_norm_signature)
+            # A step shared by several flows is one step: its calls are
+            # counted the first time it's seen, not once per flow (the
+            # flow ids are still collected from every flow it's in).
+            new_step = step_key not in recorded_steps
+            recorded_steps.add(step_key)
+            for c in calls:
+                key = (c.get("method", ""), c.get("path", ""), c.get("operation") or "")
+                e = endpoints.setdefault(key, {"steps": set(), "flows": set(), "calls": 0, "errors": 0, "statuses": set()})
+                e["steps"].add(step_key)
+                e["flows"].add(flow.id)
+                if new_step:
+                    e["calls"] += int(c.get("count", 1))
+                    if _api_call_is_error(c):
+                        e["errors"] += int(c.get("count", 1))
+                e["statuses"].add("failed" if c.get("failed") else ("pending" if c.get("pending") else c.get("status")))
+    if not recorded_steps:
+        return ""
+    if not endpoints:
+        return (f'<p class="empty">{len(recorded_steps)} step(s) were recorded and none caused a same-domain '
+                f'XHR/fetch call.</p>')
+    rows = []
+    for (method, path, op), e in sorted(endpoints.items(), key=lambda kv: (-len(kv[1]["flows"]), kv[0])):
+        flow_ids = sorted(e["flows"])
+        shown = ", ".join(f"#{i}" for i in flow_ids[:8]) + (f" +{len(flow_ids) - 8} more" if len(flow_ids) > 8 else "")
+        statuses = ", ".join(str(x) for x in sorted(e["statuses"], key=str))
+        err_cls = ' class="api-err"' if e["errors"] else ""
+        op_html = f' <span class="step-note">[{_esc(op)}]</span>' if op else ""
+        rows.append(
+            f'<tr{err_cls}><td><span class="mono">{_esc(method)} {_esc(path)}</span>{op_html}</td>'
+            f'<td class="num">{len(e["steps"])}</td><td class="num">{len(flow_ids)}</td>'
+            f'<td class="num">{e["calls"]}</td><td>{_esc(statuses)}</td><td>{_esc(shown)}</td></tr>')
+    return ('<div class="table-scroll"><table class="data-table"><thead><tr><th>Endpoint</th>'
+            '<th class="num">UI steps</th><th class="num">Flows</th><th class="num">Calls</th>'
+            '<th>Statuses</th><th>Flows (ids)</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div>')
+
+
+def _api_calls_conditions_note(run: RunResult) -> str:
+    """The limits of API-call recording, stated on the face of the report
+    (see ROADMAP.md, Stage 1). Off -> says it's off; on but nothing was
+    recorded (an older flows.json) -> says nothing rather than imply it."""
+    if run.config.get("record_api_calls", True) is False:
+        return '<p class="subhead"><b>API calls:</b> not recorded for this run (<span class="mono">record_api_calls</span> is off).</p>'
+    if not any(getattr(t, "api_calls", None) is not None for f in run.flows for t in f.transitions):
+        return ""
+    return (
+        '<p class="subhead"><b>API calls:</b> only same-domain XHR/fetch requests (to the allowed domains) are '
+        "recorded, as method + normalized path + status; no query values, headers or bodies. A GraphQL call shows "
+        "only its operation name; other RPC-style protocols (JSON-RPC, gRPC-web) look like one endpoint. A request "
+        "fired after a step settled, while typing into a form, or from a new tab may be missed. FlowScout's own "
+        "traffic is synthetic: it says nothing about how often anything is used in production.</p>"
+    )
+
+
 def _run_envelope_html(run: RunResult) -> str:
     """The conditions this crawl actually ran under -- which identities,
     which configuration, what it was allowed to reach.
@@ -782,7 +898,8 @@ def _run_envelope_html(run: RunResult) -> str:
             "(a customer/tenant, feature-flag set, or environment) to keep change detection from comparing "
             "two different configurations against each other."
         )
-    return f'<div class="meta-row">{"".join(items)}</div>\n  <p class="subhead">{note}</p>'
+    return (f'<div class="meta-row">{"".join(items)}</div>\n  <p class="subhead">{note}</p>'
+            f'{_api_calls_conditions_note(run)}')
 
 
 def _checkpoints_html(run: RunResult) -> str:
@@ -1035,6 +1152,11 @@ def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeR
     skipped_html = _skipped_html(run)
     checkpoints_html = _checkpoints_html(run)
     envelope_html = _run_envelope_html(run)
+    api_endpoints_table = _api_endpoints_html(run)
+    api_endpoints_html = (
+        '<h2>API endpoints by UI step</h2>\n  <p class="subhead">Which backend endpoints the UI steps '
+        'called, across every flow. A step counts once per endpoint however many flows repeat it.</p>\n  '
+        + api_endpoints_table) if api_endpoints_table else ""
     cfg = run.config
     limits = cfg.get("limits", {})
 
@@ -1129,6 +1251,10 @@ h3 {{ font-size: 14.5px; font-weight: 600; margin: 1.5rem 0 .5rem; }}
 .step-label {{ color: var(--text-primary); }}
 .step-note {{ font-size: 12px; color: var(--text-tertiary); }}
 .step-error {{ color: var(--sem-destructive); }}
+.api-calls {{ flex-basis: 100%; margin-left: 24px; font-size: 12.5px; }}
+.api-calls summary {{ cursor: pointer; }}
+.api-calls ul {{ margin: 4px 0 2px; padding-left: 18px; }}
+.api-err {{ color: var(--sem-destructive); }}
 .flow-reason {{ margin: 10px 0 0; font-size: 12.5px; color: var(--text-tertiary); font-style: italic; }}
 .resume-box {{ margin: 10px 0 0; padding: 8px 10px; background: var(--surface-alt); border-radius: 6px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }}
 .resume-box label {{ display: flex; align-items: center; gap: 4px; color: var(--text-secondary); }}
@@ -1241,6 +1367,7 @@ a {{ color: var(--accent); }}
   <p class="subhead">Dedup beyond exact-sequence match: {_esc(run.semantic_dedup_status)}</p>
   {resume_all_html}
   {flows_html}
+  {api_endpoints_html}
   {gap_html}
 
   <h2>Safety register</h2>

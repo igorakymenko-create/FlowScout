@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -1804,12 +1805,68 @@ class ActionOutcome(NamedTuple):
     response_status: int | None
     dialog_message: str
     opened_new_page: str | None
+    # XHR/fetch calls this action caused (api_calls.py) -- None when no
+    # recorder was passed (not recorded), [] when recorded and none fired.
+    api_calls: list | None = None
+    api_calls_truncated: bool = False
 
 
-def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000
-                    ) -> ActionOutcome:
+def _capture_api_calls(page, recorder):
+    """Fourth listener of the register / act / remove shape: feeds every
+    request/response/requestfailed event of ONE action to `recorder`
+    (api_calls.ApiCallRecorder). Returns remove_fn; with no recorder it
+    registers nothing and the returned remove is a no-op, so non-recorded
+    steps pay nothing. Purely a side channel -- the recorder swallows its
+    own errors, nothing here can change what the action does."""
+    if recorder is None:
+        return lambda: None
+    page.on("request", recorder.on_request)
+    page.on("response", recorder.on_response)
+    page.on("requestfailed", recorder.on_failed)
+
+    def _remove():
+        for event, handler in (("request", recorder.on_request), ("response", recorder.on_response),
+                               ("requestfailed", recorder.on_failed)):
+            try:
+                page.remove_listener(event, handler)
+            except Exception:
+                pass
+    return _remove
+
+
+def _wait_for_api_calls(page, recorder, max_wait_ms: int = 1500, poll_ms: int = 50,
+                        quiet_ms: int = 300) -> None:
+    """After _settle (which only waits for CSS animations, not the
+    network): wait until this action's own tracked XHR/fetch requests are
+    all answered AND have been quiet for quiet_ms, up to max_wait_ms (a
+    ceiling, not a fixed pause). Not a network-idle wait -- third party
+    analytics and polling outside allowed_domains don't count, and a step
+    that fired nothing tracked returns immediately. The quiet period is
+    what catches a request waterfall (see ApiCallRecorder.settled).
+    Anything still pending at the ceiling is recorded as "pending", not
+    failed."""
+    if recorder is None:
+        return
+    deadline = time.monotonic() + max_wait_ms / 1000
+    while time.monotonic() < deadline and not recorder.settled(quiet_ms / 1000):
+        try:
+            page.wait_for_timeout(poll_ms)
+        except Exception:
+            return
+
+
+def _api_fields(recorder) -> tuple[list | None, bool]:
+    return recorder.result() if recorder is not None else (None, False)
+
+
+def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
+                   api_recorder=None) -> ActionOutcome:
     """Returns an ActionOutcome(fill_summary, choice_state,
-    response_status, dialog_message, opened_new_page).
+    response_status, dialog_message, opened_new_page, api_calls,
+    api_calls_truncated). `api_recorder` (api_calls.ApiCallRecorder or
+    None): when given, the XHR/fetch requests this action causes are
+    recorded into it (a fourth listener, see _capture_api_calls) and the
+    action waits, bounded, for its own unanswered ones to finish.
     fill_summary is None if this action wasn't a form submission -- see
     fill_enclosing_form. choice_state (see _read_choice_state) is always
     a dict, empty if there was nothing to observe; it's for the label
@@ -1843,14 +1900,19 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         holder, remove = _capture_nav_status(page)
         dlg_holder, dlg_remove = _capture_dialog(page)
         page_holder, page_remove = _capture_new_page(page)
+        api_remove = _capture_api_calls(page, api_recorder)
         try:
             page.goto(el_meta["href"], wait_until="load", timeout=timeout_ms)
             _settle(page)
+            _wait_for_api_calls(page, api_recorder)
         finally:
+            api_remove()
             remove()
             dlg_remove()
             page_remove()
-        return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]), page_holder["url"])
+        api_calls, api_truncated = _api_fields(api_recorder)
+        return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
+                             page_holder["url"], api_calls, api_truncated)
     loc = build_locator(page, el_meta)
     # Bounded occlusion recheck (Aug 2026), same grace period for both
     # branches below -- see _wait_until_unoccluded's own docstring for
@@ -1869,6 +1931,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         holder, remove = _capture_nav_status(page)
         dlg_holder, dlg_remove = _capture_dialog(page)
         page_holder, page_remove = _capture_new_page(page)
+        api_remove = _capture_api_calls(page, api_recorder)
         try:
             _click_with_occlusion_retry(
                 lambda t: loc.select_option(value=el_meta["selectValue"], timeout=t), timeout_ms)
@@ -1877,11 +1940,15 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             except Exception:
                 pass
             _settle(page)
+            _wait_for_api_calls(page, api_recorder)
         finally:
+            api_remove()
             remove()
             dlg_remove()
             page_remove()
-        return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]), page_holder["url"])
+        api_calls, api_truncated = _api_fields(api_recorder)
+        return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
+                             page_holder["url"], api_calls, api_truncated)
     fill_summary = fill_enclosing_form(page, el_meta, credentials)
     choice_state = _read_choice_state(page, el_meta)
     blocker = _wait_until_unoccluded(page, loc, max_wait_ms=occlusion_grace_ms)
@@ -1893,6 +1960,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     holder, remove = _capture_nav_status(page)
     dlg_holder, dlg_remove = _capture_dialog(page)
     page_holder, page_remove = _capture_new_page(page)
+    api_remove = _capture_api_calls(page, api_recorder)
     try:
         _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
         try:
@@ -1900,12 +1968,15 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         except Exception:
             pass
         _settle(page)
+        _wait_for_api_calls(page, api_recorder)
     finally:
+        api_remove()
         remove()
         dlg_remove()
         page_remove()
+    api_calls, api_truncated = _api_fields(api_recorder)
     return ActionOutcome(fill_summary, choice_state, holder["status"],
-                         "; ".join(dlg_holder["messages"]), page_holder["url"])
+                         "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

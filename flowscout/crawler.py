@@ -32,6 +32,7 @@ from typing import NamedTuple
 from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
+from .api_calls import ApiCallRecorder
 from .actions import discover_candidates, perform_action, current_domain, describe_action, _wait_for_render
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
@@ -312,6 +313,10 @@ class PathResult(NamedTuple):
     validation_errors: str
     captcha_detected: str
     external_domain: str
+    # XHR/fetch calls the FINAL step caused (api_calls.py): None = not
+    # recorded (record_api_calls off), [] = recorded, none fired.
+    api_calls: list | None = None
+    api_calls_truncated: bool = False
 
 
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict
@@ -426,6 +431,13 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     last_response_status: int | None = None
     last_dialog_message = ""
     last_opened_new_page: str | None = None
+    last_api_calls: list | None = None
+    last_api_calls_truncated = False
+    # record_api_calls (default on): observed ONLY on the final step of
+    # this replay -- the earlier steps are re-executions whose own calls
+    # were recorded when they were the final step, so they get no
+    # listener and no extra waiting (see api_calls.py).
+    record_api_calls = config.get("record_api_calls", True)
     # Not a required config key -- existing configs/*.json written before
     # this existed don't have it, same reasoning as max_action_repeat
     # above. Found necessary on a real production site (alternateqa.com,
@@ -467,8 +479,14 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         for i, t in enumerate(path):
             el_meta = json.loads(t.replay_meta)
             try:
-                outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms)
-                if i == len(path) - 1:
+                is_final = i == len(path) - 1
+                recorder = (ApiCallRecorder(config.get("allowed_domains", []), config.get("graphql_paths"))
+                            if record_api_calls and is_final else None)
+                outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms,
+                                         api_recorder=recorder)
+                if is_final:
+                    last_api_calls = outcome.api_calls
+                    last_api_calls_truncated = outcome.api_calls_truncated
                     last_fill_summary = outcome.fill_summary
                     last_choice_state = outcome.choice_state
                     last_response_status = outcome.response_status
@@ -507,7 +525,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             choice_state=last_choice_state, response_status=last_response_status,
             dialog_message=last_dialog_message, opened_new_page=last_opened_new_page,
             validation_errors=validation_errors, captcha_detected=captcha_detected,
-            external_domain=external_domain)
+            external_domain=external_domain, api_calls=last_api_calls,
+            api_calls_truncated=last_api_calls_truncated)
     finally:
         context.close()
 
@@ -927,6 +946,7 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
         trial.to_fp = new_fp
         trial.outcome = "revisit" if new_fp in run.states else "ok"
         trial.response_status = response_status
+        trial.api_calls, trial.api_calls_truncated = result.api_calls, result.api_calls_truncated
         trial.dialog_message = dialog_message
         trial.opened_new_page = opened_new_page
         trial.validation_errors = validation_errors
@@ -1225,8 +1245,10 @@ def crawl(config: dict) -> RunResult:
                     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                     browser.close()
                     return run
-                (root_fp, root_url_pat, _, root_title, root_candidates, _, root_unclassified,
-                 root_disabled, _, _, _, _, _, root_captcha, root_external_domain) = root
+                root_fp, root_url_pat, root_title = root.fp, root.url_pattern, root.title
+                root_candidates = root.candidates
+                root_unclassified, root_disabled = root.unclassified, root.disabled
+                root_captcha, root_external_domain = root.captcha_detected, root.external_domain
                 run.states[root_fp] = StateNode(
                     fingerprint=root_fp, url_pattern=root_url_pat, raw_url=config["start_url"],
                     title=root_title, candidates=root_candidates,
@@ -1293,6 +1315,8 @@ def crawl(config: dict) -> RunResult:
                     seed_new_page, seed_validation = seed_result.opened_new_page, seed_result.validation_errors
                     seed_captcha, seed_external_domain = seed_result.captcha_detected, seed_result.external_domain
                     seed_trial.response_status = seed_status
+                    seed_trial.api_calls = seed_result.api_calls
+                    seed_trial.api_calls_truncated = seed_result.api_calls_truncated
                     seed_trial.dialog_message = seed_dialog
                     seed_trial.opened_new_page = seed_new_page
                     seed_trial.validation_errors = seed_validation
@@ -1583,6 +1607,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
         last.form_fields = list(fill_summary.keys())
     last.to_fp = new_fp
     last.response_status = response_status
+    last.api_calls, last.api_calls_truncated = result.api_calls, result.api_calls_truncated
     last.dialog_message = dialog_message
     last.opened_new_page = opened_new_page
     last.validation_errors = validation_errors
@@ -1902,6 +1927,7 @@ def _handoff_direct_step(browser, config: dict, credentials: dict, seed_url: str
     seed_unclassified, seed_disabled = seed_result.unclassified, seed_result.disabled
     seed_captcha, seed_external = seed_result.captcha_detected, seed_result.external_domain
     seed_trial.to_fp = seed_fp
+    seed_trial.api_calls, seed_trial.api_calls_truncated = seed_result.api_calls, seed_result.api_calls_truncated
     if seed_fp not in run.states:
         run.states[seed_fp] = StateNode(
             fingerprint=seed_fp, url_pattern=seed_url_pat, raw_url=seed_url, title=seed_title,
@@ -1959,6 +1985,7 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
     root_unclassified, root_disabled = root_result.unclassified, root_result.disabled
     root_captcha, root_external = root_result.captcha_detected, root_result.external_domain
     seed_trial.to_fp = root_fp
+    seed_trial.api_calls, seed_trial.api_calls_truncated = root_result.api_calls, root_result.api_calls_truncated
     if root_fp not in run.states:
         run.states[root_fp] = StateNode(
             fingerprint=root_fp, url_pattern=root_url_pat, raw_url=search_from, title=root_title,
@@ -2032,6 +2059,8 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
         new_unclassified, new_disabled = follow_result.unclassified, follow_result.disabled
         new_captcha, new_external = follow_result.captcha_detected, follow_result.external_domain
         follow_trial.to_fp = new_fp
+        follow_trial.api_calls = follow_result.api_calls
+        follow_trial.api_calls_truncated = follow_result.api_calls_truncated
         if new_fp not in run.states:
             run.states[new_fp] = StateNode(
                 fingerprint=new_fp, url_pattern=new_url_pat, raw_url=new_raw_url, title=new_title,
@@ -2221,6 +2250,13 @@ def run_handoff_scenario(config: dict) -> RunResult:
                 candidates = result.candidates
                 unclassified, disabled = result.unclassified, result.disabled
                 captcha_detected, external_domain = result.captcha_detected, result.external_domain
+                # The final step's calls (a handoff's own action step is
+                # only ever the last of its replay). Never overwrites a
+                # transition that already carries its own recording --
+                # a re-replay of an already-recorded path isn't new data.
+                if path and path[-1].api_calls is None and result.api_calls is not None:
+                    path[-1].api_calls = result.api_calls
+                    path[-1].api_calls_truncated = result.api_calls_truncated
                 if fp not in run.states:
                     run.states[fp] = StateNode(
                         fingerprint=fp, url_pattern=url_pat, raw_url=raw_url, title=title, candidates=candidates,

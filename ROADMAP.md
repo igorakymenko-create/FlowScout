@@ -5787,3 +5787,303 @@ fixture couldn't be exercised: checkout wasn't completed in that
 crawl (both tests `not_found`), so neither was grouped.
 
 6 new tests; 82 total pass. Saucedemo regression: see the commit.
+
+## Planned -- Backend footprint and production heat via OpenTelemetry (Stage 1 done, Dec 2026)
+
+### Why
+
+FlowScout knows what a user *can* do in the UI, but nothing about what
+each step does behind the frontend, and nothing about how often real
+users actually do it. Production monitoring (OpenTelemetry traces) has
+the opposite problem: it knows which services, databases and queues a
+request touched, and how often, but not which user action caused it.
+Joined together, the two answer questions neither can alone:
+
+- which UI flows touch which services/DBs/queues (a flow map);
+- which flows are hot in production and still have no TCMS coverage
+  (test prioritization by real usage, not by guess);
+- if service X goes down, which UI flows break, and how many of them
+  are hot (blast radius, stated in user terms).
+
+It also gives the first empirical, partial signal for the limitation
+recorded in "undiscovered and uncovered are not the same thing" above:
+production traffic walks paths nobody told the crawler about (feature
+flags, roles, tenant customizations). A route seen in production that
+no FlowScout flow ever reached is a concrete, named lead -- not proof
+of completeness, see "What this does not do".
+
+### Design, in independently shippable stages
+
+**Stage 1 -- capture every request per step (no OTel needed). DONE,
+see the next entry.** For every action, record the XHR/fetch requests it
+caused: method, normalized path, status. Stored on `Transition` as
+`api_calls`. Report gains a "UI step -> API endpoints" view. Useful on
+its own, even for apps with no tracing at all. (As built it extends a new
+fourth listener, `_capture_api_calls`, not `_capture_nav_status`, and uses
+a new `normalize_api_path`, since `norm_signature` generalizes UI
+signatures, not URL paths.)
+
+**Stage 2 -- propagate trace context.** For every action, generate a
+W3C `traceparent` (sampled flag `01`, so the backend keeps the trace
+regardless of its own sampling rate) and a `baggage` header carrying
+`flowscout.run_id`, `flowscout.flow_id`, `flowscout.step`. Injected via
+Playwright request routing, same-domain requests only (never leak
+headers to third parties or excursion domains). Stored on `Transition`
+as `trace_ids: list[str]`. Opt-in config flag: `"otel_propagation": true`.
+
+**Stage 3 -- read the backend footprint.** New module `otel.py`: a
+small adapter that queries a trace backend (Grafana Tempo and Jaeger
+first -- both have a plain HTTP query API) by trace id, and reduces
+each trace to a footprint: services, DB systems, messaging
+destinations, error spans. Stored on `Transition` as
+`backend_footprint`. Config: `"otel_backend": {"kind": "tempo", "url": ...}`.
+If the backend is unreachable, the run still completes and the report
+says so (same principle as embeddings being unavailable).
+
+**Stage 4 -- production heat.** Import aggregated production data
+(per route / per endpoint request counts over a chosen period, from
+the same trace backend or an exported CSV) and match it to FlowScout
+flows by state `url_pattern` and the Stage 1 endpoint sequence. Each
+flow gets a `prod_frequency` and a match confidence. Report gains the
+three-way view:
+
+| Found by FlowScout | Seen in prod | In TCMS | Meaning |
+|---|---|---|---|
+| yes | hot | no | top priority for automation |
+| yes | no | -- | dead or new functionality, low priority |
+| no | yes | -- | path the crawler never reached: investigate |
+
+**Stage 5 -- blast radius and chaos verification.** From the
+footprints: for any service/DB/queue, list the flows that depend on
+it, weighted by `prod_frequency`. Then a "re-run affected flows" mode:
+after a fault is injected externally (FlowScout does not inject faults
+itself), re-run only those flows and diff against the baseline run
+using the existing change detection, 5xx detection and
+validation-error signals.
+
+### Data model changes
+
+- `Transition`: `api_calls` (done), `trace_ids`, `backend_footprint`.
+- `Flow`: `prod_frequency`, `prod_match_confidence`.
+- `RunResult`: `otel_status` (not run / ok / backend unreachable /
+  partial), mirroring `semantic_dedup_status`.
+
+### What this does not do
+
+- **FlowScout's own traffic is never heat.** It is synthetic; heat
+  comes only from imported production data.
+- **Staging is not production.** Matching works only where routes and
+  endpoint names are the same in both environments. Low-confidence
+  matches are shown as such, never silently merged.
+- **Matching is approximate.** Several UI actions can hit one API;
+  one action can hit several. Heat is a prioritization signal, not an
+  exact count.
+- **Async paths need backend instrumentation.** If the app doesn't
+  propagate context through its queues, the footprint stops at the
+  producer, and the report says the footprint may be incomplete.
+- **Mutating flows have no footprint unless `allow_mutating` is on** --
+  which means the most important paths (checkout, submit) can appear
+  empty. The report must say why, not show them as backend-free.
+- **"Seen in prod, not found by FlowScout" is not completeness.**
+  Rare flows nobody used during the import window stay invisible,
+  exactly as before.
+- **No fault injection.** Chaos tooling stays external; FlowScout only
+  says what to break and verifies what happened.
+
+### How to verify live
+
+- Stage 1: saucedemo -- confirm checkout steps show their API calls
+  (saucedemo is client-side and shows none; see the Stage 1 entry for
+  what was used instead).
+- Stages 2-3: a small demo app with OTel already wired (the
+  OpenTelemetry project's own multi-service demo app is a good fit),
+  local Jaeger or Tempo; confirm every step's trace ids resolve to a
+  footprint and that no headers reached a third-party domain.
+- Stage 4: generate load on the same demo app with its own load
+  generator, import the aggregates, check that hot flows rank as
+  expected.
+- Stage 5: stop one demo service, re-run affected flows, confirm the
+  diff names exactly the flows the footprint predicted.
+
+## Backend footprint, Stage 1: API calls recorded per UI step (done, Dec 2026)
+
+First stage of the "Backend footprint and production heat via
+OpenTelemetry" plan. Needs no OTel and adds no dependency: for every
+action, record which XHR/fetch requests it caused and show "UI step ->
+API endpoints" in the report. Useful on its own for an app with no
+tracing at all.
+
+**What was built.** `flowscout/api_calls.py` (no Playwright import, so
+it is unit-tested with fake requests): `normalize_api_path` (ids, UUIDs,
+long hex tokens, dates, emails, JWT-like and other opaque path segments
+become `{id}`; query string, fragment and `;params` are dropped
+entirely), `ApiCallRecorder` (XHR/fetch only, `domain_allowed()` against
+`allowed_domains`, dedup on method+path+operation+status with a `count`,
+50 entries per step with an `api_calls_truncated` flag, first-appearance
+order). `Transition.api_calls` is `None` for "not recorded" and `[]` for
+"recorded, none fired" -- the report never turns the first into a claim
+that the backend wasn't involved. `actions._capture_api_calls` is the
+fourth register/act/remove listener. It is attached only for the FINAL
+step of a replay (`_run_path`, the `last_*` pattern), so a replayed
+prefix pays nothing and each transition is recorded exactly once. After
+`_settle`, the step waits until its own tracked requests are answered
+and quiet for 300 ms, 1500 ms at most (a ceiling, not a pause; a step
+that fired nothing tracked doesn't wait). Handoff steps are recorded
+too. Report: a collapsed "API calls (N)" line per step (4xx/5xx/failed
+highlighted like `step-error`), a run-level "API endpoints by UI step"
+table, and the limits stated under "Run conditions". Config:
+`record_api_calls` (default true), `graphql_paths` (extra GraphQL
+endpoints beyond "graphql" in the path). Prep commit before this stage:
+`perform_action` returns `ActionOutcome` and `_run_path` returns
+`PathResult` (named fields instead of a 15-tuple), proven
+behavior-neutral by an identical saucedemo `flows.json`.
+
+**Nothing sensitive is stored.** Method, normalized path, status,
+count. No query values, headers, cookies or bodies. The one exception
+is a GraphQL operation NAME: read only for endpoints recognised as
+GraphQL (never by sniffing every POST body), only the `operationName`
+field (or the query-string parameter for a GET), only if it matches a
+plain identifier pattern; a batch gives each name comma-joined; no name
+or an unreadable body gives `(anonymous)`; the query text and
+`variables` are never looked at, and a body is never echoed into a log
+or an error. Tests put a password and a token in `variables`, in a
+query string and in an unparseable body, and assert none reaches
+`flows.json`, the report, stdout or the logs.
+
+**Verified live.**
+- *saucedemo* (`allow_mutating: true`): 19 states / 59 flows / 262
+  transitions, `flows.json` identical to the pre-change baseline apart
+  from the new field; all 262 steps recorded "none". Expected -- the
+  site is client-side -- and it is not a proof of anything on its own.
+- *Local fixture with real fetch/XHR* (positive control, no secrets in
+  the output): `POST /api/cart/{id}/items/{id}`, GraphQL `GetCart`, a
+  500, an 800 ms POST that is waited for and recorded with its status,
+  and a third-party-origin request that is correctly not recorded. A full
+  crawl with recording on vs off gave an identical `flows.json` apart
+  from `api_calls`; the secrets placed in the URL, a header, a body and
+  GraphQL variables appear nowhere in `flows.json` or the report. A
+  report regenerated from the saved `flows.json` keeps the calls.
+- *OrangeHRM public demo* (start from a saved `storage_state`, depth 2,
+  no mutating actions): 14 distinct steps, 53 calls, e.g. `GET
+  /web/index.php/api/v2/leave/workweek`, `.../recruitment/vacancies`,
+  `.../admin/job-titles`, statuses 200/304, none left pending.
+- *Handoff* (`flowscout handoff`, two personas, a `find` step, a
+  followed link and an `action` step, on a local fixture): every step
+  type carries its calls -- the user's "Submit request" (`POST
+  /api/requests`, `GET /api/requests/{id}`), the admin's list (`GET
+  /api/admin/requests`) and "Approve" (`POST /api/requests/{id}/approve`);
+  a followed link to a page that makes no call reads "none". The
+  secrets in that fixture's URL, header and body are absent from
+  `flows.json` and the report.
+- *Cost:* OrangeHRM 1m58s with recording vs 1m57s and 1m53s without;
+  saucedemo 2m52s vs 2m51s/2m57s. Within noise, so the default stays on.
+  The fixture shows the real price: about +0.25 s on a step that made a
+  tracked request, nothing on one that didn't.
+- *Step/flow counts unchanged (B7).* Exact on the deterministic fixture
+  and saucedemo. NOT provable on the public OrangeHRM demo: two runs
+  with recording OFF already differ from each other (11 vs 14 states),
+  so a difference there says nothing about this feature.
+
+**Bugs found.**
+- The prep refactor missed an 8th positional unpack of `_run_path`'s
+  result (`= root` in `crawl()`); it only broke once the tuple grew, and
+  no test touches a browser -- a live run caught it. Fixed; no
+  positional unpack of it remains.
+- The first wait stopped as soon as nothing was pending, which on
+  OrangeHRM is between two request waves (a translations call, then the
+  page's data calls in the same millisecond): 77 of 131 calls were
+  recorded as pending and later waves were lost. Fixed with the quiet
+  period; 0 of 53 pending afterwards.
+- The run-level table counted a step's calls once per flow it appears
+  in (4 instead of 2). Fixed; keyed by (persona, from state, action
+  signature) because `Transition` objects are shared in memory but are
+  separate copies after `flows.json` is reloaded.
+
+**Known limits.**
+- Only same-domain XHR/fetch. A request fired after the step settled
+  (lazy loading, polling, debounce), while typing into a form, from a
+  new tab, or the start-URL load itself is missed. Requests from service
+  workers may not appear at all -- not checked.
+- **Recording is not entirely side-effect free.** The final step of each
+  replay waits (bounded, 1.5 s ceiling, only if it made a tracked
+  request) before the state is fingerprinted; the same step replayed as a
+  non-final step of a deeper path does not wait. So the page is
+  slightly more settled at fingerprint time with recording on, and the
+  crawl is no longer byte-for-byte what `record_api_calls: false` does.
+  It changes no decision about WHICH actions are explored, but on a site
+  where a step's XHR fills the DOM the next replayed step needs, flows
+  could in principle differ between on and off. Not observed on
+  saucedemo, the fixtures, or OrangeHRM (where run-to-run noise is
+  larger); the flag exists for exactly this case.
+- A repeat of the same method+path within one step (a poller, a retry
+  loop) is recorded and counted but never extends the wait, so a 500 ms
+  poll doesn't pin every step at the ceiling. A request that is fired
+  once and never answered (a long poll) still costs the full ceiling on
+  that step.
+- Path segments that don't look like an id are kept verbatim, so
+  free-text segments (`/api/employees/john-smith`, a search term in the
+  path) end up in `flows.json` and the report. There is no general way to
+  tell a slug from data; treat the report as app-internal.
+- 401/403 are highlighted like any 4xx. That is the specified behavior
+  (B8), but for a low-privilege persona they are the correct result, and
+  they will read as failures.
+- A step with no tracked request returns without waiting, so a first
+  request that fires later than the settle is missed and the step reads
+  "no same-domain API calls observed" (wording chosen on purpose).
+- Other RPC-style protocols (JSON-RPC with a `method` field, gRPC-web)
+  are not covered by the GraphQL exception and collapse into one
+  endpoint. Persisted GraphQL queries without an operation name are
+  `(anonymous)`.
+- A combination run records only its last step (as `response_status`
+  already does); a second persona's seed transition is not re-run, so it
+  carries no calls.
+- Handoff recording: see "Verified live" -- exercised on a small
+  two-persona fixture only (user submits a request, admin finds it by
+  search and approves it), not on a real multi-role application.
+- Logging into the public OrangeHRM demo from credentials did not
+  complete in a crawl (the snapshot was taken before the post-login
+  redirect, with recording on or off) -- not caused by this stage, not
+  fixed; that run therefore used a saved `storage_state`.
+- FlowScout's own traffic is synthetic: this says what a step calls,
+  never how often anyone does it.
+
+119 tests pass (37 new: normalization, domain filter, dedup/cap,
+GraphQL names, settling, secrets, serialization, report, plus a real-
+browser integration test of the crawl and handoff wiring, checked by
+mutation: removing the copy onto `Transition` makes it fail).
+
+Code review (high) of the diff found, and this entry reflects: the
+"purely observational" wording was wrong (above); a poller pinned every
+step at the wait ceiling (fixed); an encoded `%2F` in a path segment
+became a fake path level (fixed); `graphql_paths` matching depended on
+the OS's case rules (fixed: `fnmatchcase`); and the wiring had no
+integration test (added).
+
+## Design rule: the core does not depend on OpenTelemetry (decided, Dec 2026)
+
+Applies to every stage of the "Backend footprint and production heat via
+OpenTelemetry" plan. FlowScout stays a complete, standalone tool; OTel
+is an optional layer on top that adds information, never a requirement.
+
+- **No OTel, no change.** A config with no OTel settings behaves exactly
+  as before. Every stage must be useful without the stages after it
+  (Stage 1 already is: it needs no tracing at all).
+- **Optional dependencies only.** Anything that needs an OTel/trace
+  backend client lives behind an optional install (an extra such as
+  `flowscout[otel]`), never in the base install. Stage 1 added none.
+- **Opt-in config.** Propagation and backend access are enabled by their
+  own config blocks (`otel_propagation`, `otel_backend`); no block, no
+  behavior.
+- **Failure degrades, it doesn't stop.** An unreachable or empty trace
+  backend ends the run normally and says so in the report
+  (`otel_status`, like `semantic_dedup_status`); it is never a crash and
+  never a silent empty column.
+- **No effect on identity.** Backend footprints and production heat
+  never feed state fingerprints, flow identity, dedup or change
+  detection. Production traffic varies from week to week; if it fed
+  identity, two crawls of an unchanged app would stop being comparable.
+  Using them for prioritization and display is fine; for identity, only
+  by a separate, explicit decision.
+- **Honest scope.** FlowScout's own traffic is synthetic and is never
+  counted as heat; a missing footprint is reported as "not available",
+  never as "the backend wasn't involved".

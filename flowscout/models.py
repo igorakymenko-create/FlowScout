@@ -221,6 +221,22 @@ class Transition:
     # candidates (if any) discovered and potentially clicked, its
     # occurrence never surfaced anywhere in the report.
     captcha_detected: str = ""
+    # The XHR/fetch requests this action caused (see api_calls.py): each
+    # {"method", "path" (normalized, ids -> "{id}"), "status", "count"}
+    # plus optional "failed"/"pending"/"operation" (a GraphQL operation
+    # NAME, nothing else from a body). None means NOT RECORDED (recording
+    # off, an older flows.json, a step that wasn't the recorded one);
+    # [] means recorded and the action caused none -- the report must not
+    # confuse the two ("no backend call" is a claim, "not recorded" isn't).
+    # Method/path/status only: never a query string, header, cookie or
+    # body. Feeds no fingerprint, dedup, identity or change detection
+    # (those read action_norm_signature only). Recording is not entirely
+    # free of side effects on the crawl: the final step of a replay waits,
+    # bounded, for its own tracked requests (see actions._wait_for_api_calls).
+    api_calls: Optional[list] = None
+    # True when the per-step entry cap (or the raw-request cap) dropped
+    # some calls, so a polling page can't bloat flows.json.
+    api_calls_truncated: bool = False
 
 
 @dataclass

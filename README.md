@@ -117,6 +117,17 @@ verify quickly — it doesn't replace knowing what to point it at.
   so both are exposed rather than guessing which one a given site
   needs. Only ever touches client-side JavaScript timing — a real
   server-side timestamp check is unreachable from outside the browser.
+- **Records which backend calls each UI step makes** (on by default,
+  `"record_api_calls": false` to turn off) — for every action, the
+  same-domain XHR/fetch requests it caused, as method + normalized path
+  (`/api/orders/{id}`) + status, shown per step in the report and as a
+  run-level "API endpoints by UI step" table. Never stores a query
+  string, header, cookie or request/response body. A GraphQL call shows
+  its operation *name* only (`"graphql_paths"` lists endpoints whose URL
+  doesn't contain "graphql"); other RPC-style protocols collapse into one
+  endpoint. It never changes which actions are explored; its one effect on the crawl is a
+  short, bounded wait (≤1.5 s, only when a step made a tracked request) on the final step of
+  each replay, so the page is a little more settled when it is fingerprinted.
 - **Runs scripted multi-actor scenarios** (`flowscout handoff`, or the
   step-by-step builder in the local UI) for workflows no single
   autonomous persona can complete alone — an admin
