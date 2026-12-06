@@ -321,6 +321,7 @@ class PathResult(NamedTuple):
     # W3C trace ids of the final step (trace_propagation.py): None = not on.
     trace_ids: list | None = None
     trace_note: str = ""
+    injected_trace_id: str = ""
 
 
 def _record_observations(t: Transition, result: "PathResult") -> None:
@@ -329,6 +330,7 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     field can't be forgotten at one of the several call sites."""
     t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
+    t.injected_trace_id = result.injected_trace_id
 
 
 def _report_propagation_issues(run: RunResult, injector: TraceInjector) -> None:
@@ -470,6 +472,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     last_api_calls_truncated = False
     last_trace_ids: list | None = None
     last_trace_note = ""
+    last_own_trace_id = ""
     # otel_propagation (default OFF -- unlike recording it changes the
     # requests the app receives): like recording, only the FINAL step is
     # tagged, so each Transition gets exactly one trace.
@@ -525,13 +528,15 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 # mechanism, so it also runs when only propagation is on
                 # (its result is then discarded): otherwise a request that
                 # fires a moment after the click would go out untagged.
-                recorder = (ApiCallRecorder(config.get("allowed_domains", []), config.get("graphql_paths"))
+                recorder = (ApiCallRecorder(config.get("allowed_domains", []), config.get("graphql_paths"),
+                                           telemetry_paths=config.get("telemetry_paths"))
                             if (record_api_calls or otel_propagation) and is_final else None)
                 if otel_propagation and is_final and not run.run_id:
                     run.run_id = new_run_id()
                 injector = (TraceInjector(config.get("allowed_domains", []), run.run_id,
                                           step_key(t.from_fp, t.action_norm_signature),
-                                          fetch_timeout_ms=action_timeout_ms)
+                                          fetch_timeout_ms=action_timeout_ms,
+                                          telemetry_paths=config.get("telemetry_paths"))
                             if otel_propagation and is_final else None)
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms,
@@ -541,6 +546,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                         _report_propagation_issues(run, injector)
                 if is_final:
                     last_trace_ids, last_trace_note = outcome.trace_ids, outcome.trace_note
+                    last_own_trace_id = outcome.own_trace_id
                     if record_api_calls:
                         last_api_calls = outcome.api_calls
                         last_api_calls_truncated = outcome.api_calls_truncated
@@ -584,7 +590,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             validation_errors=validation_errors, captcha_detected=captcha_detected,
             external_domain=external_domain, api_calls=last_api_calls,
             api_calls_truncated=last_api_calls_truncated, trace_ids=last_trace_ids,
-            trace_note=last_trace_note)
+            trace_note=last_trace_note, injected_trace_id=last_own_trace_id)
     finally:
         context.close()
 

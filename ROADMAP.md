@@ -6233,10 +6233,11 @@ reversed what the original plan assumed):
   outside `try`: the nav-status/dialog/new-page captures (pre-existing; the
   page is discarded after such a failure anyway).
 - **Not verified:** the OrangeHRM public demo (its JS bundles hung from
-  this network that day), a *real* SSO provider (only a local IDP), a real
-  app with OpenTelemetry-instrumented backend (that is Stage 3), and
+  this network that day), a *real* SSO provider (only a local IDP), and
   `route.fetch` on documents beyond saucedemo/the-internet (large
-  downloads, HTTP auth, proxies, unusual encodings).
+  downloads, HTTP auth, proxies, unusual encodings). The earlier open item
+  "a real app with an OpenTelemetry-instrumented backend" was checked on
+  the OpenTelemetry demo -- see the next section.
 - XHR/fetch headers can leave on a redirect (detected, not preventable).
 - The app's backend may forward `baggage` on its own outgoing calls,
   including to external APIs (OpenTelemetry SDKs do this by default); the
@@ -6249,6 +6250,68 @@ reversed what the original plan assumed):
 - Tagged requests are stored by the app's tracing backend with sampled=01
   (that is the point), including for mutating steps; the volume is one
   trace per recorded step.
+
+## Backend footprint, Stage 2 checked end to end on the OpenTelemetry demo (Dec 2026)
+
+Run against the OpenTelemetry demo (a Next.js shop plus ~20 gRPC/Kafka
+services, Jaeger v2.23 as backend), not an echo server.
+
+**What held.**
+- FlowScout's `traceparent` is continued by the backend: a probe with a
+  known id gave a trace whose entry span (`frontend-proxy`) has our span id
+  as its parent, with `frontend`, `cart` and `flagd` below it.
+- Every trace id stored on the traced steps was found in Jaeger and had
+  backend spans (27 of 27 on the first crawl). The order step ("Place
+  Order", reached through a `handoff` scenario) resolved to 15 traces,
+  169 spans, 14 services, `postgresql` and `redis`, and
+  `messaging.system=kafka` / `messaging.destination.name=orders`.
+- Reading by trace id right after the crawl found 12 of 15 ids; after
+  10 s all 15 and the span count (169) did not change in the next
+  two minutes. One stack, one measurement -- not a general ingestion bound.
+
+**Found and fixed.**
+- **FlowScout tagged the app's own telemetry.** The demo's browser SDK
+  POSTs its spans to `/otlp-http/v1/traces` on the shop's own origin;
+  that was tagged (our id then identified a trace of nothing but
+  `frontend-proxy` spans) and would have been listed as an API call. An OTLP
+  export (a non-GET to `.../v1/{traces,metrics,logs,profiles}` whose prefix is
+  empty or names otlp/otel/telemetry) is now neither tagged nor recorded;
+  `"telemetry_paths"` takes fnmatch patterns for any other. A GET, and a path
+  like `/api/v1/logs`, stay ordinary calls -- code review caught that the first
+  version (any prefix) would have hidden a real "create a log entry" API and
+  made its step read as "caused no backend call". The step's own id is also
+  kept when the app's ids fill the 50-id cap, and is only claimed once a
+  request carrying it was actually sent (an aborted POST never claims it).
+- **A step's trace ids are mostly the app's.** A browser-instrumented app
+  puts its own sampled `traceparent` on its fetches, which D2 keeps, so
+  FlowScout's id covered little of the work (11/8/8 ids per step, one ours).
+  The step now stores `injected_trace_id` (empty when every tagged request
+  already carried the app's context). A footprint is therefore the union of
+  ALL of a step's ids.
+
+**Facts the reader must know (Stage 3 inputs).**
+- Jaeger v2.23 has no `/api/traces/<id>`; it answers `404 page not found`.
+  The working call is `GET <base>/jaeger/ui/api/v3/traces/<id>` (the prefix
+  is the instance's `base_path`), returning OTLP JSON
+  `{"result": {"resourceSpans": [...]}}`; a missing trace is `404` with a
+  JSON error body. All 30 responses checked were one line; the format is
+  newline-delimited, so parse every line.
+- PostgreSQL is `db.system.name` (current semantic conventions), redis is
+  `db.system` (older). Both must be read.
+- Tagged traffic adds a sampled trace to the app's backend for each
+  tagged request that had no context of its own.
+
+**A separate finding about the crawler, not about OpenTelemetry.** On this
+shop the DFS reaches little: "Open <product>" replays time out waiting for
+the link (`replay step 2/3`), and `breadth limit exceeded` skipped "Add To
+Cart" because each page offers ~30 currency options in a dropdown ahead of
+it. The same errors occur with propagation off. A `handoff` scenario (add
+to cart, then place the order in the captured session) reached checkout in
+9 s. Cause of the replay timeouts is not investigated.
+
+**Still open.** Tempo (not part of the demo), and the demo is not
+deterministic enough to prove "propagation changes nothing" there; that is
+proven on the deterministic fixtures of Stage 2.
 
 ## Design rule: the core does not depend on OpenTelemetry (decided, Dec 2026)
 

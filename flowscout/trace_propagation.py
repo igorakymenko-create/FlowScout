@@ -33,6 +33,7 @@ import secrets
 from urllib.parse import urlsplit
 
 from .risk import domain_allowed
+from .telemetry_paths import as_pattern_list, is_telemetry_export
 
 INJECTED_RESOURCE_TYPES = ("document", "xhr", "fetch")
 MAX_TRACE_IDS = 50
@@ -92,8 +93,10 @@ class TraceInjector:
     `on_request` watches for redirects of requests we tagged."""
 
     def __init__(self, allowed_domains: list[str], run_id: str, step: str, trace_id: str | None = None,
-                 fetch_timeout_ms: int | None = None):
+                 fetch_timeout_ms: int | None = None, telemetry_paths: list[str] | None = None):
         self.allowed_domains = list(allowed_domains or [])
+        self.telemetry_paths = as_pattern_list(telemetry_paths)
+        self._own_sent = False      # set once a request carrying OUR id was really sent
         # route.fetch defaults to 30 s; the browser's own navigation would be
         # held to the action timeout, so the crawler passes that here.
         self.fetch_timeout_ms = fetch_timeout_ms
@@ -120,6 +123,7 @@ class TraceInjector:
             else:
                 self._injected.add(request)
                 route.continue_(headers=headers)
+                self._own_sent = self._own_sent or self._carries_own(headers)
         except Exception:
             # Never fall back to a plain continue once the document request
             # has already been sent by us: that would send a POST twice.
@@ -128,7 +132,9 @@ class TraceInjector:
 
     def _eligible(self, request) -> bool:
         return (request.resource_type in INJECTED_RESOURCE_TYPES
-                and domain_allowed(urlsplit(request.url).netloc, self.allowed_domains))
+                and domain_allowed(urlsplit(request.url).netloc, self.allowed_domains)
+                # an app exporting its own telemetry is not traffic to decorate
+                and not is_telemetry_export(request.method, request.url, self.telemetry_paths))
 
     def _tagged_headers(self, headers: dict) -> dict:
         existing = parse_traceparent(headers.get("traceparent"))
@@ -139,7 +145,9 @@ class TraceInjector:
             headers["traceparent"] = format_traceparent(trace_id, new_span_id(), sampled=True)
             source = "app-unsampled-replaced" if existing else "injected"
         self.sources.add(source)
-        if trace_id not in self.trace_ids and len(self.trace_ids) < MAX_TRACE_IDS:
+        # The cap never pushes out FlowScout's own id: the app's ids can
+        # fill the list first, and ours is the one a reader looks for.
+        if trace_id not in self.trace_ids and (len(self.trace_ids) < MAX_TRACE_IDS or trace_id == self.trace_id):
             self.trace_ids.append(trace_id)
         ours = f"flowscout.run_id={self.run_id},flowscout.step={self.step}"
         existing_baggage = (headers.get("baggage") or "").strip()
@@ -165,10 +173,16 @@ class TraceInjector:
             # failed rather than sent a second time.
             if (request.method or "GET").upper() in ("GET", "HEAD"):
                 route.continue_(headers=headers)
+                self._own_sent = self._own_sent or self._carries_own(headers)
             else:
                 route.abort()
             return
         route.fulfill(response=response)
+        self._own_sent = self._own_sent or self._carries_own(headers)
+
+    def _carries_own(self, headers: dict) -> bool:
+        parsed = parse_traceparent(headers.get("traceparent"))
+        return bool(parsed and parsed["trace_id"] == self.trace_id)
 
     @staticmethod
     def _fallback(route) -> None:
@@ -197,6 +211,13 @@ class TraceInjector:
             pass
 
     # -- result ----------------------------------------------------------
+    @property
+    def own_trace_id(self) -> str:
+        """The trace id FlowScout generated, if any request actually carried
+        it ("" when every tagged request already had the app's own sampled
+        context): lets a report tell our trace from the app's."""
+        return self.trace_id if self._own_sent and self.trace_id in self.trace_ids else ""
+
     def note(self) -> str:
         """How the trace context was supplied for this step, comma-joined:
         injected / app-sampled (kept) / app-unsampled-replaced."""

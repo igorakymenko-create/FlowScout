@@ -249,6 +249,10 @@ class Transition:
     # report because a replaced or kept header is something the operator
     # should be able to see, not infer.
     trace_note: str = ""
+    # The id FlowScout itself generated for this step, "" when none of the
+    # tagged requests carried it (the app's own ids were kept instead). One
+    # of trace_ids when set -- the others are the app's.
+    injected_trace_id: str = ""
 
 
 @dataclass

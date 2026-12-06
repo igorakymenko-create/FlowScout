@@ -1814,6 +1814,7 @@ class ActionOutcome(NamedTuple):
     # and how the trace context was supplied ("injected", "app-sampled", ...).
     trace_ids: list | None = None
     trace_note: str = ""
+    own_trace_id: str = ""      # the id FlowScout generated, when any request carried it
 
 
 def _noop():
@@ -1859,8 +1860,10 @@ def _capture_trace_context(page, injector):
     return _remove
 
 
-def _trace_fields(injector) -> tuple[list | None, str]:
-    return (list(injector.trace_ids), injector.note()) if injector is not None else (None, "")
+def _trace_fields(injector) -> tuple[list | None, str, str]:
+    if injector is None:
+        return None, "", ""
+    return list(injector.trace_ids), injector.note(), injector.own_trace_id
 
 
 def _capture_api_calls(page, recorder):
@@ -1973,9 +1976,9 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             dlg_remove()
             page_remove()
         api_calls, api_truncated = _api_fields(api_recorder)
-        trace_ids, trace_note = _trace_fields(trace_injector)
+        trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
-                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note)
+                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
     loc = build_locator(page, el_meta)
     # Bounded occlusion recheck (Aug 2026), same grace period for both
     # branches below -- see _wait_until_unoccluded's own docstring for
@@ -2013,9 +2016,9 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             dlg_remove()
             page_remove()
         api_calls, api_truncated = _api_fields(api_recorder)
-        trace_ids, trace_note = _trace_fields(trace_injector)
+        trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
-                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note)
+                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
     fill_summary = fill_enclosing_form(page, el_meta, credentials)
     choice_state = _read_choice_state(page, el_meta)
     blocker = _wait_until_unoccluded(page, loc, max_wait_ms=occlusion_grace_ms)
@@ -2045,9 +2048,9 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         dlg_remove()
         page_remove()
     api_calls, api_truncated = _api_fields(api_recorder)
-    trace_ids, trace_note = _trace_fields(trace_injector)
+    trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
     return ActionOutcome(fill_summary, choice_state, holder["status"],
-                         "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note)
+                         "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

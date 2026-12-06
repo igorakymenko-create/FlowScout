@@ -16,9 +16,14 @@ APP_PAGE = """<!doctype html><title>Shop</title><body><h1>Shop</h1>
 <a href="/login">Sign in</a> <a href="/about">About</a>
 <button data-test="add-item">Add item</button><button data-test="redirected">Redirected call</button>
 <button data-test="waterfall">Waterfall</button>
+<button data-test="telemetry">Telemetry</button><button data-test="ownctx">Own context</button>
 <script>
 document.querySelector('[data-test=add-item]').onclick = async () => { await fetch('/api/items', {method: 'POST', body: '{}'}); };
 document.querySelector('[data-test=waterfall]').onclick = async () => { await fetch('/api/first'); await fetch('/api/second'); };
+document.querySelector('[data-test=telemetry]').onclick = async () => {
+  await fetch('/otlp-http/v1/traces', {method: 'POST', body: '{}'}); await fetch('/api/real'); };
+document.querySelector('[data-test=ownctx]').onclick = async () => {
+  await fetch('/api/own', {headers: {traceparent: '00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01'}}); };
 document.querySelector('[data-test=redirected]').onclick = async () => { try { await fetch('/api/redir'); } catch (e) {} };
 </script></body>"""
 ABOUT_PAGE = """<!doctype html><title>About</title><h1>About</h1>
@@ -134,7 +139,8 @@ def test_propagation_never_changes_what_gets_explored(runs):
 
 def test_off_means_no_header_anywhere_and_no_trace_fields(runs):
     _, _, off, off_log, _ = runs
-    assert all(tp is None and bg is None for _, _, _, tp, bg in off_log) and off_log
+    # (the page's own /api/own call carries ITS context by design; FlowScout adds nothing)
+    assert all(tp is None and bg is None for _, _, p, tp, bg in off_log if p != "/api/own") and off_log
     assert all(t.trace_ids is None and t.trace_note == "" for t in _transitions(off)) and off.run_id == ""
 
 
@@ -211,3 +217,45 @@ def test_with_recording_off_a_request_waterfall_is_still_fully_tagged(runs):
     *_, norecord_log = runs
     for path in ("/api/first", "/api/second"):
         assert any(srv == "app" and p == path and tp for srv, _, p, tp, _ in norecord_log), path
+
+
+def test_the_apps_own_telemetry_export_is_neither_tagged_nor_listed_as_an_api_call(runs):
+    on, on_log, *_ = runs
+    exports = [e for e in on_log if e[0] == "app" and e[1] == "POST" and e[2] == "/otlp-http/v1/traces"]
+    assert exports, "the export request never reached the server -- the test would prove nothing"
+    assert all(tp is None and bg is None for _, _, _, tp, bg in exports)      # nothing was added to it
+    assert any(e[0] == "app" and e[2] == "/api/real" and e[3] for e in on_log)  # the real call beside it was
+    step = [t for t in _transitions(on) if "telemetry" in t.action_label.lower() and t.api_calls is not None]
+    assert step and all([c["path"] for c in t.api_calls] == ["/api/real"] for t in step)
+
+
+def test_the_step_says_which_trace_id_is_ours(runs):
+    on, *_ = runs
+    add = [t for t in _transitions(on) if "add item" in t.action_label.lower()][0]
+    assert add.injected_trace_id and add.injected_trace_id in add.trace_ids
+    own = [t for t in _transitions(on) if "own context" in t.action_label.lower()][0]
+    assert own.trace_ids == ["a" * 32] and own.injected_trace_id == ""      # the app's id was kept, none of ours sent
+    assert own.trace_note == "app-sampled"
+    off = [t for t in _transitions(runs[2])]
+    assert all(t.injected_trace_id == "" for t in off)
+
+
+def test_the_report_puts_flowscouts_own_id_first_and_observations_carry_it(runs):
+    from flowscout.crawler import PathResult, _record_observations
+    from flowscout.models import Transition
+    from flowscout.report import _trace_step_note
+    class T:                                     # the two fields the note reads
+        trace_ids = ["1" * 32, "2" * 32, "3" * 32]
+        trace_note = "app-sampled, injected"
+        injected_trace_id = "3" * 32
+    note = _trace_step_note(T)
+    assert note.index("33333333…") < note.index("11111111…")
+    assert note.index("3" * 32) < note.index("1" * 32)          # the tooltip lists it first too
+    # the single place that copies observations carries the new field too
+    fields = PathResult._fields
+    assert "injected_trace_id" in fields
+    holder = type("H", (), {})()
+    res = type("R", (), dict(api_calls=None, api_calls_truncated=False, trace_ids=["x"], trace_note="n",
+                             injected_trace_id="x"))()
+    _record_observations(holder, res)
+    assert holder.injected_trace_id == "x"

@@ -22,6 +22,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from .fingerprint import _NUMERIC, _UUID
 from .risk import domain_allowed
+from .telemetry_paths import as_pattern_list, is_telemetry_export
 
 RECORDED_RESOURCE_TYPES = ("xhr", "fetch")
 MAX_ENTRIES_PER_STEP = 50
@@ -139,9 +140,11 @@ class ApiCallRecorder:
     mis-attributed to this one."""
 
     def __init__(self, allowed_domains: list[str], graphql_paths: list[str] | None = None,
-                 max_entries: int = MAX_ENTRIES_PER_STEP, clock=time.monotonic):
+                 max_entries: int = MAX_ENTRIES_PER_STEP, clock=time.monotonic,
+                 telemetry_paths: list[str] | None = None):
         self.allowed_domains = list(allowed_domains or [])
-        self.graphql_paths = list(graphql_paths or [])
+        self.telemetry_paths = as_pattern_list(telemetry_paths)
+        self.graphql_paths = as_pattern_list(graphql_paths)
         self.max_entries = max_entries
         self._records: list[dict] = []
         self._by_request: dict = {}
@@ -159,6 +162,8 @@ class ApiCallRecorder:
             parts = urlsplit(url)
             if not domain_allowed(parts.netloc, self.allowed_domains):
                 return
+            if is_telemetry_export(request.method, url, self.telemetry_paths):
+                return          # the app's own telemetry export, not an API call
             if len(self._records) >= MAX_RAW_REQUESTS:
                 self._dropped_raw += 1
                 return

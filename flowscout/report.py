@@ -88,8 +88,10 @@ def _trace_step_note(t) -> str:
     if not ids:
         return ' <span class="step-note">→ trace: no same-domain request was tagged</span>'
     how = ", ".join(_TRACE_SOURCE_TEXT.get(p.strip(), p.strip()) for p in (t.trace_note or "").split(",") if p.strip())
-    shown = ", ".join(f"{i[:8]}…" for i in ids[:2]) + (f" +{len(ids) - 2}" if len(ids) > 2 else "")
-    return (f' <span class="step-note">→ trace <span class="mono" title="{_esc(", ".join(ids))}">{_esc(shown)}</span>'
+    own = getattr(t, "injected_trace_id", "")
+    ordered = ([own] if own in ids else []) + [i for i in ids if i != own]   # FlowScout's own id first
+    shown = ", ".join(f"{i[:8]}…" for i in ordered[:2]) + (f" +{len(ordered) - 2}" if len(ordered) > 2 else "")
+    return (f' <span class="step-note">→ trace <span class="mono" title="{_esc(", ".join(ordered))}">{_esc(shown)}</span>'
             f'{f" ({_esc(how)})" if how else ""}</span>')
 
 

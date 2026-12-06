@@ -137,7 +137,11 @@ verify quickly — it doesn't replace knowing what to point it at.
   the app receives and turns off the browser cache and CORS preflight
   while a step runs, so it is opt-in; what it can and can't promise
   (headers on an XHR redirect, the app's own `traceparent`) is stated in
-  the report's "Run conditions" and in `ROADMAP.md`.
+  the report's "Run conditions" and in `ROADMAP.md`. An app's own
+  OpenTelemetry export (a non-GET to `.../v1/traces|metrics|logs`) is never
+  tagged and never listed as an API call (the path must have no prefix or one
+  naming otlp/otel/telemetry, so `POST /api/v1/logs` stays a normal call);
+  `"telemetry_paths"` (fnmatch patterns) names any other such endpoint.
 - **Runs scripted multi-actor scenarios** (`flowscout handoff`, or the
   step-by-step builder in the local UI) for workflows no single
   autonomous persona can complete alone — an admin
