@@ -5823,13 +5823,19 @@ fourth listener, `_capture_api_calls`, not `_capture_nav_status`, and uses
 a new `normalize_api_path`, since `norm_signature` generalizes UI
 signatures, not URL paths.)
 
-**Stage 2 -- propagate trace context.** For every action, generate a
-W3C `traceparent` (sampled flag `01`, so the backend keeps the trace
-regardless of its own sampling rate) and a `baggage` header carrying
-`flowscout.run_id`, `flowscout.flow_id`, `flowscout.step`. Injected via
-Playwright request routing, same-domain requests only (never leak
-headers to third parties or excursion domains). Stored on `Transition`
-as `trace_ids: list[str]`. Opt-in config flag: `"otel_propagation": true`.
+**Stage 2 -- propagate trace context. DONE, see the Stage 2 entry.**
+For the final step of every replay, tag same-domain requests with a W3C
+`traceparent` (sampled flag `01`, so the backend keeps the trace
+regardless of its own sampling rate) and an opaque `baggage` header
+(`flowscout.run_id`, `flowscout.step`). Injected via Playwright request
+routing. Stored on `Transition` as `trace_ids: list[str]`. Opt-in:
+`"otel_propagation": true`. As built it differs from the original text in
+three ways: there is no `flow_id` in the baggage (a flow's number is only
+assigned after its path was walked, and one step belongs to many flows;
+the flow is recovered by joining on the trace id); each request gets a
+fresh span id under one trace id per step; and "never leak headers to
+third parties" turned out to be enforceable for documents only (see the
+rule below).
 
 **Stage 3 -- read the backend footprint.** New module `otel.py`: a
 small adapter that queries a trace backend (Grafana Tempo and Jaeger
@@ -6059,6 +6065,149 @@ became a fake path level (fixed); `graphql_paths` matching depended on
 the OS's case rules (fixed: `fnmatchcase`); and the wiring had no
 integration test (added).
 
+## Backend footprint, Stage 2: trace context on each step's requests (done, Dec 2026)
+
+Second stage of the OpenTelemetry plan. Still no OTel package and no new
+dependency: it is two HTTP headers. Opt-in, **off by default**
+(`"otel_propagation": true`), because unlike Stage 1 it changes what the
+app receives.
+
+**What was built.** `flowscout/trace_propagation.py` (no Playwright import,
+unit-tested with fake route/request objects). On the FINAL step of each
+replay -- the same rule as Stage 1, so every `Transition` gets exactly one
+trace and the backend isn't flooded by replays of known prefixes -- a
+context-level route (`actions._capture_trace_context`, the register / act /
+remove shape) tags same-domain `document`, `xhr` and `fetch` requests with
+a W3C `traceparent` (sampled `01`, one trace id per step, a fresh span id
+per request) and an opaque `baggage` (`flowscout.run_id`,
+`flowscout.step`). Seed-URL and handoff steps are tagged too (they are
+final steps of their own replay). `Transition.trace_ids` is `None` for "not
+on", `[]` for "on, nothing tagged"; `Transition.trace_note` says whether the
+context was `injected`, the app's own sampled one was kept (`app-sampled`),
+or an unsampled one was replaced. `RunResult.run_id` is a random 16-hex id,
+created only when propagation is first used (so a run that never used it
+serializes exactly as before). Report: a "trace xxxxxxxx…" note per step,
+a "Trace propagation is on" block with the limits below under "Run
+conditions", and a new `warning` checkpoint kind. With the flag off nothing
+is registered at all -- not even a route -- because routing has side
+effects (below).
+
+**Decisions that shaped it** (worked out with the operator, and two of them
+reversed what the original plan assumed):
+- *No `flow_id` in the baggage.* A flow's number is assigned in
+  `emit_flow` after its path was walked, and one `Transition` belongs to
+  many flows; the run has no id of its own either. The baggage carries an
+  opaque run id and an opaque step key (hash of state + action); flows are
+  recovered by joining on the trace id.
+- *Header leakage is not fully preventable, so the rule was reworded* (see
+  the design rule below). Measured on Chromium 1.62: a header added with
+  `route.continue_` is carried by the browser across a redirect and the
+  route handler is **never called for the redirect hop**, so it can't be
+  stripped there -- a same-domain URL redirecting to an SSO provider hands
+  it over. Fix for **documents**: `route.fetch(max_redirects=0)` +
+  `fulfill`, so the browser follows the redirect itself as a new request
+  that carries nothing (verified: the IDP receives no header). The same
+  technique **breaks `fetch()`** across a cross-origin redirect
+  ("Failed to fetch"), so XHR/fetch use `continue_`; a redirect of a tagged
+  XHR/fetch to a domain outside `allowed_domains` is detected afterwards
+  (`redirected_from`) and listed as a checkpoint. Hence the values are
+  opaque random identifiers and nothing else.
+- *The app's own `traceparent`.* Kept if it is sampled (its trace id goes
+  into `trace_ids`, so the app's frontend spans stay connected to the
+  backend ones); replaced by ours if the flag is `00` (the backend would
+  drop that trace anyway). Each step shows which happened.
+- *A failed document fetch:* a GET falls back to a plain browser request;
+  a non-GET is aborted rather than sent a second time (it may already have
+  reached the server). Reported as a checkpoint.
+- *Synthetic-traffic marker for Stage 4:* deferred; the `flowscout.run_id`
+  baggage is the marker for now (it only helps where the app records
+  baggage on its spans, which is not the OTel default).
+
+**Measured, and worth knowing** (Chromium, local fixtures unless noted):
+- Routing turns the **HTTP cache off** while it is active (a cacheable URL
+  hit the server twice, once without routing); it comes back after
+  `unroute`. It is registered only for the final step.
+- Routing makes the browser **skip CORS preflight**: a cross-origin JSON
+  POST sent an `OPTIONS` without routing and none with it. So a run with
+  propagation **cannot catch a CORS error that a run without it would**.
+- Popup and service-worker requests are covered by a context-level route.
+- Cost: about +0.35 s per recorded step (0.26 s -> 0.6 s for one link
+  click), the same with `route.fetch` or `continue_`.
+
+**Verified live.**
+- *Local servers that log the headers they receive* (real browser, 9
+  integration tests): every transition gets a distinct trace; the servers
+  saw only trace ids belonging to a recorded step (a replayed prefix step
+  is never tagged -- checked by mutation: tagging every replayed step makes
+  two tests fail); the document redirect to an SSO-style IDP (an approved
+  `excursion_domains` entry) carries **nothing** to it; a redirected XHR
+  **does** carry the headers to the external origin, and is detected and
+  reported; seed-URL navigations are tagged; baggage matches
+  `flowscout.run_id=<16 hex>,flowscout.step=<12 hex>` and contains no
+  project name; with the flag off no server sees any header and no trace
+  field is set; flows are identical with the flag on and off.
+- *saucedemo:* `flows.json` identical to the pre-change baseline (19
+  states / 59 flows / 262 transitions). Every step reads "no same-domain
+  request was tagged" -- the site navigates client-side with no network --
+  so it exercises nothing; 3m17s vs 2m51-2m57s without.
+- *the-internet.herokuapp.com* (server-rendered, POST forms, redirects):
+  with and without propagation the result is identical (6 states / 25 flows
+  / 15 unique, same signatures, outcomes and HTTP statuses), 1m22s vs
+  1m19s; 28 of 44 transitions carry a trace. A first run with propagation
+  was anomalous (6m43s, three "Could not load start_url" timeouts, 14
+  unique) and did not reproduce on a rerun; that failure is on the
+  start-URL load, which happens outside the injection window, so it is
+  treated as a network blip -- not proven.
+
+**Bugs and mistakes found on the way.**
+- Code review (high) found, and these are fixed: (1) if `fulfill` raised
+  after FlowScout had already sent a document POST, the outer handler fell
+  back to `continue_` and the browser would have sent it a **second time**
+  -- the exact thing the checkpoint text promised wouldn't happen; (2)
+  `route.fetch` used Playwright's 30 s default instead of the action
+  timeout (now passed in) and a failed document fetch is now also named in
+  `trace_note`; (3) with `otel_propagation` on and `record_api_calls` off
+  nothing waited for the step's requests, so a request fired after the
+  settle window went out untagged and the step read "nothing tagged" (the
+  recorder now runs whenever propagation is on, its result discarded);
+  (4) warning checkpoints were counted as "checkpoints raised" -- they are
+  still listed but counted separately (`checkpoint_warnings`, present only
+  when non-zero, so existing summaries are unchanged); (5) a version-00
+  `traceparent` with trailing fields was accepted as valid (W3C: exactly
+  55 characters).
+- Two of my tests were first blind to the bug they were written for, found
+  by mutating the code and seeing them still pass: the replayed-prefix test
+  (no step had a replayed prefix -- an `/about` -> button level was added)
+  and the recording-off waterfall test (both requests started inside the
+  window anyway -- the first is now slow, so the second starts after it).
+  Both mutations are now caught.
+- A backup/restore slip of mine left a mutation in place for one test run;
+  the failing suite showed it and it was restored. Nothing shipped with it.
+- One full-suite run showed a single failed test right after a mutation was
+  reverted; it was not reproduced in 14 later runs (6 full, 8 integration)
+  and I could not identify which test it was. Treat as unexplained.
+
+**Known limits.**
+- `route.fetch` buffers a document's whole body; a very large document
+  download is not what it is built for.
+- **Not verified:** the OrangeHRM public demo (its JS bundles hung from
+  this network that day), a *real* SSO provider (only a local IDP), a real
+  app with OpenTelemetry-instrumented backend (that is Stage 3), and
+  `route.fetch` on documents beyond saucedemo/the-internet (large
+  downloads, HTTP auth, proxies, unusual encodings).
+- XHR/fetch headers can leave on a redirect (detected, not preventable).
+- The app's backend may forward `baggage` on its own outgoing calls,
+  including to external APIs (OpenTelemetry SDKs do this by default); the
+  values are random identifiers.
+- Backend spans whose parent is a FlowScout-generated request span show up
+  as "missing root span" in Jaeger/Tempo. That is cosmetic and the data is
+  intact -- **not a bug**; Stage 3 must not treat it as one.
+- Earlier replayed steps, the start-URL load, requests fired after the
+  window and a second persona's cached seed transition carry no header.
+- Tagged requests are stored by the app's tracing backend with sampled=01
+  (that is the point), including for mutating steps; the volume is one
+  trace per recorded step.
+
 ## Design rule: the core does not depend on OpenTelemetry (decided, Dec 2026)
 
 Applies to every stage of the "Backend footprint and production heat via
@@ -6087,3 +6236,13 @@ is an optional layer on top that adds information, never a requirement.
 - **Honest scope.** FlowScout's own traffic is synthetic and is never
   counted as heat; a missing footprint is reported as "not available",
   never as "the backend wasn't involved".
+- **No claim stronger than what is enforced.** Trace headers do not leave
+  the app's own domains *for documents*: a redirect (an SSO hop) is
+  followed by the browser as a new request that carries nothing of ours.
+  For XHR/fetch they *may* leave on a redirect to another domain: the
+  browser carries the headers along and Playwright never calls the
+  handler for that hop (measured), so it cannot be prevented -- it is
+  detected and listed as a checkpoint and disclosed under "Run
+  conditions". Because of that the header values are opaque random
+  identifiers and nothing else. The app's own backend may also forward
+  `baggage` to its outgoing calls (OpenTelemetry SDKs do by default).

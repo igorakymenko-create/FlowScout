@@ -33,6 +33,7 @@ from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
 from .api_calls import ApiCallRecorder
+from .trace_propagation import TraceInjector, new_run_id, step_key
 from .actions import discover_candidates, perform_action, current_domain, describe_action, _wait_for_render
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
@@ -317,6 +318,40 @@ class PathResult(NamedTuple):
     # recorded (record_api_calls off), [] = recorded, none fired.
     api_calls: list | None = None
     api_calls_truncated: bool = False
+    # W3C trace ids of the final step (trace_propagation.py): None = not on.
+    trace_ids: list | None = None
+    trace_note: str = ""
+
+
+def _record_observations(t: Transition, result: "PathResult") -> None:
+    """Copy what _run_path observed on its FINAL step (API calls, trace
+    ids) onto the Transition that step was. One place, so a new observed
+    field can't be forgotten at one of the several call sites."""
+    t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
+    t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
+
+
+def _report_propagation_issues(run: RunResult, injector: TraceInjector) -> None:
+    """Checkpoints for what trace propagation could not prevent or did to a
+    request: a tagged XHR/fetch redirected to a domain outside
+    allowed_domains (the header went with it -- unavoidable, so it is
+    detected and told), and a document request that had to be aborted.
+    De-duplicated: every replay of the same path would otherwise repeat it."""
+    for host in injector.redirect_leak_hosts:
+        message = f"Trace headers followed an XHR/fetch redirect to {host}"
+        if not any(c.message == message for c in run.checkpoints):
+            run.checkpoints.append(Checkpoint(
+                kind="warning", flow_id=None, state_fp=None, message=message,
+                detail="A same-domain XHR/fetch carrying the (opaque) traceparent/baggage headers was redirected "
+                       "outside allowed_domains; the browser forwards those headers and they can't be stopped "
+                       "mid-redirect. Documents never do this."))
+    for err in injector.errors:
+        message = f"Trace propagation could not fetch a document request ({err})"
+        if not any(c.message == message for c in run.checkpoints):
+            run.checkpoints.append(Checkpoint(
+                kind="warning", flow_id=None, state_fp=None, message=message,
+                detail="Documents are fetched by FlowScout (redirects not followed) while propagation is on. "
+                       "A GET falls back to a plain browser request; a non-GET is failed rather than sent twice."))
 
 
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict
@@ -433,6 +468,12 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     last_opened_new_page: str | None = None
     last_api_calls: list | None = None
     last_api_calls_truncated = False
+    last_trace_ids: list | None = None
+    last_trace_note = ""
+    # otel_propagation (default OFF -- unlike recording it changes the
+    # requests the app receives): like recording, only the FINAL step is
+    # tagged, so each Transition gets exactly one trace.
+    otel_propagation = bool(config.get("otel_propagation"))
     # record_api_calls (default on): observed ONLY on the final step of
     # this replay -- the earlier steps are re-executions whose own calls
     # were recorded when they were the final step, so they get no
@@ -480,13 +521,29 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             el_meta = json.loads(t.replay_meta)
             try:
                 is_final = i == len(path) - 1
+                # The recorder doubles as the "wait for this step's own requests"
+                # mechanism, so it also runs when only propagation is on
+                # (its result is then discarded): otherwise a request that
+                # fires a moment after the click would go out untagged.
                 recorder = (ApiCallRecorder(config.get("allowed_domains", []), config.get("graphql_paths"))
-                            if record_api_calls and is_final else None)
-                outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms,
-                                         api_recorder=recorder)
+                            if (record_api_calls or otel_propagation) and is_final else None)
+                if otel_propagation and is_final and not run.run_id:
+                    run.run_id = new_run_id()
+                injector = (TraceInjector(config.get("allowed_domains", []), run.run_id,
+                                          step_key(t.from_fp, t.action_norm_signature),
+                                          fetch_timeout_ms=action_timeout_ms)
+                            if otel_propagation and is_final else None)
+                try:
+                    outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms,
+                                             api_recorder=recorder, trace_injector=injector)
+                finally:
+                    if injector is not None:
+                        _report_propagation_issues(run, injector)
                 if is_final:
-                    last_api_calls = outcome.api_calls
-                    last_api_calls_truncated = outcome.api_calls_truncated
+                    last_trace_ids, last_trace_note = outcome.trace_ids, outcome.trace_note
+                    if record_api_calls:
+                        last_api_calls = outcome.api_calls
+                        last_api_calls_truncated = outcome.api_calls_truncated
                     last_fill_summary = outcome.fill_summary
                     last_choice_state = outcome.choice_state
                     last_response_status = outcome.response_status
@@ -526,7 +583,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             dialog_message=last_dialog_message, opened_new_page=last_opened_new_page,
             validation_errors=validation_errors, captcha_detected=captcha_detected,
             external_domain=external_domain, api_calls=last_api_calls,
-            api_calls_truncated=last_api_calls_truncated)
+            api_calls_truncated=last_api_calls_truncated, trace_ids=last_trace_ids,
+            trace_note=last_trace_note)
     finally:
         context.close()
 
@@ -946,7 +1004,7 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
         trial.to_fp = new_fp
         trial.outcome = "revisit" if new_fp in run.states else "ok"
         trial.response_status = response_status
-        trial.api_calls, trial.api_calls_truncated = result.api_calls, result.api_calls_truncated
+        _record_observations(trial, result)
         trial.dialog_message = dialog_message
         trial.opened_new_page = opened_new_page
         trial.validation_errors = validation_errors
@@ -1315,8 +1373,7 @@ def crawl(config: dict) -> RunResult:
                     seed_new_page, seed_validation = seed_result.opened_new_page, seed_result.validation_errors
                     seed_captcha, seed_external_domain = seed_result.captcha_detected, seed_result.external_domain
                     seed_trial.response_status = seed_status
-                    seed_trial.api_calls = seed_result.api_calls
-                    seed_trial.api_calls_truncated = seed_result.api_calls_truncated
+                    _record_observations(seed_trial, seed_result)
                     seed_trial.dialog_message = seed_dialog
                     seed_trial.opened_new_page = seed_new_page
                     seed_trial.validation_errors = seed_validation
@@ -1607,7 +1664,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
         last.form_fields = list(fill_summary.keys())
     last.to_fp = new_fp
     last.response_status = response_status
-    last.api_calls, last.api_calls_truncated = result.api_calls, result.api_calls_truncated
+    _record_observations(last, result)
     last.dialog_message = dialog_message
     last.opened_new_page = opened_new_page
     last.validation_errors = validation_errors
@@ -1927,7 +1984,7 @@ def _handoff_direct_step(browser, config: dict, credentials: dict, seed_url: str
     seed_unclassified, seed_disabled = seed_result.unclassified, seed_result.disabled
     seed_captcha, seed_external = seed_result.captcha_detected, seed_result.external_domain
     seed_trial.to_fp = seed_fp
-    seed_trial.api_calls, seed_trial.api_calls_truncated = seed_result.api_calls, seed_result.api_calls_truncated
+    _record_observations(seed_trial, seed_result)
     if seed_fp not in run.states:
         run.states[seed_fp] = StateNode(
             fingerprint=seed_fp, url_pattern=seed_url_pat, raw_url=seed_url, title=seed_title,
@@ -1985,7 +2042,7 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
     root_unclassified, root_disabled = root_result.unclassified, root_result.disabled
     root_captcha, root_external = root_result.captcha_detected, root_result.external_domain
     seed_trial.to_fp = root_fp
-    seed_trial.api_calls, seed_trial.api_calls_truncated = root_result.api_calls, root_result.api_calls_truncated
+    _record_observations(seed_trial, root_result)
     if root_fp not in run.states:
         run.states[root_fp] = StateNode(
             fingerprint=root_fp, url_pattern=root_url_pat, raw_url=search_from, title=root_title,
@@ -2059,8 +2116,7 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
         new_unclassified, new_disabled = follow_result.unclassified, follow_result.disabled
         new_captcha, new_external = follow_result.captcha_detected, follow_result.external_domain
         follow_trial.to_fp = new_fp
-        follow_trial.api_calls = follow_result.api_calls
-        follow_trial.api_calls_truncated = follow_result.api_calls_truncated
+        _record_observations(follow_trial, follow_result)
         if new_fp not in run.states:
             run.states[new_fp] = StateNode(
                 fingerprint=new_fp, url_pattern=new_url_pat, raw_url=new_raw_url, title=new_title,
@@ -2254,9 +2310,9 @@ def run_handoff_scenario(config: dict) -> RunResult:
                 # only ever the last of its replay). Never overwrites a
                 # transition that already carries its own recording --
                 # a re-replay of an already-recorded path isn't new data.
-                if path and path[-1].api_calls is None and result.api_calls is not None:
-                    path[-1].api_calls = result.api_calls
-                    path[-1].api_calls_truncated = result.api_calls_truncated
+                if (path and path[-1].api_calls is None and path[-1].trace_ids is None
+                        and (result.api_calls is not None or result.trace_ids is not None)):
+                    _record_observations(path[-1], result)
                 if fp not in run.states:
                     run.states[fp] = StateNode(
                         fingerprint=fp, url_pattern=url_pat, raw_url=raw_url, title=title, candidates=candidates,

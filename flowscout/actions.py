@@ -1809,6 +1809,47 @@ class ActionOutcome(NamedTuple):
     # recorder was passed (not recorded), [] when recorded and none fired.
     api_calls: list | None = None
     api_calls_truncated: bool = False
+    # Trace ids of the requests this action caused (trace_propagation.py) --
+    # None when propagation wasn't on, [] when on and nothing was tagged --
+    # and how the trace context was supplied ("injected", "app-sampled", ...).
+    trace_ids: list | None = None
+    trace_note: str = ""
+
+
+def _capture_trace_context(page, injector):
+    """Register / act / remove, fifth of its kind: for the duration of ONE
+    action, tag same-domain document/xhr/fetch requests with a W3C trace
+    context (trace_propagation.TraceInjector) and watch for redirects of
+    tagged requests. A context-level route (not page-level) so a popup
+    and service-worker requests are covered. Returns remove_fn; with no
+    injector nothing is registered at all -- not even a route, because
+    routing has side effects (the HTTP cache is off while it's active and
+    CORS preflight is skipped) that must not apply when propagation is off."""
+    if injector is None:
+        return lambda: None
+    context = page.context
+    context.route("**/*", injector.handle)
+    context.on("request", injector.on_request)
+
+    def _remove():
+        try:
+            context.unroute("**/*", injector.handle, behavior="wait")
+        except TypeError:
+            try:
+                context.unroute("**/*", injector.handle)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        try:
+            context.remove_listener("request", injector.on_request)
+        except Exception:
+            pass
+    return _remove
+
+
+def _trace_fields(injector) -> tuple[list | None, str]:
+    return (list(injector.trace_ids), injector.note()) if injector is not None else (None, "")
 
 
 def _capture_api_calls(page, recorder):
@@ -1860,13 +1901,16 @@ def _api_fields(recorder) -> tuple[list | None, bool]:
 
 
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
-                   api_recorder=None) -> ActionOutcome:
+                   api_recorder=None, trace_injector=None) -> ActionOutcome:
     """Returns an ActionOutcome(fill_summary, choice_state,
     response_status, dialog_message, opened_new_page, api_calls,
     api_calls_truncated). `api_recorder` (api_calls.ApiCallRecorder or
     None): when given, the XHR/fetch requests this action causes are
     recorded into it (a fourth listener, see _capture_api_calls) and the
     action waits, bounded, for its own unanswered ones to finish.
+    `trace_injector` (trace_propagation.TraceInjector or None): when given,
+    same-domain requests this action causes carry a W3C trace context
+    (see _capture_trace_context); the outcome then carries the trace ids.
     fill_summary is None if this action wasn't a form submission -- see
     fill_enclosing_form. choice_state (see _read_choice_state) is always
     a dict, empty if there was nothing to observe; it's for the label
@@ -1901,18 +1945,21 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         dlg_holder, dlg_remove = _capture_dialog(page)
         page_holder, page_remove = _capture_new_page(page)
         api_remove = _capture_api_calls(page, api_recorder)
+        trace_remove = _capture_trace_context(page, trace_injector)
         try:
             page.goto(el_meta["href"], wait_until="load", timeout=timeout_ms)
             _settle(page)
             _wait_for_api_calls(page, api_recorder)
         finally:
             api_remove()
+            trace_remove()
             remove()
             dlg_remove()
             page_remove()
         api_calls, api_truncated = _api_fields(api_recorder)
+        trace_ids, trace_note = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
-                             page_holder["url"], api_calls, api_truncated)
+                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note)
     loc = build_locator(page, el_meta)
     # Bounded occlusion recheck (Aug 2026), same grace period for both
     # branches below -- see _wait_until_unoccluded's own docstring for
@@ -1932,6 +1979,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         dlg_holder, dlg_remove = _capture_dialog(page)
         page_holder, page_remove = _capture_new_page(page)
         api_remove = _capture_api_calls(page, api_recorder)
+        trace_remove = _capture_trace_context(page, trace_injector)
         try:
             _click_with_occlusion_retry(
                 lambda t: loc.select_option(value=el_meta["selectValue"], timeout=t), timeout_ms)
@@ -1943,12 +1991,14 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             _wait_for_api_calls(page, api_recorder)
         finally:
             api_remove()
+            trace_remove()
             remove()
             dlg_remove()
             page_remove()
         api_calls, api_truncated = _api_fields(api_recorder)
+        trace_ids, trace_note = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
-                             page_holder["url"], api_calls, api_truncated)
+                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note)
     fill_summary = fill_enclosing_form(page, el_meta, credentials)
     choice_state = _read_choice_state(page, el_meta)
     blocker = _wait_until_unoccluded(page, loc, max_wait_ms=occlusion_grace_ms)
@@ -1961,6 +2011,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     dlg_holder, dlg_remove = _capture_dialog(page)
     page_holder, page_remove = _capture_new_page(page)
     api_remove = _capture_api_calls(page, api_recorder)
+    trace_remove = _capture_trace_context(page, trace_injector)
     try:
         _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
         try:
@@ -1971,12 +2022,14 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         _wait_for_api_calls(page, api_recorder)
     finally:
         api_remove()
+        trace_remove()
         remove()
         dlg_remove()
         page_remove()
     api_calls, api_truncated = _api_fields(api_recorder)
+    trace_ids, trace_note = _trace_fields(trace_injector)
     return ActionOutcome(fill_summary, choice_state, holder["status"],
-                         "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated)
+                         "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

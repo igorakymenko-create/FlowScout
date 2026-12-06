@@ -128,6 +128,16 @@ verify quickly — it doesn't replace knowing what to point it at.
   endpoint. It never changes which actions are explored; its one effect on the crawl is a
   short, bounded wait (≤1.5 s, only when a step made a tracked request) on the final step of
   each replay, so the page is a little more settled when it is fingerprinted.
+- **Optionally tags each step's requests for a trace backend**
+  (`"otel_propagation": true`, off by default) — on the final step of each
+  replay, same-domain document/XHR/fetch requests carry a W3C
+  `traceparent` (sampled) and an opaque `baggage`, and the trace ids are
+  stored on the step, so a later stage can ask an OpenTelemetry backend
+  "what did this step do". Needs no OTel package. It changes the requests
+  the app receives and turns off the browser cache and CORS preflight
+  while a step runs, so it is opt-in; what it can and can't promise
+  (headers on an XHR redirect, the app's own `traceparent`) is stated in
+  the report's "Run conditions" and in `ROADMAP.md`.
 - **Runs scripted multi-actor scenarios** (`flowscout handoff`, or the
   step-by-step builder in the local UI) for workflows no single
   autonomous persona can complete alone — an admin

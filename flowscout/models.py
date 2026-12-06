@@ -237,6 +237,18 @@ class Transition:
     # True when the per-step entry cap (or the raw-request cap) dropped
     # some calls, so a polling page can't bloat flows.json.
     api_calls_truncated: bool = False
+    # W3C trace ids of the requests this action caused, when "otel_propagation"
+    # is on (see trace_propagation.py): the id FlowScout generated for this
+    # step, or the app's own where it already sent a sampled traceparent.
+    # None = propagation wasn't on for this step; [] = on, nothing was tagged.
+    # Random per execution, so -- like api_calls -- it feeds no fingerprint,
+    # dedup, identity or change detection.
+    trace_ids: Optional[list] = None
+    # How the context was supplied: "injected", "app-sampled" (the app's own
+    # sampled traceparent kept) and/or "app-unsampled-replaced". Shown in the
+    # report because a replaced or kept header is something the operator
+    # should be able to see, not infer.
+    trace_note: str = ""
 
 
 @dataclass
@@ -286,7 +298,7 @@ class Flow:
 
 @dataclass
 class Checkpoint:
-    kind: str   # blocked | error | ambiguous
+    kind: str   # blocked | error | ambiguous | warning
     flow_id: Optional[int]
     state_fp: Optional[str]
     message: str
@@ -305,6 +317,11 @@ class RunResult:
     started_at: str = ""
     finished_at: str = ""
     semantic_dedup_status: str = "not run"
+    # Opaque random id sent in the `baggage` header when "otel_propagation"
+    # is on (not the web UI's directory name, which carries the project
+    # name). Empty until propagation is first used, so a run that never
+    # used it serializes exactly as before.
+    run_id: str = ""
 
     def to_json(self) -> dict:
         return {
@@ -314,6 +331,7 @@ class RunResult:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "semantic_dedup_status": self.semantic_dedup_status,
+            **({"run_id": self.run_id} if self.run_id else {}),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
@@ -330,6 +348,7 @@ class RunResult:
         run.started_at = d.get("started_at", "")
         run.finished_at = d.get("finished_at", "")
         run.semantic_dedup_status = d.get("semantic_dedup_status", "not run")
+        run.run_id = d.get("run_id", "")
         run.skipped_candidates = d.get("skipped_candidates", [])
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --
@@ -374,13 +393,19 @@ class RunResult:
         handler_discovered_total = sum(
             1 for s in self.states.values() for c in s.candidates if c.discovered_via == "handler")
         disabled_total = sum(u["count"] for s in self.states.values() for u in s.disabled_interactive)
+        # "warning" checkpoints (e.g. trace headers following a redirect) are
+        # informational: shown in the Checkpoints list, but not counted as a
+        # run that "raised checkpoints" -- nothing was blocked or errored.
+        real_checkpoints = sum(1 for c in self.checkpoints if c.kind != "warning")
+        warnings = len(self.checkpoints) - real_checkpoints
         return {
             "states_discovered": len(self.states),
             "flows_total": len(self.flows),
             "flows_unique": unique,
             "flows_duplicate": dup,
             "flows_blocked": blocked,
-            "checkpoints": len(self.checkpoints),
+            "checkpoints": real_checkpoints,
+            **({"checkpoint_warnings": warnings} if warnings else {}),
             "skipped_candidates": len(self.skipped_candidates),
             "semantic_merges": semantic_merges,
             "convergence_merges": convergence_merges,

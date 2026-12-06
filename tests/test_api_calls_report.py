@@ -82,3 +82,16 @@ def test_same_endpoint_with_two_statuses_in_one_shared_step_is_counted_once_per_
     html = render_html(_run(calls))
     row = next(r for r in html.split("<tr") if "GET /api/x" in r and "<td" in r)
     assert '<td class="num">1</td><td class="num">2</td><td class="num">4</td>' in row  # 1 step, 2 flows, 4 calls
+
+
+def test_warning_checkpoints_are_listed_but_not_counted_as_raised_checkpoints():
+    from flowscout.models import Checkpoint
+    run = _run(None)
+    assert run.summary()["checkpoints"] == 0 and "checkpoint_warnings" not in run.summary()    # unchanged shape
+    run.checkpoints.append(Checkpoint(kind="warning", flow_id=None, state_fp=None, message="Trace headers followed a redirect"))
+    summary = run.summary()
+    assert summary["checkpoints"] == 0 and summary["checkpoint_warnings"] == 1
+    html = render_html(run)
+    assert "Trace headers followed a redirect" in html and "only the warning(s) below" in html
+    run.checkpoints.append(Checkpoint(kind="error", flow_id=None, state_fp=None, message="boom"))
+    assert run.summary()["checkpoints"] == 1
