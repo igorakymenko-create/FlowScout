@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -1794,10 +1795,21 @@ def _capture_new_page(page):
     return holder, lambda: page.context.remove_listener("page", _on_page)
 
 
+class ActionOutcome(NamedTuple):
+    """What perform_action observed for one action -- named fields so a
+    caller can't mix up positions (see perform_action's docstring for
+    what each one means)."""
+    fill_summary: dict | None
+    choice_state: dict
+    response_status: int | None
+    dialog_message: str
+    opened_new_page: str | None
+
+
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000
-                    ) -> tuple[dict | None, dict, int | None, str, str | None]:
-    """Returns (fill_summary, choice_state, response_status,
-    dialog_message, opened_new_page).
+                    ) -> ActionOutcome:
+    """Returns an ActionOutcome(fill_summary, choice_state,
+    response_status, dialog_message, opened_new_page).
     fill_summary is None if this action wasn't a form submission -- see
     fill_enclosing_form. choice_state (see _read_choice_state) is always
     a dict, empty if there was nothing to observe; it's for the label
@@ -1838,7 +1850,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             remove()
             dlg_remove()
             page_remove()
-        return None, {}, holder["status"], "; ".join(dlg_holder["messages"]), page_holder["url"]
+        return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]), page_holder["url"])
     loc = build_locator(page, el_meta)
     # Bounded occlusion recheck (Aug 2026), same grace period for both
     # branches below -- see _wait_until_unoccluded's own docstring for
@@ -1869,7 +1881,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             remove()
             dlg_remove()
             page_remove()
-        return None, {}, holder["status"], "; ".join(dlg_holder["messages"]), page_holder["url"]
+        return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]), page_holder["url"])
     fill_summary = fill_enclosing_form(page, el_meta, credentials)
     choice_state = _read_choice_state(page, el_meta)
     blocker = _wait_until_unoccluded(page, loc, max_wait_ms=occlusion_grace_ms)
@@ -1892,7 +1904,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         remove()
         dlg_remove()
         page_remove()
-    return fill_summary, choice_state, holder["status"], "; ".join(dlg_holder["messages"]), page_holder["url"]
+    return ActionOutcome(fill_summary, choice_state, holder["status"],
+                         "; ".join(dlg_holder["messages"]), page_holder["url"])
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

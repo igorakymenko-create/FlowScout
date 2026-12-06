@@ -28,6 +28,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import NamedTuple
 from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
@@ -290,7 +291,31 @@ def _parse_clock_duration(value):
     return text
 
 
-def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict):
+class PathResult(NamedTuple):
+    """What _run_path() returns for the state reached after the last step
+    of a path -- named fields (previously a bare 15-tuple unpacked
+    positionally in seven places, where a swapped pair of same-typed
+    fields would never have been caught by a test). Field order and
+    meaning are unchanged; see _run_path's docstring for each one."""
+    fp: str
+    url_pattern: str
+    raw_url: str
+    title: str
+    candidates: list
+    fill_summary: dict | None
+    unclassified: list
+    disabled: list
+    choice_state: dict
+    response_status: int | None
+    dialog_message: str
+    opened_new_page: str | None
+    validation_errors: str
+    captcha_detected: str
+    external_domain: str
+
+
+def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict
+              ) -> "PathResult | None":
     """Execute `path` from a fresh, isolated browser context (fresh
     cookies/localStorage -- no leakage between DFS branches). Returns
     (fp, url_pattern, title, candidates, last_fill_summary, unclassified,
@@ -442,14 +467,13 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         for i, t in enumerate(path):
             el_meta = json.loads(t.replay_meta)
             try:
-                fill_summary, choice_state, response_status, dialog_message, opened_new_page = perform_action(
-                    page, el_meta, credentials, timeout_ms=action_timeout_ms)
+                outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms)
                 if i == len(path) - 1:
-                    last_fill_summary = fill_summary
-                    last_choice_state = choice_state
-                    last_response_status = response_status
-                    last_dialog_message = dialog_message
-                    last_opened_new_page = opened_new_page
+                    last_fill_summary = outcome.fill_summary
+                    last_choice_state = outcome.choice_state
+                    last_response_status = outcome.response_status
+                    last_dialog_message = outcome.dialog_message
+                    last_opened_new_page = outcome.opened_new_page
             except Exception as exc:
                 where = "final step" if i == len(path) - 1 else f"replay step {i + 1}/{len(path)}"
                 run.checkpoints.append(Checkpoint(
@@ -477,9 +501,13 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             return None
         validation_errors = "; ".join(validation_signals)
         captcha_detected = "; ".join(captcha_signals)
-        return (fp, url_pattern, raw_url, title, candidates, last_fill_summary, unclassified, disabled,
-                last_choice_state, last_response_status, last_dialog_message, last_opened_new_page,
-                validation_errors, captcha_detected, external_domain)
+        return PathResult(
+            fp=fp, url_pattern=url_pattern, raw_url=raw_url, title=title, candidates=candidates,
+            fill_summary=last_fill_summary, unclassified=unclassified, disabled=disabled,
+            choice_state=last_choice_state, response_status=last_response_status,
+            dialog_message=last_dialog_message, opened_new_page=last_opened_new_page,
+            validation_errors=validation_errors, captcha_detected=captcha_detected,
+            external_domain=external_domain)
     finally:
         context.close()
 
@@ -881,9 +909,13 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
                       extra_reason=f"Terminated: action '{trial.action_label}' raised an error")
             continue
 
-        (new_fp, url_pat, raw_url, title, new_candidates, fill_summary, new_unclassified, new_disabled,
-         choice_state, response_status, dialog_message, opened_new_page, validation_errors,
-         captcha_detected, external_domain) = result
+        new_fp, url_pat, raw_url, title = result.fp, result.url_pattern, result.raw_url, result.title
+        new_candidates, fill_summary = result.candidates, result.fill_summary
+        new_unclassified, new_disabled = result.unclassified, result.disabled
+        choice_state, response_status = result.choice_state, result.response_status
+        dialog_message, opened_new_page = result.dialog_message, result.opened_new_page
+        validation_errors, captcha_detected = result.validation_errors, result.captcha_detected
+        external_domain = result.external_domain
         # choice_state (radio/checkbox selections observed at submit time) is
         # merged into the label for human/gap-analysis visibility only -- it
         # must never reach trial.form_fields, since M4's codegen turns that
@@ -1254,9 +1286,12 @@ def crawl(config: dict) -> RunResult:
                         # itself (an error, not a warning) -- this seed
                         # URL just isn't explorable, nothing more to do.
                         continue
-                    (seed_fp, seed_url_pat, _, seed_title, seed_candidates, _, seed_unclassified,
-                     seed_disabled, _, seed_status, seed_dialog, seed_new_page, seed_validation,
-                     seed_captcha, seed_external_domain) = seed_result
+                    seed_fp, seed_url_pat, seed_title = seed_result.fp, seed_result.url_pattern, seed_result.title
+                    seed_candidates = seed_result.candidates
+                    seed_unclassified, seed_disabled = seed_result.unclassified, seed_result.disabled
+                    seed_status, seed_dialog = seed_result.response_status, seed_result.dialog_message
+                    seed_new_page, seed_validation = seed_result.opened_new_page, seed_result.validation_errors
+                    seed_captcha, seed_external_domain = seed_result.captcha_detected, seed_result.external_domain
                     seed_trial.response_status = seed_status
                     seed_trial.dialog_message = seed_dialog
                     seed_trial.opened_new_page = seed_new_page
@@ -1533,9 +1568,13 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
     result = _run_path(browser, config, combo_path, run, credentials)
     if result is None:
         raise RuntimeError("the combination failed to apply -- see this run's checkpoints for which step and why")
-    (new_fp, url_pat, raw_url, title, new_candidates, fill_summary, new_unclassified, new_disabled,
-     choice_state, response_status, dialog_message, opened_new_page, validation_errors,
-     captcha_detected, external_domain) = result
+    new_fp, url_pat, raw_url, title = result.fp, result.url_pattern, result.raw_url, result.title
+    new_candidates, fill_summary = result.candidates, result.fill_summary
+    new_unclassified, new_disabled = result.unclassified, result.disabled
+    choice_state, response_status = result.choice_state, result.response_status
+    dialog_message, opened_new_page = result.dialog_message, result.opened_new_page
+    validation_errors, captcha_detected = result.validation_errors, result.captcha_detected
+    external_domain = result.external_domain
 
     last = combo_path[-1]
     label_fields = {**(fill_summary or {}), **(choice_state or {})}
@@ -1858,8 +1897,10 @@ def _handoff_direct_step(browser, config: dict, credentials: dict, seed_url: str
     seed_result = _run_path(browser, config, [seed_trial], run, credentials)
     if seed_result is None:
         return None, [seed_trial], f"could not reach seed_url '{seed_url}'"
-    (seed_fp, seed_url_pat, _, seed_title, seed_candidates, _, seed_unclassified, seed_disabled,
-     _, _, _, _, _, seed_captcha, seed_external) = seed_result
+    seed_fp, seed_url_pat, seed_title = seed_result.fp, seed_result.url_pattern, seed_result.title
+    seed_candidates = seed_result.candidates
+    seed_unclassified, seed_disabled = seed_result.unclassified, seed_result.disabled
+    seed_captcha, seed_external = seed_result.captcha_detected, seed_result.external_domain
     seed_trial.to_fp = seed_fp
     if seed_fp not in run.states:
         run.states[seed_fp] = StateNode(
@@ -1913,8 +1954,10 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
     root_result = _run_path(browser, config, [seed_trial], run, credentials)
     if root_result is None:
         return None, [seed_trial], f"could not reach search_from '{search_from}'"
-    (root_fp, root_url_pat, _, root_title, root_candidates, _, root_unclassified, root_disabled,
-     _, _, _, _, _, root_captcha, root_external) = root_result
+    root_fp, root_url_pat, root_title = root_result.fp, root_result.url_pattern, root_result.title
+    root_candidates = root_result.candidates
+    root_unclassified, root_disabled = root_result.unclassified, root_result.disabled
+    root_captcha, root_external = root_result.captcha_detected, root_result.external_domain
     seed_trial.to_fp = root_fp
     if root_fp not in run.states:
         run.states[root_fp] = StateNode(
@@ -1983,8 +2026,11 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
         follow_result = _run_path(browser, config, follow_path, run, credentials)
         if follow_result is None:
             return None, follow_path, f"found a link matching '{contains}' but following it failed"
-        (new_fp, new_url_pat, new_raw_url, new_title, new_candidates, _, new_unclassified, new_disabled,
-         _, _, _, _, _, new_captcha, new_external) = follow_result
+        new_fp, new_url_pat = follow_result.fp, follow_result.url_pattern
+        new_raw_url, new_title = follow_result.raw_url, follow_result.title
+        new_candidates = follow_result.candidates
+        new_unclassified, new_disabled = follow_result.unclassified, follow_result.disabled
+        new_captcha, new_external = follow_result.captcha_detected, follow_result.external_domain
         follow_trial.to_fp = new_fp
         if new_fp not in run.states:
             run.states[new_fp] = StateNode(
@@ -2171,8 +2217,10 @@ def run_handoff_scenario(config: dict) -> RunResult:
                     ))
                     break
 
-                (fp, url_pat, raw_url, title, candidates, _, unclassified, disabled,
-                 _, _, _, _, _, captcha_detected, external_domain) = result
+                fp, url_pat, raw_url, title = result.fp, result.url_pattern, result.raw_url, result.title
+                candidates = result.candidates
+                unclassified, disabled = result.unclassified, result.disabled
+                captcha_detected, external_domain = result.captcha_detected, result.external_domain
                 if fp not in run.states:
                     run.states[fp] = StateNode(
                         fingerprint=fp, url_pattern=url_pat, raw_url=raw_url, title=title, candidates=candidates,
