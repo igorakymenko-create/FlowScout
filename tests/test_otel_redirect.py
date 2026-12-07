@@ -3,6 +3,8 @@ origin. Real sockets on loopback: urllib's behaviour is the thing under test."""
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+import sys
+
 import pytest
 
 from flowscout.otel import BackendConfig, OtelBackendError, fetch_trace
@@ -60,7 +62,9 @@ def test_a_redirect_to_another_origin_is_refused_and_nothing_is_sent_there(serve
     other_seen, first_seen = [], []
     other = servers(_recorder(other_seen))
     first = servers(_recorder(first_seen, location=lambda h: f"http://127.0.0.1:{other.server_port}/steal", status=status))
-    with pytest.raises(OtelBackendError, match="different scheme, host or port") as exc:
+    # urllib before 3.11 does not follow 308 at all: refused as a plain HTTP error, which is as safe
+    refused = "answered HTTP 308" if status == 308 and sys.version_info < (3, 11) else "different scheme, host or port"
+    with pytest.raises(OtelBackendError, match=refused) as exc:
         fetch_trace(_cfg(first), "0af7651916cd43dd8448eb211c80319c")
     assert other_seen == []                                      # the other origin never got a request
     assert "s3cret-token" not in str(exc.value) and "acme" not in str(exc.value)

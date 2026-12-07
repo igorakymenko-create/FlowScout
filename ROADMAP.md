@@ -7080,3 +7080,9 @@ Not fixed, recorded:
 - `BrowserClosed` handling is bypassed when `context.close()` in the `finally` of `_run_path` raises, and `resume_flow` / `explore_combination*` lack the same handlers.
 - `otel.parse_spans`: spans without ids all collapse to the key ('', ''), so only one survives.
 - A truncated `textSourceValue` can be used for an exact locator.
+
+### Python 3.10 / 3.11 run (docker python:3.10, python:3.11, full suite)
+
+Result: no syntax error on either. 3.10: one failure, `test_a_redirect_to_another_origin...[308]` (urllib before 3.11 does not follow 308, so the redirect is refused as "answered HTTP 308", equally safe; test now accepts that message; a same-origin 308 is therefore not followed on 3.10). 3.10 and 3.11: 4 errors in `test_trace_route_cleanup.py` when run in the full suite ("Playwright Sync API inside the asyncio loop": an earlier test leaves a loop running on Linux; the file alone is skipped, not failing). NOT covered: the 31 browser tests are skipped in the containers (no Chromium), so the browser paths were not run on 3.10/3.11.
+
+To fix BEFORE merging the branch: `BrowserClosed` bypassed by `context.close()` in the `finally` of `_run_path` (an interrupted run can look normal again, a hole in guarantee A).
