@@ -1,0 +1,145 @@
+"""Elements the crawler found must be found again on replay (Dec 2026).
+Both cases below were found on the OpenTelemetry demo shop and failed
+deterministically, on every load: an icon-only control whose "text" is the
+alt of the image inside it, and a <select> with neither data-test nor id.
+Needs a Playwright Chromium; skipped when it can't be launched."""
+import json
+
+import pytest
+
+from flowscout.actions import build_locator, discover_candidates, perform_action
+
+PAGE = """<!doctype html><title>Shop</title><body>
+<header>
+  <a data-cy="cart-icon" id="gen-8f3a9c1e2b" onclick="document.title='cart'"><img alt="Cart icon" width="24" height="24"></a>
+  <button aria-label="Open menu" onclick="document.title='menu'"><svg width="10" height="10"></svg></button>
+  <button title="Wishlist" onclick="document.title='wish'"><svg width="10" height="10"></svg></button>
+  <select name="currency_code"><option value="USD">USD</option><option value="EUR">EUR</option><option value="JPY">JPY</option></select>
+</header>
+<main><p>content</p>%s</main>
+<footer><select name="currency_code"><option value="USD">USD</option><option value="EUR">EUR</option><option value="JPY">JPY</option></select></footer>
+<script>
+for (const s of document.querySelectorAll('select')) s.onchange = () => { document.title = 'chose ' + s.value + ' in ' + (s.parentElement.tagName); };
+</script></body>"""
+
+
+@pytest.fixture(scope="module")
+def page():
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+    try:
+        pw = sync_playwright().start()
+        browser = pw.chromium.launch()
+    except Exception:
+        pytest.skip("Playwright Chromium is not available")
+    yield browser
+    browser.close()
+    pw.stop()
+
+
+def _open(browser, extra=""):
+    pg = browser.new_context().new_page()
+    pg.set_content(PAGE % extra)
+    return pg
+
+
+def _discover(pg):
+    return [json.loads(c.selector) for c in discover_candidates(pg, "localhost", ["localhost"])[0]]
+
+
+def _find(metas, **match):
+    return next(m for m in metas if all(m.get(k) == v for k, v in match.items()))
+
+
+def test_an_icon_only_control_is_found_again_by_the_alt_of_its_image(page):
+    pg = _open(page)
+    meta = _find(_discover(pg), text="Cart icon")
+    assert meta["textSource"] == "alt"
+    assert pg.get_by_text("Cart icon", exact=True).count() == 0        # why the old lookup could never work
+    pg2 = _open(page)                                                  # a fresh load, as a replay is
+    perform_action(pg2, meta, {})
+    assert pg2.title() == "cart"
+
+
+def test_aria_label_and_title_controls_are_found_again(page):
+    metas = _discover(_open(page))
+    for text, source, expect in (("Open menu", "aria-label", "menu"), ("Wishlist", "title", "wish")):
+        meta = _find(metas, text=text)
+        assert meta["textSource"] == source
+        pg = _open(page)
+        assert build_locator(pg, meta).count() == 1
+        perform_action(pg, meta, {})
+        assert pg.title() == expect
+
+
+def test_text_a_page_shows_is_still_found_by_text(page):
+    pg = _open(page, extra='<button onclick="document.title=\'hi\'">Say hi</button>')
+    meta = _find(_discover(pg), text="Say hi")
+    assert meta["textSource"] == "text"
+    pg2 = _open(page, extra='<button onclick="document.title=\'hi\'">Say hi</button>')
+    perform_action(pg2, meta, {})
+    assert pg2.title() == "hi"
+
+
+def test_a_select_without_data_test_or_id_is_found_again_and_the_right_one_is_used(page):
+    options = [m for m in _discover(_open(page)) if m.get("tag") == "select"]
+    # the footer's identical options are the same actions (same signatures): only the header's are found
+    assert {(m["selectNameIndex"], m["selectNameCount"]) for m in options} == {(0, 2)}
+    header_eur = _find(options, selectValue="EUR")
+    pg = _open(page)
+    perform_action(pg, header_eur, {})
+    assert pg.title() == "chose EUR in HEADER"
+
+    # with the header's select not shown, the footer's is the one found -- second of two on the page
+    hidden = PAGE.replace('<select name="currency_code">', '<select name="currency_code" style="display:none">', 1)
+    pg = page.new_context().new_page()
+    pg.set_content(hidden % "")
+    footer = [m for m in _discover(pg) if m.get("tag") == "select"]
+    assert {(m["selectNameIndex"], m["selectNameCount"]) for m in footer} == {(1, 2)}
+    pg2 = page.new_context().new_page()
+    pg2.set_content(hidden % "")
+    perform_action(pg2, _find(footer, selectValue="JPY"), {})
+    assert pg2.title() == "chose JPY in FOOTER"
+
+
+def test_a_select_name_that_became_ambiguous_is_refused_not_guessed(page):
+    options = [m for m in _discover(_open(page)) if m.get("tag") == "select"]
+    header_eur = _find(options, selectValue="EUR", selectNameIndex=0)
+    changed = page.new_context().new_page()
+    changed.set_content(PAGE.replace("<footer>", "<footer hidden-select-removed=1>").replace(
+        '<footer hidden-select-removed=1><select name="currency_code"><option value="USD">USD</option><option value="EUR">EUR</option><option value="JPY">JPY</option></select></footer>',
+        "<footer></footer>") % "")
+    with pytest.raises(RuntimeError, match="1 found on replay, 2 at discovery"):
+        build_locator(changed, header_eur)
+
+
+LONG = "Open the shopping cart and review all of the items you have added so far today"
+
+
+def test_a_label_longer_than_the_stored_text_is_still_found_again(page):
+    extra = f'<button aria-label="{LONG}" onclick="document.title=\'long\'"><svg width="10" height="10"></svg></button>'
+    meta = _find(_discover(_open(page, extra)), textSource="aria-label", textSourceValue=LONG)
+    assert len(meta["text"]) <= 60 < len(LONG)
+    pg = _open(page, extra)
+    perform_action(pg, meta, {})
+    assert pg.title() == "long"
+
+
+def test_an_aria_label_shared_with_a_wrapper_still_reaches_the_recorded_element(page):
+    extra = ('<nav aria-label="Menu"><span>nav</span></nav>'
+             '<button aria-label="Menu" onclick="document.title=\'button\'"><svg width="10" height="10"></svg></button>')
+    meta = _find(_discover(_open(page, extra)), tag="button", textSource="aria-label", text="Menu")
+    pg = _open(page, extra)
+    perform_action(pg, meta, {})
+    assert pg.title() == "button"
+
+
+def test_generated_tests_use_the_same_lookups(page):
+    from flowscout.playwright_codegen import _locator_expr
+    metas = _discover(_open(page, '<a onclick="document.title=1"><img alt="Basket icon" width="24" height="24"></a>'))
+    basket = _find(metas, text="Basket icon")
+    assert _locator_expr(basket) == ('page.get_by_alt_text("Basket icon", exact=True).first', False)
+    expr, fragile = _locator_expr(_find(metas, tag="select", selectValue="EUR"))
+    assert expr == 'page.locator("select[name=\\"currency_code\\"]").nth(0)' and fragile      # two on the page
+    expr, fragile = _locator_expr(_find(metas, text="Open menu"))
+    assert expr == 'page.locator("button[aria-label=\\"Open menu\\"]").first' and not fragile

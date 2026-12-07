@@ -918,6 +918,22 @@ def _api_endpoints_html(run: RunResult) -> str:
             f'<tbody>{"".join(rows)}</tbody></table></div>')
 
 
+def _choice_sampling_conditions_note(run: RunResult) -> str:
+    """Said whenever a long <select> was cut down to a few options, since a
+    run before and after this setting differs for that reason alone: flows
+    that earlier went through the other options show as missing."""
+    groups = {s["sampled_group"] for s in run.skipped_candidates if s.get("sampled_group")}
+    if not groups:
+        return ""
+    return (
+        f'<p class="subhead"><b>Long choice lists were sampled:</b> {len(groups)} dropdown(s) with more options than '
+        'the limit were tried with only a few of their options (first, middle and last of those not already '
+        'selected). The others are listed under skipped candidates. <span class="mono">choice_group_limit</span> '
+        'and <span class="mono">choice_group_samples</span> change this (a limit of 0 turns it off). Compared with a '
+        "run made without sampling, flows through the left-out options will show as missing for that reason alone.</p>"
+    )
+
+
 def _api_calls_conditions_note(run: RunResult) -> str:
     """The limits of API-call recording, stated on the face of the report
     (see ROADMAP.md, Stage 1). Off -> says it's off; on but nothing was
@@ -1027,7 +1043,7 @@ def _run_envelope_html(run: RunResult) -> str:
             "two different configurations against each other."
         )
     return (f'<div class="meta-row">{"".join(items)}</div>\n  <p class="subhead">{note}</p>'
-            f'{_api_calls_conditions_note(run)}{_trace_conditions_note(run)}{_footprint_conditions_note(run)}')
+            f'{_choice_sampling_conditions_note(run)}{_api_calls_conditions_note(run)}{_trace_conditions_note(run)}{_footprint_conditions_note(run)}')
 
 
 def _checkpoints_html(run: RunResult) -> str:

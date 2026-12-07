@@ -561,7 +561,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 run.checkpoints.append(Checkpoint(
                     kind="error", flow_id=None, state_fp=t.from_fp,
                     message=f"Action '{t.action_label}' raised an error ({where})",
-                    detail=str(exc)[:1200],
+                    detail=(_not_found_on_replay_note(exc) + str(exc))[:1200],
                 ))
                 return None
         try:
@@ -594,6 +594,23 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             trace_note=last_trace_note, injected_trace_id=last_own_trace_id)
     finally:
         context.close()
+
+
+def _not_found_on_replay_note(exc: Exception) -> str:
+    """A replay that times out waiting for a locator is either a broken
+    locator or an element that is simply not on the page this time (a
+    "recommended for you" block that changes on every load). The two look
+    alike in the log; this says which one the log actually shows. It cannot
+    tell them apart on its own, so it names the evidence, not a verdict."""
+    text = str(exc)
+    # Playwright's log says "locator resolved to <element>" once the element
+    # exists; a timeout after that is about the element's state (covered,
+    # disabled, moving), not about its absence.
+    if (type(exc).__name__ == "TimeoutError" and "waiting for " in text and "resolved to" not in text
+            and ("locator(" in text or "get_by_" in text)):
+        return ("[the element recorded when this page was first seen was not found again on replay; "
+                "if the page shows different content on each load (recommendations, ads), that is why]\n")
+    return ""
 
 
 def _ubiquitous_nav_signatures(node: StateNode, run: RunResult) -> set[str]:
@@ -633,6 +650,81 @@ def _ubiquitous_nav_signatures(node: StateNode, run: RunResult) -> set[str]:
             counts[sig] += 1
     threshold = max(3, round(0.8 * len(others)))
     return {sig for sig, n in counts.items() if n >= threshold}
+
+
+DEFAULT_CHOICE_GROUP_LIMIT = 6      # a <select> with more options than this is sampled
+DEFAULT_CHOICE_GROUP_SAMPLES = 3    # ...down to this many representatives
+
+
+def _choice_sampling_options(config: dict) -> tuple[int, int]:
+    """(limit, samples) from `choice_group_limit` / `choice_group_samples`.
+    A limit of 0 turns sampling off. Anything that is not a whole number
+    (or is negative, or samples < 1) is refused at once, not guessed at."""
+    values = []
+    for key, default, minimum in (("choice_group_limit", DEFAULT_CHOICE_GROUP_LIMIT, 0),
+                                  ("choice_group_samples", DEFAULT_CHOICE_GROUP_SAMPLES, 1)):
+        value = config.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f"{key} must be a whole number >= {minimum}, got {value!r}")
+        values.append(value)
+    return values[0], values[1]
+
+
+def _sample_choice_groups(node: StateNode, idxs: list[int], run: RunResult) -> list[int]:
+    """A long <select> (a currency or country list) offers dozens of
+    options that all do the same kind of thing, and tried one by one they
+    fill the breadth budget of every page ahead of the page's own
+    content. A list longer than `choice_group_limit` is cut to
+    `choice_group_samples` representatives: the first, middle and last of
+    the options that are NOT already selected (picking the shown value
+    changes nothing, and a first option is often a placeholder).
+    Everything left out is written to skipped_candidates saying so, and
+    the report's run conditions say it as well: it changes what a crawl
+    tries, so a run before and after this setting differs for that reason
+    alone. Only native <select> options are sampled; radios and
+    checkboxes are left alone."""
+    limit, samples = _choice_sampling_options(run.config)
+    if not limit:
+        return idxs
+    groups: dict[str, list[int]] = {}
+    for i in idxs:
+        c = node.candidates[i]
+        meta = json.loads(c.selector) if c.is_choice else {}
+        if meta.get("tag") == "select":
+            # Not c.choice_group: for a <select> without data-test/id that is
+            # the option's own text, so every option would be a group of one.
+            key = meta.get("dataTest") or meta.get("id") or (
+                f"name:{meta['selectName']}#{meta.get('selectNameIndex', 0)}" if meta.get("selectName")
+                else f"select#{meta['selectOrdinal']}" if "selectOrdinal" in meta else "")
+            if key:
+                groups.setdefault(key, []).append(i)
+    dropped: set[int] = set()
+    for group, members in groups.items():
+        if len(members) <= limit:
+            continue
+        shown = [i for i in members if json.loads(node.candidates[i].selector).get("selectedOption")]
+        pool = [i for i in members if i not in shown]
+        if len(pool) > samples:
+            picks = sorted({round(k * (len(pool) - 1) / (samples - 1)) for k in range(samples)} if samples > 1 else {0})
+            keep = {pool[k] for k in picks}
+        else:
+            keep = set(pool)
+        for i in members:
+            if i in keep:
+                continue
+            dropped.add(i)
+            c = node.candidates[i]
+            entry = {
+                "state_fp": node.fingerprint, "label": describe_action(json.loads(c.selector), None),
+                "reason": (f"choice group sampled: {len(members)} options, {len(keep)} tried "
+                           f"(choice_group_limit={limit}, choice_group_samples={samples})"
+                           + ("; this is the value already shown" if i in shown else "")),
+                "risk": c.risk.value, "sampled_group": group,
+            }
+            # _order_for runs again for the same state when a flow is resumed
+            if entry not in run.skipped_candidates:
+                run.skipped_candidates.append(entry)
+    return [i for i in idxs if i not in dropped]
 
 
 def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_history: set[str],
@@ -688,9 +780,12 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
     that's both a confirmed dead end AND ubiquitous still sorts to the
     very back, but page-unique candidates are tried before merely-
     ubiquitous ones even when neither has been confirmed a dead end
-    yet. Also exempt for is_choice candidates, same reasoning as
-    revisit_history above: a choice control's own options are never
-    global chrome."""
+    yet. Unlike revisit_history this key applies to is_choice candidates
+    too (Dec 2026): the exemption above exists because choosing an option
+    leaves the state fingerprint unchanged, which makes every option look
+    like a revisit; "this exact option is present on nearly every page"
+    is a structural count and has no such problem, and a currency
+    switcher repeated on every page is exactly global chrome."""
     idxs = list(range(len(node.candidates)))
     effective_breadth = max_breadth
     if node.external_domain and excursion_max_breadth is not None:
@@ -706,10 +801,11 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
                 })
         idxs = eligible
         effective_breadth = excursion_max_breadth
+    idxs = _sample_choice_groups(node, idxs, run)
     nav_signatures = _ubiquitous_nav_signatures(node, run)
     idxs.sort(key=lambda i: (
         not node.candidates[i].is_choice and node.candidates[i].norm_signature in revisit_history,
-        not node.candidates[i].is_choice and node.candidates[i].norm_signature in nav_signatures,
+        node.candidates[i].norm_signature in nav_signatures,
     ))
     if len(idxs) > effective_breadth:
         overflow = idxs[effective_breadth:]
@@ -1221,6 +1317,7 @@ def run_footprint_pass(run: RunResult, config: dict) -> None:
 
 
 def crawl(config: dict) -> RunResult:
+    _choice_sampling_options(config)       # a bad setting stops the run before any browser starts
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -2249,6 +2346,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     will simply fail to find what it's looking for, recorded honestly
     as a checkpoint) rather than silently skipping past it or
     fabricating a click that never really happened."""
+    _choice_sampling_options(config)       # refused before any browser starts
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 

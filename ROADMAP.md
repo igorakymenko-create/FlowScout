@@ -6425,6 +6425,94 @@ service is visible per UI step. It is one scenario and one fault; it says
 nothing about how errors look in other stacks. It is a first small taste of
 the Stage 5 idea ("break payment, which steps notice"), done by hand.
 
+## Crawler: finding elements again on replay, and long choice lists (done, Dec 2026)
+
+Found while checking the footprint reader on the OpenTelemetry demo shop, where
+the crawler reached almost nothing. Three separate causes, two of them plain
+bugs that would have been blamed on "unstable content":
+
+1. **An icon-only control was never found again.** The cart is
+   `<a data-cy="cart-icon"><img alt="Cart icon"></a>`: no `href`, no
+   `data-test`. Its recorded text came from the image's `alt`, but replay
+   looked for it with `get_by_text`, which never sees an `alt`
+   (`count() == 0`, checked live). Now the discovery records where the text
+   came from (`textSource`: text / aria-label / alt / title) and its full value
+   (`textSourceValue`, the stored `text` is cut to 60 characters), and
+   `build_locator` uses the matching lookup. **Checked live, and different
+   from what was proposed:** `get_by_role("link", name=...)` does not work
+   here, because an `<a>` without `href` has no role; the accessible name sits
+   on the `img` (`get_by_role("img")` and `get_by_alt_text` both find it, and
+   a click on the image reaches the `<a>`). aria-label and title lookups are
+   limited to the recorded tag, so a `<nav aria-label="Menu">` cannot be
+   mistaken for a `<button aria-label="Menu">`.
+2. **A `<select>` without `data-test` or `id` was never found again.** The
+   currency switcher has only `name="currency_code"`. Its options were
+   replayed by text, which finds the hidden `<option>` and cannot select it.
+   Now `select[name=...]` is used. A name is not necessarily unique, so the
+   position among same-named selects and their count are recorded; replay uses
+   the position and **refuses** (`found N on replay, M at discovery`) when the
+   count changed, instead of taking the first. Two identical selects in header
+   and footer give identical option signatures, so only the first one's
+   options are discovered; the position matters when that one is hidden.
+3. **A 33-option currency list filled the breadth budget of every page.**
+   `is_choice` options were exempt from the repeated-global-nav demotion, and
+   that demotion needs three other states before it says anything, so it could
+   not help on the first page at all. Two changes: a native `<select>` with
+   more than `choice_group_limit` options (default 6) is cut to
+   `choice_group_samples` (default 3): the first, middle and last of the
+   options that are not already selected. Everything left out is in
+   `skipped_candidates` with the reason and `sampled_group`, and the run
+   conditions say so. A limit of 0 turns it off; bad values are refused
+   before a browser starts. The demotion now also applies to choice options
+   (a structural count, unlike the revisit key, which stays exempt).
+   Radios and checkboxes are never sampled.
+
+**A replay that cannot find its element now says what the log shows.** A
+timeout whose log has no "locator resolved to" line gets a note on the
+checkpoint: the element recorded earlier was not found again, which on a page
+with changing content (recommendations, ads) is expected. A timeout after the
+element was found (covered, disabled) gets no such note. It is a hint with
+the evidence named, not a verdict.
+
+**Change detection.** For an already tracked project this changes what a crawl
+tries: flows through the options left out of a long `<select>` show as missing
+in the next comparison. The report's run conditions say that groups were
+sampled; set `choice_group_limit` to 0 to compare like with like.
+
+**Measured.** saucedemo unchanged before and after (19 states, 59 flows,
+9 unique / 44 duplicate / 6 blocked, 246 withheld; both runs, before the
+review fixes and after them). Demo shop, same config, no seed URLs and no
+handoff: before, the crawl never offered "Add To Cart" (breadth skipped
+it) and found the cart only through "Cart icon" errors; after, it clicks
+"Add To Cart" and reaches the cart. It still does **not** reach checkout
+itself: see below.
+
+**Open findings, not fixed.**
+- **The state fingerprint of a shop's product page is unstable.** Four loads
+  of one product page gave four different fingerprints (the home page: one),
+  because the five recommended products are part of the candidate signatures.
+  One page therefore counts as several states, which hurts deduplication, the
+  state count and the Stage 4 matching. Not changed here; it also means the
+  "number of flows" on this shop is not a fair measure of a fix.
+- **The browser dies in the crawl and takes the rest of the run with it.**
+  After 6-8 replays that time out (6.5 s each) the page "crashes", the
+  browser closes, and every later replay fails with "Could not create a
+  browser context" (17-25 of 27-35 checkpoints in every demo crawl, before and
+  after this change). Not reproduced outside the crawler: 30 contexts with
+  clicks and 14 contexts idling 6.5 s on the product page were fine. Cause
+  unknown; relaunching the browser after a crash would limit the damage but
+  would not explain it. This is what keeps the demo crawl from reaching
+  checkout, so "reaches checkout on its own" is **not met**.
+- A `<select>` with no name, id or data-test is still replayed by text and
+  cannot be selected; only its grouping for sampling works (`selectOrdinal`).
+- Generated tests (`playwright_codegen`) now use the same lookups, but still
+  take any `id` as stable, unlike `build_locator`, which skips ids that look
+  generated.
+- `data-cy`, `data-qa` and the like are not recognised as test attributes.
+  To be done as one change (the whole family at once) with a before and after
+  on tracked projects, because it changes locators and, through them, the
+  identity of states.
+
 ## Design rule: the core does not depend on OpenTelemetry (decided, Dec 2026)
 
 Applies to every stage of the "Backend footprint and production heat via

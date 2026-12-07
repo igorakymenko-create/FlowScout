@@ -260,6 +260,12 @@ _DISCOVER_JS = r"""
                 controlledClass = (controlled.className || '').toString();
             }
         }
+        // One ordered list decides both the text and where it came from, so
+        // the two can never disagree.
+        const pickedText = [
+            ['text', n.innerText], ['text', n.value], ['aria-label', n.getAttribute('aria-label')],
+            ['alt', (n.querySelector('img[alt]') || {}).alt], ['title', n.getAttribute('title')],
+        ].find(([, v]) => v) || ['text', ''];
         return {
             tag: n.tagName.toLowerCase(),
             dataTest: n.getAttribute('data-test') || n.getAttribute('data-testid') || '',
@@ -272,8 +278,13 @@ _DISCOVER_JS = r"""
             // alt="ACME">), or on a title attribute. Without this, the
             // label falls all the way through to the bare tag name ("a"),
             // which tells a reader nothing about what was actually clicked.
-            text: firstBlockText(n.innerText || n.value || n.getAttribute('aria-label')
-                   || (n.querySelector('img[alt]') || {}).alt || n.getAttribute('title') || ''),
+            text: firstBlockText(pickedText[1]),
+            // Where that text came from, and its full value. Only text the
+            // page itself shows can be found by text on replay; the others
+            // need their own lookup (see build_locator), which must use
+            // the untruncated value the page actually carries.
+            textSource: pickedText[0],
+            textSourceValue: pickedText[0] === 'text' ? '' : String(pickedText[1]).slice(0, 300),
             type: (n.getAttribute('type') || '').toLowerCase(),
             inForm: !!closestFormLike(n),
             occluded: occluded,
@@ -420,11 +431,14 @@ _DISCOVER_JS = r"""
     // value/text for identity -- see identity.py's mutating_signature_set
     // for why the choice itself, not just "a select happened", matters.
     const selects = [];
-    for (const s of queryAllDeep(document, 'select')) {
+    const allSelects = queryAllDeep(document, 'select');
+    for (const s of allSelects) {
         const r = s.getBoundingClientRect();
         const style = getComputedStyle(s);
         if (r.width <= 0 || r.height <= 0 || style.visibility === 'hidden'
             || style.display === 'none' || s.disabled) continue;
+        const sameName = allSelects.filter(x => (x.getAttribute('name') || '') === (s.getAttribute('name') || ''));
+        const selectOrdinal = allSelects.indexOf(s);
         for (const opt of s.options) {
             if (opt.disabled) continue;
             selects.push({
@@ -441,6 +455,22 @@ _DISCOVER_JS = r"""
                 ariaHasPopup: '', ariaExpandedSet: false,
                 ariaControls: '', controlledTag: '', controlledClass: '',
                 selectValue: opt.value,
+                // Located again by name when it has no data-test/id (a
+                // currency switcher usually has neither). The name need not
+                // be unique, so the position among same-named selects and
+                // their count travel along: replay uses the position and
+                // refuses to guess when the count has changed.
+                selectName: s.getAttribute('name') || '',
+                selectNameIndex: sameName.indexOf(s),
+                selectNameCount: sameName.length,
+                // The value the control already shows: choosing it again
+                // changes nothing, so sampling a long list leaves it out.
+                selectedOption: !!opt.selected,
+                // Which <select> this option belongs to when it has no
+                // data-test, id or name: only used to group a long list's
+                // options for sampling (such a select is still replayed by
+                // text, which cannot reach its hidden options).
+                selectOrdinal: selectOrdinal,
             });
         }
     }
@@ -1341,9 +1371,48 @@ def build_locator(page, el_meta: dict):
         role = {"role-checkbox": "checkbox", "role-radio": "radio", "role-tab": "tab"}[el_meta["tag"]]
         name = el_meta.get("roleAccessibleName") or el_meta.get("text") or ""
         return scope.get_by_role(role, name=name, exact=True).first
+    if el_meta.get("tag") == "select" and el_meta.get("selectName"):
+        return _locate_named_select(scope, el_meta)
     if el_meta.get("href"):
         return scope.locator(f'{el_meta["tag"]}[href="{el_meta["href"]}"]').first
+    source = el_meta.get("textSource")
+    value = el_meta.get("textSourceValue") or el_meta["text"]
+    tag = el_meta.get("tag") or "*"
+    if source == "alt":
+        # An icon-only control: its "text" is the <img alt> inside. The
+        # element with that accessible name is the image itself, not the
+        # <a> around it (an <a> without href has no role at all, so
+        # get_by_role("link") finds nothing -- checked live); a click on the
+        # image reaches the control around it.
+        return scope.get_by_alt_text(value, exact=True).first
+    if source == "aria-label":
+        return scope.locator(f'{tag}[aria-label={_css_string(value)}]').first
+    if source == "title":
+        return scope.locator(f'{tag}[title={_css_string(value)}]').first
     return scope.get_by_text(el_meta["text"], exact=True).first
+
+
+def _css_string(value: str) -> str:
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _locate_named_select(scope, el_meta: dict):
+    """A <select> found by its name attribute. A name is not necessarily
+    unique (the same switcher in a header and a footer), so the position
+    recorded at discovery is used, and a page whose number of same-named
+    selects differs from the recorded one is an error, never a guess."""
+    loc = scope.locator(f'select[name={_css_string(el_meta["selectName"])}]')
+    recorded = int(el_meta.get("selectNameCount") or 1)
+    try:
+        loc.first.wait_for(state="attached", timeout=3000)     # count() alone does not wait for the page
+    except Exception:
+        pass
+    found = loc.count()
+    if found != recorded:
+        raise RuntimeError(
+            f"select named {el_meta['selectName']!r}: {found} found on replay, {recorded} at discovery "
+            f"-- not attempted (would be a guess)")
+    return loc.nth(int(el_meta.get("selectNameIndex") or 0))
 
 
 def _synth_value(name: str, type_: str, credentials: dict) -> str:
