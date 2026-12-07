@@ -231,7 +231,7 @@ def test_a_post_document_is_never_sent_twice_even_if_fulfill_fails_after_the_fet
                       fulfill_error=RuntimeError("page closed"))
     inj.handle(route)                                   # must not raise
     kinds = [c[0] for c in route.calls]
-    assert kinds == ["fetch", "fulfill"]                # no continue_ / second send afterwards
+    assert kinds == ["fetch", "fulfill", "abort"]       # failed, never continued: no second send
 
 
 def test_a_failed_post_fetch_is_aborted_and_noted_and_a_get_is_continued():
@@ -267,3 +267,57 @@ def test_a_trailing_field_traceparent_from_the_app_is_replaced_not_kept():
                                   headers={"traceparent": "00-" + "c" * 32 + "-" + "d" * 16 + "-01-garbage"}))
     inj.handle(route)
     assert route.calls[0][1]["traceparent"].split("-")[1] == inj.trace_id and inj.note() == "injected"
+
+
+# ---- a route is always ended, also when fulfil fails (a run with a backend down hits this often) ----
+
+def test_a_get_document_whose_fulfill_fails_is_handed_back_to_the_browser_not_left_open():
+    inj = _injector()
+    route = FakeRoute(FakeRequest("https://app.test/page", "document", "GET"), fulfill_error=RuntimeError("closing"))
+    inj.handle(route)
+    kinds = [c[0] for c in route.calls]
+    assert kinds == ["fetch", "fulfill", "continue"]
+    assert "document-fulfill-failed" in inj.note() and any("fulfill RuntimeError" in e for e in inj.errors)
+
+
+def test_a_failed_fulfill_of_a_post_aborts_exactly_once_and_never_continues():
+    inj = _injector()
+    route = FakeRoute(FakeRequest("https://app.test/pay", "document", "POST"), fulfill_error=RuntimeError("closing"))
+    inj.handle(route)
+    assert [c[0] for c in route.calls].count("abort") == 1 and "continue" not in [c[0] for c in route.calls]
+
+
+def test_a_route_that_cannot_be_ended_any_more_does_not_raise():
+    class Gone(FakeRoute):
+        def continue_(self, headers=None):
+            raise RuntimeError("Route is already handled")
+
+        def abort(self):
+            raise RuntimeError("Route is already handled")
+    for method in ("GET", "POST"):
+        _injector().handle(Gone(FakeRequest("https://app.test/x", "document", method), fulfill_error=RuntimeError("closing")))
+
+
+def test_a_failed_fetch_of_a_post_is_aborted_even_if_abort_itself_raises():
+    class AbortFails(FakeRoute):
+        def abort(self):
+            raise RuntimeError("Route is already handled")
+    _injector().handle(AbortFails(FakeRequest("https://app.test/pay", "document", "POST"), fetch_error=RuntimeError("refused")))
+
+
+def test_a_failed_fulfill_still_counts_our_trace_as_sent():
+    inj = _injector()
+    inj.handle(FakeRoute(FakeRequest("https://app.test/page", "document", "GET"), fulfill_error=RuntimeError("closing")))
+    assert inj.own_trace_id == inj.trace_id             # the server saw the request: the footprint still belongs to this step
+
+
+def test_an_unexpected_error_after_our_own_send_still_ends_the_route_by_its_method():
+    for method, expected in (("GET", "continue"), ("POST", "abort")):
+        inj = _injector()
+
+        def boom(headers):
+            raise RuntimeError("unexpected")
+        inj._carries_own = boom
+        route = FakeRoute(FakeRequest("https://app.test/x", "document", method))
+        inj.handle(route)
+        assert [c[0] for c in route.calls] == ["fetch", expected]

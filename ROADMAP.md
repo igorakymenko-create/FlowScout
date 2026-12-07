@@ -7051,3 +7051,23 @@ A second review of the 5a fixes, and what was done with it:
   end of every step, so every step reads "unfinished" and no flow can be "not
   touched". The recorder does not mark repeats in the stored calls; excluding
   pollers needs that mark. Seen on no demo so far.
+
+### Two items from the 5a review, closed before 5b (Dec 2026)
+
+- **A route is always ended, also when `fulfill` fails (Stage 2 code, fixed).**
+  `trace_propagation._handle_document` left the route unresolved when
+  `route.fulfill` raised after the response had been fetched, so the page's
+  request waited out the action timeout. That matters for 5b: a run with a
+  backend down breaks connections and pages closing under it often, and a hang
+  caused by FlowScout's own handler would have been read as an effect of the
+  fault. Now a failed `fulfill` is noted (`document-fulfill-failed` in the
+  step's trace note, the error in its errors) and the route is ended by
+  method: a GET/HEAD goes back to the browser (a repeat is harmless), anything
+  else is aborted, never sent a second time; a route that cannot be ended any
+  more (already handled, page gone) is ignored. Our own trace id still counts
+  as sent (the server saw the request). Fake-route tests for every branch;
+  the earlier "no second send" test now also asserts the abort.
+- **Consequence of the long-poll limit, stated so nobody takes it for a
+  blast bug:** on an app with a long-poll or SSE request, every step ends with
+  that request `pending`, so `blast` never says "not touched", only "unknown".
+  The estimate is still right about what it does say ("touched").

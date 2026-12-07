@@ -129,6 +129,8 @@ class TraceInjector:
             # has already been sent by us: that would send a POST twice.
             if not sent[0]:
                 self._fallback(route)
+            else:
+                self._resolve_after_send(route, getattr(route, "request", None))
 
     def _eligible(self, request) -> bool:
         return (request.resource_type in INJECTED_RESOURCE_TYPES
@@ -176,10 +178,33 @@ class TraceInjector:
                 route.continue_(headers=headers)
                 self._own_sent = self._own_sent or self._carries_own(headers)
             else:
-                route.abort()
+                self._resolve_after_send(route, request)
             return
-        route.fulfill(response=response)
         self._own_sent = self._own_sent or self._carries_own(headers)
+        try:
+            route.fulfill(response=response)
+        except Exception as exc:
+            # The page may be closing, or the response too large to hand back.
+            # A route nobody resolves holds the page's request until the action
+            # timeout, which a run with a backend down would hit again and again
+            # and then read as an effect of the fault: always end it explicitly.
+            self.sources.add("document-fulfill-failed")
+            self.errors.append(f"{request.method} {urlsplit(request.url).netloc}: fulfill {type(exc).__name__}")
+            self._resolve_after_send(route, request, headers)
+
+    @staticmethod
+    def _resolve_after_send(route, request=None, headers=None) -> None:
+        """End a route whose document request FlowScout has already sent: a
+        GET/HEAD is handed back to the browser (a repeat is harmless), anything
+        else is failed, never sent a second time. Never raises."""
+        method = ((getattr(request, "method", None) or "GET") if request is not None else "POST").upper()
+        try:
+            if method in ("GET", "HEAD"):
+                route.continue_(headers=headers) if headers is not None else route.continue_()
+            else:
+                route.abort()
+        except Exception:
+            pass                                    # already handled, or the page is gone
 
     def _carries_own(self, headers: dict) -> bool:
         parsed = parse_traceparent(headers.get("traceparent"))
