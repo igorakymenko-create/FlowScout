@@ -6524,6 +6524,113 @@ itself: see below.
   on tracked projects, because it changes locators and, through them, the
   identity of states.
 
+## Crawler: an interrupted run looks interrupted; unstable pages (done, Dec 2026)
+
+**A run whose browser disappears now stops and says so.** Reproduced with
+`timeout N flowscout crawl` (see the entry above): the Python process
+outlived its Chromium and wrote a normal-looking report in which most checks
+were "could not create a browser context" errors. Now `_run_path` checks
+`browser.is_connected()` at each of its failure exits and raises
+`BrowserClosed`; `crawl()` and `run_handoff_scenario()` catch it and set
+`RunResult.run_status` to "stopped: the browser closed unexpectedly while
+replaying <step>; N flow(s) were recorded before that and the rest of the run
+did not happen". That status is in `flows.json` (only when not "complete"),
+in `summary()`, in a banner above everything else in the report, and the CLI
+prints "RUN DID NOT FINISH", **exits with 3** after writing the reports, and
+neither compares the run with earlier ones nor records it in the project
+state (the next complete run would be measured against a fraction). The web
+UI run executor does the same skipping. Restarting the browser was decided
+against: a large change for a failure that was not a crawler fault, and a
+restarted run would hide the loss rather than show it. `resume_flow` and the
+operator-triggered explorations are not wrapped: `BrowserClosed` reaches the
+caller as an error with the same message.
+
+**`collapse_link_clusters` (off by default) for pages whose links change on
+every load.** The state fingerprint is built from the URL pattern and the
+signatures of every candidate (the raw `signature`, not `norm_signature`). A
+product page's "you may also like" block gave `text:a:<product name>`
+signatures (names, not ids; normalization does not touch them), so four loads
+gave four fingerprints and the demo crawl found 31 "states" in 80 flows, mostly
+the same product pages again; that, not the browser, is what kept it from
+checkout. With the option on, links to pages of one **shape** (`/product/<x>`,
+`/category/<x>`, `item.html?id=<x>`; read from the href only, no label and no
+language) count once in the fingerprint when at least `link_cluster_min_size`
+(default 3) different ones exist. **Only the fingerprint changes: every link
+stays its own candidate and is explored one by one** (tested with a category
+menu). A single-segment path without a query (`/about`) has no shape.
+Off, the fingerprints are exactly what they were; on, the identity of a state
+changes, so turn it on for a tracked project deliberately and expect the next
+comparison to show that.
+
+**The report says when the option is worth turning on, even with it off.**
+`unstable_link_pages`: a URL pattern with at least 3 states whose candidates
+differ only in links of one shape is listed under the run conditions
+("Pages that look unstable"), with the option named. On the demo run this
+names the three product pages (6, 5 and 3 states); on saucedemo it names none.
+
+**Measured on the demo shop** (no seed URLs, no handoff, no `timeout`
+wrapper, so no killed browser; same config except where noted):
+
+| | states | product pages |
+|---|---|---|
+| option off, breadth 8, 80 flows | 31 | 5-6 states per page |
+| option on, breadth 8, 80 flows | 18 | 2 states per page |
+| option on, breadth 14, 120 flows | 14 | 1 state per page |
+| option on, breadth 20, 200 flows | 24 | 1-3 states per page |
+
+saucedemo, same config as always (breadth 8, 60 flows): option **off** 19
+states / 59 flows (9 unique / 44 duplicate / 6 blocked, 246 withheld), identical
+to the baseline from before any of this work; option **on** 19 / 59 (9 / 44 / 6,
+246 withheld), the same numbers. Its item links are a cluster
+(`inventory-item.html?id=<n>`), so the state identities differ from the
+off run's even though the counts do not.
+
+The first half of the acceptance is met: product pages collapse to one or two
+states and "Add To Cart" is clicked and the cart reached on its own. **The
+second half is not met: the crawler does not complete checkout by itself.**
+What was seen: with breadth 8 and 14, "Place Order" is on the cart page but is
+cut by the breadth limit (it comes after the page's own logo, quantity select,
+"Empty Cart", five recommended products, the currency list and two "Continue
+Shopping" links: more than 16 candidates). With breadth 20 it is clicked once,
+and the flow ends in an error that is **not** about the order: the path to a
+cart that holds an item went through "Open <product>" on the cart's own
+recommendations, and that link was not on the page when the path was replayed
+(77 replays failed this way in the run). The flow's final step is named in
+the failure although an earlier step failed; that attribution is as it was.
+So what keeps the crawl from checkout now is (a) the page's primary action
+sitting behind many ordinary links in breadth order and (b) recommendation
+links being part of paths that must be replayed. Neither is changed here.
+Ideas, not decided: within a cluster of same-shape links explore the first
+few and sort the rest after the page's other candidates (the same idea as the
+sampling of long selects); prefer, when several paths reach a state, the one
+that avoids links that failed to replay before.
+
+**Possible development, not done: a fingerprint made only of what is stable
+between two loads.** More general than shapes (ads, banners, "recently
+viewed" blocks that are not links of one shape would be covered too), but
+every new state costs an extra page load and the fingerprint is known later.
+Worth doing if link clusters turn out not to be enough on other sites.
+
+**Known limits of this change.**
+- Clusters collapse only when one load shows at least `link_cluster_min_size`
+  links of a shape. A block that shows 3 items on one load and 2 on the next
+  gives a collapsed fingerprint for the first and a different raw one for each
+  distinct pair of the second, so the instability survives near the threshold.
+  Lower `link_cluster_min_size` (to 2) if a site does that.
+- The web UI marks an interrupted run as "done": the report banner and
+  `summary()["run_status"]` say it was cut short, the run list does not. The
+  run is neither compared nor remembered, as in the CLI.
+- Handoff steps and the operator explorations (`resume_flow`,
+  `explore_combination`) lose a vanished browser at their own `new_context()` /
+  `goto` calls, outside `_run_path`. `crawl()` and `run_handoff_scenario()`
+  turn any error with a disconnected browser into the stopped status; the
+  operator explorations let the error through.
+- Noted by the review of this change but belonging to Stage 3's `otel.py`, not
+  changed and not verified: a trace read once and then answered "not found"
+  by a flapping backend replaces the spans already read; and when no trace is
+  ever found the pass polls for the whole `max_wait_s` (60 s) instead of
+  stopping one quiet period after the last answer.
+
 ## Design rule: the core does not depend on OpenTelemetry (decided, Dec 2026)
 
 Applies to every stage of the "Backend footprint and production heat via

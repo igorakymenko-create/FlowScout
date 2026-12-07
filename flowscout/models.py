@@ -336,6 +336,9 @@ class RunResult:
     # Outcome of the post-crawl footprint pass (otel.read_footprints): "not run",
     # "ok: ...", "incomplete: ...", "unavailable: <reason>", "skipped: ...".
     otel_status: str = "not run"
+    # "complete", or why the run stopped early ("stopped: the browser closed
+    # ..."). A run that did not finish must not read like one that did.
+    run_status: str = "complete"
 
     def to_json(self) -> dict:
         return {
@@ -347,6 +350,7 @@ class RunResult:
             "semantic_dedup_status": self.semantic_dedup_status,
             **({"run_id": self.run_id} if self.run_id else {}),
             **({"otel_status": self.otel_status} if self.otel_status != "not run" else {}),
+            **({"run_status": self.run_status} if self.run_status != "complete" else {}),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
@@ -365,6 +369,7 @@ class RunResult:
         run.semantic_dedup_status = d.get("semantic_dedup_status", "not run")
         run.run_id = d.get("run_id", "")
         run.otel_status = d.get("otel_status", "not run")
+        run.run_status = d.get("run_status", "complete")
         run.skipped_candidates = d.get("skipped_candidates", [])
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --
@@ -414,7 +419,7 @@ class RunResult:
         # run that "raised checkpoints" -- nothing was blocked or errored.
         real_checkpoints = sum(1 for c in self.checkpoints if c.kind != "warning")
         warnings = len(self.checkpoints) - real_checkpoints
-        return {
+        summary = {
             "states_discovered": len(self.states),
             "flows_total": len(self.flows),
             "flows_unique": unique,
@@ -432,6 +437,9 @@ class RunResult:
             "handler_discovered_total": handler_discovered_total,
             "disabled_interactive_total": disabled_total,
         }
+        if self.run_status != "complete":
+            summary["run_status"] = self.run_status
+        return summary
 
 
 @dataclass

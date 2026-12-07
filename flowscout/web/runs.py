@@ -110,11 +110,16 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
         # the change report too, not left looking as unexplained as a
         # "new" flow with no TCMS attached at all -- see
         # detect_changes()'s own gap parameter.
-        changes = detect_changes(run, gap)
-        (out_dir / "change_report.json").write_text(json.dumps(changes.to_json(), indent=2), encoding="utf-8")
+        # A run that did not finish (its report says so on the first screen)
+        # is neither compared with earlier runs nor remembered by the project.
+        stopped = run.run_status != "complete"
+        changes = None if stopped else detect_changes(run, gap)
+        if changes is not None:
+            (out_dir / "change_report.json").write_text(json.dumps(changes.to_json(), indent=2), encoding="utf-8")
 
         (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id), encoding="utf-8")
-        project_state_module.record_run(run, run_id=run_id)
+        if not stopped:
+            project_state_module.record_run(run, run_id=run_id)
         handle.summary = run.summary()
         handle.status = "done"
     except Exception as exc:

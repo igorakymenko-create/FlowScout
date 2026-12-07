@@ -44,6 +44,8 @@ def _finish_run(run: RunResult, args) -> None:
     print(f"[flowscout] done: {s['states_discovered']} states, {s['flows_total']} flows "
           f"({s['flows_unique']} unique / {s['flows_duplicate']} duplicate / {s['flows_blocked']} blocked), "
           f"{s['checkpoints']} checkpoints, {s['skipped_candidates']} actions withheld", file=sys.stderr)
+    if run.run_status != "complete":
+        print(f"[flowscout] RUN DID NOT FINISH -- {run.run_status}", file=sys.stderr)
 
     gap = _run_gap_analysis(run, args.tcms, args.gap_threshold) if args.tcms else None
 
@@ -51,8 +53,13 @@ def _finish_run(run: RunResult, args) -> None:
     # against. Runs AFTER gap analysis (Aug 2026) so a brand-new flow that
     # happens to match a TCMS item this same run gets linked in the change
     # report too -- see detect_changes()'s own gap parameter.
-    changes = detect_changes(run, gap)
-    if changes.baseline:
+    # An interrupted run is neither compared with earlier ones nor remembered:
+    # the next complete run would otherwise be measured against a fraction.
+    stopped = run.run_status != "complete"
+    changes = None if stopped else detect_changes(run, gap)
+    if stopped:
+        print("[flowscout] change detection and project state skipped: the run did not finish", file=sys.stderr)
+    elif changes.baseline:
         print("[flowscout] change detection: baseline run, nothing to compare against yet", file=sys.stderr)
     else:
         cs = changes.summary()
@@ -62,11 +69,14 @@ def _finish_run(run: RunResult, args) -> None:
               + (f" -- {changes.environment_mismatch}" if changes.environment_mismatch else ""), file=sys.stderr)
 
     out_dir = Path(args.out)
-    state = project_state.record_run(run, run_id=out_dir.name)
-    print(f"[flowscout] project state: {len(state.flows)} known flow identities "
-          f"({project_state.state_path(run.project, project_state.variant_of(run.config))})", file=sys.stderr)
+    if not stopped:
+        state = project_state.record_run(run, run_id=out_dir.name)
+        print(f"[flowscout] project state: {len(state.flows)} known flow identities "
+              f"({project_state.state_path(run.project, project_state.variant_of(run.config))})", file=sys.stderr)
 
     _write_outputs(run, out_dir, gap, changes)
+    if stopped:
+        sys.exit(3)         # reports were written; a CI job still has to see that the run was cut short
 
 
 def cmd_crawl(args) -> None:

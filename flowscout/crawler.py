@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 
 from .api_calls import ApiCallRecorder
 from . import otel
+from .link_clusters import cluster_options, fingerprint_signatures
 from .trace_propagation import TraceInjector, new_run_id, step_key
 from .actions import discover_candidates, perform_action, current_domain, describe_action, _wait_for_render
 from .combinatorics import generate_pairwise_combinations
@@ -265,7 +266,7 @@ def _discover_state(page, allowed_domains, run: RunResult
     # pre-submit state, so the crawler read it as a plain revisit and
     # never explored past it. captcha_signals is deliberately NOT folded
     # in here -- see Transition.captcha_detected's own docstring.
-    fp = state_fingerprint(url_pattern, [c.signature for c in candidates] + validation_signals)
+    fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config) + validation_signals)
     for o in occluded:
         run.skipped_candidates.append({
             "state_fp": fp, "label": o["label"], "reason": o["reason"], "risk": "n/a",
@@ -357,6 +358,25 @@ def _report_propagation_issues(run: RunResult, injector: TraceInjector) -> None:
                        "A GET falls back to a plain browser request; a non-GET is failed rather than sent twice."))
 
 
+class BrowserClosed(RuntimeError):
+    """The browser process is gone (killed by a CI time limit, the machine
+    running out of memory, a crash). Every later replay would fail the same
+    way and fill the report with errors that look like findings, so the run
+    stops and says so instead."""
+
+
+def _browser_lost_message(run: RunResult, doing: str) -> str:
+    return (f"stopped: the browser closed unexpectedly while {doing}; "
+            f"{len(run.flows)} flow(s) were recorded before that and the rest of the run did not happen")
+
+
+def _raise_if_browser_gone(browser, path: list, run: RunResult, doing: str = "loading the start page") -> None:
+    """Called BEFORE the failure is written down as a checkpoint: a dead
+    browser is the run's status, not one more finding."""
+    if not browser.is_connected():
+        raise BrowserClosed(_browser_lost_message(run, doing))
+
+
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict
               ) -> "PathResult | None":
     """Execute `path` from a fresh, isolated browser context (fresh
@@ -425,6 +445,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     try:
         context = browser.new_context(storage_state=storage_state) if storage_state else browser.new_context()
     except Exception as exc:
+        _raise_if_browser_gone(browser, path, run, "creating a browser context")
         run.checkpoints.append(Checkpoint(
             kind="error", flow_id=None, state_fp=path[0].from_fp if path else None,
             message="Could not create a browser context with the configured storage_state",
@@ -458,6 +479,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             start_at = mock_clock.get("start_at")
             page.clock.install(time=start_at) if start_at else page.clock.install()
         except Exception as exc:
+            _raise_if_browser_gone(browser, path, run, "installing the mock clock")
             run.checkpoints.append(Checkpoint(
                 kind="error", flow_id=None, state_fp=path[0].from_fp if path else None,
                 message="Could not install the configured mock_clock",
@@ -504,6 +526,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             # start_url first (see this function's own docstring), so
             # this one line runs on every single replay, not just root
             # discovery -- the exposure was universal, not an edge case.
+            _raise_if_browser_gone(browser, path, run)
             run.checkpoints.append(Checkpoint(
                 kind="error", flow_id=None, state_fp=path[0].from_fp if path else None,
                 message="Could not load start_url for this replay",
@@ -515,6 +538,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             try:
                 page.clock.fast_forward(_parse_clock_duration(mock_clock["fast_forward"]))
             except Exception as exc:
+                _raise_if_browser_gone(browser, path, run, "fast-forwarding the mock clock")
                 run.checkpoints.append(Checkpoint(
                     kind="error", flow_id=None, state_fp=path[0].from_fp if path else None,
                     message="Could not fast-forward the configured mock_clock",
@@ -558,6 +582,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     last_opened_new_page = outcome.opened_new_page
             except Exception as exc:
                 where = "final step" if i == len(path) - 1 else f"replay step {i + 1}/{len(path)}"
+                _raise_if_browser_gone(browser, path, run, f"replaying {t.action_label!r}")
                 run.checkpoints.append(Checkpoint(
                     kind="error", flow_id=None, state_fp=t.from_fp,
                     message=f"Action '{t.action_label}' raised an error ({where})",
@@ -575,6 +600,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             # discovery-time failure (e.g. a CDP session dying mid-
             # crawl) previously crashed the whole crawl uncaught instead
             # of degrading to a checkpoint like everything else.
+            _raise_if_browser_gone(browser, path, run, "reading the page reached by the last step")
             run.checkpoints.append(Checkpoint(
                 kind="error", flow_id=None, state_fp=path[-1].to_fp if path else None,
                 message="Could not discover the state reached after this replay",
@@ -1318,6 +1344,7 @@ def run_footprint_pass(run: RunResult, config: dict) -> None:
 
 def crawl(config: dict) -> RunResult:
     _choice_sampling_options(config)       # a bad setting stops the run before any browser starts
+    cluster_options(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -1394,160 +1421,170 @@ def crawl(config: dict) -> RunResult:
         # the empty-path root state above.
         seed_fps: dict[str, tuple[str, str]] = {}  # url -> (fingerprint, captcha_detected)
 
-        for persona in personas:
-            persona_name = persona.get("name", "default")
-            credentials = persona.get("credentials", {})
+        try:
+            for persona in personas:
+                persona_name = persona.get("name", "default")
+                credentials = persona.get("credentials", {})
 
-            # Fresh per persona, not shared: a structural-dedup match
-            # against another persona's identical-looking action sequence
-            # is NOT the same flow (see identity.py's flow_identity) --
-            # what a persona is *allowed* to do getting there is exactly
-            # the thing multi-persona crawling exists to tell apart.
-            seq_to_flow_id: dict[tuple, int] = {}
+                # Fresh per persona, not shared: a structural-dedup match
+                # against another persona's identical-looking action sequence
+                # is NOT the same flow (see identity.py's flow_identity) --
+                # what a persona is *allowed* to do getting there is exactly
+                # the thing multi-persona crawling exists to tell apart.
+                seq_to_flow_id: dict[tuple, int] = {}
 
-            # Same "fresh per persona" reasoning as seq_to_flow_id above:
-            # a norm_signature converging on an already-known state for
-            # one persona doesn't mean it will for another -- personas can
-            # legitimately reach different states from the same action
-            # (that's the whole point of multi-persona crawling). See
-            # _order_for()'s own docstring for what this is used for.
-            revisit_history: set[str] = set()
+                # Same "fresh per persona" reasoning as seq_to_flow_id above:
+                # a norm_signature converging on an already-known state for
+                # one persona doesn't mean it will for another -- personas can
+                # legitimately reach different states from the same action
+                # (that's the whole point of multi-persona crawling). See
+                # _order_for()'s own docstring for what this is used for.
+                revisit_history: set[str] = set()
 
-            if root_fp is None:
-                # Only the very first persona actually visits start_url --
-                # an empty path never calls perform_action at all, so this
-                # state provably never depends on credentials and is safe
-                # (and cheaper) to reuse for every later persona rather
-                # than re-discovering it once per persona.
-                root = _run_path(browser, config, [], run, credentials)
-                if root is None:
-                    run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    browser.close()
-                    return run
-                root_fp, root_url_pat, root_title = root.fp, root.url_pattern, root.title
-                root_candidates = root.candidates
-                root_unclassified, root_disabled = root.unclassified, root.disabled
-                root_captcha, root_external_domain = root.captcha_detected, root.external_domain
-                run.states[root_fp] = StateNode(
-                    fingerprint=root_fp, url_pattern=root_url_pat, raw_url=config["start_url"],
-                    title=root_title, candidates=root_candidates,
-                    unclassified_interactive=root_unclassified, disabled_interactive=root_disabled,
-                    captcha_detected=root_captcha, external_domain=root_external_domain,
-                )
-                if root_captcha:
-                    # start_url itself is behind a CAPTCHA/challenge --
-                    # there's no Transition/Flow to attach this to (an
-                    # empty path never goes through emit_flow, same
-                    # reasoning _path_to_state's own docstring gives for
-                    # the root state), so this is a checkpoint, not a
-                    # blocked flow. Nothing past here is explorable for
-                    # ANY persona (root is shared across all of them), so
-                    # stop the crawl entirely rather than let every
-                    # persona separately "explore" a challenge page's own
-                    # incidental candidates.
-                    run.checkpoints.append(Checkpoint(
-                        kind="blocked", flow_id=None, state_fp=root_fp,
-                        message="start_url is itself behind a CAPTCHA/challenge page -- "
-                                "crawl stopped, nothing else is explorable",
-                        detail=root_captcha,
-                    ))
-                    run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    browser.close()
-                    return run
+                if root_fp is None:
+                    # Only the very first persona actually visits start_url --
+                    # an empty path never calls perform_action at all, so this
+                    # state provably never depends on credentials and is safe
+                    # (and cheaper) to reuse for every later persona rather
+                    # than re-discovering it once per persona.
+                    root = _run_path(browser, config, [], run, credentials)
+                    if root is None:
+                        run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                        browser.close()
+                        return run
+                    root_fp, root_url_pat, root_title = root.fp, root.url_pattern, root.title
+                    root_candidates = root.candidates
+                    root_unclassified, root_disabled = root.unclassified, root.disabled
+                    root_captcha, root_external_domain = root.captcha_detected, root.external_domain
+                    run.states[root_fp] = StateNode(
+                        fingerprint=root_fp, url_pattern=root_url_pat, raw_url=config["start_url"],
+                        title=root_title, candidates=root_candidates,
+                        unclassified_interactive=root_unclassified, disabled_interactive=root_disabled,
+                        captcha_detected=root_captcha, external_domain=root_external_domain,
+                    )
+                    if root_captcha:
+                        # start_url itself is behind a CAPTCHA/challenge --
+                        # there's no Transition/Flow to attach this to (an
+                        # empty path never goes through emit_flow, same
+                        # reasoning _path_to_state's own docstring gives for
+                        # the root state), so this is a checkpoint, not a
+                        # blocked flow. Nothing past here is explorable for
+                        # ANY persona (root is shared across all of them), so
+                        # stop the crawl entirely rather than let every
+                        # persona separately "explore" a challenge page's own
+                        # incidental candidates.
+                        run.checkpoints.append(Checkpoint(
+                            kind="blocked", flow_id=None, state_fp=root_fp,
+                            message="start_url is itself behind a CAPTCHA/challenge page -- "
+                                    "crawl stopped, nothing else is explorable",
+                            detail=root_captcha,
+                        ))
+                        run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                        browser.close()
+                        return run
 
-            root_node = run.states[root_fp]
-            root_frame = _Frame(fp=root_fp)
-            root_frame.order = _order_for(root_node, max_breadth, run, revisit_history, excursion_max_breadth)
-            stack: list[_Frame] = [root_frame]
+                root_node = run.states[root_fp]
+                root_frame = _Frame(fp=root_fp)
+                root_frame.order = _order_for(root_node, max_breadth, run, revisit_history, excursion_max_breadth)
+                stack: list[_Frame] = [root_frame]
 
-            # One additional root-like frame per seed URL -- each starts
-            # its own full DFS exploration from wherever that URL lands,
-            # exactly like root_frame does from start_url. Built fresh
-            # per persona (a fresh Transition instance each time, not
-            # shared/mutated across personas) since to_fp/response_status/
-            # etc. get written onto it below and a later persona must not
-            # see an earlier persona's own values there.
-            for seed_url in seed_urls:
-                # "text" is just for a shorter, readable label (the path,
-                # not the whole absolute URL) -- perform_action's own
-                # direct-nav replay only ever reads "href".
-                seed_el_meta = {"tag": "direct-nav", "href": seed_url,
-                                 "text": urlsplit(seed_url).path or seed_url}
-                seed_trial = Transition(
-                    from_fp="", to_fp=None,
-                    action_label=describe_action(seed_el_meta, None),
-                    action_norm_signature=f"direct-nav:{normalize_url(seed_url)}",
-                    risk=Risk.SAFE, risk_reason="operator-specified seed URL",
-                    replay_meta=json.dumps(seed_el_meta),
-                )
-                if seed_url not in seed_fps:
-                    seed_result = _run_path(browser, config, [seed_trial], run, credentials)
-                    if seed_result is None:
-                        # Already recorded as a checkpoint by _run_path
-                        # itself (an error, not a warning) -- this seed
-                        # URL just isn't explorable, nothing more to do.
+                # One additional root-like frame per seed URL -- each starts
+                # its own full DFS exploration from wherever that URL lands,
+                # exactly like root_frame does from start_url. Built fresh
+                # per persona (a fresh Transition instance each time, not
+                # shared/mutated across personas) since to_fp/response_status/
+                # etc. get written onto it below and a later persona must not
+                # see an earlier persona's own values there.
+                for seed_url in seed_urls:
+                    # "text" is just for a shorter, readable label (the path,
+                    # not the whole absolute URL) -- perform_action's own
+                    # direct-nav replay only ever reads "href".
+                    seed_el_meta = {"tag": "direct-nav", "href": seed_url,
+                                     "text": urlsplit(seed_url).path or seed_url}
+                    seed_trial = Transition(
+                        from_fp="", to_fp=None,
+                        action_label=describe_action(seed_el_meta, None),
+                        action_norm_signature=f"direct-nav:{normalize_url(seed_url)}",
+                        risk=Risk.SAFE, risk_reason="operator-specified seed URL",
+                        replay_meta=json.dumps(seed_el_meta),
+                    )
+                    if seed_url not in seed_fps:
+                        seed_result = _run_path(browser, config, [seed_trial], run, credentials)
+                        if seed_result is None:
+                            # Already recorded as a checkpoint by _run_path
+                            # itself (an error, not a warning) -- this seed
+                            # URL just isn't explorable, nothing more to do.
+                            continue
+                        seed_fp, seed_url_pat, seed_title = seed_result.fp, seed_result.url_pattern, seed_result.title
+                        seed_candidates = seed_result.candidates
+                        seed_unclassified, seed_disabled = seed_result.unclassified, seed_result.disabled
+                        seed_status, seed_dialog = seed_result.response_status, seed_result.dialog_message
+                        seed_new_page, seed_validation = seed_result.opened_new_page, seed_result.validation_errors
+                        seed_captcha, seed_external_domain = seed_result.captcha_detected, seed_result.external_domain
+                        seed_trial.response_status = seed_status
+                        _record_observations(seed_trial, seed_result)
+                        seed_trial.dialog_message = seed_dialog
+                        seed_trial.opened_new_page = seed_new_page
+                        seed_trial.validation_errors = seed_validation
+                        if seed_fp not in run.states:
+                            run.states[seed_fp] = StateNode(
+                                fingerprint=seed_fp, url_pattern=seed_url_pat, raw_url=seed_url,
+                                title=seed_title, candidates=seed_candidates,
+                                unclassified_interactive=seed_unclassified, disabled_interactive=seed_disabled,
+                                captcha_detected=seed_captcha, external_domain=seed_external_domain,
+                            )
+                        # Cached as (fp, captcha) together, not just fp --
+                        # otherwise a LATER persona reusing this seed_url
+                        # would skip straight to pushing an ordinary frame
+                        # for it, silently losing the captcha finding this
+                        # first persona already made.
+                        seed_fps[seed_url] = (seed_fp, seed_captcha)
+
+                    seed_fp, seed_captcha = seed_fps[seed_url]
+                    seed_trial.to_fp = seed_fp
+                    seed_trial.captcha_detected = seed_captcha
+                    if seed_captcha:
+                        # Same reasoning as the main DFS loop's own captcha
+                        # branch: a real Flow here (not just a checkpoint),
+                        # since a seed URL's own arrival -- unlike root's --
+                        # already has a non-empty path/action_label worth
+                        # reporting as its own "Blocked" card. Built directly
+                        # rather than through _run_dfs's own emit_flow closure
+                        # (not in scope here) -- same pattern
+                        # explore_combination() already uses for its own
+                        # one-off Flow construction outside that closure.
+                        seed_trial.outcome = "blocked"
+                        run.flows.append(Flow(
+                            id=next_flow_id[0], status=FlowStatus.BLOCKED, duplicate_of=None,
+                            dedup_reason=f"Blocked by a CAPTCHA/challenge page ({seed_captcha}) "
+                                         f"-- never explored further",
+                            transitions=[seed_trial], end_state_fp=seed_fp, persona=persona_name,
+                        ))
+                        next_flow_id[0] += 1
                         continue
-                    seed_fp, seed_url_pat, seed_title = seed_result.fp, seed_result.url_pattern, seed_result.title
-                    seed_candidates = seed_result.candidates
-                    seed_unclassified, seed_disabled = seed_result.unclassified, seed_result.disabled
-                    seed_status, seed_dialog = seed_result.response_status, seed_result.dialog_message
-                    seed_new_page, seed_validation = seed_result.opened_new_page, seed_result.validation_errors
-                    seed_captcha, seed_external_domain = seed_result.captcha_detected, seed_result.external_domain
-                    seed_trial.response_status = seed_status
-                    _record_observations(seed_trial, seed_result)
-                    seed_trial.dialog_message = seed_dialog
-                    seed_trial.opened_new_page = seed_new_page
-                    seed_trial.validation_errors = seed_validation
-                    if seed_fp not in run.states:
-                        run.states[seed_fp] = StateNode(
-                            fingerprint=seed_fp, url_pattern=seed_url_pat, raw_url=seed_url,
-                            title=seed_title, candidates=seed_candidates,
-                            unclassified_interactive=seed_unclassified, disabled_interactive=seed_disabled,
-                            captcha_detected=seed_captcha, external_domain=seed_external_domain,
-                        )
-                    # Cached as (fp, captcha) together, not just fp --
-                    # otherwise a LATER persona reusing this seed_url
-                    # would skip straight to pushing an ordinary frame
-                    # for it, silently losing the captcha finding this
-                    # first persona already made.
-                    seed_fps[seed_url] = (seed_fp, seed_captcha)
+                    seed_node = run.states[seed_fp]
+                    seed_frame = _Frame(fp=seed_fp, path=[seed_trial])
+                    seed_frame.order = _order_for(seed_node, max_breadth, run, revisit_history, excursion_max_breadth)
+                    stack.append(seed_frame)
 
-                seed_fp, seed_captcha = seed_fps[seed_url]
-                seed_trial.to_fp = seed_fp
-                seed_trial.captcha_detected = seed_captcha
-                if seed_captcha:
-                    # Same reasoning as the main DFS loop's own captcha
-                    # branch: a real Flow here (not just a checkpoint),
-                    # since a seed URL's own arrival -- unlike root's --
-                    # already has a non-empty path/action_label worth
-                    # reporting as its own "Blocked" card. Built directly
-                    # rather than through _run_dfs's own emit_flow closure
-                    # (not in scope here) -- same pattern
-                    # explore_combination() already uses for its own
-                    # one-off Flow construction outside that closure.
-                    seed_trial.outcome = "blocked"
-                    run.flows.append(Flow(
-                        id=next_flow_id[0], status=FlowStatus.BLOCKED, duplicate_of=None,
-                        dedup_reason=f"Blocked by a CAPTCHA/challenge page ({seed_captcha}) "
-                                     f"-- never explored further",
-                        transitions=[seed_trial], end_state_fp=seed_fp, persona=persona_name,
-                    ))
-                    next_flow_id[0] += 1
-                    continue
-                seed_node = run.states[seed_fp]
-                seed_frame = _Frame(fp=seed_fp, path=[seed_trial])
-                seed_frame.order = _order_for(seed_node, max_breadth, run, revisit_history, excursion_max_breadth)
-                stack.append(seed_frame)
+                states_before = len(run.states)
+                flows_before = len(run.flows)
 
-            states_before = len(run.states)
-            flows_before = len(run.flows)
+                _run_dfs(browser, config, run, credentials, persona_name, stack, next_flow_id,
+                         max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
+                         states_before, flows_before, len(personas) > 1,
+                         seq_to_flow_id, revisit_history)
 
-            _run_dfs(browser, config, run, credentials, persona_name, stack, next_flow_id,
-                     max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
-                     states_before, flows_before, len(personas) > 1,
-                     seq_to_flow_id, revisit_history)
-
-        browser.close()
+        except BrowserClosed as exc:
+            run.run_status = str(exc)
+        except Exception:
+            if browser.is_connected():
+                raise
+            run.run_status = _browser_lost_message(run, "exploring")
+        try:
+            browser.close()
+        except Exception:
+            pass
 
     sem_cfg = config.get("semantic_dedup", {})
     if sem_cfg.get("enabled", True):
@@ -2347,6 +2384,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     as a checkpoint) rather than silently skipping past it or
     fabricating a click that never really happened."""
     _choice_sampling_options(config)       # refused before any browser starts
+    cluster_options(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -2523,8 +2561,17 @@ def run_handoff_scenario(config: dict) -> RunResult:
                              max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
                              states_before, flows_before, False, {}, set(),
                              origin_note=f"{where}: continued exploring after the handoff")
+        except BrowserClosed as exc:
+            run.run_status = str(exc)
+        except Exception:
+            if browser.is_connected():
+                raise
+            run.run_status = _browser_lost_message(run, "running a handoff step")
         finally:
-            browser.close()
+            try:
+                browser.close()
+            except Exception:
+                pass
 
     sem_cfg = config.get("semantic_dedup", {})
     if sem_cfg.get("enabled", True):

@@ -7,6 +7,7 @@ from collections import Counter
 
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
+from .link_clusters import unstable_link_pages
 from .models import ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
 
 _STATUS_META = {
@@ -918,6 +919,41 @@ def _api_endpoints_html(run: RunResult) -> str:
             f'<tbody>{"".join(rows)}</tbody></table></div>')
 
 
+def _run_status_banner(run: RunResult) -> str:
+    """First thing on the page for a run that did not finish: a report of an
+    interrupted run reads like any other, with a third of the data."""
+    if run.run_status == "complete":
+        return ""
+    return (
+        '<div class="run-stopped" role="alert"><b>This run did not finish.</b> '
+        f"{_esc(run.run_status)}. Everything below is what was found before that point; "
+        'it is <b>not</b> a picture of the whole application.</div>'
+    )
+
+
+def _unstable_pages_note(run: RunResult) -> str:
+    """A page counted as several states that differ only in links of one
+    shape is, in practice, a page whose content changes between loads
+    ("recommended for you"). Said whether or not the option that helps is
+    already on, so someone who has never heard of it is pointed at it."""
+    if run.config.get("collapse_link_clusters"):
+        return ""
+    pages = unstable_link_pages(run)
+    if not pages:
+        return ""
+    items = "".join(
+        f'<li><span class="mono">{_esc(p["url_pattern"])}</span>: {p["states"]} states, differing only in links like '
+        f'<span class="mono">{_esc(", ".join(p["shapes"]))}</span></li>' for p in pages[:5])
+    more = f" (and {len(pages) - 5} more)" if len(pages) > 5 else ""
+    return (
+        '<p class="subhead"><b>Pages that look unstable:</b> these pages were counted as several different states '
+        "that differ only in a set of similar links, which usually means content that changes on every load "
+        "(recommendations, related items). Their states, flows and the state count may be inflated. "
+        'Try <span class="mono">"collapse_link_clusters": true</span> in the config: links of one shape then count '
+        f"once when a state is identified (each link is still explored).{more}</p><ul>{items}</ul>"
+    )
+
+
 def _choice_sampling_conditions_note(run: RunResult) -> str:
     """Said whenever a long <select> was cut down to a few options, since a
     run before and after this setting differs for that reason alone: flows
@@ -1043,7 +1079,7 @@ def _run_envelope_html(run: RunResult) -> str:
             "two different configurations against each other."
         )
     return (f'<div class="meta-row">{"".join(items)}</div>\n  <p class="subhead">{note}</p>'
-            f'{_choice_sampling_conditions_note(run)}{_api_calls_conditions_note(run)}{_trace_conditions_note(run)}{_footprint_conditions_note(run)}')
+            f'{_unstable_pages_note(run)}{_choice_sampling_conditions_note(run)}{_api_calls_conditions_note(run)}{_trace_conditions_note(run)}{_footprint_conditions_note(run)}')
 
 
 def _checkpoints_html(run: RunResult) -> str:
@@ -1386,6 +1422,8 @@ h3 {{ font-size: 14.5px; font-weight: 600; margin: 1.5rem 0 .5rem; }}
 .pill-unique {{ background: var(--sem-safe-bg); color: var(--sem-safe); }}
 .pill-duplicate {{ background: var(--sem-mutating-bg); color: var(--sem-mutating); }}
 .pill-blocked {{ background: var(--sem-destructive-bg); color: var(--sem-destructive); }}
+.run-stopped {{ background: var(--sem-destructive-bg); color: var(--sem-destructive); border: 1px solid var(--sem-destructive);
+  border-radius: 8px; padding: 12px 16px; margin: 12px 0; }}
 
 .risk-chip {{ display: inline-flex; font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 6px; text-transform: uppercase; letter-spacing: .03em; }}
 .risk-safe {{ background: var(--sem-safe-bg); color: var(--sem-safe); }}
@@ -1491,6 +1529,7 @@ a {{ color: var(--accent); }}
   <div class="eyebrow">FlowScout · run report</div>
   <h1>{_esc(run.project)}</h1>
   <p class="subhead">Crawled <span class="mono">{_esc(run.start_url)}</span> — {_esc(run.started_at)} to {_esc(run.finished_at)}</p>
+  {_run_status_banner(run)}
   <div class="meta-row">
     <span class="meta-item"><b>max depth</b> {_esc(limits.get('max_depth'))}</span>
     <span class="meta-item"><b>max breadth/state</b> {_esc(limits.get('max_breadth_per_state'))}</span>
