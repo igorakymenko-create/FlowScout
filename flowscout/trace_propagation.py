@@ -143,6 +143,7 @@ class TraceInjector:
         else:
             trace_id = self.trace_id
             headers["traceparent"] = format_traceparent(trace_id, new_span_id(), sampled=True)
+            headers.pop("tracestate", None)       # it belongs to the traceparent it came with, which is gone
             source = "app-unsampled-replaced" if existing else "injected"
         self.sources.add(source)
         # The cap never pushes out FlowScout's own id: the app's ids can

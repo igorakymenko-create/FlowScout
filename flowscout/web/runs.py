@@ -185,7 +185,11 @@ def _read_disk_run(run_id: str, d: Path) -> Optional[dict]:
     return {
         "run_id": run_id,
         "project": data.get("project", run_id),
+        # `status` stays "done" -- a script polling for done/error must still end --
+        # and `run_status` says when the run was cut short (its browser vanished);
+        # the page shows that as "stopped", because a third of the data must not look done.
         "status": "done",
+        "run_status": data.get("run_status") if data.get("run_status", "complete") != "complete" else None,
         "summary": data.get("summary"),
         "error": None,
         "started_at": data.get("started_at"),

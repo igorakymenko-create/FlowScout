@@ -141,6 +141,7 @@ button.primary:hover:not(:disabled) { filter: brightness(1.08); }
 .status-running { background: var(--sem-mutating-bg); color: var(--sem-mutating); }
 .status-done { background: var(--sem-safe-bg); color: var(--sem-safe); }
 .status-error { background: var(--sem-destructive-bg); color: var(--sem-destructive); }
+.status-stopped { background: var(--sem-destructive-bg); color: var(--sem-destructive); }
 
 .empty-state { color: var(--text-tertiary); font-size: 13.5px; text-align: center; padding: 4rem 1rem; }
 .report-frame { width: 100%; height: calc(100vh - 3rem); border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
@@ -1111,9 +1112,13 @@ document.getElementById('f-submit').onclick = async () => {
   }
 };
 
-function statusPillHtml(status) {
-  const cls = status === 'running' ? 'status-running' : status === 'error' ? 'status-error' : 'status-done';
-  return `<span class="status-pill ${cls}">${status}</span>`;
+function statusPillHtml(status, runStatus) {
+  // runStatus is set only for a run that was cut short; status stays "done" for it
+  if (status === 'done' && runStatus) status = 'stopped';
+  const cls = status === 'running' ? 'status-running' : status === 'error' ? 'status-error'
+            : status === 'stopped' ? 'status-stopped' : 'status-done';
+  const hint = status === 'stopped' ? ' title="This run did not finish: open the report for why"' : '';
+  return `<span class="status-pill ${cls}"${hint}>${status}</span>`;
 }
 
 async function refreshRunsList() {
@@ -1128,7 +1133,7 @@ async function refreshRunsList() {
     const li = el('li', 'run-item' + (r.run_id === activeRunId ? ' active' : ''));
     const summary = r.summary ? `${r.summary.flows_unique ?? '?'} unique / ${r.summary.states_discovered ?? '?'} states` : '';
     li.innerHTML = `
-      <div class="top"><span class="name">${r.project}</span>${statusPillHtml(r.status)}</div>
+      <div class="top"><span class="name">${r.project}</span>${statusPillHtml(r.status, r.run_status)}</div>
       <span class="meta">${r.run_id}</span>
       <span class="meta">${summary}</span>`;
     li.onclick = () => selectRun(r.run_id);

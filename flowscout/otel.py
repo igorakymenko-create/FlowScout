@@ -111,11 +111,13 @@ def parse_spans(body: str) -> list[dict] | None:
     (a backend error page is not 'trace not found')."""
     spans: list[dict] = []
     seen = set()
-    lines = [l for l in (body or "").splitlines() if l.strip()]
-    if not lines:
+    if not (body or "").strip():
         return None
-    for line in lines:
-        doc = json.loads(line)
+    try:
+        docs = [json.loads(body)]                    # one document, possibly pretty-printed by a proxy
+    except ValueError:
+        docs = [json.loads(line) for line in body.splitlines() if line.strip()]     # newline-delimited chunks
+    for doc in docs:
         for rs in _resource_spans(doc):
             resource_attrs = ((rs.get("resource") or {}).get("attributes")) if isinstance(rs, dict) else None
             service = _attr_value(resource_attrs, (SERVICE_NAME,)) or "(unknown service)"
@@ -355,6 +357,12 @@ def read_footprints(run, cfg: BackendConfig, fetch=None, clock=time.monotonic, s
 
     states: dict[str, _TraceState] = {tid: _TraceState() for t in steps for tid in t.trace_ids}
     start = clock()
+    # Traces take a moment to appear in a backend, so "nothing found yet" is
+    # not given up on at once, but it does not hold the run for the whole
+    # ceiling either: half the ceiling (30 s of the default 60), at least two
+    # quiet periods, never more than max_wait_s. Scaling with the ceiling keeps
+    # `flowscout footprint --wait 300` for a slow ingest path meaningful.
+    nothing_found_grace = min(cfg.max_wait_s, max(2 * cfg.quiet_s, cfg.max_wait_s / 2))
     error = ""
     all_found_settled_since = None
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -371,7 +379,11 @@ def read_footprints(run, cfg: BackendConfig, fetch=None, clock=time.monotonic, s
                 st = states[tid]
                 st.answered = True
                 count = len(spans) if spans else -1
-                if count != st.count:
+                # A trace only grows. An answer with FEWER spans than one already
+                # read (a querier that has not caught up, a flapping backend, a
+                # plain "not found") is not new information: the earlier reading
+                # stays and the quiet period keeps running.
+                if count > st.count:
                     st.count, st.spans, st.changed_at = count, spans, now
                 st.settled = st.spans is not None and (now - st.changed_at) >= cfg.quiet_s
             if error or now - start >= cfg.max_wait_s:
@@ -382,6 +394,8 @@ def read_footprints(run, cfg: BackendConfig, fetch=None, clock=time.monotonic, s
             # rest and then stop: they stay "not found" instead of holding
             # every run, and every repeat, open for the whole ceiling.
             found = [st for st in states.values() if st.spans is not None]
+            if not found and now - start >= nothing_found_grace:
+                break           # no id answered with a trace for a while (an error would have ended the loop above): an uninstrumented app, not a slow one
             if found and all(st.settled for st in found):
                 all_found_settled_since = all_found_settled_since if all_found_settled_since is not None else now
                 if now - all_found_settled_since >= cfg.quiet_s:

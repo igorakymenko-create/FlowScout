@@ -421,3 +421,90 @@ def test_a_mistyped_url_on_a_rerun_keeps_the_good_status_the_stored_url_and_exit
     assert saved["otel_status"].startswith("ok: 1 complete")                       # the good status survived
     assert saved["config"]["otel_backend"]["url"] == good_url                      # the typo was not persisted
     assert saved["flows"][0]["transitions"][0]["backend_footprint"]["services"] == ["kept"]
+
+
+# ---------------------------------------- a reading is not undone by a worse answer; nothing-found stops early
+
+def test_a_trace_read_once_is_not_dropped_when_the_backend_later_says_not_found():
+    clock = FakeClock()
+    spans = parse_spans(JAEGER_BODY)
+    calls = [0]
+
+    def fetch(trace_id):
+        calls[0] += 1
+        return spans if calls[0] == 1 else None             # a flapping querier: found once, then "no such trace"
+
+    step = _step([TRACE_ID])
+    status = read_footprints(_run(step), _cfg(), fetch=fetch, clock=clock, sleep=clock.sleep)
+    assert step.backend_footprint["status"] == "complete" and step.backend_footprint["span_count"] == 62
+    assert status.startswith("ok:")
+
+
+def test_a_smaller_answer_does_not_replace_a_larger_one_and_does_not_restart_the_quiet_period():
+    clock = FakeClock()
+    spans = parse_spans(JAEGER_BODY)
+    answers = [spans, spans[:5], spans[:5], spans]
+
+    def fetch(trace_id):
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    step = _step([TRACE_ID])
+    read_footprints(_run(step), _cfg(), fetch=fetch, clock=clock, sleep=clock.sleep)
+    assert step.backend_footprint["span_count"] == 62 and step.backend_footprint["status"] == "complete"
+    steady = FakeClock()
+    read_footprints(_run(_step([TRACE_ID])), _cfg(), fetch=lambda t: spans, clock=steady, sleep=steady.sleep)
+    assert clock.now == steady.now                           # the dip cost no extra waiting
+
+
+def test_a_trace_that_grows_still_restarts_the_quiet_period():
+    clock = FakeClock()
+    spans = parse_spans(JAEGER_BODY)
+    calls = [0]
+
+    def fetch(trace_id):
+        calls[0] += 1
+        return spans[:20] if calls[0] < 5 else spans
+
+    step = _step([TRACE_ID])
+    read_footprints(_run(step), _cfg(), fetch=fetch, clock=clock, sleep=clock.sleep)
+    assert step.backend_footprint["span_count"] == 62
+    assert clock.now >= 12.0 + 10.0 - 3.0                    # growth at the 5th poll, then a full quiet period
+
+
+def test_when_no_trace_is_ever_found_the_pass_stops_at_half_the_ceiling_not_the_whole_of_it():
+    clock = FakeClock()
+    step = _step([TRACE_ID, OTHER_ID])
+    status = read_footprints(_run(step), _cfg(), fetch=lambda t: None, clock=clock, sleep=clock.sleep)
+    assert step.backend_footprint["status"] == "not_found"
+    assert status.startswith("incomplete:")
+    assert 30.0 <= clock.now <= 34.0                         # half of max_wait_s (60), not all of it
+
+
+def test_an_unreachable_backend_is_not_cut_short_as_if_nothing_were_there():
+    clock = FakeClock()
+
+    def fetch(trace_id):
+        raise OtelBackendError("the backend is unreachable")
+    step = _step([TRACE_ID])
+    status = read_footprints(_run(step), _cfg(), fetch=fetch, clock=clock, sleep=clock.sleep)
+    assert status.startswith("unavailable:") and step.backend_footprint is None
+
+
+def test_the_nothing_found_grace_never_exceeds_the_ceiling():
+    clock = FakeClock()
+    step = _step([TRACE_ID])
+    read_footprints(_run(step), _cfg(max_wait_s=12), fetch=lambda t: None, clock=clock, sleep=clock.sleep)
+    assert clock.now <= 12.0 + 3.0
+
+
+def test_an_explicit_long_wait_for_a_slow_ingest_path_is_not_cut_short():
+    """`flowscout footprint --wait 300`: the traces arrive after 100 s."""
+    clock = FakeClock()
+    spans = parse_spans(JAEGER_BODY)
+
+    def fetch(trace_id):
+        return spans if clock.now >= 100 else None
+    clock.sleeps = -10_000                                   # this scenario legitimately polls a few hundred times
+    step = _step([TRACE_ID])
+    read_footprints(_run(step), _cfg(max_wait_s=300), fetch=fetch, clock=clock, sleep=clock.sleep)
+    assert step.backend_footprint["status"] == "complete"

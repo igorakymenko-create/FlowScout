@@ -154,6 +154,21 @@ def test_an_unsampled_or_malformed_traceparent_is_replaced_by_ours():
     assert malformed.calls[0][1]["traceparent"].split("-")[1] == inj.trace_id
 
 
+def test_a_tracestate_goes_when_its_traceparent_is_replaced_and_stays_when_the_app_context_is_kept():
+    inj = _injector()
+    old = "00-" + "c" * 32 + "-" + "d" * 16 + "-00"
+    replaced = FakeRoute(FakeRequest("https://app.test/a", headers={"traceparent": old, "tracestate": "vendor=xyz"}))
+    inj.handle(replaced)
+    assert "tracestate" not in replaced.calls[0][1]
+    injected = FakeRoute(FakeRequest("https://app.test/b", headers={"tracestate": "vendor=stale"}))
+    inj.handle(injected)
+    assert "tracestate" not in injected.calls[0][1]
+    kept = FakeRoute(FakeRequest("https://app.test/c", headers={
+        "traceparent": "00-" + "e" * 32 + "-" + "f" * 16 + "-01", "tracestate": "vendor=mine"}))
+    inj.handle(kept)
+    assert kept.calls[0][1]["tracestate"] == "vendor=mine"
+
+
 def test_mixed_sources_are_all_named():
     inj = _injector()
     inj.handle(FakeRoute(FakeRequest("https://app.test/a")))

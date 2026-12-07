@@ -21,6 +21,7 @@ import json
 from urllib.parse import parse_qsl, urlsplit
 
 DEFAULT_MIN_SIZE = 3
+DEFAULT_EXPLORE_FIRST = 2
 _NOT_PAGES = ("#", "javascript:", "mailto:", "tel:", "data:")
 
 
@@ -42,16 +43,19 @@ def link_shape(href: str) -> str | None:
     return f"{shape}?{query}" if query else shape
 
 
-def cluster_options(config: dict) -> tuple[bool, int]:
-    """(enabled, min_size); anything that is not a bool / a whole number >= 2
-    is refused, not guessed at."""
+def cluster_options(config: dict) -> tuple[bool, int, int]:
+    """(enabled, min_size, explore_first); anything that is not a bool / a
+    whole number >= 2 / a whole number >= 1 is refused, not guessed at."""
     enabled = config.get("collapse_link_clusters", False)
     if not isinstance(enabled, bool):
         raise ValueError(f"collapse_link_clusters must be true or false, got {enabled!r}")
     size = config.get("link_cluster_min_size", DEFAULT_MIN_SIZE)
     if isinstance(size, bool) or not isinstance(size, int) or size < 2:
         raise ValueError(f"link_cluster_min_size must be a whole number >= 2, got {size!r}")
-    return enabled, size
+    first = config.get("link_cluster_explore_first", DEFAULT_EXPLORE_FIRST)
+    if isinstance(first, bool) or not isinstance(first, int) or first < 1:
+        raise ValueError(f"link_cluster_explore_first must be a whole number >= 1, got {first!r}")
+    return enabled, size, first
 
 
 def _anchor_href(candidate) -> str:
@@ -62,10 +66,41 @@ def _anchor_href(candidate) -> str:
     return (meta.get("href") or "") if meta.get("tag") == "a" else ""
 
 
+def _clusters(candidates, min_size: int) -> dict[str, dict[str, list[int]]]:
+    """shape -> {href: [candidate indices]} for shapes with at least
+    `min_size` DIFFERENT hrefs."""
+    by_shape: dict[str, dict[str, list[int]]] = {}
+    for i, c in enumerate(candidates):
+        href = _anchor_href(c)
+        shape = link_shape(href)
+        if shape:
+            by_shape.setdefault(shape, {}).setdefault(href, []).append(i)
+    return {shape: members for shape, members in by_shape.items() if len(members) >= min_size}
+
+
+def cluster_tail(candidates, config: dict) -> set[int]:
+    """Indices of the candidates to try AFTER the page's other candidates: in
+    each link cluster, everything past the first `link_cluster_explore_first`
+    (default 2) different links, in page order. Only with `collapse_link_clusters`
+    on, so no order changes for anyone who has not asked for it. A page's
+    own primary action (a Place Order button) then no longer waits behind five
+    "recommended" links when the breadth limit cuts the list; the later links
+    of a cluster are still tried, last, if there is room."""
+    enabled, min_size, first = cluster_options(config)
+    if not enabled:
+        return set()
+    tail: set[int] = set()
+    for members in _clusters(candidates, min_size).values():
+        ordered = sorted(members.items(), key=lambda kv: kv[1][0])        # page order of each distinct link
+        for _href, indices in ordered[first:]:
+            tail.update(indices)
+    return tail
+
+
 def fingerprint_signatures(candidates, config: dict) -> list[str]:
     """The signatures a state's fingerprint is built from. Never changes
     `candidates` themselves."""
-    enabled, min_size = cluster_options(config)
+    enabled, min_size, _first = cluster_options(config)
     signatures = [c.signature for c in candidates]
     if not enabled:
         return signatures
@@ -98,7 +133,7 @@ def unstable_link_pages(run, min_states: int = DEFAULT_MIN_SIZE) -> list[dict]:
     not the option is on, so a user who has never heard of it is told.
     [{"url_pattern", "states", "shapes"}]"""
     try:
-        min_size = cluster_options(run.config)[1]
+        min_size = cluster_options(run.config)[1]       # (enabled, min_size, explore_first)
     except ValueError:
         min_size = DEFAULT_MIN_SIZE
     by_pattern: dict[str, list] = {}

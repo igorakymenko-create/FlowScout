@@ -144,3 +144,15 @@ def test_fixtures_contain_only_whitelisted_data():
     text = "".join(_trace(b) for b in BACKENDS).lower()
     for needle in ("host.name", "cpu", "container", "command_line", "user_agent", "http.url", "url.full", "exception", "ryzen"):
         assert needle not in text
+
+
+def test_a_pretty_printed_answer_is_read_like_a_one_line_one():
+    body = _trace("jaeger_v3")
+    pretty = json.dumps(json.loads(body.splitlines()[0]), indent=2)       # what a re-indenting proxy sends
+    assert "\n" in pretty and pretty.splitlines()[0] == "{"
+    assert reduce_footprint(parse_spans(pretty)) == reduce_footprint(parse_spans(body))
+
+
+def test_a_body_that_is_neither_one_document_nor_json_lines_still_raises():
+    with pytest.raises(ValueError):
+        parse_spans('{"result": {}}\nnot json')

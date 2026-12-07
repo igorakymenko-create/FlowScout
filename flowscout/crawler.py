@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 
 from .api_calls import ApiCallRecorder
 from . import otel
-from .link_clusters import cluster_options, fingerprint_signatures
+from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
 from .trace_propagation import TraceInjector, new_run_id, step_key
 from .actions import discover_candidates, perform_action, current_domain, describe_action, _wait_for_render
 from .combinatorics import generate_pairwise_combinations
@@ -363,6 +363,14 @@ class BrowserClosed(RuntimeError):
     running out of memory, a crash). Every later replay would fail the same
     way and fill the report with errors that look like findings, so the run
     stops and says so instead."""
+
+
+def _close_quietly(browser) -> None:
+    """Closing a browser that is already gone must not replace the error that says so."""
+    try:
+        browser.close()
+    except Exception:
+        pass
 
 
 def _browser_lost_message(run: RunResult, doing: str) -> str:
@@ -719,9 +727,11 @@ def _sample_choice_groups(node: StateNode, idxs: list[int], run: RunResult) -> l
         if meta.get("tag") == "select":
             # Not c.choice_group: for a <select> without data-test/id that is
             # the option's own text, so every option would be a group of one.
-            key = meta.get("dataTest") or meta.get("id") or (
-                f"name:{meta['selectName']}#{meta.get('selectNameIndex', 0)}" if meta.get("selectName")
-                else f"select#{meta['selectOrdinal']}" if "selectOrdinal" in meta else "")
+            # Not the data-test/id either when the position is known: a header
+            # and a footer switcher often share one, and are two controls.
+            key = (f"select#{meta['selectOrdinal']}" if "selectOrdinal" in meta
+                   else meta.get("dataTest") or meta.get("id") or (
+                       f"name:{meta['selectName']}#{meta.get('selectNameIndex', 0)}" if meta.get("selectName") else ""))
             if key:
                 groups.setdefault(key, []).append(i)
     dropped: set[int] = set()
@@ -829,8 +839,10 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
         effective_breadth = excursion_max_breadth
     idxs = _sample_choice_groups(node, idxs, run)
     nav_signatures = _ubiquitous_nav_signatures(node, run)
+    tail = cluster_tail(node.candidates, run.config)      # empty unless collapse_link_clusters is on
     idxs.sort(key=lambda i: (
         not node.candidates[i].is_choice and node.candidates[i].norm_signature in revisit_history,
+        i in tail,
         node.candidates[i].norm_signature in nav_signatures,
     ))
     if len(idxs) > effective_breadth:
@@ -1450,7 +1462,7 @@ def crawl(config: dict) -> RunResult:
                     root = _run_path(browser, config, [], run, credentials)
                     if root is None:
                         run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                        browser.close()
+                        _close_quietly(browser)
                         return run
                     root_fp, root_url_pat, root_title = root.fp, root.url_pattern, root.title
                     root_candidates = root.candidates
@@ -1480,7 +1492,7 @@ def crawl(config: dict) -> RunResult:
                             detail=root_captcha,
                         ))
                         run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                        browser.close()
+                        _close_quietly(browser)
                         return run
 
                 root_node = run.states[root_fp]
@@ -1582,7 +1594,7 @@ def crawl(config: dict) -> RunResult:
                 raise
             run.run_status = _browser_lost_message(run, "exploring")
         try:
-            browser.close()
+            _close_quietly(browser)
         except Exception:
             pass
 
@@ -1693,7 +1705,7 @@ def resume_flow(run: RunResult, flow: Flow, limit_overrides: dict, credentials: 
                      states_before, flows_before, False, seq_to_flow_id, revisit_history,
                      origin_note=f"Resumed from flow #{flow.id}")
         finally:
-            browser.close()
+            _close_quietly(browser)
 
     # Reclassify the original blocked flow itself (Aug 2026), not just
     # append new ones alongside it -- asked directly after a live
@@ -1974,7 +1986,7 @@ def explore_combination(run: RunResult, state_fp: str, candidate_indices: list[i
                 excursion_max_breadth, combo_note="Set via a user-specified parameter combination",
                 origin_note="Continued after testing a parameter combination")
         finally:
-            browser.close()
+            _close_quietly(browser)
 
     sem_cfg = run.config.get("semantic_dedup", {})
     if sem_cfg.get("enabled", True):
@@ -2086,7 +2098,7 @@ def explore_combinations_pairwise(run: RunResult, state_fp: str, limit_overrides
                     continue
                 results.append({"candidate_indices": candidate_indices, "outcome": outcome})
         finally:
-            browser.close()
+            _close_quietly(browser)
 
     sem_cfg = run.config.get("semantic_dedup", {})
     if sem_cfg.get("enabled", True):
@@ -2569,7 +2581,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
             run.run_status = _browser_lost_message(run, "running a handoff step")
         finally:
             try:
-                browser.close()
+                _close_quietly(browser)
             except Exception:
                 pass
 

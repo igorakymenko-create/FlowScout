@@ -185,3 +185,16 @@ def test_a_bad_sampling_setting_stops_a_crawl_before_any_browser_starts():
         crawl({"choice_group_limit": -1})
     with pytest.raises(ValueError, match="choice_group_samples"):
         run_handoff_scenario({"choice_group_samples": 0})
+
+
+def test_two_selects_sharing_an_id_are_two_groups_when_their_positions_are_known():
+    """A header and a footer switcher often share an id; sampled together, one
+    of them could lose all its options."""
+    def option(i, ordinal):
+        c = _option(i, "currency", selected_index=-1)
+        meta = json.loads(c.selector); meta["selectOrdinal"] = ordinal
+        c.selector = json.dumps(meta); c.signature = f"select-choice:currency:{ordinal}:{i}"
+        return c
+    node = _node([option(i, 0) for i in range(8)] + [option(i, 1) for i in range(8)])
+    kept = [json.loads(node.candidates[i].selector)["selectOrdinal"] for i in _order_for(node, 99, _run(), set())]
+    assert sorted(kept) == [0, 0, 0, 1, 1, 1]

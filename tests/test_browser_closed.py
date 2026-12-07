@@ -151,3 +151,10 @@ def test_a_browser_lost_while_creating_the_context_is_a_status_not_a_finding(ser
     run = crawler.crawl(_config(server))
     assert "while creating a browser context" in run.run_status
     assert run.checkpoints == []
+
+
+def test_closing_a_browser_that_is_already_gone_does_not_replace_the_error():
+    class Gone:
+        def close(self):
+            raise RuntimeError("Target closed")
+    crawler._close_quietly(Gone())            # must not raise

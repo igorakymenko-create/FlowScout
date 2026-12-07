@@ -6617,19 +6617,67 @@ Worth doing if link clusters turn out not to be enough on other sites.
   gives a collapsed fingerprint for the first and a different raw one for each
   distinct pair of the second, so the instability survives near the threshold.
   Lower `link_cluster_min_size` (to 2) if a site does that.
-- The web UI marks an interrupted run as "done": the report banner and
-  `summary()["run_status"]` say it was cut short, the run list does not. The
-  run is neither compared nor remembered, as in the CLI.
 - Handoff steps and the operator explorations (`resume_flow`,
   `explore_combination`) lose a vanished browser at their own `new_context()` /
   `goto` calls, outside `_run_path`. `crawl()` and `run_handoff_scenario()`
   turn any error with a disconnected browser into the stopped status; the
   operator explorations let the error through.
-- Noted by the review of this change but belonging to Stage 3's `otel.py`, not
-  changed and not verified: a trace read once and then answered "not found"
-  by a flapping backend replaces the spans already read; and when no trace is
-  ever found the pass polls for the whole `max_wait_s` (60 s) instead of
-  stopping one quiet period after the last answer.
+
+## Crawler: later links of a cluster wait; otel pass fixes; web status (done, Dec 2026)
+
+**`link_cluster_explore_first` (default 2), only with `collapse_link_clusters`.**
+In each link cluster the first N different links keep their place; the others
+sort after the page's other candidates (after a confirmed dead end, which is
+the stronger signal, they still come first). Nothing is dropped, only
+reordered, and with the option off the order is exactly what it was. Done
+once, as agreed, and checked once on the demo shop.
+
+**Result: the crawler still does not reach checkout on its own.** Option on,
+breadth 8, 120-flow limit: the run ended by itself (78 flows, 13 states, 7.7
+minutes, no limit hit); product pages are 1-2 states each; "Add To Cart" and
+the cart are reached; "Place Order" is on the cart page's candidate list and
+was cut by the breadth limit in all three cart states. What stands in front of
+it is not the recommendations any more: it is the page's own form controls,
+the quantity and the card month and year `<select>`s, sampled to 3 options each,
+the currency list (3) and "Empty Cart", all of which precede the submit button
+in the page. **On the demo shop checkout is reached through a `handoff`
+scenario (add to cart in one step, place the order in the captured session),
+not autonomously.** In the three-layer table of Stage 4 this will show as
+"hot in production, not found by the crawler", and for this shop that is the
+truth about the crawler. No more crawler work is planned for this shop: each
+further step would fix this shop's layout, not a general pattern.
+
+**Idea 2, deferred (a change to the core):** when several paths reach a state,
+prefer the one that avoids links that already failed to replay. Today a state
+is always reproduced by the path that found it; choosing and remembering paths
+differently is a redesign, not a setting. Worth doing if unstable links turn
+out to cost real coverage on other sites.
+
+**Fixed in `otel.py` (both found by the review of the previous change).**
+A trace that was read once and then answered "not found", or with fewer spans,
+by a flapping backend no longer replaces what was read (a trace only grows;
+growth still restarts the quiet period; a dip does not). When no trace of any
+step is found, the pass stops at half of `max_wait_s` (30 s of the default
+60, at least two quiet periods) instead of polling for the whole ceiling: an
+uninstrumented app is not made to wait, and `flowscout footprint --wait 300`
+for a slow ingest path still waits up to 150 s for the first trace (a first
+version fixed it at 20 s, which the review showed would have cut that case
+short). A pretty-printed answer (a proxy that re-indents JSON) is now read
+whole before falling back to one document per line. An unreachable backend is still not
+cut short, and still reported as unavailable.
+
+**Web UI:** a run that did not finish is shown as "stopped" (red, with a
+tooltip). The API's `status` stays "done" for it, so a script that polls for
+done/error still ends; `run_status` in the run's JSON says it was cut short.
+
+**Also from the review:** a `tracestate` is dropped when FlowScout replaces
+or injects the `traceparent` it belonged to (kept when the app's own sampled
+context is kept); the options of a `<select>` are grouped by the select's
+position on the page, because a header and a footer switcher often share an
+id; a browser that is already gone no longer hides the real error when it is
+closed. Not changed: the review's claim that `context.close()` raises on a dead
+browser and hides the specific "stopped" message was not reproduced (a mutation
+of exactly that survived the test), so the plain close stays.
 
 ## Design rule: the core does not depend on OpenTelemetry (decided, Dec 2026)
 

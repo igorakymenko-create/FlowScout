@@ -239,3 +239,84 @@ def test_the_hint_names_only_what_the_option_would_actually_merge():
     assert unstable_link_pages(run) == []
     run.config["link_cluster_min_size"] = 2
     assert len(unstable_link_pages(run)) == 1
+
+
+# --- exploration order: the later links of a cluster come after the page's other candidates -------
+
+from flowscout.crawler import _order_for      # noqa: E402
+
+
+def _page(extra_config=None):
+    node = StateNode(fingerprint="cart", url_pattern="/cart", raw_url="", title="", candidates=(
+        [_link("/", "logo"), _button("empty-cart")]
+        + [_link(f"/product/P{i}", f"rec{i}") for i in range(5)]
+        + [_link("/continue", "continue"), _button("place-order")]))
+    return node, RunResult(project="t", start_url="http://x/", config=extra_config or {})
+
+
+def _labels(node, idxs):
+    return [node.candidates[i].label for i in idxs]
+
+
+def test_off_by_default_the_order_is_exactly_what_it_was():
+    node, run = _page()
+    assert _labels(node, _order_for(node, 99, run, set())) == [c.label for c in node.candidates]
+
+
+def test_with_the_option_the_first_two_links_stay_and_the_rest_wait_for_the_pages_own_actions():
+    node, run = _page(ON)
+    order = _labels(node, _order_for(node, 99, run, set()))
+    assert order == ["logo", "empty-cart", "rec0", "rec1", "continue", "place-order", "rec2", "rec3", "rec4"]
+
+
+def test_a_breadth_cut_now_keeps_the_primary_action_instead_of_the_fifth_recommendation():
+    node, run = _page(ON)
+    kept = _labels(node, _order_for(node, 6, run, set()))
+    assert "place-order" in kept and "rec4" not in kept and "rec0" in kept
+    node, run = _page()
+    assert "place-order" not in _labels(node, _order_for(node, 6, run, set()))      # the problem this fixes
+
+
+def test_nothing_is_dropped_only_reordered_and_the_count_is_configurable():
+    node, run = _page(ON)
+    assert sorted(_order_for(node, 99, run, set())) == list(range(len(node.candidates)))
+    node, run = _page({**ON, "link_cluster_explore_first": 4})
+    assert _labels(node, _order_for(node, 99, run, set()))[-1] == "rec4" and \
+        _labels(node, _order_for(node, 99, run, set())).index("rec3") < _labels(node, _order_for(node, 99, run, set())).index("place-order")
+
+
+def test_fewer_links_than_a_cluster_and_links_of_different_shapes_are_not_moved():
+    node = StateNode(fingerprint="x", url_pattern="/", raw_url="", title="",
+                     candidates=[_link("/product/A", "a"), _link("/product/B", "b"), _button("go")])
+    assert _labels(node, _order_for(node, 99, RunResult(project="t", start_url="x", config=ON), set())) == ["a", "b", "go"]
+    mixed = StateNode(fingerprint="y", url_pattern="/", raw_url="", title="", candidates=(
+        [_link(f"/product/P{i}", f"p{i}") for i in range(2)] + [_link(f"/tag/T{i}", f"t{i}") for i in range(2)] + [_button("go")]))
+    assert _labels(mixed, _order_for(mixed, 99, RunResult(project="t", start_url="x", config=ON), set()))[-1] == "go"
+
+
+def test_the_same_link_repeated_counts_once_when_choosing_the_first_ones():
+    node = StateNode(fingerprint="z", url_pattern="/", raw_url="", title="", candidates=[
+        _link("/product/A", "a1"), _link("/product/A", "a2"), _link("/product/B", "b"),
+        _link("/product/C", "c"), _button("go")])
+    order = _labels(node, _order_for(node, 99, RunResult(project="t", start_url="x", config=ON), set()))
+    assert order == ["a1", "a2", "b", "go", "c"]          # A twice is still one link: A and B first, C last
+
+
+@pytest.mark.parametrize("bad", [0, -1, "2", True, 1.5])
+def test_a_bad_explore_first_is_refused(bad):
+    with pytest.raises(ValueError, match="link_cluster_explore_first"):
+        cluster_options({"link_cluster_explore_first": bad})
+
+
+def test_a_group_smaller_than_the_minimum_is_not_a_cluster_whatever_explore_first_says():
+    node = StateNode(fingerprint="m", url_pattern="/", raw_url="", title="", candidates=[
+        _link("/product/A", "a"), _link("/product/B", "b"), _button("go")])
+    run = RunResult(project="t", start_url="x", config={**ON, "link_cluster_explore_first": 1})
+    assert _labels(node, _order_for(node, 99, run, set())) == ["a", "b", "go"]       # 2 links < 3: nothing waits
+
+
+def test_a_known_dead_end_still_sorts_behind_a_waiting_cluster_link():
+    node, run = _page(ON)
+    order = _labels(node, _order_for(node, 99, run, {"place-order", "continue"}))
+    assert order[-2:] == ["continue", "place-order"] or order[-2:] == ["place-order", "continue"]
+    assert order.index("rec4") < order.index("continue")          # revisit history is the stronger signal
