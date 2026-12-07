@@ -7071,3 +7071,12 @@ A second review of the 5a fixes, and what was done with it:
   blast bug:** on an app with a long-poll or SSE request, every step ends with
   that request `pending`, so `blast` never says "not touched", only "unknown".
   The estimate is still right about what it does say ("touched").
+
+### Review of the fulfill fix (b055677): fixed and left open
+
+Fixed: an f-string in `report.py` (unseen-production-rows table) reused its quote inside the expression, a SyntaxError on Python 3.10/3.11 that `pyproject` allows; the optional note is now built before the f-string. `heat.parse_time` now normalises fractional seconds to 6 digits (nanosecond timestamps from exporters failed on < 3.11); test added.
+
+Not fixed, recorded:
+- `BrowserClosed` handling is bypassed when `context.close()` in the `finally` of `_run_path` raises, and `resume_flow` / `explore_combination*` lack the same handlers.
+- `otel.parse_spans`: spans without ids all collapse to the key ('', ''), so only one survives.
+- A truncated `textSourceValue` can be used for an exact locator.

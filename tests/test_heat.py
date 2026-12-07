@@ -541,3 +541,11 @@ def test_a_path_derived_unseen_row_is_marked_in_the_report(tmp_path):
     run = make_run()
     run.production_heat = heat.analyze(run, heat.load_heat_file(write(tmp_path, ROUTES[:6] + [path_row("POST", "/api/refund", 12)])))
     assert "request path, not a route template" in render_html(run)
+
+
+def test_parse_time_tolerates_any_fraction_length():
+    from flowscout.heat import parse_time
+    a = parse_time("2026-01-01T00:00:00.123456789Z")
+    assert a is not None and a.microsecond == 123456
+    assert parse_time("2026-01-01T00:00:00.1Z").microsecond == 100000
+    assert parse_time("2026-01-01T00:00:00.5+02:00").microsecond == 500000

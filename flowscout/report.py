@@ -935,7 +935,8 @@ def _heat_section_html(run: RunResult, gap: GapAnalysis | None) -> str:
             '<th>Step</th><th>Call chosen</th><th class="num">Requests</th><th>Confidence</th><th>In flows</th></tr></thead>'
             f'<tbody>{"".join(body)}</tbody></table></div>')
     if ph["unseen"]:
-        body = "".join(f'<tr><td><span class="mono">{_esc(u["method"] or "?")} {_esc(u["route"])}</span>{" <span class='step-note'>(request path, not a route template)</span>" if u.get("concrete") else ""}</td>'
+        path_note = ' <span class="step-note">(request path, not a route template)</span>'
+        body = "".join(f'<tr><td><span class="mono">{_esc(u["method"] or "?")} {_esc(u["route"])}</span>{path_note if u.get("concrete") else ""}</td>'
                        f'<td class="num">{u["count"]}</td></tr>' for u in ph["unseen"])
         more = f" (top {len(ph['unseen'])} of {ph['unseen_total']})" if ph["unseen_total"] > len(ph["unseen"]) else ""
         parts.append(

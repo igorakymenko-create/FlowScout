@@ -134,6 +134,8 @@ def parse_time(value) -> datetime | None:
     text = value.strip()
     if text.endswith(("Z", "z")):
         text = text[:-1] + "+00:00"
+    # Python < 3.11 reads only 3 or 6 fractional digits: normalise to 6
+    text = re.sub(r"(\.\d+)", lambda m: "." + m.group(1)[1:7].ljust(6, "0"), text, count=1)
     try:
         dt = datetime.fromisoformat(text)
     except ValueError:
