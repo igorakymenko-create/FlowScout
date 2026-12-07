@@ -6494,15 +6494,26 @@ itself: see below.
   One page therefore counts as several states, which hurts deduplication, the
   state count and the Stage 4 matching. Not changed here; it also means the
   "number of flows" on this shop is not a fair measure of a fix.
-- **The browser dies in the crawl and takes the rest of the run with it.**
-  After 6-8 replays that time out (6.5 s each) the page "crashes", the
-  browser closes, and every later replay fails with "Could not create a
-  browser context" (17-25 of 27-35 checkpoints in every demo crawl, before and
-  after this change). Not reproduced outside the crawler: 30 contexts with
-  clicks and 14 contexts idling 6.5 s on the product page were fine. Cause
-  unknown; relaunching the browser after a crash would limit the damage but
-  would not explain it. This is what keeps the demo crawl from reaching
-  checkout, so "reaches checkout on its own" is **not met**.
+- **"The browser dies in the crawl" was not a crawler fault: it was the
+  test harness.** The demo crawls that showed 17-25 of 27-35 checkpoints as
+  "Could not create a browser context" had been started as
+  `timeout 110 flowscout crawl ...`. When `timeout` fires it ends the command
+  launcher, the Python process carries on (and still writes its report), and
+  the Chromium it started is gone, so every later replay fails. Reproduced on
+  purpose: `timeout 40` gives exit 124, then a finished report with "context
+  closed" checkpoints. The same config run **without** the wrapper took
+  11.5 minutes and had no "closed" and no "crashed" checkpoint at all; a
+  traced run (51 replays) showed 0 open contexts after every replay (also on
+  the timeout paths) and constant browser memory, so no context leak either.
+  The first version of this entry called it a crash of unknown cause; that was
+  wrong. What remains true: when the browser disappears for any reason, a
+  FlowScout run does not stop, it writes a normal-looking report in which most
+  checks are errors. That is worth handling (see the proposal in the review of
+  this change), but it is a different problem from the one first described.
+- **What really keeps the demo crawl from reaching checkout is the unstable
+  fingerprint above.** The unwrapped run found 31 "states" in 80 flows and
+  stopped on `max_flows` after clicking "Add To Cart" and reaching the cart:
+  most of the 31 are the same few product pages counted again.
 - A `<select>` with no name, id or data-test is still replayed by text and
   cannot be selected; only its grouping for sampling works (`selectOrdinal`).
 - Generated tests (`playwright_codegen`) now use the same lookups, but still
