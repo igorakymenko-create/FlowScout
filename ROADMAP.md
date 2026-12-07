@@ -6397,13 +6397,33 @@ documentation".
   `jaeger` means the v2 query API (v3). Tempo is read through its v1 route.
 - `partial` and `not_found` mean *unknown*: an uninstrumented service, work
   done after the traces were read, or spans dropped by the backend's own
-  sampling are invisible. No error spans were seen on the demo, so error
-  counting is tested on synthetic spans only.
-- The web UI's "new run" form has no `otel_backend` field yet; use the
-  config file.
+  sampling are invisible. (Error counting was later checked on real error
+  spans; see "Error spans checked live" below.)
+- **Open item:** the web UI's "new run" form has no `otel_backend` field
+  yet; use the config file. Deferred on purpose, not forgotten.
 - One unit of data per step is the union of ALL its trace ids -- FlowScout's
   and the app's -- so a step's footprint can include a request that the
   app's own browser SDK made inside the step's window.
+
+### Error spans checked live (Dec 2026, no code changed)
+
+The demo's feature flag `paymentFailure` was set to 100% (flagd, a bind-mounted
+file outside the repository; restored to `off` afterwards) and the order
+scenario re-run with the Jaeger reader. All four steps read `complete`.
+The "Place Order" step came back with **43 spans, 7 of them errors**
+(against 155-173 spans and 0 errors for the same step on a healthy run). The
+seven are exactly where a payment failure belongs: `payment` (`charge` and
+`PaymentService/Charge`), `checkout` (`Charge` and `PlaceOrder`), `frontend`
+(the `/api/checkout` route and `PlaceOrder`) and `frontend-proxy` (one
+router span). The footprint also lost what the failed order never reached:
+no `email`, no `accounting`/`fraud-detection`, and no kafka entry under
+`messaging`. The other three steps showed no errors.
+
+What this does and does not show: the counting rule (status code only, never a
+message) is now confirmed against a real backend, and a broken downstream
+service is visible per UI step. It is one scenario and one fault; it says
+nothing about how errors look in other stacks. It is a first small taste of
+the Stage 5 idea ("break payment, which steps notice"), done by hand.
 
 ## Design rule: the core does not depend on OpenTelemetry (decided, Dec 2026)
 
