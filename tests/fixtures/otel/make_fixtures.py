@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 
 KEEP_SPAN_ATTRS = {"db.system", "db.system.name", "messaging.system", "messaging.destination.name",
-                   "messaging.destination"}
+                   "messaging.destination", "server.address", "server.port", "net.peer.name", "net.peer.port"}
 KEEP_RESOURCE_ATTRS = {"service.name"}
 KEEP_SPAN_FIELDS = ("traceId", "spanId", "parentSpanId", "name", "kind")
 

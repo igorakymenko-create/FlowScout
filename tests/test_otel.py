@@ -156,3 +156,68 @@ def test_a_pretty_printed_answer_is_read_like_a_one_line_one():
 def test_a_body_that_is_neither_one_document_nor_json_lines_still_raises():
     with pytest.raises(ValueError):
         parse_spans('{"result": {}}\nnot json')
+
+
+# --------------------------------- a database is named by its address (Stage 5 needs a unit an operator can stop)
+
+def _db_span(attrs, system_key="db.system"):
+    return json.dumps({"batches": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "cart"}}]},
+                                    "scopeSpans": [{"spans": [{"traceId": "a" * 32, "spanId": "b" * 16, "name": "x", "kind": 3,
+                                                               "attributes": [{"key": system_key, "value": {"stringValue": "redis"}}, *attrs]}]}]}]})
+
+
+def _s(key, value):
+    return {"key": key, "value": {"stringValue": value}}
+
+
+def test_the_real_cart_span_gives_system_and_address():
+    fp = reduce_footprint(parse_spans((FIX / "tempo_v1_db_address.json").read_text(encoding="utf-8")))
+    assert fp["db_instances"] == ["redis@valkey-cart:6379"] and fp["db_unaddressed"] == []
+
+
+@pytest.mark.parametrize("attrs,expected", [
+    ([_s("server.address", "valkey-cart"), {"key": "server.port", "value": {"intValue": "6379"}}], "redis@valkey-cart:6379"),
+    ([_s("server.address", "valkey-cart"), _s("server.port", "6379")], "redis@valkey-cart:6379"),
+    ([_s("net.peer.name", "Cache.Internal"), {"key": "net.peer.port", "value": {"intValue": 6379}}], "redis@cache.internal:6379"),
+    ([_s("server.address", "10.0.0.7")], "redis@10.0.0.7"),
+])
+def test_address_forms_of_both_conventions(attrs, expected):
+    assert reduce_footprint(parse_spans(_db_span(attrs)))["db_instances"] == [expected]
+
+
+@pytest.mark.parametrize("bad", ["redis://user:pw@host:6379/0", "host with spaces", "user@host", "[::1]", "a" * 300, "host/path", ""])
+def test_a_value_that_is_not_a_bare_host_is_dropped_not_trimmed(bad):
+    fp = reduce_footprint(parse_spans(_db_span([_s("server.address", bad)])))
+    assert fp["db_instances"] == [] and fp["db_unaddressed"] == ["redis"] and fp["db_systems"] == ["redis"]
+    assert "pw" not in json.dumps(fp)
+
+
+def test_an_odd_port_is_left_out_but_the_host_stays():
+    fp = reduce_footprint(parse_spans(_db_span([_s("server.address", "h"), _s("server.port", "6379; DROP")])))
+    assert fp["db_instances"] == ["redis@h"]
+
+
+def test_an_address_is_only_read_on_database_spans():
+    body = json.dumps({"batches": [{"resource": {"attributes": [_s("service.name", "web")]},
+                                    "scopeSpans": [{"spans": [{"traceId": "a" * 32, "spanId": "b" * 16, "name": "x", "kind": 3,
+                                                               "attributes": [_s("server.address", "somewhere")]}]}]}]})
+    fp = reduce_footprint(parse_spans(body))
+    assert fp["db_instances"] == [] and fp["db_systems"] == []
+
+
+def test_a_non_database_span_carries_no_address_even_in_the_parsed_span():
+    body = json.dumps({"batches": [{"resource": {"attributes": [_s("service.name", "web")]},
+                                    "scopeSpans": [{"spans": [{"traceId": "a" * 32, "spanId": "b" * 16, "name": "x", "kind": 3,
+                                                               "attributes": [_s("server.address", "somewhere"), _s("server.port", "80")]}]}]}]})
+    assert parse_spans(body)[0]["db_address"] == ""
+
+
+def test_a_port_that_is_not_a_port_is_left_out():
+    fp = reduce_footprint(parse_spans(_db_span([_s("server.address", "h"), _s("server.port", "1234567")])))
+    assert fp["db_instances"] == ["redis@h"]
+
+
+def test_an_address_with_a_trailing_newline_or_unicode_digits_is_not_a_bare_host_or_port():
+    assert reduce_footprint(parse_spans(_db_span([_s("server.address", "db-host\n")])))["db_instances"] == []
+    fp = reduce_footprint(parse_spans(_db_span([_s("server.address", "h"), _s("server.port", "6\u00b2")])))
+    assert fp["db_instances"] == ["redis@h"]

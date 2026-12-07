@@ -6923,3 +6923,131 @@ holds for every error `fetch_trace` raises); the now unused `_unique_steps`
 was removed; copies of a shared step get a deep copy of the footprint; a path
 row in the "not called by the crawl" list is marked as a path; the same path
 listed twice is a repeated row (different ids folding into one is not).
+
+## Blast radius, Stage 5a: which flows touch a component (done, Dec 2026)
+
+Stage 5 design (confirmed by the reviewer, with amendments) is split in
+three: **5a** `flowscout blast` (this entry: analysis of the footprints in
+`flows.json`, no browser), **5b** a replay mode that records every step and a
+`rerun` command, **5c** `verify` (control run, fault run, per-step verdicts).
+5a code: `flowscout/blast.py`, stored in `RunResult.blast`, tests
+`tests/test_blast.py`.
+
+### The main finding of the design review: touched is not needed
+
+A footprint lists what a step's trace passed through. On the demo `ad`,
+`recommendation`, `currency` and `flagd` are in every step, and the cart
+works without `ad`. So a blast radius from footprints is an **upper
+estimate**. The wording follows: the group is called **touched**, the report
+says "an upper estimate; touched is not needed", and the word "depends" is
+kept for the verdict "confirmed" of a run with the component broken (5c).
+A test fails if the blast section of a report says "depend".
+
+### Groups and units
+
+- Per component and flow: **touched** (a step has it in its footprint; a
+  sighting in a partial reading still counts), **not touched** (every step of
+  the flow read completely, finished, and the component in none) and
+  **unknown** (no trace ids, not read, no trace found, partial reading, step
+  not executed, or a request that had not finished). Absence is evidence only
+  from a complete reading of a finished request.
+- Units: `service:NAME`; `db:SYSTEM@ADDRESS`; `queue:SYSTEM:DESTINATION`.
+  A database is named by its **address** because an operator stops
+  `valkey-cart`, not "redis": the footprint now carries `db_instances`
+  (from `server.address`/`server.port`, or the older `net.peer.name`/
+  `net.peer.port`, only on database spans, only a bare host name or IPv4
+  address plus port; a connection string, credentials, a path or anything
+  else is dropped, not trimmed). Where the spans have no address the unit is
+  the coarse `db:SYSTEM` and the report says so. Checked against a real trace
+  of the demo (`tests/fixtures/otel/tempo_v1_db_address.json`: `redis@valkey-cart:6379`).
+- Weights come from Stage 4 heat when it was imported: for a component, the
+  request counts of the production routes behind the touching flows, each
+  shared route once, high and medium matches only. Ranked, not shown as a
+  share. Components touched by 90% of flows are marked.
+
+### A defect found on the way, fixed in the footprint (Stage 3)
+
+`status: complete` says the trace stopped growing, not that the request had
+ended. On the demo a "Place Order" step came back `complete` with 4 spans
+(frontend, frontend-proxy) because `POST /api/checkout` was still pending when
+the 1.5 s step window closed; with nothing else in the report that read as a
+checkout that touched two services. The footprint now carries
+`unfinished_calls` (the step's calls that were pending or failed), the report
+marks such a step, and `blast` treats it as unknown for absence. Footprints
+read before this change are marked too (derived from the step's recorded calls).
+
+### What 5a does not do
+
+- It says nothing about what a flow needs. Only 5c can.
+- A flow whose steps carry no footprint (the crawl had no `otel_backend`) is
+  "unknown" everywhere. The 25-flow demo crawl used here for Stage 4 had no
+  backend configured, so only the two handoff flows have footprints.
+
+### Mutation runner fault (found, fixed)
+
+While checking 5a the mutation script left Python's bytecode cache stale: a
+mutation and the restored file had the same size and were written in the same
+second, so tests ran against the old code. The runner now runs with `-B` and
+clears `__pycache__` around every mutation, and all mutation sets of this
+work were re-run: every current mutation is caught (a few stale entries in
+old sets no longer match the code and were replaced by new ones).
+
+### Checked live, and what the review of 5a changed (Dec 2026)
+
+On a fresh handoff with `otel_backend` (Jaeger) the footprints now name
+`db:postgresql@astronomy-db` and `db:redis@valkey-cart:6379` (the unit
+`docker stop valkey-cart` acts on) and `queue:kafka:orders`, which only the
+Place Order flow touches (the other flow: "not touched", read completely).
+`ad`, `recommendation` and the rest are touched by both flows, as expected.
+
+- **Even a healthy `POST /api/checkout` is still pending when the step
+  window closes.** The recorder waits at most 1.5 s (`actions._wait_for_api_calls`,
+  not configurable); a checkout (payment, shipping, email, kafka) takes
+  longer, so Place Order is `complete` with 75 spans (a longer wait showed
+  155-173 earlier) and now carries `unfinished_calls`. Consequence for 5b/5c:
+  a verification run needs a configurable, longer wait for such a step, or
+  every checkout verdict would be "unknown". Planned in 5b, not changed yet.
+  (That first demo checkout service was also unhealthy and was restarted;
+  that is why the earlier run showed a 4-span footprint.)
+- Review findings, fixed: a request the browser cancelled on navigation
+  (`net::ERR_ABORTED`) counted as unfinished and would have made a step
+  "unknown" for every component -- the recorder now keeps the fact `aborted`
+  (never the error text), the report words it "cancelled by the browser" and
+  does not style it as an error; a coarse `db:redis` unit was "not touched"
+  by flows whose spans carried an address -- an instance now counts as
+  touching its coarse unit; the heat weight keyed a route by the call's
+  wording (`GET /cart` and `page /cart` counted twice) -- now by (method,
+  route); `blast` stayed in `flows.json` when `footprint` or `heat` rewrote
+  the data it is derived from -- every write now recomputes it; `ubiquitous`
+  needs at least 5 flows; addresses are matched in full (a trailing newline
+  or non-ASCII digits no longer pass); `blast` no longer reports an internal
+  `KeyError` as a usage error.
+- Review finding, not fixed (older code, Stage 2): in
+  `trace_propagation._handle_document` a `route.fulfill` that raises after
+  the response was fetched leaves the route unresolved, so the navigation
+  waits out its timeout and the step gets an error that is really a harness
+  artifact. Fix when touched: `abort()` (or `continue_` for GET/HEAD) in a
+  guarded `except` after a failed `fulfill`.
+
+A second review of the 5a fixes, and what was done with it:
+
+- **Reversed in the conservative direction:** a request the browser cancelled
+  (`aborted`) counts as unfinished again, worded "(cancelled by the browser)".
+  The server may still have been working on it and its trace can be short and
+  quiet, so it must not prove a component "not touched". The recorder still
+  keeps only the fact `aborted` (never the error text), and the report does not
+  style it as an error (the endpoint table says "cancelled"). The cost: a step
+  whose request was cancelled on navigation is "unknown" for blast.
+- Old footprints: a "complete" footprint without `db_instances` (read before
+  addresses were captured) is read again by `flowscout footprint` (a vanished
+  trace keeps the old reading); until then blast says "read before addresses
+  were captured" instead of blaming the spans.
+- Instrumentation that sets `server.port` on only some spans of a server no
+  longer makes two units: `redis@h` joins the single `redis@h:PORT`.
+- A stored blast that cannot be recomputed no longer stops the command
+  rewriting the run: it is dropped with a message. `flowscout blast` analyses
+  once.
+- **Known limit, not fixed:** a long-poll or SSE request is `pending` at the
+  end of every step, so every step reads "unfinished" and no flow can be "not
+  touched". The recorder does not mark repeats in the stored calls; excluding
+  pollers needs that mark. Seen on no demo so far.

@@ -207,6 +207,10 @@ class ApiCallRecorder:
             record = self._by_request.get(request)
             if record is not None:
                 record["failed"] = True
+                # "net::ERR_ABORTED": the browser cancelled it (a click navigated away, a
+                # beacon was dropped). Only that fact is kept, never the error text.
+                failure = getattr(request, "failure", None)
+                record["aborted"] = isinstance(failure, str) and "ERR_ABORTED" in failure
                 if not record["repeat"]:
                     self._last_activity = self._clock()
         except Exception:
@@ -240,7 +244,8 @@ class ApiCallRecorder:
         truncated = self._dropped_raw > 0
         for r in self._records:
             pending = r["status"] is None and not r["failed"]
-            key = (r["method"], r["path"], r["operation"], r["status"], r["failed"], pending)
+            aborted = bool(r.get("aborted"))
+            key = (r["method"], r["path"], r["operation"], r["status"], r["failed"], pending, aborted)
             entry = entries.get(key)
             if entry is not None:
                 entry["count"] += 1
@@ -253,6 +258,8 @@ class ApiCallRecorder:
                 entry["operation"] = r["operation"]
             if r["failed"]:
                 entry["failed"] = True
+                if aborted:
+                    entry["aborted"] = True
             if pending:
                 entry["pending"] = True
             entries[key] = entry

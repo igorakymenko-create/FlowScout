@@ -45,6 +45,11 @@ ATTRIBUTE_ALIASES = {
     "db_system": ("db.system.name", "db.system"),
     "messaging_system": ("messaging.system",),
     "messaging_destination": ("messaging.destination.name", "messaging.destination"),
+    # Where a database (or other peer) lives: the name of an infrastructure
+    # host, not user data. Only read on database spans, only as a bare host
+    # name or address (see _clean_address) -- never a connection string.
+    "server_address": ("server.address", "net.peer.name"),
+    "server_port": ("server.port", "net.peer.port"),
 }
 SERVICE_NAME = "service.name"
 # Every attribute key the reader ever looks at -- and so the only ones a
@@ -92,6 +97,29 @@ def _attr_value(attributes: list, names: tuple) -> str:
     return ""
 
 
+_ADDRESS = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?$")
+
+
+def _clean_address(host: str, port: str) -> str:
+    """"host:port" for a plain host name or IPv4 address, "" for anything
+    else (a connection string, credentials, a path, an IPv6 literal): a
+    value that is not clearly just a host is dropped, not trimmed."""
+    if not isinstance(host, str) or not _ADDRESS.fullmatch(host):
+        return ""
+    return f"{host.lower()}:{port}" if re.fullmatch(r"[0-9]{1,5}", port) else host.lower()
+
+
+def _attr_port(attributes: list, names: tuple) -> str:
+    found = {a.get("key"): a.get("value") or {} for a in attributes or [] if isinstance(a, dict)}
+    for name in names:
+        value = found.get(name)
+        if isinstance(value, dict):
+            for kind in ("intValue", "stringValue"):
+                if isinstance(value.get(kind), (str, int)) and re.fullmatch(r"[0-9]+", str(value[kind])):
+                    return str(value[kind])
+    return ""
+
+
 def _resource_spans(doc) -> list:
     if not isinstance(doc, dict):
         return []
@@ -133,9 +161,13 @@ def parse_spans(body: str) -> list[dict] | None:
                     attrs = s.get("attributes")
                     status = s.get("status") or {}
                     messaging_system = _attr_value(attrs, ATTRIBUTE_ALIASES["messaging_system"])
+                    db_system = _attr_value(attrs, ATTRIBUTE_ALIASES["db_system"])
                     spans.append({
                         "trace_id": key[0], "span_id": key[1], "service": service,
-                        "db_system": _attr_value(attrs, ATTRIBUTE_ALIASES["db_system"]),
+                        "db_system": db_system,
+                        "db_address": (_clean_address(_attr_value(attrs, ATTRIBUTE_ALIASES["server_address"]),
+                                                      _attr_port(attrs, ATTRIBUTE_ALIASES["server_port"]))
+                                       if db_system else ""),
                         "messaging_system": messaging_system,
                         "messaging_destination": (normalize_destination(_attr_value(attrs, ATTRIBUTE_ALIASES["messaging_destination"]))
                                                   if messaging_system else ""),
@@ -152,10 +184,20 @@ def reduce_footprint(spans: list[dict]) -> dict:
     readings of the same traces compare equal."""
     services = sorted({s["service"] for s in spans})
     databases = sorted({s["db_system"] for s in spans if s["db_system"]})
+    # A database is a unit that can be stopped by its address, not by its
+    # kind: "redis" alone cannot name the thing an operator would switch off.
+    instances = sorted({f'{s["db_system"]}@{s["db_address"]}' for s in spans if s["db_system"] and s["db_address"]})
+    # Instrumentation that sets the port on only some spans of one server must
+    # not make two units of it: "redis@h" joins the single "redis@h:PORT".
+    instances = [i for i in instances
+                 if ":" in i.split("@", 1)[1] or len([j for j in instances if j.startswith(i + ":")]) != 1]
+    unaddressed = sorted({s["db_system"] for s in spans if s["db_system"] and not s["db_address"]})
     messaging = sorted({(s["messaging_system"], s["messaging_destination"]) for s in spans if s["messaging_system"]})
     return {
         "services": services[:MAX_LISTED],
         "db_systems": databases[:MAX_LISTED],
+        "db_instances": instances[:MAX_LISTED],
+        "db_unaddressed": unaddressed[:MAX_LISTED],
         "messaging": [{"system": system, "destination": destination} for system, destination in messaging][:MAX_LISTED],
         "span_count": len(spans),
         "error_spans": sum(1 for s in spans if s["error"]),
@@ -307,7 +349,7 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def _origin(parts) -> tuple:
-    return (parts.scheme, (parts.hostname or "").lower(), parts.port or _DEFAULT_PORTS.get(parts.scheme))
+    return (parts.scheme, (parts.hostname or ""), parts.port or _DEFAULT_PORTS.get(parts.scheme))
 
 
 def _host_port(parts) -> str:
@@ -417,7 +459,11 @@ def _read_steps(all_steps: list, cfg: BackendConfig, fetch, clock, sleep, worker
     fetch = fetch or (lambda trace_id: fetch_trace(cfg, trace_id))
     if not all_steps:
         return "skipped: no step has trace ids (is otel_propagation on?)"
-    steps = [t for t in all_steps if (t.backend_footprint or {}).get("status") != "complete"]
+    # A complete footprint is left alone -- except one read before database
+    # addresses were captured ("db_instances" missing): it is read again, and
+    # "never replace better with worse" keeps the old one if the trace is gone.
+    steps = [t for t in all_steps
+             if (t.backend_footprint or {}).get("status") != "complete" or "db_instances" not in t.backend_footprint]
     if not steps:
         return f"ok: all {len(all_steps)} traced steps were already complete"
 
@@ -484,6 +530,8 @@ def _read_steps(all_steps: list, cfg: BackendConfig, fetch, clock, sleep, worker
             status = "partial"
         footprint = reduce_footprint([s for st in found for s in st.spans]) if found else {}
         footprint.update({"status": status, "traces_found": len(found), "traces_total": len(t.trace_ids)})
+        if unfinished_calls(t):
+            footprint["unfinished_calls"] = unfinished_calls(t)
         if t.backend_footprint and _quality(footprint) < _quality(t.backend_footprint):
             counts["unchanged"] += 1                      # never trade a better answer for a worse one
             continue
@@ -498,6 +546,20 @@ def _read_steps(all_steps: list, cfg: BackendConfig, fetch, clock, sleep, worker
         return f"unavailable: {error}; {summary}"
     return (f"ok: {summary}" if not counts["partial"] and not counts["not_found"]
             else f"incomplete: {summary}")
+
+
+def unfinished_calls(step) -> list[str]:
+    """The step's API calls that had NOT finished when the step was recorded:
+    no response within the step window ("pending") or a request that failed
+    outright. A request the browser cancelled (navigating away) counts too:
+    the server may still have been working on it, so its trace can be short
+    and quiet; the unfinished list says "cancelled by the browser" for it. "complete" in a footprint says the TRACE stopped growing, not
+    that the request ended: a checkout still running when the step window
+    closed leaves a short, quiet, "complete" trace of its first few spans.
+    Empty when calls were not recorded (nothing is known) or all finished."""
+    return sorted({f'{c.get("method", "")} {c.get("path", "")}' + (" (cancelled by the browser)" if c.get("aborted") else "")
+                   for c in getattr(step, "api_calls", None) or []
+                   if isinstance(c, dict) and (c.get("pending") or c.get("failed"))})
 
 
 def _quality(footprint: dict) -> tuple:

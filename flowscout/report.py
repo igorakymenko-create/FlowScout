@@ -9,6 +9,7 @@ from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .link_clusters import unstable_link_pages
 from .models import ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
+from .otel import unfinished_calls
 
 _STATUS_META = {
     FlowStatus.UNIQUE: ("Unique", "pill-unique"),
@@ -28,14 +29,16 @@ def _esc(s) -> str:
 
 def _api_call_is_error(c: dict) -> bool:
     status = c.get("status")
-    return bool(c.get("failed")) or (isinstance(status, int) and status >= 400)
+    return (bool(c.get("failed")) and not c.get("aborted")) or (isinstance(status, int) and status >= 400)
 
 
 def _api_call_line(c: dict) -> str:
     """One recorded call as a line: method, normalized path, GraphQL
     operation name if any, status (or failed / no response), repeat count."""
     op = f' <span class="step-note">[{_esc(c["operation"])}]</span>' if c.get("operation") else ""
-    if c.get("failed"):
+    if c.get("aborted"):
+        result = "cancelled by the browser (navigated away)"
+    elif c.get("failed"):
         result = "request failed (no response)"
     elif c.get("pending"):
         result = "no response within the step window"
@@ -812,6 +815,9 @@ def _footprint_step_html(t) -> str:
     if fp.get("messaging"):
         bits.append(_esc("queues " + ", ".join(f'{m["system"]}:{m["destination"] or "?"}' for m in fp["messaging"])))
     bits.append(f'{int(fp.get("span_count", 0))} spans')
+    unfinished = unfinished_calls(t)
+    if unfinished:
+        bits.append('<b class="api-err">' + _esc("the step's request had not finished: " + ", ".join(unfinished)) + "</b>")
     if fp.get("error_spans"):
         bits.append(f'<b class="api-err">{int(fp["error_spans"])} error span(s)</b>')
     note = ""
@@ -861,6 +867,8 @@ def _footprint_conditions_note(run: RunResult) -> str:
         "lists only what was instrumented and ingested: an uninstrumented service, work done after the "
         "step&rsquo;s traces were read, and spans dropped by the backend&rsquo;s sampling are invisible, so "
         "&ldquo;partial&rdquo; and &ldquo;not found&rdquo; mean <i>unknown</i>, never <i>nothing happened</i>. "
+        "&ldquo;Complete&rdquo; means the trace stopped growing, not that the request ended: a step whose request "
+        "had not finished is marked, and its footprint is that of an unfinished request. "
         "Only service names, database systems and message destinations are kept; no URL, statement, "
         "status message or exception text is stored.</p>"
     )
@@ -939,6 +947,51 @@ def _heat_section_html(run: RunResult, gap: GapAnalysis | None) -> str:
     return "\n  ".join(parts)
 
 
+def _blast_html(run: RunResult) -> str:
+    """Blast radius (blast.py): per component, the flows that touch it. An
+    upper estimate, worded so that "depends" is never claimed here."""
+    b = run.blast
+    if not b:
+        return ""
+    reasons = ", ".join(f"{_esc(k)}: {n}" for k, n in b["steps_unreliable_because"].items()) or "none"
+    parts = [
+        "<h2>Blast radius (an upper estimate)</h2>",
+        '<p class="subhead">Which flows <b>touch</b> each service, database and queue the trace backend saw behind '
+        "their steps. <b>Touched is not needed</b>: a footprint lists what a request passed through (an ad service "
+        "can be in every step of a cart that works without it). What is actually needed is shown only by a run "
+        "with the component broken. &ldquo;Not touched&rdquo; counts only flows whose every step was read "
+        f"completely; everything else is &ldquo;unknown&rdquo;. {b['steps_reliable']} of {b['steps']} steps were "
+        f"read completely (not completely, by reason: {reasons}). "
+        + ("Heat is the request count of the production routes behind the touching flows (each shared route "
+           "once)." if b["heat"] else "No production heat was imported, so components are not weighted.")
+        + "</p>",
+    ]
+    body = []
+    for c in b["components"][:40]:
+        weight = "&ndash;" if c["weight"] is None else str(c["weight"])
+        notes = []
+        if c["ubiquitous"]:
+            notes.append("touched by nearly every flow")
+        if c["coarse"]:
+            notes.append("read before addresses were captured: run `flowscout footprint` again, or re-crawl, to name "
+                         "the instance" if b.get("legacy_footprints") else
+                         "no address in the spans: this is the kind of database, not one instance")
+        if c["unknown_because"]:
+            notes.append("unknown: " + ", ".join(f"{k} ({n})" for k, n in c["unknown_because"].items()))
+        steps = ", ".join(c["steps"][:3])
+        body.append(
+            f'<tr><td><span class="mono">{_esc(c["id"])}</span></td><td class="num">{c["touched_total"]}</td>'
+            f'<td class="num">{c["unknown_total"]}</td><td class="num">{c["untouched_total"]}</td>'
+            f'<td class="num">{weight}</td><td>{_esc(steps)}</td><td>{_esc("; ".join(notes))}</td></tr>')
+    parts.append('<div class="table-scroll"><table class="data-table"><thead><tr><th>Component</th>'
+                 '<th class="num">Touched</th><th class="num">Unknown</th><th class="num">Not touched</th>'
+                 '<th class="num">Heat</th><th>Steps that touch it</th><th>Notes</th></tr></thead>'
+                 f'<tbody>{"".join(body)}</tbody></table></div>')
+    if len(b["components"]) > 40:
+        parts.append(f'<p class="subhead">Top 40 of {len(b["components"])} components.</p>')
+    return "\n  ".join(parts)
+
+
 def _api_endpoints_html(run: RunResult) -> str:
     """Run-level "UI step -> API endpoint" table: for each (method, path
     [, GraphQL operation]) how many distinct UI steps hit it and in which
@@ -969,7 +1022,8 @@ def _api_endpoints_html(run: RunResult) -> str:
                     e["calls"] += int(c.get("count", 1))
                     if _api_call_is_error(c):
                         e["errors"] += int(c.get("count", 1))
-                e["statuses"].add("failed" if c.get("failed") else ("pending" if c.get("pending") else c.get("status")))
+                e["statuses"].add("cancelled" if c.get("aborted") else "failed" if c.get("failed")
+                                  else ("pending" if c.get("pending") else c.get("status")))
     if not recorded_steps:
         return ""
     if not endpoints:
@@ -1419,6 +1473,7 @@ def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeR
         'called, across every flow. A step counts once per endpoint however many flows repeat it.</p>\n  '
         + api_endpoints_table) if api_endpoints_table else ""
     heat_html = _heat_section_html(run, gap)
+    blast_html = _blast_html(run)
     footprint_table = _footprint_services_html(run)
     footprint_html = (
         '<h2>Backend services by UI step</h2>\n  <p class="subhead">Which services the trace backend saw '
@@ -1641,6 +1696,7 @@ a {{ color: var(--accent); }}
   {api_endpoints_html}
   {footprint_html}
   {heat_html}
+  {blast_html}
   {gap_html}
 
   <h2>Safety register</h2>

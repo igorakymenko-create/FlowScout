@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import codegen, heat, project_state
+from . import blast, codegen, heat, project_state
 from .change_detection import detect_changes
 from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
@@ -25,8 +25,17 @@ def _run_gap_analysis(run: RunResult, tcms_path: str, threshold: float) -> GapAn
 
 
 def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
-                    changes: ChangeReport | None = None) -> None:
+                    changes: ChangeReport | None = None, refresh_blast: bool = True) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
+    if run.blast and refresh_blast:
+        # Derived from the footprints and the heat in this same run: whatever
+        # command rewrote either (footprint, heat) must not leave it stale.
+        try:
+            run.blast = blast.analyze(run)
+        except Exception as exc:               # a stored estimate must never stop the command that is rewriting the run
+            print(f"[flowscout] blast radius dropped from this report ({type(exc).__name__}: {exc}); "
+                  "run `flowscout blast` to see why", file=sys.stderr)
+            run.blast = None
     (out_dir / "flows.json").write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
     if gap is not None:
         (out_dir / "gap_analysis.json").write_text(json.dumps(gap.to_json(), indent=2), encoding="utf-8")
@@ -183,6 +192,40 @@ def cmd_heat(args) -> None:
     _write_outputs(run, Path(args.out or args.run), gap, changes)
 
 
+def cmd_blast(args) -> None:
+    """Which flows touch each service, database and queue the footprints
+    name (an upper estimate; what a flow really needs is shown by a run with
+    the component broken). Reads flows.json only: no browser, no network."""
+    try:
+        run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"[flowscout] blast: cannot read {args.run}/flows.json: {exc!r}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        run.blast = blast.analyze(run)
+        detail = blast.component_detail(run.blast, args.component) if args.component else None
+    except blast.BlastError as exc:
+        print(f"[flowscout] blast: {exc}", file=sys.stderr)
+        sys.exit(2)
+    b = run.blast
+    print(f"[flowscout] blast radius (an UPPER estimate: 'touched' is not 'needed'): {len(b['components'])} component(s) "
+          f"over {b['flows']} flow(s); {b['steps_reliable']} of {b['steps']} steps were read completely", file=sys.stderr)
+    for c in b["components"][:15]:
+        weight = "-" if c["weight"] is None else str(c["weight"])
+        flags = (" ubiquitous" if c["ubiquitous"] else "") + (" (coarse: no address in spans)" if c["coarse"] else "")
+        print(f"[flowscout]   {c['id']}: touched {c['touched_total']}, unknown {c['unknown_total']}, "
+              f"not touched {c['untouched_total']}, heat {weight}{flags}", file=sys.stderr)
+    out = Path(args.out or args.run)
+    if detail is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "blast.json").write_text(json.dumps({"format": blast.FORMAT, "run": str(args.run), "component": detail},
+                                                   indent=2), encoding="utf-8")
+        print(f"[flowscout] blast: {args.component}: touched {detail['touched']}, unknown {detail['unknown']} "
+              f"-> {out / 'blast.json'}", file=sys.stderr)
+    gap, changes = _load_siblings(Path(args.run))
+    _write_outputs(run, out, gap, changes, refresh_blast=False)         # analysed just above
+
+
 def cmd_confirm(args) -> None:
     # --variant must match whatever the crawl ran under, or this writes
     # a confirmation into the wrong (or a brand-new) state file --
@@ -270,6 +313,15 @@ def main(argv=None):
     p_heat.add_argument("--min-count", type=int, default=heat.DEFAULT_MIN_COUNT,
                         help="list production routes the crawl did not find only from this count (default 1)")
     p_heat.set_defaults(func=cmd_heat)
+
+    p_blast = sub.add_parser(
+        "blast", help="which flows touch each service/database/queue (from the footprints in flows.json; an "
+                      "upper estimate -- 'touched' is not 'needed'); changes no flow")
+    p_blast.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
+    p_blast.add_argument("--component", help='one unit to detail and select, e.g. "service:payment", '
+                                             '"db:redis@valkey-cart:6379", "queue:kafka:orders"')
+    p_blast.add_argument("--out", help="output directory (default: overwrite --run in place)")
+    p_blast.set_defaults(func=cmd_blast)
 
     p_confirm = sub.add_parser(
         "confirm", help="record an operator decision against a flow identity (survives re-crawls)")

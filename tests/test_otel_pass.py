@@ -115,7 +115,7 @@ def test_a_step_without_trace_ids_is_left_alone_and_a_run_without_any_says_why()
 
 def test_a_complete_step_is_never_read_again_and_a_partial_one_is_finished():
     clock = FakeClock()
-    done = _step(["1" * 32], footprint={"status": "complete", "services": ["kept"], "traces_found": 1, "traces_total": 1})
+    done = _step(["1" * 32], footprint={"status": "complete", "services": ["kept"], "db_instances": [], "traces_found": 1, "traces_total": 1})
     todo = _step([TRACE_ID], footprint={"status": "partial", "traces_found": 0, "traces_total": 1})
     asked = []
 
@@ -539,7 +539,7 @@ def test_a_step_shared_by_flows_is_read_once_after_a_reload_and_every_copy_gets_
 
 def test_an_already_read_copy_is_shared_with_the_others_without_asking_the_backend():
     run = _reloaded_shared_run()
-    run.flows[0].transitions[0].backend_footprint = {"status": "complete", "span_count": 3, "traces_found": 1, "traces_total": 1}
+    run.flows[0].transitions[0].backend_footprint = {"status": "complete", "span_count": 3, "db_instances": [], "traces_found": 1, "traces_total": 1}
     status = read_footprints(run, _cfg(), fetch=lambda t: 1 / 0)
     assert status.startswith("ok: all 1 traced steps were already complete")
     assert run.flows[1].transitions[0].backend_footprint["span_count"] == 3
@@ -571,3 +571,58 @@ def test_copies_of_a_shared_step_do_not_share_their_nested_footprint_data():
     first, second = (f.transitions[0].backend_footprint for f in run.flows)
     first["services"].append("changed-in-one-copy")
     assert "changed-in-one-copy" not in second["services"]
+
+
+# ----------------------------- "complete" is about the trace, not about the request having ended
+
+def _step_with_calls(calls, ids=(TRACE_ID,)):
+    t = _step(ids)
+    t.api_calls = calls
+    return t
+
+
+def test_unfinished_calls_are_the_pending_and_failed_ones_only():
+    t = _step_with_calls([{"method": "POST", "path": "/api/checkout", "status": None, "count": 1, "pending": True},
+                          {"method": "GET", "path": "/api/cart", "status": 200, "count": 1},
+                          {"method": "GET", "path": "/api/x", "status": None, "count": 1, "failed": True}])
+    assert otel.unfinished_calls(t) == ["GET /api/x", "POST /api/checkout"]
+    assert otel.unfinished_calls(_step_with_calls([])) == [] and otel.unfinished_calls(_step_with_calls(None)) == []
+
+
+def test_a_complete_footprint_of_a_pending_request_carries_the_flag():
+    step = _step_with_calls([{"method": "POST", "path": "/api/checkout", "status": None, "count": 1, "pending": True}])
+    clock = FakeClock()
+    read_footprints(_run(step), _cfg(), fetch=lambda t: parse_spans(JAEGER_BODY), clock=clock, sleep=clock.sleep)
+    assert step.backend_footprint["status"] == "complete"
+    assert step.backend_footprint["unfinished_calls"] == ["POST /api/checkout"]
+
+
+def test_a_finished_or_unrecorded_step_has_no_flag():
+    for calls in ([{"method": "GET", "path": "/a", "status": 200, "count": 1}], None):
+        step = _step_with_calls(calls)
+        clock = FakeClock()
+        read_footprints(_run(step), _cfg(), fetch=lambda t: parse_spans(JAEGER_BODY), clock=clock, sleep=clock.sleep)
+        assert "unfinished_calls" not in step.backend_footprint
+
+
+def test_the_report_marks_the_unfinished_request_even_for_a_footprint_read_before_the_flag_existed():
+    from flowscout.report import render_html
+    step = _step_with_calls([{"method": "POST", "path": "/api/checkout", "status": None, "count": 1, "pending": True}])
+    step.backend_footprint = {"status": "complete", "services": ["frontend"], "db_systems": [], "messaging": [],
+                              "span_count": 4, "error_spans": 0, "traces_found": 1, "traces_total": 1}
+    run = _run(step)
+    run.otel_status = "ok: 1 complete"
+    html = render_html(run)
+    assert "had not finished: POST /api/checkout" in html and "not that the request ended" in html
+
+
+def test_a_complete_footprint_from_before_database_addresses_is_read_again_and_a_vanished_trace_keeps_the_old_one():
+    old = {"status": "complete", "services": ["cart"], "db_systems": ["redis"], "span_count": 9, "traces_found": 1, "traces_total": 1}
+    step = _step([TRACE_ID], footprint=dict(old))
+    clock = FakeClock()
+    read_footprints(_run(step), _cfg(), fetch=lambda t: parse_spans(JAEGER_BODY), clock=clock, sleep=clock.sleep)
+    assert "db_instances" in step.backend_footprint and step.backend_footprint["span_count"] != 9
+    gone = _step([TRACE_ID], footprint=dict(old))
+    clock = FakeClock()
+    read_footprints(_run(gone), _cfg(max_wait_s=15), fetch=lambda t: None, clock=clock, sleep=clock.sleep)
+    assert gone.backend_footprint == old                                    # the trace is gone: the old reading stays

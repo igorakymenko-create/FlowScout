@@ -95,3 +95,18 @@ def test_warning_checkpoints_are_listed_but_not_counted_as_raised_checkpoints():
     assert "Trace headers followed a redirect" in html and "only the warning(s) below" in html
     run.checkpoints.append(Checkpoint(kind="error", flow_id=None, state_fp=None, message="boom"))
     assert run.summary()["checkpoints"] == 1
+
+
+def test_a_call_the_browser_cancelled_is_worded_so_and_is_not_styled_as_an_error():
+    from flowscout.report import _api_call_is_error, _api_call_line
+    cancelled = {"method": "POST", "path": "/beacon", "status": None, "count": 1, "failed": True, "aborted": True}
+    failed = {"method": "POST", "path": "/api/x", "status": None, "count": 1, "failed": True}
+    assert not _api_call_is_error(cancelled) and _api_call_is_error(failed)
+    assert "cancelled by the browser" in _api_call_line(cancelled) and "request failed" in _api_call_line(failed)
+
+
+def test_the_endpoint_table_says_cancelled_for_a_call_the_browser_cancelled():
+    from flowscout.report import _api_endpoints_html
+    run = _run([{"method": "POST", "path": "/beacon", "status": None, "count": 1, "failed": True, "aborted": True}], [])
+    html = _api_endpoints_html(run)
+    assert "cancelled" in html and "failed" not in html

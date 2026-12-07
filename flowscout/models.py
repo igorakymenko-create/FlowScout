@@ -344,6 +344,10 @@ class RunResult:
     # Context only: nothing in identity, dedup, fingerprints or change
     # detection reads it.
     production_heat: Optional[dict] = None
+    # blast.analyze(): which flows touch each service / database / queue the
+    # footprints name -- an upper estimate ("touched", never "depends").
+    # None = not computed. Context only, like production_heat.
+    blast: Optional[dict] = None
 
     def to_json(self) -> dict:
         return {
@@ -357,6 +361,7 @@ class RunResult:
             **({"otel_status": self.otel_status} if self.otel_status != "not run" else {}),
             **({"run_status": self.run_status} if self.run_status != "complete" else {}),
             **({"production_heat": self.production_heat} if self.production_heat else {}),
+            **({"blast": self.blast} if self.blast else {}),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
@@ -377,6 +382,7 @@ class RunResult:
         run.otel_status = d.get("otel_status", "not run")
         run.run_status = d.get("run_status", "complete")
         run.production_heat = d.get("production_heat")
+        run.blast = d.get("blast")
         run.skipped_candidates = d.get("skipped_candidates", [])
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --

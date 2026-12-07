@@ -314,3 +314,29 @@ def test_encoded_slash_in_a_segment_does_not_create_a_path_level():
 def test_graphql_paths_match_case_sensitively_on_every_platform():
     assert is_graphql_path("/api/Query", ["/api/Query"])
     assert not is_graphql_path("/api/query", ["/api/Query"])
+
+
+def test_a_request_the_browser_cancelled_is_recorded_as_aborted_and_a_real_failure_is_not():
+    rec = ApiCallRecorder(["app.test"])
+    cancelled = FakeRequest("https://app.test/api/beacon", "POST")
+    failed = FakeRequest("https://app.test/api/other", "GET")
+    cancelled.failure, failed.failure = "net::ERR_ABORTED", "net::ERR_CONNECTION_REFUSED"
+    for r in (cancelled, failed):
+        rec.on_request(r)
+        rec.on_failed(r)
+    entries, _ = rec.result()
+    by_path = {e["path"]: e for e in entries}
+    assert by_path["/api/beacon"]["failed"] and by_path["/api/beacon"]["aborted"] is True
+    assert by_path["/api/other"]["failed"] and "aborted" not in by_path["/api/other"]
+    assert "ERR_" not in json.dumps(entries)                              # only the fact is kept, not the error text
+
+
+def test_a_cancelled_and_a_really_failed_request_to_one_path_stay_two_entries():
+    rec = ApiCallRecorder(["app.test"])
+    a, b = FakeRequest("https://app.test/api/x", "POST"), FakeRequest("https://app.test/api/x", "POST")
+    a.failure, b.failure = "net::ERR_ABORTED", "net::ERR_FAILED"
+    for r in (a, b):
+        rec.on_request(r)
+        rec.on_failed(r)
+    entries, _ = rec.result()
+    assert sorted(bool(e.get("aborted")) for e in entries) == [False, True]
