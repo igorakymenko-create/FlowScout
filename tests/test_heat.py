@@ -1,0 +1,455 @@
+"""Stage 4: production heat. Reading the traffic file, matching routes to the
+calls FlowScout recorded, ranking and confidence, the own-traffic warning, and
+-- as important -- that heat stays context: no identity, fingerprint or
+change-detection input ever sees it."""
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from flowscout import heat
+from flowscout.cli import main
+from flowscout.identity import flow_identity
+from flowscout.models import Flow, FlowStatus, Risk, RunResult, StateNode, Transition
+from flowscout.report import render_html
+
+HEADER = {"format": heat.FORMAT, "source": "test", "query": "q", "sampled": False, "count_unit": "requests",
+          "period": {"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T00:00:00Z"}}
+ROUTES = [
+    {"method": "GET", "route": "/api/products/{productId}", "count": 1000},
+    {"method": "GET", "route": "/api/products/featured", "count": 70},
+    {"method": "GET", "route": "/api/cart", "count": 600},
+    {"method": "POST", "route": "/api/cart", "count": 200},
+    {"method": "POST", "route": "/api/checkout", "count": 100},
+    {"method": "GET", "route": "/api/recommendations", "count": 50},
+    {"method": "GET", "route": "/healthz", "count": 9000},
+    {"method": "GET", "route": "nil", "count": 459},
+]
+
+
+def write(tmp_path, routes=ROUTES, **header):
+    p = tmp_path / "heat.json"
+    p.write_text(json.dumps({**HEADER, **header, "routes": routes}), encoding="utf-8")
+    return p
+
+
+def step(label, sig, calls, to_fp="s2", frm="s1"):
+    return Transition(from_fp=frm, to_fp=to_fp, action_label=label, action_norm_signature=sig,
+                      risk=Risk.MUTATING, api_calls=calls)
+
+
+def call(method, path):
+    return {"method": method, "path": path, "status": 200, "count": 1}
+
+
+def make_run():
+    run = RunResult(project="p", start_url="https://app.test/", config={"allowed_domains": ["app.test"], "limits": {}})
+    run.started_at, run.finished_at = "2026-12-01T10:00:00Z", "2026-12-01T10:30:00Z"
+    for fp, url in (("s1", "https://app.test/"), ("s2", "https://app.test/cart"), ("s3", "https://app.test/products/*")):
+        run.states[fp] = StateNode(fingerprint=fp, url_pattern=url, raw_url=url, title=fp, candidates=[])
+    view = step("View product", "view-product", [call("GET", "/api/products/{id}"), call("GET", "/api/cart")])
+    add = step("Add to cart", "add-to-cart", [call("POST", "/api/cart"), call("GET", "/api/cart")])
+    pay = step("Place order", "place-order", [call("POST", "/api/checkout"), call("GET", "/api/cart")])
+    page = step("Open products", "open-products", [], to_fp="s3")
+    run.flows = [
+        Flow(id=1, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[view]),
+        Flow(id=2, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[add]),
+        Flow(id=3, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[view, pay]),
+        Flow(id=4, status=FlowStatus.DUPLICATE, duplicate_of=1, dedup_reason="", transitions=[view]),
+        Flow(id=5, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[page]),
+    ]
+    return run
+
+
+def analyze(tmp_path, run=None, routes=ROUTES, **kw):
+    run = run or make_run()
+    return run, heat.analyze(run, heat.load_heat_file(write(tmp_path, routes)), **kw)
+
+
+def flow_row(ph, flow_id):
+    return next(f for f in ph["flows"] if f["flow_id"] == flow_id)
+
+
+# ------------------------------------------------------------ the file
+
+def test_json_and_csv_read_to_the_same_rows(tmp_path):
+    h1 = heat.load_heat_file(write(tmp_path))
+    csv = tmp_path / "heat.csv"
+    csv.write_text("# source: test\n# query: q\n# period_from: 2026-12-01T00:00:00Z\n# period_to: 2026-12-02T00:00:00Z\n"
+                   "# sampled: false\nmethod,route,count\nGET,/api/cart,600\nPOST,/api/cart,200\n", encoding="utf-8")
+    h2 = heat.load_heat_file(csv)
+    assert {(r.method, r.route, r.count) for r in h2.rows} <= {(r.method, r.route, r.count) for r in h1.rows}
+    assert len(h2.rows) == 2 and h2.sampled is False and h2.period_to == "2026-12-02T00:00:00Z"
+
+
+@pytest.mark.parametrize("bad", [-1, 1.5, "many", True, None])
+def test_a_count_that_is_not_a_whole_number_of_requests_is_refused(tmp_path, bad):
+    with pytest.raises(heat.HeatFileError, match="count"):
+        heat.load_heat_file(write(tmp_path, [{"method": "GET", "route": "/a", "count": bad}]))
+
+
+def test_counts_of_spans_and_urls_instead_of_routes_are_refused(tmp_path):
+    with pytest.raises(heat.HeatFileError, match="requests"):
+        heat.load_heat_file(write(tmp_path, count_unit="spans"))
+    with pytest.raises(heat.HeatFileError, match="start with"):
+        heat.load_heat_file(write(tmp_path, [{"method": "GET", "route": "https://x/a", "count": 1}]))
+    with pytest.raises(heat.HeatFileError, match="no usable"):
+        heat.load_heat_file(write(tmp_path, [{"method": "GET", "route": "nil", "count": 5}]))
+
+
+def test_whole_valued_floats_and_digit_strings_are_accepted(tmp_path):
+    h = heat.load_heat_file(write(tmp_path, [{"method": "get", "route": "/a", "count": 12.0},
+                                              {"method": "GET", "route": "/b", "count": "1_300"}]))
+    assert [(r.method, r.count) for r in h.rows] == [("GET", 12), ("GET", 1300)]
+
+
+def test_routes_without_a_route_are_counted_but_not_kept(tmp_path):
+    h = heat.load_heat_file(write(tmp_path))
+    assert h.rows_without_route == 1 and h.requests_without_route == 459
+    assert all(r.route != "nil" for r in h.rows)
+
+
+def test_repeated_rows_are_added_and_said_so(tmp_path):
+    h = heat.load_heat_file(write(tmp_path, [{"method": "GET", "route": "/a", "count": 2},
+                                              {"method": "GET", "route": "/a", "count": 3}]))
+    assert h.rows[0].count == 5 and any("added together" in w for w in h.warnings)
+
+
+def test_a_header_without_source_query_period_or_sampling_says_so(tmp_path):
+    p = tmp_path / "h.json"
+    p.write_text(json.dumps({"routes": [{"method": "GET", "route": "/a", "count": 1}]}), encoding="utf-8")
+    text = " ".join(heat.load_heat_file(p).warnings)
+    assert "sampled" in text and "source and/or the query" in text and "period" in text
+
+
+# ----------------------------------------------------------- matching
+
+@pytest.mark.parametrize("route", ["/api/p/{id}", "/api/p/[id]", "/api/p/:id", "/api/p/<id>", "/api/p/*"])
+def test_every_common_parameter_style_matches_a_placeholder(route):
+    assert heat.match_literals("/api/p/{id}", heat._template_segments(route)) == 2
+    assert heat.match_literals("/api/p/OLJCESPC7Z", heat._template_segments(route)) == 2
+
+
+def test_a_placeholder_cannot_claim_a_literal_route_but_a_literal_can_match_it():
+    featured = heat._template_segments("/api/products/featured")
+    assert heat.match_literals("/api/products/{id}", featured) is None
+    assert heat.match_literals("/api/products/featured", featured) == 3
+    assert heat.match_literals("/api/products/other", featured) is None
+
+
+def test_lengths_must_agree():
+    assert heat.match_literals("/api/p", heat._template_segments("/api/p/{id}")) is None
+    assert heat.match_literals("/api/p/1/x", heat._template_segments("/api/p/{id}")) is None
+
+
+def test_the_route_with_most_literal_segments_wins_and_a_tie_is_reported():
+    m = heat._Matcher([heat.HeatRow("GET", "/api/products/{id}", 10), heat.HeatRow("GET", "/api/products/featured", 3)])
+    assert m.match("GET", "/api/products/featured")["route"] == "/api/products/featured"
+    tie = heat._Matcher([heat.HeatRow("GET", "/api/{a}/x", 10), heat.HeatRow("GET", "/api/{b}/x", 3)])
+    got = tie.match("GET", "/api/q/x")
+    assert got["tied"] and got["tied_routes"] == ["/api/{a}/x", "/api/{b}/x"]
+
+
+def test_method_must_agree_unless_the_file_has_none():
+    m = heat._Matcher([heat.HeatRow("POST", "/api/cart", 5)])
+    assert m.match("GET", "/api/cart") is None
+    assert heat._Matcher([heat.HeatRow("", "/api/cart", 5)]).match("GET", "/api/cart")["method_known"] is False
+
+
+def test_concrete_paths_in_the_file_match_a_placeholder_call():
+    m = heat._Matcher([heat.HeatRow("GET", "/api/orders/48151623", 5)])
+    assert m.match("GET", "/api/orders/{id}")["count"] == 5
+
+
+# --------------------------------------------------------- the analysis
+
+def test_flow_heat_is_the_count_of_the_last_steps_most_specific_call(tmp_path):
+    _, ph = analyze(tmp_path)
+    assert flow_row(ph, 2)["call"] == "POST /api/cart" and flow_row(ph, 2)["count"] == 200
+    assert flow_row(ph, 3)["call"] == "POST /api/checkout" and flow_row(ph, 3)["count"] == 100
+
+
+def test_a_mutating_call_beats_a_read_and_a_call_few_steps_share_beats_a_shared_one(tmp_path):
+    _, ph = analyze(tmp_path)
+    assert flow_row(ph, 1)["call"] == "GET /api/products/{id}"          # the cart read is made by all three steps
+    assert flow_row(ph, 1)["count"] == 1000 and flow_row(ph, 1)["confidence"] == "high"
+
+
+def test_a_call_shared_by_several_steps_is_medium_and_says_so(tmp_path):
+    run = make_run()
+    run.flows[0].transitions = [step("View cart", "view-cart", [call("GET", "/api/cart")])]
+    run.flows[1].transitions = [step("Cart again", "cart-again", [call("GET", "/api/cart")])]
+    _, ph = analyze(tmp_path, run)
+    row = flow_row(ph, 1)
+    assert row["confidence"] == "medium" and "shared: 4 UI steps" in row["note"]  # view-cart, cart-again and the two steps of flow 3
+
+
+def test_duplicate_flows_get_no_row_and_ranks_follow_counts(tmp_path):
+    _, ph = analyze(tmp_path)
+    assert 4 not in {f["flow_id"] for f in ph["flows"]}
+    ranked = [(f["flow_id"], f["rank"]) for f in ph["flows"] if f["rank"]]
+    assert ranked == [(1, 1), (2, 2), (3, 3)]
+
+
+def test_equal_counts_share_a_rank(tmp_path):
+    routes = [{"method": "POST", "route": "/api/cart", "count": 7}, {"method": "POST", "route": "/api/checkout", "count": 7},
+              {"method": "GET", "route": "/api/products/{p}", "count": 1}]
+    _, ph = analyze(tmp_path, routes=routes)
+    assert flow_row(ph, 2)["rank"] == flow_row(ph, 3)["rank"] == 1
+
+
+def test_a_call_not_in_the_file_is_unranked_not_zero(tmp_path):
+    _, ph = analyze(tmp_path, routes=[ROUTES[0], ROUTES[2]])
+    row = flow_row(ph, 3)
+    assert row["count"] is None and row["rank"] is None and row["confidence"] == "none" and not row["hot"]
+
+
+def test_a_step_without_an_api_call_matches_by_page_route_at_low_confidence_and_is_not_ranked(tmp_path):
+    routes = ROUTES + [{"method": "GET", "route": "/products/{id}", "count": 99999}]
+    _, ph = analyze(tmp_path, routes=routes)
+    row = flow_row(ph, 5)
+    assert row["confidence"] == "low" and row["count"] == 99999 and row["rank"] is None and not row["hot"]
+
+
+def test_the_hot_threshold_ignores_probes_and_routes_without_a_template(tmp_path):
+    _, ph = analyze(tmp_path)
+    # kept: 1000, 70, 600, 200, 100, 50 -> 75% quantile of the six counts; the 9000 probe and 459 nil row are out
+    assert ph["settings"]["hot_threshold"] == pytest.approx(heat.hot_threshold([1000, 70, 600, 200, 100, 50], 0.75))
+    assert ph["rows"]["ignored"] == 1 and ph["rows"]["without_route"] == 1
+    assert [f["flow_id"] for f in ph["flows"] if f["hot"]] == [1]
+
+
+def test_hot_threshold_interpolates_and_handles_small_inputs():
+    assert heat.hot_threshold([], 0.75) is None
+    assert heat.hot_threshold([5], 0.75) == 5
+    assert heat.hot_threshold([1, 2, 3, 4], 0.75) == pytest.approx(3.25)
+
+
+def test_extra_ignore_patterns_apply(tmp_path):
+    _, ph = analyze(tmp_path, ignore_routes=["/api/recommendations"])
+    assert ph["rows"]["ignored"] == 2
+    assert [u["route"] for u in ph["unseen"]] == ["/api/products/featured"]
+
+
+def test_everything_ignored_is_an_error(tmp_path):
+    with pytest.raises(heat.HeatFileError, match="ignore list"):
+        analyze(tmp_path, routes=[{"method": "GET", "route": "/healthz", "count": 3}])
+
+
+def test_production_routes_no_call_matches_are_listed_by_count_with_a_floor(tmp_path):
+    _, ph = analyze(tmp_path)
+    assert ph["unseen"] == [{"method": "GET", "route": "/api/products/featured", "count": 70},
+                            {"method": "GET", "route": "/api/recommendations", "count": 50}]
+    _, ph = analyze(tmp_path, min_count=60)
+    assert [u["route"] for u in ph["unseen"]] == ["/api/products/featured"]
+
+
+def test_bad_settings_are_refused(tmp_path):
+    for kw in ({"hot_quantile": 1.0}, {"hot_quantile": 0}, {"min_count": -1}, {"min_count": 1.5}):
+        with pytest.raises(heat.HeatFileError):
+            analyze(tmp_path, **kw)
+
+
+def test_api_calls_are_mapped_to_their_production_route(tmp_path):
+    _, ph = analyze(tmp_path)
+    assert ph["calls"]["GET /api/products/{id}"]["route"] == "/api/products/{productId}"
+
+
+# ------------------------------------------------------ own traffic
+
+def window(frm, to, reason="crawl"):
+    return {"from": frm, "to": to, "reason": reason}
+
+
+def test_a_period_that_covers_the_run_without_excluding_it_warns(tmp_path):
+    _, ph = analyze(tmp_path)
+    assert any("overlaps this run" in w for w in ph["warnings"])
+
+
+def test_an_exclusion_that_covers_the_run_silences_the_warning(tmp_path):
+    p = write(tmp_path, excluded_windows=[window("2026-12-01T09:59:00Z", "2026-12-01T10:31:00Z")])
+    ph = heat.analyze(make_run(), heat.load_heat_file(p))
+    assert not any("overlaps" in w for w in ph["warnings"])
+
+
+def test_an_exclusion_that_covers_only_part_of_the_run_still_warns(tmp_path):
+    p = write(tmp_path, excluded_windows=[window("2026-12-01T10:00:00Z", "2026-12-01T10:10:00Z")])
+    assert any("overlaps" in w for w in heat.analyze(make_run(), heat.load_heat_file(p))["warnings"])
+
+
+def test_two_exclusions_that_together_cover_the_run_do_not_warn(tmp_path):
+    p = write(tmp_path, excluded_windows=[window("2026-12-01T10:00:00Z", "2026-12-01T10:15:00Z"),
+                                           window("2026-12-01T10:14:00Z", "2026-12-01T10:30:00Z")])
+    assert not any("overlaps" in w for w in heat.analyze(make_run(), heat.load_heat_file(p))["warnings"])
+
+
+def test_a_period_outside_the_run_does_not_warn(tmp_path):
+    p = write(tmp_path, period={"from": "2026-11-01T00:00:00Z", "to": "2026-11-02T00:00:00Z"})
+    assert not any("overlaps" in w for w in heat.analyze(make_run(), heat.load_heat_file(p))["warnings"])
+
+
+def test_other_known_runs_are_checked_too(tmp_path):
+    known = [("the run in elsewhere", [(datetime(2026, 12, 1, 12, tzinfo=timezone.utc),
+                                        datetime(2026, 12, 1, 13, tzinfo=timezone.utc))])]
+    p = write(tmp_path, excluded_windows=[window("2026-12-01T09:00:00Z", "2026-12-01T11:00:00Z")])
+    ph = heat.analyze(make_run(), heat.load_heat_file(p), known_runs=known)
+    assert [w for w in ph["warnings"] if "elsewhere" in w]
+
+
+def test_a_malformed_window_or_period_is_refused(tmp_path):
+    with pytest.raises(heat.HeatFileError, match="from"):
+        heat.load_heat_file(write(tmp_path, excluded_windows=[{"from": "yesterday", "to": "now"}]))
+    with pytest.raises(heat.HeatFileError, match="ISO"):
+        heat.load_heat_file(write(tmp_path, period={"from": "soon", "to": "later"}))
+
+
+# ------------------------------------------------- heat stays context
+
+def test_heat_changes_nothing_a_fingerprint_identity_or_flow_list_reads(tmp_path):
+    run = make_run()
+    before_ids = [flow_identity(f, run.states) for f in run.flows]
+    before = run.to_json()
+    run.production_heat = heat.analyze(run, heat.load_heat_file(write(tmp_path)))
+    after = run.to_json()
+    assert after.pop("production_heat")
+    assert after == before
+    assert [flow_identity(f, run.states) for f in run.flows] == before_ids
+
+
+def test_nothing_that_decides_identity_imports_heat():
+    import pathlib
+    for name in ("fingerprint", "identity", "change_detection", "semantic_dedup", "project_state", "crawler", "actions"):
+        text = pathlib.Path(heat.__file__).with_name(name + ".py").read_text(encoding="utf-8")
+        assert "production_heat" not in text and "import heat" not in text and "from .heat" not in text, name
+
+
+def test_heat_survives_a_flows_json_round_trip(tmp_path):
+    run = make_run()
+    run.production_heat = heat.analyze(run, heat.load_heat_file(write(tmp_path)))
+    back = RunResult.from_json(json.loads(json.dumps(run.to_json())))
+    assert back.production_heat == run.production_heat
+    assert RunResult.from_json(json.loads(json.dumps(make_run().to_json()))).production_heat is None
+
+
+# ------------------------------------------------------------ report
+
+def test_the_report_shows_flows_steps_and_what_the_crawl_missed(tmp_path):
+    run = make_run()
+    run.production_heat = heat.analyze(run, heat.load_heat_file(write(tmp_path)))
+    html = render_html(run)
+    assert "Production heat" in html and "POST /api/checkout" in html and "Steps by heat" in html
+    assert "/api/recommendations" in html and "<b class=\"api-err\">hot</b>" in html
+    assert "production route /api/products/{productId}" in html
+
+
+def test_a_route_name_is_escaped_in_the_report(tmp_path):
+    run = make_run()
+    evil = [{"method": "POST", "route": "/api/<script>alert(1)</script>", "count": 5}] + ROUTES[:5]
+    run.production_heat = heat.analyze(run, heat.load_heat_file(write(tmp_path, evil)))
+    assert "<script>alert(1)</script>" not in render_html(run)
+
+
+def test_a_report_without_heat_has_no_heat_section():
+    assert "Production heat" not in render_html(make_run())
+
+
+# --------------------------------------------------------------- the CLI
+
+def test_cli_adds_heat_to_an_existing_run(tmp_path, capsys):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "flows.json").write_text(json.dumps(make_run().to_json()), encoding="utf-8")
+    main(["heat", "--run", str(run_dir), "--file", str(write(tmp_path)), "--ignore", "/api/recommendations"])
+    err = capsys.readouterr().err
+    assert "heat: 4 flow(s) matched" in err and "heat warning" in err
+    stored = json.loads((run_dir / "flows.json").read_text(encoding="utf-8"))
+    assert stored["production_heat"]["flows"] and "Production heat" in (run_dir / "report.html").read_text(encoding="utf-8")
+
+
+def test_cli_stops_on_a_bad_file_and_leaves_the_run_alone(tmp_path, capsys):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    original = json.dumps(make_run().to_json())
+    (run_dir / "flows.json").write_text(original, encoding="utf-8")
+    bad = write(tmp_path, [{"method": "GET", "route": "/a", "count": -3}])
+    with pytest.raises(SystemExit) as exc:
+        main(["heat", "--run", str(run_dir), "--file", str(bad)])
+    assert exc.value.code == 2 and "count" in capsys.readouterr().err
+    assert (run_dir / "flows.json").read_text(encoding="utf-8") == original
+
+
+# ---------------------------------------- priorities and boundaries (added after mutation testing)
+
+def single_step_run(*calls_):
+    run = make_run()
+    run.flows = [Flow(id=1, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="",
+                      transitions=[step("Do it", "do-it", list(calls_))])]
+    return run
+
+
+def test_with_equal_sharing_a_mutating_call_is_the_one_chosen(tmp_path):
+    run = single_step_run(call("GET", "/api/a"), call("POST", "/api/b"))
+    routes = [{"method": "GET", "route": "/api/a", "count": 900}, {"method": "POST", "route": "/api/b", "count": 4}]
+    _, ph = analyze(tmp_path, run, routes)
+    assert flow_row(ph, 1)["call"] == "POST /api/b" and flow_row(ph, 1)["count"] == 4
+
+
+def test_a_tie_between_routes_is_medium_and_names_both(tmp_path):
+    run = single_step_run(call("GET", "/api/q/x"))
+    routes = [{"method": "GET", "route": "/api/{a}/x", "count": 9}, {"method": "GET", "route": "/api/{b}/x", "count": 3}]
+    _, ph = analyze(tmp_path, run, routes)
+    row = flow_row(ph, 1)
+    assert row["confidence"] == "medium" and "/api/{a}/x, /api/{b}/x" in row["note"] and row["count"] == 9
+
+
+def test_a_route_without_a_method_is_medium(tmp_path):
+    run = single_step_run(call("GET", "/api/a"))
+    _, ph = analyze(tmp_path, run, [{"method": "", "route": "/api/a", "count": 9}, {"method": "GET", "route": "/api/z", "count": 1}])
+    row = flow_row(ph, 1)
+    assert row["confidence"] == "medium" and "no method" in row["note"]
+
+
+def test_a_flow_exactly_at_the_hot_threshold_is_hot(tmp_path):
+    run = single_step_run(call("GET", "/api/a"))
+    routes = [{"method": "GET", "route": "/api/a", "count": 20}, {"method": "GET", "route": "/api/b", "count": 10},
+              {"method": "GET", "route": "/api/c", "count": 30}]
+    _, ph = analyze(tmp_path, run, routes, hot_quantile=0.5)
+    assert ph["settings"]["hot_threshold"] == 20 and flow_row(ph, 1)["hot"] is True
+
+
+def test_a_methodless_row_does_not_make_a_tie_with_a_row_that_has_a_method(tmp_path):
+    run = single_step_run(call("GET", "/api/q/x"))
+    routes = [{"method": "GET", "route": "/api/{a}/x", "count": 9}, {"method": "", "route": "/api/{b}/x", "count": 3}]
+    _, ph = analyze(tmp_path, run, routes)
+    assert flow_row(ph, 1)["confidence"] == "high" and flow_row(ph, 1)["route"] == "/api/{a}/x"
+
+
+def test_a_production_route_with_another_method_than_every_call_is_not_seen(tmp_path):
+    run = single_step_run(call("GET", "/api/cart"))
+    routes = [{"method": "GET", "route": "/api/cart", "count": 5}, {"method": "POST", "route": "/api/cart", "count": 8}]
+    _, ph = analyze(tmp_path, run, routes)
+    assert ph["unseen"] == [{"method": "POST", "route": "/api/cart", "count": 8}]
+
+
+# ------------------------------------------ found by the code review
+
+def test_a_flow_with_no_call_shows_a_dash_not_an_escaped_entity(tmp_path):
+    run = make_run()
+    run.flows[4].transitions = [step("Nothing", "nothing", [], to_fp=None)]
+    run.production_heat = heat.analyze(run, heat.load_heat_file(write(tmp_path)))
+    html = render_html(run)
+    assert "&amp;ndash;" not in html and "&ndash;" in html
+
+
+@pytest.mark.parametrize("bad", ["Infinity", "-Infinity", "NaN"])
+def test_a_non_finite_count_is_a_file_error_not_a_crash(tmp_path, bad):
+    p = tmp_path / "h.json"
+    p.write_text('{"routes": [{"method": "GET", "route": "/a", "count": %s}]}' % bad, encoding="utf-8")
+    with pytest.raises(heat.HeatFileError, match="count"):
+        heat.load_heat_file(p)
+
+
+def test_cli_reports_a_missing_run_directory_cleanly(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["heat", "--run", str(tmp_path / "nope"), "--file", str(write(tmp_path))])
+    assert exc.value.code == 2 and "heat:" in capsys.readouterr().err

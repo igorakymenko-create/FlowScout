@@ -866,6 +866,79 @@ def _footprint_conditions_note(run: RunResult) -> str:
     )
 
 
+_HEAT_CONFIDENCE = {
+    "high": "high", "medium": "medium &mdash; see note", "low": "low &mdash; page only, not ranked",
+    "none": "no match",
+}
+
+
+def _heat_section_html(run: RunResult, gap: GapAnalysis | None) -> str:
+    """Production heat (heat.py): flows ranked by how often real traffic hits
+    their most specific API call, plus what production does that the crawl
+    never found. Empty when no traffic file was read."""
+    ph = run.production_heat
+    if not ph:
+        return ""
+    cov = {c.flow_id: c for c in gap.flow_coverage} if gap is not None else {}
+    s, rows = ph["settings"], ph["rows"]
+    period = f'{ph["period"]["from"] or "?"} &ndash; {ph["period"]["to"] or "?"}'
+    sampled = {True: "sampled", False: "not sampled"}.get(ph.get("sampled"), "sampling unknown")
+    parts = [
+        '<h2>Production heat</h2>',
+        '<p class="subhead">How often real traffic hits the API call behind each flow&rsquo;s last step, from a '
+        f'traffic file ({_esc(ph["source"] or "source not stated")}; {period}; {sampled}). '
+        f'{rows["used"]} route(s) used ({rows["requests_used"]} requests); {rows["ignored"]} ignored as probes/static '
+        f'and {rows["without_route"]} without a route ({rows["requests_ignored"]} requests) left out of the '
+        f'threshold. &ldquo;Hot&rdquo; = at or above the {s["hot_quantile"]:.0%} quantile of the file&rsquo;s '
+        f'route counts ({s["hot_threshold"]:g} requests). Counts are requests as the file states them, to be read '
+        'against each other, not as a share of traffic.</p>',
+    ]
+    for w in ph["warnings"]:
+        parts.append(f'<p class="subhead"><b>Note:</b> {_esc(w)}</p>')
+    if ph["flows"]:
+        body = []
+        for f in ph["flows"]:
+            c = cov.get(f["flow_id"])
+            tcms = (f'{_esc(c.status)}' + (f' &rarr; {_esc(c.matched_tcms_id)}' if c.matched_tcms_id else "")) if c else "&ndash;"
+            count = "&ndash;" if f["count"] is None else str(f["count"])
+            rank = "&ndash;" if f["rank"] is None else str(f["rank"])
+            hot = ' <b class="api-err">hot</b>' if f["hot"] else ""
+            note = f'<div class="step-note">{_esc(f["note"])}</div>' if f["note"] else ""
+            route = f'<div class="step-note">route {_esc(f["route"])}</div>' if f["route"] else ""
+            body.append(
+                f'<tr><td class="num">#{f["flow_id"]}</td><td>{_esc(f["label"])}</td>'
+                f'<td><span class="mono">{_esc(f["call"]) if f["call"] else "&ndash;"}</span>{route}{note}</td>'
+                f'<td class="num">{count}{hot}</td><td class="num">{rank}</td>'
+                f'<td>{_HEAT_CONFIDENCE.get(f["confidence"], _esc(f["confidence"]))}</td><td>{tcms}</td></tr>')
+        parts.append(
+            '<div class="table-scroll"><table class="data-table"><thead><tr><th class="num">Flow</th>'
+            '<th>Last step</th><th>Call chosen (most specific)</th><th class="num">Requests</th>'
+            '<th class="num">Rank</th><th>Confidence</th><th>TCMS</th></tr></thead>'
+            f'<tbody>{"".join(body)}</tbody></table></div>')
+    if ph["steps"]:
+        body = []
+        for st in ph["steps"]:
+            ids = ", ".join(f"#{i}" for i in st["flows"][:8]) + (f" +{len(st['flows']) - 8}" if len(st["flows"]) > 8 else "")
+            body.append(f'<tr><td>{_esc(st["label"])}</td><td><span class="mono">{_esc(st["call"])}</span></td>'
+                        f'<td class="num">{st["count"]}</td><td>{_esc(st["confidence"])}</td><td>{_esc(ids)}</td></tr>')
+        more = f" (top {len(ph['steps'])} of {ph['steps_total']})" if ph["steps_total"] > len(ph["steps"]) else ""
+        parts.append(
+            f'<h3>Steps by heat{more}</h3><div class="table-scroll"><table class="data-table"><thead><tr>'
+            '<th>Step</th><th>Call chosen</th><th class="num">Requests</th><th>Confidence</th><th>In flows</th></tr></thead>'
+            f'<tbody>{"".join(body)}</tbody></table></div>')
+    if ph["unseen"]:
+        body = "".join(f'<tr><td><span class="mono">{_esc(u["method"] or "?")} {_esc(u["route"])}</span></td>'
+                       f'<td class="num">{u["count"]}</td></tr>' for u in ph["unseen"])
+        more = f" (top {len(ph['unseen'])} of {ph['unseen_total']})" if ph["unseen_total"] > len(ph["unseen"]) else ""
+        parts.append(
+            f'<h3>Seen in production, no step of this crawl calls it{more}</h3>'
+            '<p class="subhead">Not &ldquo;unused&rdquo; in either direction: the crawl may not have reached it, or the '
+            'route is named differently in the file than in the recorded calls.</p>'
+            '<div class="table-scroll"><table class="data-table"><thead><tr><th>Route</th>'
+            f'<th class="num">Requests</th></tr></thead><tbody>{body}</tbody></table></div>')
+    return "\n  ".join(parts)
+
+
 def _api_endpoints_html(run: RunResult) -> str:
     """Run-level "UI step -> API endpoint" table: for each (method, path
     [, GraphQL operation]) how many distinct UI steps hit it and in which
@@ -909,8 +982,11 @@ def _api_endpoints_html(run: RunResult) -> str:
         statuses = ", ".join(str(x) for x in sorted(e["statuses"], key=str))
         err_cls = ' class="api-err"' if e["errors"] else ""
         op_html = f' <span class="step-note">[{_esc(op)}]</span>' if op else ""
+        prod = (run.production_heat or {}).get("calls", {}).get(f"{method} {path}")
+        prod_html = (f'<div class="step-note">production route {_esc(prod["route"])} &middot; {prod["count"]} requests</div>'
+                     if prod else "")
         rows.append(
-            f'<tr{err_cls}><td><span class="mono">{_esc(method)} {_esc(path)}</span>{op_html}</td>'
+            f'<tr{err_cls}><td><span class="mono">{_esc(method)} {_esc(path)}</span>{op_html}{prod_html}</td>'
             f'<td class="num">{len(e["steps"])}</td><td class="num">{len(flow_ids)}</td>'
             f'<td class="num">{e["calls"]}</td><td>{_esc(statuses)}</td><td>{_esc(shown)}</td></tr>')
     return ('<div class="table-scroll"><table class="data-table"><thead><tr><th>Endpoint</th>'
@@ -1342,6 +1418,7 @@ def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeR
         '<h2>API endpoints by UI step</h2>\n  <p class="subhead">Which backend endpoints the UI steps '
         'called, across every flow. A step counts once per endpoint however many flows repeat it.</p>\n  '
         + api_endpoints_table) if api_endpoints_table else ""
+    heat_html = _heat_section_html(run, gap)
     footprint_table = _footprint_services_html(run)
     footprint_html = (
         '<h2>Backend services by UI step</h2>\n  <p class="subhead">Which services the trace backend saw '
@@ -1563,6 +1640,7 @@ a {{ color: var(--accent); }}
   {flows_html}
   {api_endpoints_html}
   {footprint_html}
+  {heat_html}
   {gap_html}
 
   <h2>Safety register</h2>

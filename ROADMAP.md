@@ -6717,3 +6717,104 @@ is an optional layer on top that adds information, never a requirement.
   conditions". Because of that the header values are opaque random
   identifiers and nothing else. The app's own backend may also forward
   `baggage` to its outgoing calls (OpenTelemetry SDKs do by default).
+
+## Backend footprint, Stage 4: production heat from a traffic file (done, Dec 2026)
+
+`flowscout heat --run DIR --file traffic.json|csv` matches a file of
+production request counts to the API calls the crawl recorded and adds a
+"Production heat" section to the report. It reads two files and calls
+nothing; it changes no flow. Code: `flowscout/heat.py`, stored in
+`RunResult.production_heat`, tests `tests/test_heat.py`.
+
+### Decisions (confirmed by the reviewer, with amendments)
+
+- **D1, a neutral file, not a backend.** Format `flowscout-heat/1` (JSON,
+  or CSV with `# key: value` header lines): `method, route, count` plus a
+  header with source, **the query that produced it**, period, **whether the
+  counts are sampled**, `count_unit: "requests"` and `excluded_windows`.
+  Readers for Tempo/Prometheus/Jaeger are separate and produce this file.
+- **`count` is requests, not spans.** One request that produced two spans
+  (old and new HTTP semantic conventions, client and server) must be one in
+  the file. Name aliases do not fix that (they unify names, the duplicate
+  span stays); the reader needs a one-request-one-span rule. Measured on
+  the demo: every `/api/cart` request had two server spans. The importer
+  cannot undo it; it can only say, in the header it requires, how the
+  numbers were made.
+- **D4, own traffic is excluded when the file is made**, not by the
+  importer: an aggregate cannot be subtracted from. The header lists the
+  excluded windows; the importer **warns** when the file's period overlaps
+  this run (or a `--known-run DIR`) and the exclusions do not cover its
+  whole window (a partial cover warns too). In real use the crawl runs on
+  staging and heat is read from production, so this mostly concerns a demo.
+- **D2, matching at API-call level.** A route template (`{id}`, `[id]`,
+  `:id`, `<id>`, `*`, or a concrete id) matches a recorded path segment by
+  segment; a call's own `{id}` fits only a template parameter (it must not
+  claim `/api/products/featured`); of several matching templates the one
+  with the most literal segments wins, an equal tie is reported (medium).
+  Heat is computed **per step**; a flow's heat is that of its last step.
+  The step's call is the "most specific": a mutating call over a read, then
+  the call fewest steps make, then more literal segments. The report names
+  the call it chose. A call that many steps make is **shared**: the flow
+  keeps the number but is marked medium, with how many steps share it.
+- **D3, confidence.** high = method and template matched, call not shared;
+  medium = shared, tied, or the file gives no method; low = matched by the
+  page's route only (a step with no API call); none = no route in the file
+  matches (not zero: unknown). Only high and medium are ranked (ties share
+  a rank). Hot = at or above the 75% quantile (`--hot-quantile`) of the
+  file's route counts, taken **after** dropping probes/static/no-route rows
+  (`--ignore` adds patterns), so 459 `route=nil` requests do not move it.
+- **D5, counts and ranks, not percentages.** Also: production routes no
+  step of the crawl calls are listed with a floor (`--min-count`), worded as
+  "no step of this crawl calls it", never "unused".
+- The endpoint table gains the matched production route and its count: the
+  per-product endpoints of Stage 1 can now be read as one template.
+
+### What it does not do
+
+- It does not feed identity: no fingerprint, flow identity, dedup or change
+  detection reads heat (a test fails if any of them imports it, and another
+  proves `flows.json` is byte-equal apart from the one new key).
+- No Tempo/Jaeger/Prometheus reader ships; the one used for verification
+  is a scratch script (query below). GraphQL is one route
+  (`POST /graphql`): all its operations are one shared call.
+- The web UI has no heat field yet.
+- A route written differently in the file than recorded (Next.js names
+  `/api/products/[productId]/index`) does not match until the reader
+  normalizes it: it shows as "no match", never as zero.
+
+### Checked live on the OpenTelemetry demo (Dec 2026)
+
+Crawl (25 flows) and a handoff (Add To Cart, Place Order) run first; then
+the demo's own load generator for 11 minutes with nothing else running; the
+file was made from Tempo 3.0 TraceQL metrics (scratch reader, not shipped):
+
+    {resource.service.name="frontend" && kind=server && span.http.request.method != nil}
+      | count_over_time() by (span.http.route, span.http.request.method)
+
+with `step=60s` (a step as long as the whole period returned no series),
+samples summed, and `.../index` stripped from Next.js route names.
+
+- **Own traffic:** a file for 14:36-14:52 that covers the crawl, with no
+  exclusion, produced the warning naming the crawl's window; the clean
+  window (14:41:30-14:52:30, 7046 requests, 2710 on named routes) did not.
+- **Matching:** the handoff's `POST /api/cart` matched `POST /api/cart` (191,
+  high, rank 1). In the crawl, `GET /api/recommendations` (699) and
+  `GET /api/products` (230) matched and were marked medium (shared by 5 and
+  9 steps); steps with no API call matched `/` and `/cart` by page, low, not
+  ranked. The production list showed `/api/products/[productId]` (355) as
+  "no step of this crawl calls it": true for this crawl's recorded calls (why the
+  crawl recorded no `/api/products/{id}` call was not investigated).
+- **`POST /api/checkout` did not match: no number, not zero.** On the demo's
+  Next.js server POST requests carry no `http.route` (24 `POST nil` rows),
+  so the file has nothing to match. Shown as "no match", never as 0.
+- **The weight order was not reproduced as stated, and it could not be:**
+  the generator's `flood_home` (weight 5) only requests `/` when a flagd
+  flag is on (it is not here), and `/api/recommendations`, `/api/cart`
+  also come from every page load, not only from the generator's own tasks.
+  What does follow from the generator's code and shows in the file:
+  `browse_product` (10) makes the product route the busiest API route
+  (322 + 33), and `add_to_cart`/`checkout`/`checkout_multi` together explain
+  `POST /api/cart` well above `POST /api/checkout`. A strict ranking of the
+  last pair would need a longer run; not done.
+- Before/after: no crawler code was touched; the existing 323 tests pass
+  unchanged, and a test shows `flows.json` is equal apart from the one key.

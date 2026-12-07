@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import codegen, project_state
+from . import codegen, heat, project_state
 from .change_detection import detect_changes
 from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
@@ -134,19 +134,53 @@ def cmd_footprint(args) -> None:
     failed = run.otel_status.startswith(("unavailable", "error"))
     if failed and previous_status != "not run":
         run.otel_status = previous_status          # keep the good status; per-step data was only ever improved
+    gap, changes = _load_siblings(Path(args.run))
+    _write_outputs(run, out, gap, changes)
+    if failed:
+        sys.exit(1)
+
+
+def _load_siblings(run_dir: Path):
+    """The gap analysis and change report an earlier pass left next to
+    flows.json, so a re-render does not silently drop their sections."""
     gap = changes = None
-    gap_path = Path(args.run) / "gap_analysis.json"
+    gap_path = run_dir / "gap_analysis.json"
     if gap_path.exists():
         gap = GapAnalysis.from_json(json.loads(gap_path.read_text(encoding="utf-8")))
-    change_path = Path(args.run) / "change_report.json"
+    change_path = run_dir / "change_report.json"
     if change_path.exists():
         data = json.loads(change_path.read_text(encoding="utf-8"))
         changes = ChangeReport(project=data["project"], baseline=data["baseline"],
                                environment_mismatch=data.get("environment_mismatch"),
                                events=[ChangeEvent(**e) for e in data.get("events", [])])
-    _write_outputs(run, out, gap, changes)
-    if failed:
-        sys.exit(1)
+    return gap, changes
+
+
+def cmd_heat(args) -> None:
+    """Match a production-traffic file (see heat.py for the format) against
+    an existing crawl and add the "production heat" section to its report.
+    Reads two files, calls nothing, changes no flow."""
+    known = []
+    try:
+        run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+        for d in args.known_run or []:
+            other = RunResult.from_json(json.loads((Path(d) / "flows.json").read_text(encoding="utf-8")))
+            known.append((f"the run in {d}", heat.run_windows(other)))
+        data = heat.load_heat_file(args.file)
+        run.production_heat = heat.analyze(
+            run, data, ignore_routes=args.ignore or [], hot_quantile=args.hot_quantile,
+            min_count=args.min_count, known_runs=known)
+    except (heat.HeatFileError, OSError, ValueError, KeyError, ArithmeticError) as exc:
+        print(f"[flowscout] heat: {exc}", file=sys.stderr)
+        sys.exit(2)
+    ph = run.production_heat
+    n_hot = sum(1 for f in ph["flows"] if f["hot"])
+    print(f"[flowscout] heat: {len(ph['flows'])} flow(s) matched against {ph['rows']['used']} route(s) "
+          f"({n_hot} hot, {ph['unseen_total']} seen in production but not found by the crawl)", file=sys.stderr)
+    for w in ph["warnings"]:
+        print(f"[flowscout] heat warning: {w}", file=sys.stderr)
+    gap, changes = _load_siblings(Path(args.run))
+    _write_outputs(run, Path(args.out or args.run), gap, changes)
 
 
 def cmd_confirm(args) -> None:
@@ -220,6 +254,22 @@ def main(argv=None):
     p_footprint.add_argument("--url", help="override the backend URL from the run's config")
     p_footprint.add_argument("--wait", type=float, help="seconds to wait for traces to settle (default 60)")
     p_footprint.set_defaults(func=cmd_footprint)
+
+    p_heat = sub.add_parser(
+        "heat", help="add production heat (how often real traffic hits each flow's API call) from a "
+                     "traffic file of method,route,count (see flowscout/heat.py); changes no flow")
+    p_heat.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
+    p_heat.add_argument("--file", required=True, help="traffic file: .json (flowscout-heat/1) or .csv")
+    p_heat.add_argument("--out", help="output directory (default: overwrite --run in place)")
+    p_heat.add_argument("--ignore", action="append", metavar="PATTERN",
+                        help="route pattern to leave out (fnmatch, repeatable); probes and static files already are")
+    p_heat.add_argument("--known-run", action="append", metavar="DIR",
+                        help="another crawl whose time window must not be inside the file's counts (repeatable)")
+    p_heat.add_argument("--hot-quantile", type=float, default=heat.DEFAULT_HOT_QUANTILE,
+                        help="a flow is hot at or above this quantile of the file's route counts (default 0.75)")
+    p_heat.add_argument("--min-count", type=int, default=heat.DEFAULT_MIN_COUNT,
+                        help="list production routes the crawl did not find only from this count (default 1)")
+    p_heat.set_defaults(func=cmd_heat)
 
     p_confirm = sub.add_parser(
         "confirm", help="record an operator decision against a flow identity (survives re-crawls)")
