@@ -33,6 +33,7 @@ from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
 from .api_calls import ApiCallRecorder
+from . import otel
 from .trace_propagation import TraceInjector, new_run_id, step_key
 from .actions import discover_candidates, perform_action, current_domain, describe_action, _wait_for_render
 from .combinatorics import generate_pairwise_combinations
@@ -1202,6 +1203,23 @@ def _warn_if_start_url_not_allowed(run: RunResult, config: dict) -> None:
     ))
 
 
+def run_footprint_pass(run: RunResult, config: dict) -> None:
+    """Post-crawl: ask the configured trace backend what each traced step
+    touched (otel.read_footprints). Never fails a crawl: a bad config, an
+    unreachable backend or a bug ends as an `otel_status` the report shows.
+    A no-op without "otel_backend" -- then nothing about the run changes."""
+    block = config.get("otel_backend")
+    if not block:
+        return
+    try:
+        backend = otel.backend_from_config(block)
+        run.otel_status = otel.read_footprints(run, backend)
+    except otel.OtelBackendError as exc:
+        run.otel_status = f"unavailable: {exc}"
+    except Exception as exc:                       # same rule as the semantic-dedup pass
+        run.otel_status = f"error: {type(exc).__name__}"
+
+
 def crawl(config: dict) -> RunResult:
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
@@ -1443,6 +1461,7 @@ def crawl(config: dict) -> RunResult:
     else:
         run.semantic_dedup_status = "skipped: disabled in config"
 
+    run_footprint_pass(run, config)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return run
 
@@ -2418,5 +2437,6 @@ def run_handoff_scenario(config: dict) -> RunResult:
     else:
         run.semantic_dedup_status = "skipped: disabled in config"
 
+    run_footprint_pass(run, config)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return run

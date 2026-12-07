@@ -253,6 +253,13 @@ class Transition:
     # tagged requests carried it (the app's own ids were kept instead). One
     # of trace_ids when set -- the others are the app's.
     injected_trace_id: str = ""
+    # What the trace backend says this step touched (otel.py): services, db
+    # systems, messaging, span/error counts, plus "status" (complete /
+    # partial / not_found) and how many of the step's traces were found.
+    # None = never read (no "otel_backend", or the step has no trace ids).
+    # Like trace_ids it is random-per-execution data and feeds no fingerprint,
+    # dedup, identity or change detection.
+    backend_footprint: Optional[dict] = None
 
 
 @dataclass
@@ -326,6 +333,9 @@ class RunResult:
     # name). Empty until propagation is first used, so a run that never
     # used it serializes exactly as before.
     run_id: str = ""
+    # Outcome of the post-crawl footprint pass (otel.read_footprints): "not run",
+    # "ok: ...", "incomplete: ...", "unavailable: <reason>", "skipped: ...".
+    otel_status: str = "not run"
 
     def to_json(self) -> dict:
         return {
@@ -336,6 +346,7 @@ class RunResult:
             "finished_at": self.finished_at,
             "semantic_dedup_status": self.semantic_dedup_status,
             **({"run_id": self.run_id} if self.run_id else {}),
+            **({"otel_status": self.otel_status} if self.otel_status != "not run" else {}),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
@@ -353,6 +364,7 @@ class RunResult:
         run.finished_at = d.get("finished_at", "")
         run.semantic_dedup_status = d.get("semantic_dedup_status", "not run")
         run.run_id = d.get("run_id", "")
+        run.otel_status = d.get("otel_status", "not run")
         run.skipped_candidates = d.get("skipped_candidates", [])
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --

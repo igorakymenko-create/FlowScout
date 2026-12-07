@@ -142,6 +142,18 @@ verify quickly — it doesn't replace knowing what to point it at.
   tagged and never listed as an API call (the path must have no prefix or one
   naming otlp/otel/telemetry, so `POST /api/v1/logs` stays a normal call);
   `"telemetry_paths"` (fnmatch patterns) names any other such endpoint.
+- **Optionally reads what each step touched in the backend**
+  (`"otel_backend": {"kind": "jaeger"|"tempo", "url": ...}`) — after the crawl,
+  the trace ids of each step are looked up in Jaeger v2 or Tempo and reduced to
+  the services, database systems and message queues involved, plus span and
+  error counts (no URLs, statements or error text are kept). Needs
+  `otel_propagation`, and no package beyond Python's standard library; a
+  bearer/basic secret comes from the environment variable named in
+  `"secret_env"` (e.g. via `.env.local`), never from the config. An
+  unreachable backend ends the pass as a status in the report, not a failed
+  crawl; `flowscout footprint --run DIR` finishes the reading later, for
+  traces the backend had not ingested yet, and never replaces a better
+  reading with a worse one.
 - **Runs scripted multi-actor scenarios** (`flowscout handoff`, or the
   step-by-step builder in the local UI) for workflows no single
   autonomous persona can complete alone — an admin

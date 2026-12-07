@@ -6309,9 +6309,101 @@ it. The same errors occur with propagation off. A `handoff` scenario (add
 to cart, then place the order in the captured session) reached checkout in
 9 s. Cause of the replay timeouts is not investigated.
 
-**Still open.** Tempo (not part of the demo), and the demo is not
-deterministic enough to prove "propagation changes nothing" there; that is
-proven on the deterministic fixtures of Stage 2.
+**Crawler leads (not investigated, from review).** The ~30 currency options
+crowd out "Add To Cart" under the breadth limit: "Candidate priority for
+repeated global nav" should demote controls that repeat on every page, but
+it probably does not cover choice options (`is_choice`, `<select>`
+options) -- look there first. "Open <product>" timing out on replay: the
+demo's product and recommendation order is not stable between loads, so a
+replay that finds the element by position or by surrounding context may be
+looking for something that is gone.
+
+**Still open.** The demo is not deterministic enough to prove "propagation
+changes nothing" there; that is proven on the deterministic fixtures of
+Stage 2.
+
+## Backend footprint, Stage 3: read the footprint from Jaeger or Tempo (done, Dec 2026)
+
+`otel.py` reads each traced step's trace ids from the backend after the crawl
+and stores `Transition.backend_footprint` (services, database systems,
+messaging system + normalized destination, span count, error-span count,
+`status` complete / partial / not_found, traces found of total) and
+`RunResult.otel_status`. Config: `"otel_backend": {"kind": "jaeger"|"tempo",
+"url": ..., "auth": "none"|"bearer"|"basic", "secret_env": NAME, "tenant": ...,
+"max_wait_s": 60, "poll_s": 3, "quiet_s": 10}`. `flowscout footprint --run DIR`
+repeats the reading on a saved run.
+
+**Verified live, not from documentation.** Against the OpenTelemetry demo:
+Jaeger v2.23 and Tempo, both fed by the same collector. The order step read
+as 14-15 traces, 165-173 spans, 15 services, postgresql + redis, and kafka
+"orders", `complete` on all four steps of the scenario, in 30-32 s per run
+including the quiet period. Reading the same run's trace ids from Jaeger and
+from Tempo gave **identical footprints on all four steps**, and the stored
+fixtures (sanitized real responses) give identical footprints from three
+different response shapes. Tempo is therefore verified, not "supported by
+documentation".
+
+**What the real responses taught (all in `otel.py`, none from the docs).**
+- Jaeger v2 answers `{"result": {"resourceSpans": ...}}`, ids in hex; Tempo
+  v1 `{"batches": ...}` with ids in **base64**; Tempo v2 `{"trace": ...}`.
+  Tempo v2 answers a missing trace with **200 and an empty trace**, v1 with a
+  404 and an empty body, Jaeger with a 404 and a JSON error. Tempo v1 is used.
+- A 404 can also mean "no such route" (a wrong base path, an old Jaeger).
+  Only the trace-not-found shapes count as "not found"; anything else is an
+  error, otherwise one typo in the URL would mark every step "not found".
+- `db.system.name` and `db.system` coexist in one trace; both generations
+  of every renamed attribute live in `ATTRIBUTE_ALIASES`, newest first.
+- Ingestion: right after the crawl 12 of 15 traces were found; ten seconds
+  later all of them, with a span count that then did not move. One stack, one
+  measurement; the defaults (10 s quiet, 60 s ceiling) are settings, not
+  constants of nature.
+
+**Rules that are enforced (each has a test that fails without it).**
+- The pass never fails a crawl: a bad config, an unreachable backend, a
+  refused credential or a bug ends as `otel_status` ("unavailable: ...").
+- "Could not ask" is not "not found": a step whose traces could not be asked
+  about is left unread, never marked not_found. (A test caught the first
+  version doing exactly that.)
+- A step is `complete` only when every one of its traces was found and its
+  span count held still for the quiet period; found-but-still-growing, or
+  some ids missing, is `partial` ("a minimum, not the whole footprint").
+  The wait is a ceiling, not a pause: polling ends when everything settled.
+- Repeating the pass reads only steps that are not `complete`, and a worse
+  reading never replaces a better one, so a late run against a dead backend
+  destroys nothing.
+- Found by code review and fixed: a step's ids can include the app's own,
+  which the backend may never hold -- the pass now stops one quiet period
+  after every trace that WAS found has settled, instead of holding every
+  run (and every repeat) open for the whole ceiling (that step stays
+  `partial`, truthfully); an id the backend rejects with HTTP 400/422 is
+  that trace's problem, not the pass's; "never replace better with worse"
+  compares traces found and spans, not just the status; a ceiling shorter
+  than `quiet_s` is refused (no step could ever be complete);
+  `flowscout footprint` keeps the previous good status, does not store its
+  `--url`/`--wait` overrides in the run's config, and exits 1 when the
+  backend could not be read.
+- The secret is read from the environment variable NAMED in `secret_env`,
+  never from the config; it appears in no error message, no `repr`, no
+  `flows.json`, no report. A URL carrying `user:password@` is rejected.
+- A footprint never contains a span attribute other than `service.name`,
+  `db.system(.name)`, `messaging.system` and the destination (identifier
+  parts normalized as in API paths), no status message, no exception text,
+  no URL, no statement. Test fixtures are made by a whitelist
+  (`tests/fixtures/otel/make_fixtures.py`) and a test fails if one holds
+  anything else: the repository is public.
+
+**Known limits.**
+- Jaeger v1's `/api/traces` (another response shape) is not supported; kind
+  `jaeger` means the v2 query API (v3). Tempo is read through its v1 route.
+- `partial` and `not_found` mean *unknown*: an uninstrumented service, work
+  done after the traces were read, or spans dropped by the backend's own
+  sampling are invisible. No error spans were seen on the demo, so error
+  counting is tested on synthetic spans only.
+- The web UI's "new run" form has no `otel_backend` field yet; use the
+  config file.
+- One unit of data per step is the union of ALL its trace ids -- FlowScout's
+  and the app's -- so a step's footprint can include a request that the
+  app's own browser SDK made inside the step's window.
 
 ## Design rule: the core does not depend on OpenTelemetry (decided, Dec 2026)
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import codegen, project_state
 from .change_detection import detect_changes
-from .crawler import crawl, run_handoff_scenario
+from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from .models import ChangeEvent, ChangeReport, GapAnalysis, RunResult
@@ -102,6 +102,43 @@ def cmd_gap(args) -> None:
     _write_outputs(run, Path(args.out or args.run), gap, changes)
 
 
+def cmd_footprint(args) -> None:
+    """Read (or finish reading) the backend footprint of an existing crawl:
+    for when traces reached the backend after the crawl ended, or the backend
+    was down at the time. A step already complete is left alone."""
+    out = Path(args.out or args.run)
+    run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+    block = dict(run.config.get("otel_backend") or {})
+    if args.url:
+        block["url"] = args.url
+    if args.wait is not None:
+        block["max_wait_s"] = args.wait
+    if not block:
+        print('[flowscout] this run has no "otel_backend" in its config', file=sys.stderr)
+        sys.exit(2)
+    # The overrides apply to THIS reading only: they are not written back
+    # into the run's stored config (a typo'd --url must not replace the real one).
+    previous_status = run.otel_status
+    run_footprint_pass(run, {**run.config, "otel_backend": block})
+    print(f"[flowscout] footprint: {run.otel_status}", file=sys.stderr)
+    failed = run.otel_status.startswith(("unavailable", "error"))
+    if failed and previous_status != "not run":
+        run.otel_status = previous_status          # keep the good status; per-step data was only ever improved
+    gap = changes = None
+    gap_path = Path(args.run) / "gap_analysis.json"
+    if gap_path.exists():
+        gap = GapAnalysis.from_json(json.loads(gap_path.read_text(encoding="utf-8")))
+    change_path = Path(args.run) / "change_report.json"
+    if change_path.exists():
+        data = json.loads(change_path.read_text(encoding="utf-8"))
+        changes = ChangeReport(project=data["project"], baseline=data["baseline"],
+                               environment_mismatch=data.get("environment_mismatch"),
+                               events=[ChangeEvent(**e) for e in data.get("events", [])])
+    _write_outputs(run, out, gap, changes)
+    if failed:
+        sys.exit(1)
+
+
 def cmd_confirm(args) -> None:
     # --variant must match whatever the crawl ran under, or this writes
     # a confirmation into the wrong (or a brand-new) state file --
@@ -164,6 +201,15 @@ def main(argv=None):
     p_gap.add_argument("--out", help="output directory (default: overwrite --run in place)")
     p_gap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     p_gap.set_defaults(func=cmd_gap)
+
+    p_footprint = sub.add_parser(
+        "footprint", help="read the backend footprint (services, databases, queues) of an existing crawl "
+                          "from the configured trace backend; safe to repeat")
+    p_footprint.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
+    p_footprint.add_argument("--out", help="output directory (default: overwrite --run in place)")
+    p_footprint.add_argument("--url", help="override the backend URL from the run's config")
+    p_footprint.add_argument("--wait", type=float, help="seconds to wait for traces to settle (default 60)")
+    p_footprint.set_defaults(func=cmd_footprint)
 
     p_confirm = sub.add_parser(
         "confirm", help="record an operator decision against a flow identity (survives re-crawls)")

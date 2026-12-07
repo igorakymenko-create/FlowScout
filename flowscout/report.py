@@ -197,12 +197,13 @@ def _flow_steps_html(flow, states: dict) -> str:
             )
         api_note, api_block = _api_calls_step_html(t)
         outcome_note += api_note + _trace_step_note(t)
+        footprint_block = _footprint_step_html(t)
         parts.append(
             f'<li class="step"><span class="step-idx">{i + 1}</span>'
             f'<span class="step-page">{page}</span>'
             f'<span class="step-label">{_esc(t.action_label)}</span>'
             f'<span class="risk-chip {risk_class}">{risk_label}</span>'
-            f"{outcome_note}{api_block}</li>"
+            f"{outcome_note}{api_block}{footprint_block}</li>"
         )
     return "<ol class=\"steps\">" + "".join(parts) + "</ol>"
 
@@ -790,6 +791,80 @@ def _skipped_html(run: RunResult) -> str:
     </table>"""
 
 
+def _footprint_step_html(t) -> str:
+    """One line per step: what the trace backend says the step touched.
+    Nothing when never read; "not found" is stated, not left blank -- a
+    missing trace must not read as "the backend wasn't involved"."""
+    fp = getattr(t, "backend_footprint", None)
+    if not fp:
+        return ""
+    status = fp.get("status", "")
+    if status == "not_found":
+        return ('<div class="step-footprint step-note">→ backend: no trace found for this step&rsquo;s '
+                f'{fp.get("traces_total", 0)} trace id(s) (not ingested yet, sampled out, or the app is not '
+                'instrumented)</div>')
+    bits = []                                  # already-escaped HTML fragments
+    if fp.get("services"):
+        bits.append(_esc("services " + ", ".join(fp["services"])))
+    if fp.get("db_systems"):
+        bits.append(_esc("databases " + ", ".join(fp["db_systems"])))
+    if fp.get("messaging"):
+        bits.append(_esc("queues " + ", ".join(f'{m["system"]}:{m["destination"] or "?"}' for m in fp["messaging"])))
+    bits.append(f'{int(fp.get("span_count", 0))} spans')
+    if fp.get("error_spans"):
+        bits.append(f'<b class="api-err">{int(fp["error_spans"])} error span(s)</b>')
+    note = ""
+    if status == "partial":
+        note = (f' <i>(partial: {int(fp.get("traces_found", 0))} of {int(fp.get("traces_total", 0))} traces found, '
+                "or still growing when reading stopped &mdash; a minimum, not the whole footprint)</i>")
+    return f'<div class="step-footprint step-note">→ backend: {"; ".join(bits)}{note}</div>'
+
+
+def _footprint_services_html(run: RunResult) -> str:
+    """Run-level table: service -> in how many distinct UI steps (keyed like
+    the API table, not by object identity) and which flows. Empty when no
+    step was read."""
+    services: dict[str, dict] = {}
+    for flow in run.flows:
+        for t in flow.transitions:
+            fp = getattr(t, "backend_footprint", None)
+            if not fp or fp.get("status") == "not_found":
+                continue
+            step_key = (flow.persona, t.from_fp, t.action_norm_signature)
+            for name in fp.get("services", []):
+                e = services.setdefault(name, {"steps": set(), "flows": set()})
+                e["steps"].add(step_key)
+                e["flows"].add(flow.id)
+    if not services:
+        return ""
+    rows = []
+    for name, e in sorted(services.items(), key=lambda kv: (-len(kv[1]["steps"]), kv[0])):
+        ids = sorted(e["flows"])
+        shown = ", ".join(f"#{i}" for i in ids[:8]) + (f" +{len(ids) - 8} more" if len(ids) > 8 else "")
+        rows.append(f'<tr><td><span class="mono">{_esc(name)}</span></td><td class="num">{len(e["steps"])}</td>'
+                    f'<td class="num">{len(ids)}</td><td>{_esc(shown)}</td></tr>')
+    return ('<div class="table-scroll"><table class="data-table"><thead><tr><th>Service</th>'
+            '<th class="num">UI steps</th><th class="num">Flows</th><th>Flows (ids)</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div>')
+
+
+def _footprint_conditions_note(run: RunResult) -> str:
+    """The status of the footprint pass and what a footprint can't promise.
+    Only shown when a backend was configured or something was read."""
+    if not run.config.get("otel_backend") and run.otel_status == "not run":
+        return ""
+    return (
+        f'<p class="subhead"><b>Backend footprint</b> (<span class="mono">otel_backend</span>): {_esc(run.otel_status)}. '
+        "A footprint is what the trace backend holds for the trace ids of a step, read after the crawl "
+        "&mdash; the union of FlowScout&rsquo;s own trace and any the app itself sent in that window. It "
+        "lists only what was instrumented and ingested: an uninstrumented service, work done after the "
+        "step&rsquo;s traces were read, and spans dropped by the backend&rsquo;s sampling are invisible, so "
+        "&ldquo;partial&rdquo; and &ldquo;not found&rdquo; mean <i>unknown</i>, never <i>nothing happened</i>. "
+        "Only service names, database systems and message destinations are kept; no URL, statement, "
+        "status message or exception text is stored.</p>"
+    )
+
+
 def _api_endpoints_html(run: RunResult) -> str:
     """Run-level "UI step -> API endpoint" table: for each (method, path
     [, GraphQL operation]) how many distinct UI steps hit it and in which
@@ -952,7 +1027,7 @@ def _run_envelope_html(run: RunResult) -> str:
             "two different configurations against each other."
         )
     return (f'<div class="meta-row">{"".join(items)}</div>\n  <p class="subhead">{note}</p>'
-            f'{_api_calls_conditions_note(run)}{_trace_conditions_note(run)}')
+            f'{_api_calls_conditions_note(run)}{_trace_conditions_note(run)}{_footprint_conditions_note(run)}')
 
 
 def _checkpoints_html(run: RunResult) -> str:
@@ -1215,6 +1290,11 @@ def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeR
         '<h2>API endpoints by UI step</h2>\n  <p class="subhead">Which backend endpoints the UI steps '
         'called, across every flow. A step counts once per endpoint however many flows repeat it.</p>\n  '
         + api_endpoints_table) if api_endpoints_table else ""
+    footprint_table = _footprint_services_html(run)
+    footprint_html = (
+        '<h2>Backend services by UI step</h2>\n  <p class="subhead">Which services the trace backend saw '
+        'behind the UI steps, across every flow. A step counts once per service however many flows repeat it.'
+        '</p>\n  ' + footprint_table) if footprint_table else ""
     cfg = run.config
     limits = cfg.get("limits", {})
 
@@ -1427,6 +1507,7 @@ a {{ color: var(--accent); }}
   {resume_all_html}
   {flows_html}
   {api_endpoints_html}
+  {footprint_html}
   {gap_html}
 
   <h2>Safety register</h2>
