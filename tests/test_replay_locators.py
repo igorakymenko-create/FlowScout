@@ -27,10 +27,11 @@ for (const s of document.querySelectorAll('select')) s.onchange = () => { docume
 def page():
     pytest.importorskip("playwright.sync_api")
     from playwright.sync_api import sync_playwright
+    pw = sync_playwright().start()
     try:
-        pw = sync_playwright().start()
         browser = pw.chromium.launch()
     except Exception:
+        pw.stop()                       # a started driver leaves an event loop running for every later test
         pytest.skip("Playwright Chromium is not available")
     yield browser
     browser.close()

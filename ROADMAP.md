@@ -7086,3 +7086,10 @@ Not fixed, recorded:
 Result: no syntax error on either. 3.10: one failure, `test_a_redirect_to_another_origin...[308]` (urllib before 3.11 does not follow 308, so the redirect is refused as "answered HTTP 308", equally safe; test now accepts that message; a same-origin 308 is therefore not followed on 3.10). 3.10 and 3.11: 4 errors in `test_trace_route_cleanup.py` when run in the full suite ("Playwright Sync API inside the asyncio loop": an earlier test leaves a loop running on Linux; the file alone is skipped, not failing). NOT covered: the 31 browser tests are skipped in the containers (no Chromium), so the browser paths were not run on 3.10/3.11.
 
 To fix BEFORE merging the branch: `BrowserClosed` bypassed by `context.close()` in the `finally` of `_run_path` (an interrupted run can look normal again, a hole in guarantee A).
+
+### Before merging the branch (checklist)
+
+- [x] Event loop left running in the full suite: `tests/test_replay_locators.py` started the Playwright driver and, when Chromium could not launch, skipped WITHOUT stopping it, so every later sync-Playwright fixture (the route-cleanup tests) errored. Only happens where Chromium is missing; with Chromium (the main Windows environment) the four tests pass (checked: 4 passed). Fixed (`pw.stop()` before the skip). Without Chromium they are now skipped, not errors.
+- [x] Browser tests on 3.10 and 3.11: python:3.10 / python:3.11 containers with `playwright install --with-deps chromium`, full suite: 3.11 486 passed; 3.10 485 passed, 1 failed once (`test_an_xhr_redirect_outside_the_app_leaks_and_is_detected_and_reported`), which passed 3 of 3 times when the file was re-run alone: timing flake, cause not found, still open. 3.12 not run.
+- [ ] `BrowserClosed` bypassed when `context.close()` raises in the `finally` of `_run_path`; missing handlers in `resume_flow` / `explore_combination*` (an interrupted run can look normal again).
+- [ ] Look at the 3.10 flake above (does the external redirect log race the assertion?).
