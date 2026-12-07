@@ -18,7 +18,8 @@ and the exclusions; FlowScout only matches. The file format
      "sampled": true,                                  # true / false / "unknown"
      "count_unit": "requests",                         # a count of REQUESTS, never of spans
      "excluded_windows": [{"from": "...", "to": "...", "reason": "FlowScout crawl"}],
-     "routes": [{"method": "GET", "route": "/api/products/{productId}", "count": 4120}]}
+     "routes": [{"method": "GET", "route": "/api/products/{productId}", "count": 4120},
+                {"method": "POST", "path": "/api/checkout", "count": 31}]}   # no route on this request: its url.path
 
 `count` is requests, not spans: a request that produced two spans (an old
 and a new HTTP semantic-convention span, a client and a server span) must
@@ -28,7 +29,13 @@ cannot be subtracted from, so the writer excludes the windows and records
 them in `excluded_windows`; the importer only warns when the file's period
 overlaps a known run and the header does not say it was excluded.
 
-A CSV file is accepted too: `# key: value` header lines (period_from,
+A row with no `route` (instrumentation that sets none, e.g. POST requests on
+a Next.js server) may give its concrete `path` (url.path) instead. Ids in it
+are folded to a placeholder, and it is matched as a path, not a template, so
+it never ranks above medium confidence.
+
+A CSV file is accepted too (columns `method,route,count`, `path` may replace
+`route`): `# key: value` header lines (period_from,
 period_to, source, query, sampled, count_unit, excluded_windows as JSON),
 then a `method,route,count` table.
 """
@@ -45,7 +52,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from .api_calls import PLACEHOLDER, _is_identifier_segment
+from .api_calls import PLACEHOLDER, _is_identifier_segment, normalize_api_path
 
 FORMAT = "flowscout-heat/1"
 DEFAULT_HOT_QUANTILE = 0.75
@@ -73,6 +80,7 @@ class HeatRow:
     method: str          # upper-case, "" = the file does not say
     route: str
     count: int
+    concrete: bool = False    # a request path (url.path) given because the source had no route template
 
 
 @dataclass
@@ -152,6 +160,7 @@ def _build(header: dict, raw_rows: list) -> HeatFile:
         if getattr(heat, key) and parse_time(getattr(heat, key)) is None:
             raise HeatFileError(f"{key} {getattr(heat, key)!r} is not an ISO-8601 time")
     merged: dict[tuple, int] = {}
+    raw_paths: set[tuple] = set()
     duplicates = 0
     for i, raw in enumerate(raw_rows, 1):
         where = f"row {i}"
@@ -159,21 +168,31 @@ def _build(header: dict, raw_rows: list) -> HeatFile:
             raise HeatFileError(f"{where}: expected an object with method, route and count")
         count = _count(raw.get("count"), where)
         route = str(raw.get("route") if raw.get("route") is not None else "").strip()
+        concrete = False
         if route.lower() in _NO_ROUTE:
-            heat.rows_without_route += 1
-            heat.requests_without_route += count
-            continue
-        if not route.startswith("/"):
+            path = str(raw.get("path") or "").strip()
+            if not path:
+                heat.rows_without_route += 1
+                heat.requests_without_route += count
+                continue
+            if not path.startswith("/"):
+                raise HeatFileError(f"{where}: path {path!r} must start with '/' (a request path, not a URL)")
+            route, concrete = normalize_api_path(path), True
+        elif not route.startswith("/"):
             raise HeatFileError(f"{where}: route {route!r} must start with '/' (a route template, not a URL)")
         method = str(raw.get("method") or "").strip().upper()
-        key = (method, route)
-        if key in merged:
+        key = (method, route, concrete)
+        # Paths that differ only by an id fold into one row on purpose; the
+        # same path listed twice is a repeated row like any other.
+        raw_key = (method, route, path if concrete else None)
+        if key in merged and (not concrete or raw_key in raw_paths):
             duplicates += 1
+        raw_paths.add(raw_key)
         merged[key] = merged.get(key, 0) + count
     if duplicates:
         heat.warnings.append(f"{duplicates} row(s) repeated a method+route and were added together "
                              "(check the file does not count one request under two names)")
-    heat.rows = [HeatRow(m, r, c) for (m, r), c in merged.items()]
+    heat.rows = [HeatRow(m, r, c, concrete=k) for (m, r, k), c in merged.items()]
     if not heat.rows:
         raise HeatFileError("the file has no usable route rows")
     if heat.sampled is None:
@@ -228,8 +247,9 @@ def _parse_csv(text: str) -> tuple[dict, list]:
         else:
             body.append(line)
     reader = csv.DictReader(io.StringIO("\n".join(body)))
-    if not reader.fieldnames or "route" not in reader.fieldnames or "count" not in reader.fieldnames:
-        raise HeatFileError("the CSV table needs the columns method,route,count")
+    names = reader.fieldnames or []
+    if "count" not in names or not ({"route", "path"} & set(names)):
+        raise HeatFileError("the CSV table needs the columns method,route,count (path may replace route)")
     return header, list(reader)
 
 
@@ -315,8 +335,19 @@ class _Matcher:
         exact = [r for r in top if r.method]
         pool = exact or top
         routes = {r.route for r in pool}
-        row = max(pool, key=lambda r: (r.count, r.route))
-        return {"route": row.route, "count": row.count, "literals": best, "tied": len(routes) > 1,
+        if len(routes) == 1:
+            # One route, from a route row and/or a path row: the file is
+            # expected to put requests that HAVE a route and requests that
+            # have none in separate rows, so the two are added -- and said so.
+            row = pool[0]
+            count = sum(r.count for r in pool)
+            kinds = {r.concrete for r in pool}
+        else:
+            pool = [r for r in pool if not r.concrete] or pool
+            row = max(pool, key=lambda r: (r.count, r.route))
+            count, kinds = row.count, {row.concrete}
+        return {"route": row.route, "count": count, "literals": best, "tied": len(routes) > 1,
+                "concrete": True in kinds, "mixed": len(kinds) == 2,
                 "tied_routes": sorted(routes) if len(routes) > 1 else [],
                 "method_known": bool(row.method)}
 
@@ -326,7 +357,7 @@ class _Matcher:
         for row, tpl in self.rows:
             for method, path in calls:
                 if method_fits(method, row.method) and match_literals(path, tpl) is not None:
-                    seen.add((row.method, row.route))
+                    seen.add((row.method, row.route, row.concrete))
                     break
         return seen
 
@@ -398,6 +429,11 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
             if m["tied"]:
                 confidence = "medium"
                 notes.append("fits several routes equally: " + ", ".join(m["tied_routes"]))
+            if m["concrete"]:
+                confidence = "medium"
+                notes.append("counted from a request path and a route row added together: an overcount if the "
+                             "file counts the same requests in both" if m["mixed"] else
+                             "matched by a request path, the file has no route template for it")
             if not m["method_known"]:
                 confidence = "medium"
                 notes.append("the file gives no method for this route")
@@ -440,7 +476,7 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
     ranked_steps = sorted((s for s in step_rows if s["confidence"] in ("high", "medium")), key=lambda s: (-s["count"], s["label"]))
     all_calls = [c for s in steps.values() for c in {(c.get("method", ""), c.get("path", "")) for c in (s["calls"] or [])}]
     seen = matcher.seen_by(all_calls)
-    unseen_all = sorted((r for r in kept if (r.method, r.route) not in seen and r.count >= min_count),
+    unseen_all = sorted((r for r in kept if (r.method, r.route, r.concrete) not in seen and r.count >= min_count),
                         key=lambda r: (-r.count, r.route))
 
     calls_map: dict[str, dict] = {}
@@ -463,7 +499,8 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
         "flows": flow_rows,
         "steps": ranked_steps[:MAX_STEPS_LISTED],
         "steps_total": len(ranked_steps),
-        "unseen": [{"method": r.method, "route": r.route, "count": r.count} for r in unseen_all[:MAX_UNSEEN_LISTED]],
+        "unseen": [{"method": r.method, "route": r.route, "count": r.count, **({"concrete": True} if r.concrete else {})}
+                   for r in unseen_all[:MAX_UNSEEN_LISTED]],
         "unseen_total": len(unseen_all),
         "calls": calls_map,
     }

@@ -22,6 +22,7 @@ URL or a statement -- a span's text is exactly where request data ends up.
 from __future__ import annotations
 
 import base64
+import copy
 import binascii
 import json
 import os
@@ -31,7 +32,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from .api_calls import _is_identifier_segment
 
@@ -284,12 +285,49 @@ def _is_trace_not_found(cfg: BackendConfig, body: str) -> bool:
     return isinstance(doc, dict) and isinstance(doc.get("error"), dict)
 
 
+class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib copies every header it was given, Authorization and the tenant
+    id included, onto a redirected request, to whatever host that points at.
+    A backend (or a proxy in front of it) that answers 3xx to another origin
+    must not receive the credential: such a redirect is refused, one that
+    stays on the same scheme, host and port is followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urlsplit(req.full_url), urlsplit(urljoin(req.full_url, newurl))
+        if _origin(old) != _origin(new):
+            if fp is not None:
+                fp.close()
+            raise OtelBackendError(f"{_host_port(old)} redirected to a different scheme, host or port; not followed, "
+                                   "so the credentials and the tenant id stay where they were configured "
+                                   "(put the final address in otel_backend.url if it is the right one)")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(parts) -> tuple:
+    return (parts.scheme, (parts.hostname or "").lower(), parts.port or _DEFAULT_PORTS.get(parts.scheme))
+
+
+def _host_port(parts) -> str:
+    """Host and port only: a url may carry user:password@ in its netloc."""
+    return f"{parts.hostname}:{parts.port}" if parts.port else str(parts.hostname)
+
+
+_OPENER = urllib.request.build_opener(_SameOriginRedirects)
+
+
+def _open(request, timeout):
+    return _OPENER.open(request, timeout=timeout)
+
+
 def fetch_trace(cfg: BackendConfig, trace_id: str, opener=None, sleep=time.sleep) -> list[dict] | None:
     """The spans of one trace, None if the backend has no such trace (yet).
     Retries a 429 and a 502/503/504 twice. Everything else that goes wrong
     raises OtelBackendError with a message that names no secret and no URL."""
-    opener = opener or urllib.request.urlopen
-    where = urlsplit(cfg.url).netloc
+    opener = opener or _open
+    where = _host_port(urlsplit(cfg.url))
     request = urllib.request.Request(_trace_url(cfg, trace_id), headers=_headers(cfg), method="GET")
     for attempt in range(3):
         try:
@@ -329,14 +367,35 @@ class _TraceState:
     answered: bool = False       # the backend ANSWERED (a trace, or 'no such trace') -- an error is not an answer
 
 
-def _unique_steps(run) -> list:
-    seen, steps = set(), []
+def _step_groups(run) -> list[list]:
+    """The traced steps of a run, grouped so that one real step is one group.
+    In memory a step shared by several flows is a single Transition object;
+    after flows.json is reloaded it is a separate, identical copy per flow,
+    so object identity cannot be the key. A step is the same step when it
+    has the same persona, start state, action AND the same trace ids (two
+    separate executions of one action have different ids and stay apart)."""
+    groups: dict[tuple, list] = {}
+    seen = set()
     for flow in run.flows:
         for t in flow.transitions:
-            if id(t) not in seen and t.trace_ids:
+            if t.trace_ids and id(t) not in seen:
                 seen.add(id(t))
-                steps.append(t)
-    return steps
+                key = (flow.persona, t.from_fp, t.action_norm_signature, tuple(t.trace_ids))
+                groups.setdefault(key, []).append(t)
+    return list(groups.values())
+
+
+def _representative(group: list):
+    return max(group, key=lambda t: _quality(t.backend_footprint) if t.backend_footprint else (-1, 0, 0))
+
+
+def _share_footprints(groups: list[list]) -> None:
+    """Every copy of a step carries the footprint read for it."""
+    for group in groups:
+        rep = _representative(group)
+        for t in group:
+            if t is not rep and rep.backend_footprint is not None:
+                t.backend_footprint = copy.deepcopy(rep.backend_footprint)
 
 
 def read_footprints(run, cfg: BackendConfig, fetch=None, clock=time.monotonic, sleep=time.sleep,
@@ -347,8 +406,15 @@ def read_footprints(run, cfg: BackendConfig, fetch=None, clock=time.monotonic, s
     whichever comes first. Safe to repeat: a step already `complete` is not
     read again, and a worse result never replaces a better one, so a late
     run against a backend that is down destroys nothing."""
+    groups = _step_groups(run)
+    try:
+        return _read_steps([_representative(g) for g in groups], cfg, fetch, clock, sleep, workers)
+    finally:
+        _share_footprints(groups)
+
+
+def _read_steps(all_steps: list, cfg: BackendConfig, fetch, clock, sleep, workers: int) -> str:
     fetch = fetch or (lambda trace_id: fetch_trace(cfg, trace_id))
-    all_steps = _unique_steps(run)
     if not all_steps:
         return "skipped: no step has trace ids (is otel_propagation on?)"
     steps = [t for t in all_steps if (t.backend_footprint or {}).get("status") != "complete"]

@@ -453,3 +453,91 @@ def test_cli_reports_a_missing_run_directory_cleanly(tmp_path, capsys):
     with pytest.raises(SystemExit) as exc:
         main(["heat", "--run", str(tmp_path / "nope"), "--file", str(write(tmp_path))])
     assert exc.value.code == 2 and "heat:" in capsys.readouterr().err
+
+
+# ------------------------------------ rows with a request path instead of a route (no http.route)
+
+def path_row(method, path, count):
+    return {"method": method, "path": path, "count": count}
+
+
+def test_a_row_with_only_a_path_is_kept_as_a_concrete_row_not_dropped(tmp_path):
+    h = heat.load_heat_file(write(tmp_path, [{"method": "POST", "route": "nil", "count": 7}, path_row("POST", "/api/checkout?x=1", 31)]))
+    assert [(r.method, r.route, r.count, r.concrete) for r in h.rows] == [("POST", "/api/checkout", 31, True)]
+    assert h.rows_without_route == 1 and h.requests_without_route == 7        # the path-less row stays counted as without route
+
+
+def test_paths_that_differ_only_by_an_id_fold_together_without_a_repeated_row_warning(tmp_path):
+    h = heat.load_heat_file(write(tmp_path, [path_row("GET", "/api/orders/48151623", 4), path_row("GET", "/api/orders/16234200", 6)]))
+    assert [(r.route, r.count) for r in h.rows] == [("/api/orders/{id}", 10)]
+    assert not any("added together" in w for w in h.warnings)
+
+
+def test_a_path_must_be_a_path(tmp_path):
+    with pytest.raises(heat.HeatFileError, match="path"):
+        heat.load_heat_file(write(tmp_path, [path_row("GET", "https://x/a", 1)]))
+
+
+def test_the_route_wins_when_a_row_has_both(tmp_path):
+    h = heat.load_heat_file(write(tmp_path, [{"method": "GET", "route": "/api/a/{x}", "path": "/api/a/5", "count": 3}]))
+    assert h.rows[0].route == "/api/a/{x}" and not h.rows[0].concrete
+
+
+def test_a_call_matched_only_by_a_path_is_medium_with_the_reason_never_high(tmp_path):
+    _, ph = analyze(tmp_path, routes=[r for r in ROUTES[:6] if r["route"] != "/api/checkout"] + [path_row("POST", "/api/checkout", 31)])
+    row = flow_row(ph, 3)
+    assert row["call"] == "POST /api/checkout" and row["count"] == 31
+    assert row["confidence"] == "medium" and "request path" in row["note"] and row["rank"] is not None
+
+
+def test_a_route_row_and_a_path_row_for_one_call_are_added_and_medium_with_the_warning(tmp_path):
+    routes = [{"method": "POST", "route": "/api/checkout", "count": 5}, path_row("POST", "/api/checkout", 99), ROUTES[2]]
+    _, ph = analyze(tmp_path, routes=routes)
+    row = flow_row(ph, 3)
+    assert row["count"] == 104 and row["confidence"] == "medium" and "overcount" in row["note"]
+
+
+def test_a_more_specific_path_beats_a_template_that_also_fits(tmp_path):
+    run = single_step_run(call("GET", "/api/q/x"))
+    routes = [{"method": "GET", "route": "/api/{a}/x", "count": 3}, path_row("GET", "/api/q/x", 99)]
+    _, ph = analyze(tmp_path, run, routes)
+    row = flow_row(ph, 1)
+    assert row["count"] == 99 and row["confidence"] == "medium"         # three literal segments against two
+
+
+def test_an_unmatched_path_row_is_listed_as_not_called_and_marked(tmp_path):
+    _, ph = analyze(tmp_path, routes=ROUTES[:6] + [path_row("POST", "/api/refund", 12)])
+    assert {"method": "POST", "route": "/api/refund", "count": 12, "concrete": True} in ph["unseen"]
+
+
+def test_a_csv_with_a_path_column_works(tmp_path):
+    csv = tmp_path / "h.csv"
+    csv.write_text("method,path,count\nPOST,/api/checkout,31\n", encoding="utf-8")
+    assert heat.load_heat_file(csv).rows[0].concrete is True
+
+
+def test_a_reloaded_run_gives_the_same_heat_as_the_one_in_memory(tmp_path):
+    in_memory = make_run()
+    reloaded = RunResult.from_json(json.loads(json.dumps(in_memory.to_json())))
+    a = heat.analyze(in_memory, heat.load_heat_file(write(tmp_path)))
+    b = heat.analyze(reloaded, heat.load_heat_file(write(tmp_path)))
+    assert a["flows"] == b["flows"] and a["steps"] == b["steps"]
+
+
+def test_in_a_tie_of_two_routes_the_template_is_preferred_over_a_bare_path(tmp_path):
+    run = single_step_run(call("GET", "/api/{id}/x"))
+    routes = [{"method": "GET", "route": "/api/{a}/x", "count": 3}, path_row("GET", "/api/48151623/x", 99)]
+    _, ph = analyze(tmp_path, run, routes)
+    row = flow_row(ph, 1)
+    assert row["count"] == 3 and row["confidence"] == "medium" and "fits several routes" in row["note"]
+
+
+def test_the_same_path_listed_twice_is_a_repeated_row_but_different_ids_are_not(tmp_path):
+    twice = heat.load_heat_file(write(tmp_path, [path_row("POST", "/api/checkout", 31), path_row("POST", "/api/checkout", 31)]))
+    assert twice.rows[0].count == 62 and any("added together" in w for w in twice.warnings)
+
+
+def test_a_path_derived_unseen_row_is_marked_in_the_report(tmp_path):
+    run = make_run()
+    run.production_heat = heat.analyze(run, heat.load_heat_file(write(tmp_path, ROUTES[:6] + [path_row("POST", "/api/refund", 12)])))
+    assert "request path, not a route template" in render_html(run)

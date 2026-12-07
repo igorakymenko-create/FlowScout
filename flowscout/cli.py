@@ -119,13 +119,13 @@ def cmd_footprint(args) -> None:
     out = Path(args.out or args.run)
     run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
     block = dict(run.config.get("otel_backend") or {})
+    if not block:                 # checked BEFORE the overrides: --url/--wait alone do not make a backend
+        print('[flowscout] this run has no "otel_backend" in its config', file=sys.stderr)
+        sys.exit(2)
     if args.url:
         block["url"] = args.url
     if args.wait is not None:
         block["max_wait_s"] = args.wait
-    if not block:
-        print('[flowscout] this run has no "otel_backend" in its config', file=sys.stderr)
-        sys.exit(2)
     # The overrides apply to THIS reading only: they are not written back
     # into the run's stored config (a typo'd --url must not replace the real one).
     previous_status = run.otel_status

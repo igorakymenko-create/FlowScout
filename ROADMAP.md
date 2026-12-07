@@ -6818,3 +6818,108 @@ samples summed, and `.../index` stripped from Next.js route names.
   last pair would need a longer run; not done.
 - Before/after: no crawler code was touched; the existing 323 tests pass
   unchanged, and a test shows `flows.json` is equal apart from the one key.
+
+## Review of the heat stage: five findings, what was done with each (Dec 2026)
+
+A code review of the Stage 4 commit found two defects in it (fixed in the
+commit: the empty-call dash showed as an escaped `&ndash;`; `Infinity` in a
+traffic file or a missing run directory ended in a traceback) and five in
+older code. Each is recorded here, fixed or not:
+
+1. **The trace backend's credential followed a redirect (fixed).**
+   `urllib` copies the headers it was given onto a redirected request, to
+   any host: the `Authorization` header and the tenant id would have gone
+   to whatever origin a gateway redirected to. `otel.fetch_trace` now uses
+   an opener that refuses a redirect to another scheme, host or port with a
+   plain error (no credential, no target URL in the message) and follows one
+   that stays on the same origin. Tests on real loopback sockets
+   (`tests/test_otel_redirect.py`). `http://` URLs with a credential are
+   still accepted: it is the operator's configuration, and loopback is the
+   normal case for a local Jaeger/Tempo; a warning for a non-loopback
+   `http://` with auth is possible later.
+2. **A step shared by flows was read several times after a reload (fixed).**
+   `otel._unique_steps` keyed steps by object identity; after `flows.json`
+   is reloaded each flow holds its own copy. Steps are now grouped by
+   (persona, start state, action, trace ids) and the reading is written to
+   every copy (two executions of one action have different trace ids and
+   stay two steps). The Stage 4 step table was checked: it keys steps by
+   (persona, start state, action) and never counted copies; a test shows a
+   reloaded run gives the same heat as the one in memory.
+3. **`flowscout footprint --url/--wait` on a run with no `otel_backend`
+   gave a misleading message (fixed):** the emptiness check now runs before
+   the overrides.
+4. **Generated Playwright selectors break on non-Latin text (not fixed; a
+   real bug, separate from this branch).** `playwright_codegen` dumps an
+   attribute value with `json.dumps` (ASCII escapes) into a string that is
+   itself dumped again, so a CSS selector for `aria-label="Café"` holds a
+   literal six-character escape (backslash, u, 00e9) and matches nothing. The crawler's own replay is fine
+   (`actions._css_string`). It hits any non-English UI (Russian/Ukrainian
+   sites FlowScout has already crawled). To do after this branch merges:
+   build the value with the same CSS-string escape (only `\` and `"`), add
+   a test with Cyrillic text and a newline.
+5. **Link-cluster collapsing can push navigation pages out of the breadth
+   limit (known limit, option off by default).** With `collapse_link_clusters`
+   on, any 3+ links shaped `/a/<x>` (a sidebar of `/settings/profile`,
+   `/settings/security`, ...) are a cluster; all after the first two sort
+   behind other candidates and `max_breadth_per_state` can cut them. The
+   option's docs said each link is still explored; that holds only without a
+   tight breadth limit. To measure when it comes up: a site with a
+   settings-style sidebar and a breadth limit near the number of actions.
+   A possible fix is exempting links that appear on most pages (global nav).
+
+### Heat: a request path where the source has no route (done)
+
+The Stage 4 run on the demo showed the most valuable action missing from
+the heat map: `POST /api/checkout` has no `http.route` on a Next.js server
+(`POST nil` rows), so it matched nothing. That is not specific to the demo:
+any stack whose instrumentation sets no route loses exactly those requests,
+and Stage 5 would weigh the blast radius without them. A row of the heat
+file may now give `path` (the concrete `url.path`) instead of `route`: ids
+are folded to a placeholder, the row is matched as a path, never above
+**medium**, with the reason shown, and a route template for the same call
+wins over a bare path. CSV: a `path` column may replace `route`. The reader
+takes the path as a fallback when the route attribute is absent.
+
+### Checked again on the demo: double counting, and the checkout (Dec 2026)
+
+Three minutes of the load generator (16:08:30-16:11:30 UTC) read from Tempo
+immediately (its metrics window is short: the run an hour earlier could not
+be queried any more), compared with an independent count: the envoy
+`frontend-proxy` ingress spans per URL.
+
+- **Every request has two server spans in `frontend`, never one span with
+  both attributes**: for each route `all = with http.request.method + with
+  http.method` exactly (`/api/cart`: 406 = 203 + 203; both-at-once: 0).
+  Static assets (route `nil`) have only the new attribute.
+- **Envoy's count against the two rules** (cart 203, currency 49, shipping
+  25, data 55, recommendations 152, checkout 6): the *new attribute only*
+  rule is exact for all of them except recommendations (147 against 152,
+  -3%: five requests whose new-attribute span is missing). The
+  *larger of the two* rule fixes recommendations but breaks checkout: for
+  one request the two spans disagree about the route. The reader therefore
+  counts the new attribute only, the undercount stays, and this is a
+  reader rule recorded here and in the file's `query` header; the importer
+  cannot repair it.
+- **`POST /api/checkout`, the missing action, now matches.** Its spans have
+  no `http.route` but carry `url.path`; the reader writes those requests as
+  `path` rows (6, equal to envoy's 6). One more span names the route
+  `/api/checkout` (1), so the file has a route row and a path row for one
+  call: they are added (7), the flow is **medium**, and the report says
+  that the result is an overcount if the file counts the same requests
+  in both. (The first version preferred the route row and would have
+  reported 1.) The file is expected to put requests with a route and
+  requests without one in separate rows; if a reader cannot guarantee that,
+  the sum is an upper bound.
+- The rest of the run: `POST /api/cart` matched (43, high, rank 1),
+  checkout rank 2, medium.
+- Still the reader's job, not the importer's: one request one span, route
+  names written the same way as the recorded paths (`.../index` stripped).
+
+A second review of these fixes found only small things, all fixed: the
+redirect refusal compared raw `netloc` strings (so `http://h` and
+`http://h:80` differed) and its message could carry a `user:pw@` part of the
+configured URL (now host and port only, the response is closed, and the same
+holds for every error `fetch_trace` raises); the now unused `_unique_steps`
+was removed; copies of a shared step get a deep copy of the footprint; a path
+row in the "not called by the crawl" list is marked as a path; the same path
+listed twice is a repeated row (different ids folding into one is not).

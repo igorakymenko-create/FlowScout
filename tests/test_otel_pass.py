@@ -508,3 +508,66 @@ def test_an_explicit_long_wait_for_a_slow_ingest_path_is_not_cut_short():
     step = _step([TRACE_ID])
     read_footprints(_run(step), _cfg(max_wait_s=300), fetch=fetch, clock=clock, sleep=clock.sleep)
     assert step.backend_footprint["status"] == "complete"
+
+
+# ------------------------------------------- a shared step after flows.json is reloaded
+
+def _reloaded_shared_run():
+    """Two flows sharing one step, as flows.json holds them: separate, identical copies."""
+    step = _step([TRACE_ID])
+    run = _run(step)
+    run.flows.append(Flow(id=2, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[step]))
+    return RunResult.from_json(json.loads(json.dumps(run.to_json())))
+
+
+def test_a_step_shared_by_flows_is_read_once_after_a_reload_and_every_copy_gets_the_result():
+    run = _reloaded_shared_run()
+    assert run.flows[0].transitions[0] is not run.flows[1].transitions[0]
+    asked = []
+    clock = FakeClock()
+
+    def fetch(trace_id):
+        asked.append(trace_id)
+        return parse_spans(JAEGER_BODY)
+
+    status = read_footprints(run, _cfg(), fetch=fetch, clock=clock, sleep=clock.sleep)
+    assert "(of 1 steps read)" in status
+    assert len(set(asked)) == 1
+    first, second = (f.transitions[0].backend_footprint for f in run.flows)
+    assert first and first == second and first["status"] == "complete"
+
+
+def test_an_already_read_copy_is_shared_with_the_others_without_asking_the_backend():
+    run = _reloaded_shared_run()
+    run.flows[0].transitions[0].backend_footprint = {"status": "complete", "span_count": 3, "traces_found": 1, "traces_total": 1}
+    status = read_footprints(run, _cfg(), fetch=lambda t: 1 / 0)
+    assert status.startswith("ok: all 1 traced steps were already complete")
+    assert run.flows[1].transitions[0].backend_footprint["span_count"] == 3
+
+
+def test_two_executions_of_one_action_with_different_trace_ids_stay_two_steps():
+    run = _run(_step([TRACE_ID]), _step([OTHER_ID]))
+    clock = FakeClock()
+    status = read_footprints(run, _cfg(), fetch=lambda t: parse_spans(JAEGER_BODY) if t == TRACE_ID else None,
+                             clock=clock, sleep=clock.sleep)
+    assert "(of 2 steps read)" in status
+
+
+def test_footprint_command_without_a_configured_backend_says_so_even_with_overrides(tmp_path, capsys):
+    from flowscout.cli import main
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "flows.json").write_text(json.dumps(_run(_step([TRACE_ID])).to_json()), encoding="utf-8")
+    for extra in (["--wait", "5"], ["--url", "http://127.0.0.1:1"], []):
+        with pytest.raises(SystemExit) as exc:
+            main(["footprint", "--run", str(run_dir), *extra])
+        assert exc.value.code == 2 and 'no "otel_backend"' in capsys.readouterr().err
+
+
+def test_copies_of_a_shared_step_do_not_share_their_nested_footprint_data():
+    run = _reloaded_shared_run()
+    clock = FakeClock()
+    read_footprints(run, _cfg(), fetch=lambda t: parse_spans(JAEGER_BODY), clock=clock, sleep=clock.sleep)
+    first, second = (f.transitions[0].backend_footprint for f in run.flows)
+    first["services"].append("changed-in-one-copy")
+    assert "changed-in-one-copy" not in second["services"]
