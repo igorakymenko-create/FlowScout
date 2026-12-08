@@ -748,7 +748,19 @@ _DISCOVER_JS = r"""
     // any one site's markup, the same standards-based discipline as
     // validationSignals above:
     const captchaSignals = new Set();
+    // A captcha frame counts only when a USER could be shown it: rendered at 2x2 px or more, not hidden, and not
+    // inside reCAPTCHA's own corner badge (the invisible integration, where the challenge comes later, on demand).
+    // Found on a real site: the invisible reCAPTCHA v3 puts a 0x0 `api2/aframe` frame on every page, and the word
+    // "recaptcha" in its address made the whole site "blocked by a CAPTCHA". The frame a challenge is shown in
+    // (anchor, bframe) is rendered and visible exactly while one is shown, so it is still detected then.
+    const renderedForUser = (el) => {
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        if (r.width < 2 || r.height < 2 || cs.visibility === 'hidden') return false;       // display:none is a 0x0 box
+        return !(el.closest && el.closest('.grecaptcha-badge'));
+    };
     for (const el of queryAllDeep(document, 'iframe[src]')) {
+        if (!renderedForUser(el)) continue;
         const src = el.src || '';
         if (/recaptcha/i.test(src)) captchaSignals.add('reCAPTCHA (iframe)');
         else if (/hcaptcha\.com/i.test(src)) captchaSignals.add('hCaptcha (iframe)');
