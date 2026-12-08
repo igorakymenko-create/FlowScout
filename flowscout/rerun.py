@@ -450,11 +450,13 @@ def _replay_handoffs(doc, run, handoff, deferred, cfg, creds, handoff_runner, st
 
 
 def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, include_mutating: bool, wait_ms: int,
-          runner, progress=lambda text: None, footprint=None, handoff_runner=None) -> dict:
+          runner, progress=lambda text: None, footprint=None, handoff_runner=None, flags_at_run=None, condition="") -> dict:
     """Replay the set and return the `rerun.json` document. `runner(transitions, cfg, credentials, scratch)`
     returns the step log; the real one drives a browser, a test passes its own. `footprint(doc)`, if given, is the
     footprint read pass that ends the rerun (it writes `otel_status`). `handoff_runner(cfg, steps, recorded, upto,
-    credentials)` re-runs a handoff scenario's steps 1..upto and returns {step: {"log", "checkpoints", "error"}}."""
+    credentials)` re-runs a handoff scenario's steps 1..upto and returns {step: {"log", "checkpoints", "error"}}.
+    `flags_at_run` (run_notes.read_flags of the flagd file) and `condition` (free text: "docker stop email") record
+    the conditions THIS run was taken under; `verify` refuses a control with a flag on."""
     from .crawler import BrowserClosed
     if label not in LABELS:
         raise RerunError(f"--label must be one of {', '.join(LABELS)}")
@@ -473,10 +475,15 @@ def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, incl
                   "negatives": blast_doc["set"].get("negatives")},
         "params": {"wait_ms": wait_ms, "include_mutating": include_mutating, "flowscout": flowscout_commit()},
         "reference_notes": run_notes.read(run_dir),
+        "flags_at_run": flags_at_run, "condition": condition or "",
         "otel_backend": run.config.get("otel_backend") or None, "otel_status": "not run",
         "started_at": _now(), "finished_at": "", "run_status": "complete", "notes": [], "flows": [],
     }
     doc["notes"] += run_notes.concerns(doc["reference_notes"])
+    if label == "control" and flags_at_run and not flags_at_run["all_off"]:
+        doc["notes"].append("this CONTROL rerun was taken with flags on or not evaluated: "
+                            + ", ".join([f"{a['flag']}={a['variant']}" for a in flags_at_run["active"]]
+                                        + [f"{u['flag']} (not evaluated)" for u in flags_at_run["unevaluated"]]))
     if run.config.get("record_api_calls") is False:
         doc["notes"].append("API calls were recorded for this rerun although record_api_calls is off in the "
                             "reference run's config: a rerun always records them")

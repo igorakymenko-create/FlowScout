@@ -60,8 +60,8 @@ def flagd_state(doc: dict) -> dict:
             "all_off": not active and not unevaluated}
 
 
-def record_flags(run_dir, flagd_file) -> dict:
-    """Write the flags' state into `run_dir/run_notes.json` (other keys are kept) and return it."""
+def read_flags(flagd_file) -> dict:
+    """The state of a flagd flag file right now (`flagd_state` plus where it came from, its hash and when)."""
     raw = Path(flagd_file).read_bytes()
     try:
         state = flagd_state(json.loads(raw.decode("utf-8")))
@@ -69,6 +69,12 @@ def record_flags(run_dir, flagd_file) -> dict:
         raise NotesError(f"cannot read {flagd_file}: {exc}") from exc
     state.update(source=str(flagd_file), sha256=hashlib.sha256(raw).hexdigest(),
                  checked_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    return state
+
+
+def record_flags(run_dir, flagd_file) -> dict:
+    """Write the flags' state into `run_dir/run_notes.json` (other keys are kept) and return it."""
+    state = read_flags(flagd_file)
     notes = read(run_dir) or {}
     notes["flags"] = state
     Path(run_dir).mkdir(parents=True, exist_ok=True)

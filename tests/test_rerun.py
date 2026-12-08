@@ -1190,3 +1190,53 @@ def test_the_rerun_header_carries_the_conditions_the_reference_was_taken_under(t
 def test_a_reference_without_recorded_conditions_says_so(tmp_path):
     doc = go(make_run([step("A")]), tmp_path, Fake("ok"), dict(touched=[1]))
     assert doc["reference_notes"] is None and any("no recorded flag state" in n for n in doc["notes"])
+
+
+def _flagd(tmp_path, on):
+    p = tmp_path / "flagd.json"
+    p.write_text(json.dumps({"flags": {"emailMemoryLeak": {"state": "ENABLED", "defaultVariant": "v",
+                                                           "variants": {"v": 100 if on else 0}}}}), encoding="utf-8")
+    return str(p)
+
+
+def test_a_rerun_records_the_flag_state_and_condition_it_was_taken_under(tmp_path):
+    from flowscout import run_notes
+    run = make_run([step("A")])
+    path, bl = blast_for(run, tmp_path, touched=[1])
+    state = run_notes.read_flags(_flagd(tmp_path, on=True))
+    doc = rerun.rerun(run, str(tmp_path), bl, path, "fault", False, 100, Fake("ok"), flags_at_run=state, condition="docker stop email")
+    assert doc["flags_at_run"]["active"][0]["flag"] == "emailMemoryLeak" and doc["condition"] == "docker stop email"
+    assert not any("CONTROL" in n for n in doc["notes"])
+
+
+def test_a_control_taken_with_a_flag_on_is_flagged_in_its_notes(tmp_path):
+    from flowscout import run_notes
+    run = make_run([step("A")])
+    path, bl = blast_for(run, tmp_path, touched=[1])
+    on = rerun.rerun(run, str(tmp_path), bl, path, "control", False, 100, Fake("ok"),
+                     flags_at_run=run_notes.read_flags(_flagd(tmp_path, on=True)))
+    off = rerun.rerun(run, str(tmp_path), bl, path, "control", False, 100, Fake("ok"),
+                      flags_at_run=run_notes.read_flags(_flagd(tmp_path, on=False)))
+    none = rerun.rerun(run, str(tmp_path), bl, path, "control", False, 100, Fake("ok"))
+    assert any("CONTROL rerun was taken with flags on or not evaluated: emailMemoryLeak=v" in n for n in on["notes"])
+    assert not any("CONTROL" in n for n in off["notes"] + none["notes"])
+    assert none["flags_at_run"] is None and none["condition"] == ""
+
+
+def test_an_unreadable_flagd_file_is_an_error_not_an_empty_state(tmp_path):
+    from flowscout import run_notes
+    bad = tmp_path / "bad.json"
+    bad.write_text("not json", encoding="utf-8")
+    with pytest.raises(run_notes.NotesError):
+        run_notes.read_flags(bad)
+
+
+def test_a_control_with_an_unevaluated_flag_is_flagged_too(tmp_path):
+    from flowscout import run_notes
+    p = tmp_path / "flagd2.json"
+    p.write_text(json.dumps({"flags": {"productCatalogFailure": {"state": "ENABLED", "defaultVariant": "off",
+                 "variants": {"off": False, "on": True}, "targeting": {"fractional": [["off", 50], ["on", 50]]}}}}), encoding="utf-8")
+    run = make_run([step("A")])
+    path, bl = blast_for(run, tmp_path, touched=[1])
+    doc = rerun.rerun(run, str(tmp_path), bl, path, "control", False, 100, Fake("ok"), flags_at_run=run_notes.read_flags(p))
+    assert any("productCatalogFailure (not evaluated)" in n for n in doc["notes"])

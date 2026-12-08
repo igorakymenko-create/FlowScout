@@ -288,6 +288,13 @@ def cmd_rerun(args) -> None:
     except (ValueError, rerun.RerunError) as exc:
         print(f"[flowscout] rerun: {exc}", file=sys.stderr)
         sys.exit(2)
+    flags_at_run = None
+    if args.flagd_file:
+        try:
+            flags_at_run = run_notes.read_flags(args.flagd_file)
+        except (OSError, run_notes.NotesError) as exc:
+            print(f"[flowscout] rerun: {exc}", file=sys.stderr)
+            sys.exit(2)
     from playwright.sync_api import sync_playwright
 
     def footprint_pass(doc: dict) -> None:
@@ -306,7 +313,8 @@ def cmd_rerun(args) -> None:
         try:
             doc = rerun.rerun(run, args.run, blast_doc, args.blast, args.label, args.include_mutating, wait_ms,
                               rerun.real_runner(browser), progress=lambda t: print(f"[flowscout] rerun: {t}", file=sys.stderr),
-                              footprint=footprint_pass, handoff_runner=rerun.real_handoff_runner(browser))
+                              footprint=footprint_pass, handoff_runner=rerun.real_handoff_runner(browser),
+                              flags_at_run=flags_at_run, condition=args.condition)
         except rerun.RerunError as exc:
             print(f"[flowscout] rerun: {exc}", file=sys.stderr)
             sys.exit(2)
@@ -479,6 +487,11 @@ def main(argv=None):
     p_rerun.add_argument("--footprint-url", help="override the trace backend URL from the reference run's config, for this read only")
     p_rerun.add_argument("--footprint-wait", type=float,
                          help="seconds to wait for the traces to settle (default: the config's max_wait_s, else 60)")
+    p_rerun.add_argument("--flagd-file", help="the flagd flag file as it is NOW: its flag state is written into rerun.json "
+                                              "(`verify` refuses a control with a flag on)")
+    p_rerun.add_argument("--condition", default="",
+                         help="free text: what was done to the system for this run (e.g. \"docker stop email\"); "
+                              "recorded in rerun.json, and tells `verify` that a fault run with no flag was a fault")
     p_rerun.set_defaults(func=cmd_rerun)
 
     p_confirm = sub.add_parser(
