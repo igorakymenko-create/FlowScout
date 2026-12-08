@@ -18,6 +18,56 @@ from .models import ElementCandidate, Risk
 from .risk import classify
 from .trace_propagation import HopWatcher
 
+# ONE source for "which container is this element's form", used by element discovery (the `inForm` flag)
+# and at action time (which fields to fill before a click). Two copies once drifted apart in intent.
+#
+# A <form> element is the form, unless it is really the whole page (ASP.NET WebForms wraps everything in one):
+# a form that contains page chrome (header/nav/footer or their ARIA roles) is not a form to fill.
+# Without a real form, modern JS apps build "forms" as plain containers (a <div> around the fields with a
+# type="button" submit), so the closest ancestor that holds a real input/select/textarea (at most 200
+# descendants) counts, with two limits learned from live pages (saucedemo: 175 of 439 recorded steps, the
+# OpenTelemetry demo: every header/body control, silently picked a value in the page's one <select> before
+# clicking):
+#   1. the climb stops at page chrome: a container that is, or contains, a header/nav/footer is a page
+#      region, not a form;
+#   2. only a button-like control can submit such a container (button, input submit/button/image,
+#      role=button); a link next to a select is a link;
+#   3. inside page chrome a container holding only a <select> (a language/currency switch) is not a form:
+#      it needs a text field too (a search box).
+_CLOSEST_FORM_LIKE_FN_JS = r"""
+    const LANDMARKS = 'header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]';
+    const TEXT_FIELDS = 'textarea, input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=checkbox]):not([type=radio])';
+    const landmarkMemo = new WeakMap();
+    function isPageChrome(n) {
+        if (n.matches(LANDMARKS)) return true;
+        if (!landmarkMemo.has(n)) landmarkMemo.set(n, !!n.querySelector(LANDMARKS));
+        return landmarkMemo.get(n);
+    }
+    function canSubmitLooseForm(el) {
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'button') return true;
+        if (tag === 'input') return ['submit', 'button', 'image'].includes((el.type || '').toLowerCase());
+        return el.getAttribute('role') === 'button';
+    }
+    function closestFormLike(el) {
+        const real = el.closest('form');
+        if (real && !isPageChrome(real)) return real;
+        const inChrome = !!el.closest(LANDMARKS);
+        let n = el.parentElement;
+        while (n && n !== document.body) {
+            if (isPageChrome(n)) return null;
+            if (n.querySelector('input, select, textarea') && n.querySelectorAll('*').length <= 200) {
+                if (!canSubmitLooseForm(el)) return null;
+                // inside the page's header/menu a lone <select> is a language/currency switch, not a form
+                if (inChrome && !n.querySelector(TEXT_FIELDS)) return null;
+                return n;
+            }
+            n = n.parentElement;
+        }
+        return null;
+    }
+"""
+
 _DISCOVER_JS = r"""
 () => {
     // Recurses into every OPEN shadow root under `root` (a document or
@@ -111,31 +161,7 @@ _DISCOVER_JS = r"""
         return (raw || '').replace(/\s+/g, ' ').trim().slice(0, 500);
     }
 
-    // Real forms in modern JS apps commonly have no <form> element at
-    // all -- React/Vue apps build "forms" as plain containers (a <div>
-    // wrapping the fields) with a submit control marked type="button"
-    // specifically to suppress native form submission, since the app
-    // handles it via JS instead. Requiring a literal <form> ancestor
-    // made inForm false on exactly these apps, which meant
-    // fill_enclosing_form()/the choice-state reader (actions.py) never
-    // even tried to fill anything before clicking -- a login/search/
-    // filter submit on such a site was clicked with every field still
-    // empty, silently. Falls back to the closest ancestor that
-    // actually CONTAINS a real input/select/textarea -- capped by
-    // descendant count so this doesn't walk all the way up to <body>
-    // and "find" the whole page as one giant form.
-    function closestFormLike(el) {
-        const real = el.closest('form');
-        if (real) return real;
-        let n = el.parentElement;
-        while (n && n !== document.body) {
-            if (n.querySelector('input, select, textarea') && n.querySelectorAll('*').length <= 200) {
-                return n;
-            }
-            n = n.parentElement;
-        }
-        return null;
-    }
+    /*__CLOSEST_FORM_LIKE__*/
 
     // Real-world motivation: a live user question about a bank FAQ page
     // where a topic link had no matching anchor and silently "led to
@@ -754,6 +780,7 @@ _DISCOVER_JS = r"""
     };
 }
 """
+_DISCOVER_JS = _DISCOVER_JS.replace("/*__CLOSEST_FORM_LIKE__*/", _CLOSEST_FORM_LIKE_FN_JS)
 
 
 # Ordered so a more specific pattern (hamburger) wins over a broader one
@@ -1434,23 +1461,7 @@ def _synth_value(name: str, type_: str, credentials: dict) -> str:
     return "flowscout_test"
 
 
-_CLOSEST_FORM_LIKE_JS = r"""(el) => {
-    // Same fallback as _DISCOVER_JS's own closestFormLike() -- kept as
-    // a separate copy here (not shared code) because this runs in a
-    // fresh evaluate_handle() call at action time, not inside the one
-    // big discovery script -- see this function's own call sites for
-    // why a literal <form> ancestor can't be assumed to exist.
-    const real = el.closest('form');
-    if (real) return real;
-    let n = el.parentElement;
-    while (n && n !== document.body) {
-        if (n.querySelector('input, select, textarea') && n.querySelectorAll('*').length <= 200) {
-            return n;
-        }
-        n = n.parentElement;
-    }
-    return null;
-}"""
+_CLOSEST_FORM_LIKE_JS = "(el) => {" + _CLOSEST_FORM_LIKE_FN_JS + " return closestFormLike(el); }"
 
 
 def _closest_form_like_handle(page, el_meta: dict):
