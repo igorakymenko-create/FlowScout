@@ -88,7 +88,19 @@ def test_a_mutating_step_is_withheld_and_everything_after_it_is_not_reached():
     run = make_run([step("Open"), step("Add to cart", Risk.MUTATING), step("Open cart")])
     p = rerun.plan_flow(run.flows[0], include_mutating=False)
     assert [s["status"] for s in p["steps"]] == ["pending", rerun.WITHHELD_MUTATING, rerun.NOT_REACHED]
-    assert p["runnable"] == 1 and "--include-mutating" in p["steps"][1]["why"] and "after step 1" in p["steps"][2]["why"]
+    assert p["runnable"] == 1 and "--include-mutating" in p["steps"][1]["why"] and "after step 2" in p["steps"][2]["why"]
+
+
+def test_the_text_counts_steps_from_one_and_the_indexes_stay_zero_based():
+    run = make_run([step("Add to cart", Risk.MUTATING), step("After")])
+    p = rerun.plan_flow(run.flows[0], include_mutating=False)
+    assert p["steps"][1]["why"].startswith("after step 1:") and [s["index"] for s in p["steps"]] == [0, 1]
+
+
+def test_runnable_steps_that_are_not_a_prefix_fail_loudly():
+    with pytest.raises(AssertionError, match="not a prefix"):
+        list(rerun._prefix([{"index": 0, "status": "pending"}, {"index": 1, "status": "ran"}, {"index": 2, "status": "pending"}]))
+    assert [s["index"] for s in rerun._prefix([{"index": 0, "status": "pending"}, {"index": 1, "status": "x"}])] == [0]
 
 
 def test_include_mutating_runs_it():
@@ -140,7 +152,7 @@ def test_a_step_that_failed_is_recorded_not_dropped_and_the_ones_after_it_were_n
     flow = doc["flows"][0]
     assert statuses(doc, 1) == [rerun.RAN, rerun.FAILED, rerun.NOT_REACHED, rerun.NOT_REACHED]
     assert flow["steps"][1]["why"] == "locator not found" and flow["steps"][1]["observation"] is not None
-    assert flow["steps"][2]["why"] == "step 1 failed" and flow["steps"][2]["observation"] is None
+    assert flow["steps"][2]["why"] == "step 2 failed" and flow["steps"][2]["observation"] is None
 
 
 def test_a_start_page_that_would_not_load_fails_nothing_but_reaches_nothing(tmp_path):

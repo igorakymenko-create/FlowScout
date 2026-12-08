@@ -93,7 +93,7 @@ def plan_flow(flow, include_mutating: bool) -> dict:
     for i, t in enumerate(flow.transitions):
         status, why = "", ""
         if stop:
-            status, why = NOT_REACHED, f"after step {len(steps) - 1}: {stop}"
+            status, why = NOT_REACHED, f"after step {len(steps)}: {stop}"
         elif handoff:
             status, why = HANDOFF_NOT_REPLAYED, ("a handoff flow continues a session captured by earlier steps of its "
                                                  "scenario and cannot be replayed from the start page alone")
@@ -118,10 +118,17 @@ def plan_flow(flow, include_mutating: bool) -> dict:
 
 
 def _prefix(steps: list):
+    """The runnable steps. They must be a PREFIX of the flow (everything after the first step that cannot run is
+    not pending): the replay hands the runner `transitions[:n]`, so a gap would replay the wrong steps. Checked,
+    not assumed: a change to how statuses are assigned that breaks it fails here, loudly."""
+    ended = False
     for s in steps:
         if s["status"] != "pending":
-            return
-        yield s
+            ended = True
+        elif ended:
+            raise AssertionError(f"runnable steps are not a prefix: step {s['index']} is pending after a step that cannot run")
+        else:
+            yield s
 
 
 # --------------------------------------------------------------------------------- the replay
@@ -163,7 +170,7 @@ def apply_log(plan: dict, log: list, checkpoints: list) -> None:
     failed = next((s for s in runnable if s["status"] == FAILED), None)
     for step in runnable:
         if step["status"] == NOT_REACHED:
-            step["why"] = (f"step {failed['index']} failed" if failed
+            step["why"] = (f"step {failed['index'] + 1} failed" if failed
                            else "the start page could not be loaded" if not log else "the replay stopped")
     plan["checkpoints"] = [{"kind": c.kind, "message": c.message, "detail": c.detail} for c in checkpoints]
 
