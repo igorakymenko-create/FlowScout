@@ -204,6 +204,7 @@ def cmd_blast(args) -> None:
     try:
         run.blast = blast.analyze(run)
         detail = blast.component_detail(run.blast, args.component) if args.component else None
+        flow_set = (blast.flow_set(run, args.component, args.negatives, args.seed) if args.component else None)
     except blast.BlastError as exc:
         print(f"[flowscout] blast: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -218,10 +219,14 @@ def cmd_blast(args) -> None:
     out = Path(args.out or args.run)
     if detail is not None:
         out.mkdir(parents=True, exist_ok=True)
-        (out / "blast.json").write_text(json.dumps({"format": blast.FORMAT, "run": str(args.run), "component": detail},
-                                                   indent=2), encoding="utf-8")
-        print(f"[flowscout] blast: {args.component}: touched {detail['touched']}, unknown {detail['unknown']} "
-              f"-> {out / 'blast.json'}", file=sys.stderr)
+        (out / "blast.json").write_text(json.dumps({"format": blast.FORMAT, "run": str(args.run), "component": detail,
+                                                    "set": flow_set}, indent=2), encoding="utf-8")
+        neg = flow_set["negatives"]
+        print(f"[flowscout] blast: {args.component}: touched {len(flow_set['touched'])}, unknown {len(flow_set['unknown'])}, "
+              f"negatives {len(neg['flows'])} of {neg['requested']} asked (seed {neg['seed']}, "
+              f"{neg['available']} eligible) -> {out / 'blast.json'}", file=sys.stderr)
+        if neg.get("note"):
+            print(f"[flowscout] blast: {neg['note']}", file=sys.stderr)
     gap, changes = _load_siblings(Path(args.run))
     _write_outputs(run, out, gap, changes, refresh_blast=False)         # analysed just above
 
@@ -321,6 +326,11 @@ def main(argv=None):
     p_blast.add_argument("--component", help='one unit to detail and select, e.g. "service:payment", '
                                              '"db:redis@valkey-cart:6379", "queue:kafka:orders"')
     p_blast.add_argument("--out", help="output directory (default: overwrite --run in place)")
+    p_blast.add_argument("--negatives", type=int, default=blast.DEFAULT_NEGATIVES,
+                         help="with --component: how many flows read completely as NOT touching it to draw "
+                              f"for a rerun's control group (default {blast.DEFAULT_NEGATIVES}); drawn once, "
+                              "here, so a control and a fault run replay the same set")
+    p_blast.add_argument("--seed", type=int, default=0, help="seed of that draw (default 0)")
     p_blast.set_defaults(func=cmd_blast)
 
     p_confirm = sub.add_parser(

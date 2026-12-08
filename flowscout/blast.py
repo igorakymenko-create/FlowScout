@@ -27,12 +27,17 @@ report); `queue:SYSTEM:DESTINATION`.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import random
+
 from .otel import unfinished_calls
 
 FORMAT = "flowscout-blast/1"
 UBIQUITOUS_SHARE = 0.9          # touched by this share of all flows: a platform component
 UBIQUITOUS_MIN_FLOWS = 5        # ... but only said of a run big enough for "nearly every flow" to mean something
 MAX_FLOWS_LISTED = 200
+DEFAULT_NEGATIVES = 5
 
 
 class BlastError(ValueError):
@@ -95,8 +100,8 @@ def _step_key(flow, t) -> tuple:
     return (flow.persona, t.from_fp, t.action_norm_signature, tuple(t.trace_ids or ()))
 
 
-def analyze(run) -> dict:
-    """The blast-radius estimate of a run (JSON-able, stored as `run.blast`)."""
+def _prepare(run):
+    """What analyze and flow_set both start from: the flows, each step read once, the components."""
     flows = [f for f in run.flows if f.status.value == "unique" and f.transitions]
     steps: dict[tuple, tuple[set, str, str]] = {}          # key -> (components, why-not-proof, label)
     for flow in flows:
@@ -110,11 +115,38 @@ def analyze(run) -> dict:
     if not any(why == "" or seen for seen, why, _ in steps.values()):
         raise BlastError("no step of this run has a footprint (is otel_backend set, and was the footprint read? "
                          "see `flowscout footprint`)")
-
     flow_steps = {f.id: [steps[_step_key(f, t)] for t in f.transitions] for f in flows}
+    universe = sorted({c for entries in flow_steps.values() for seen, _, _ in entries for c in seen})
+    return flows, steps, flow_steps, universe
+
+
+def _classify(comp: str, flows, flow_steps):
+    """Per flow: touched / not touched / unknown for one component (full lists, in flow order)."""
+    touched, untouched, unknown, touched_steps = [], [], [], {}
+    unknown_why: dict[str, int] = {}
+    for flow in flows:
+        entries = flow_steps[flow.id]
+        hits = [(seen, label) for seen, _, label in entries if _touches(seen, comp)]
+        if hits:
+            touched.append(flow.id)
+            for _, label in hits:
+                touched_steps[label] = touched_steps.get(label, 0) + 1
+        elif all(not why for _, why, _ in entries):
+            untouched.append(flow.id)
+        else:
+            unknown.append(flow.id)
+            for _, why, _ in entries:
+                if why:
+                    k = why.split(":", 1)[0]
+                    unknown_why[k] = unknown_why.get(k, 0) + 1
+    return touched, untouched, unknown, touched_steps, unknown_why
+
+
+def analyze(run) -> dict:
+    """The blast-radius estimate of a run (JSON-able, stored as `run.blast`)."""
+    flows, steps, flow_steps, universe = _prepare(run)
     flow_heat = {h["flow_id"]: h for h in ((run.production_heat or {}).get("flows") or [])
                  if h.get("confidence") in ("high", "medium") and h.get("count") is not None}
-    universe = sorted({c for entries in flow_steps.values() for seen, _, _ in entries for c in seen})
 
     reasons: dict[str, int] = {}
     for _, why, _ in steps.values():
@@ -124,23 +156,7 @@ def analyze(run) -> dict:
 
     components = []
     for comp in universe:
-        touched, untouched, unknown, touched_steps = [], [], [], {}
-        unknown_why: dict[str, int] = {}
-        for flow in flows:
-            entries = flow_steps[flow.id]
-            hits = [(seen, label) for seen, _, label in entries if _touches(seen, comp)]
-            if hits:
-                touched.append(flow.id)
-                for _, label in hits:
-                    touched_steps[label] = touched_steps.get(label, 0) + 1
-            elif all(not why for _, why, _ in entries):
-                untouched.append(flow.id)
-            else:
-                unknown.append(flow.id)
-                for _, why, _ in entries:
-                    if why:
-                        k = why.split(":", 1)[0]
-                        unknown_why[k] = unknown_why.get(k, 0) + 1
+        touched, untouched, unknown, touched_steps, unknown_why = _classify(comp, flows, flow_steps)
         routes = {}
         for fid in touched:
             h = flow_heat.get(fid)
@@ -169,6 +185,48 @@ def analyze(run) -> dict:
         "steps_unreliable_because": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
         "heat": bool(run.production_heat), "components": components,
     }
+
+
+def structure_hash(run) -> str:
+    """A fingerprint of the STRUCTURE of a run: its flows and their steps, and the run id. Not of
+    anything later passes add to flows.json (footprints, heat, blast): those rewrite the file
+    without changing what a rerun replays, and must not make a control and a fault run look like
+    they were made from different references."""
+    flows = []
+    for f in run.flows:
+        flows.append([f.id, f.persona, f.status.value, [
+            [t.from_fp, t.to_fp, t.action_norm_signature, t.action_label, t.replay_meta, t.outcome]
+            for t in f.transitions]])
+    flows.sort(key=lambda x: str(x[0]))
+    payload = json.dumps({"run_id": run.run_id or "", "flows": flows}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def flow_set(run, component: str, negatives: int = DEFAULT_NEGATIVES, seed: int = 0) -> dict:
+    """The flows an experiment on `component` replays: every flow that touches it, every flow whose
+    reading cannot say (unknown), and a seeded sample of `negatives` flows read completely as not
+    touching it. Drawn once, here, and written to blast.json, so a control run and a fault run
+    replay exactly the same set."""
+    if negatives < 0:
+        raise BlastError("--negatives must be 0 or more")
+    flows, _, flow_steps, universe = _prepare(run)
+    if component not in universe:
+        names = ", ".join(universe[:12])
+        raise BlastError(f"no component {component!r} in this run's footprints (known: {names}"
+                         + (" ..." if len(universe) > 12 else "") + ")")
+    touched, untouched, unknown, _, _ = _classify(component, flows, flow_steps)
+    pool = sorted(untouched, key=str)
+    chosen = random.Random(seed).sample(pool, min(negatives, len(pool)))
+    chosen.sort(key=str)
+    out = {
+        "component": component, "touched": touched, "unknown": unknown,
+        "negatives": {"requested": negatives, "seed": seed, "available": len(pool), "flows": chosen},
+        "reference": {"run_id": run.run_id or "", "structure_sha256": structure_hash(run)},
+    }
+    if len(pool) < negatives:
+        out["negatives"]["note"] = (f"only {len(pool)} flow(s) were read completely as not touching {component}; "
+                                    "all of them are used")
+    return out
 
 
 def component_detail(blast: dict, component: str) -> dict:

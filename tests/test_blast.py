@@ -221,7 +221,7 @@ def test_cli_detail_selects_a_component_and_writes_blast_json(tmp_path, capsys):
     d = run_dir(tmp_path, three_flow_run())
     main(["blast", "--run", str(d), "--component", "service:payment"])
     err = capsys.readouterr().err
-    assert "UPPER estimate" in err and "touched [2], unknown [3]" in err
+    assert "UPPER estimate" in err and "touched 1, unknown 1, negatives 1 of 5 asked (seed 0, 1 eligible)" in err
     sel = json.loads((d / "blast.json").read_text(encoding="utf-8"))
     assert sel["component"]["id"] == "service:payment" and sel["component"]["touched"] == [2]
     assert json.loads((d / "flows.json").read_text(encoding="utf-8"))["blast"]["components"]
@@ -356,3 +356,143 @@ def test_the_blast_command_does_not_analyse_twice(tmp_path, monkeypatch):
     d = run_dir(tmp_path, three_flow_run())
     main(["blast", "--run", str(d)])
     assert len(calls) == 1
+
+
+# ------------------------------------------------------- the set a rerun replays (Stage 5b)
+
+def big_run(n_plain=12):
+    """One flow through payment, one that could not be read completely, n_plain complete ones without it."""
+    pay = step("Place order", fp(["frontend", "payment"]), ids=("p",))
+    flaky = step("Open cart", fp(["frontend"], status="partial", found=1, total=2), ids=("f",))
+    plain = [[step(f"Browse {i}", fp(["frontend", "ad"]), ids=(f"t{i}",))] for i in range(n_plain)]
+    return make_run([pay], [flaky], *plain)
+
+
+def test_the_set_is_touched_unknown_and_a_sample_of_complete_not_touched():
+    s = blast.flow_set(big_run(), "service:payment", negatives=4, seed=1)
+    assert s["touched"] == [1] and s["unknown"] == [2]
+    neg = s["negatives"]
+    assert neg["requested"] == 4 and neg["seed"] == 1 and neg["available"] == 12 and len(neg["flows"]) == 4
+    assert set(neg["flows"]) <= set(range(3, 15)), "negatives come only from flows read completely as not touching"
+    assert 1 not in neg["flows"] and 2 not in neg["flows"]
+    assert neg["flows"] == sorted(neg["flows"]), "listed in flow order, whatever order the draw came in"
+
+
+def test_the_same_seed_gives_the_same_negatives_and_another_seed_can_differ():
+    a = blast.flow_set(big_run(), "service:payment", negatives=4, seed=7)["negatives"]["flows"]
+    b = blast.flow_set(big_run(), "service:payment", negatives=4, seed=7)["negatives"]["flows"]
+    assert a == b
+    others = {tuple(blast.flow_set(big_run(), "service:payment", negatives=4, seed=k)["negatives"]["flows"])
+              for k in range(10)}
+    assert len(others) > 1, "the seed must actually steer the draw"
+
+
+def test_the_draw_does_not_depend_on_the_order_flows_are_listed_in():
+    run = big_run()
+    first = blast.flow_set(run, "service:payment", negatives=5, seed=3)["negatives"]["flows"]
+    run.flows.reverse()
+    assert blast.flow_set(run, "service:payment", negatives=5, seed=3)["negatives"]["flows"] == first
+
+
+def test_fewer_eligible_flows_than_asked_uses_all_of_them_and_says_so():
+    s = blast.flow_set(big_run(n_plain=2), "service:payment", negatives=5)
+    assert s["negatives"]["flows"] == [3, 4] and "only 2" in s["negatives"]["note"]
+    none = blast.flow_set(big_run(n_plain=0), "service:payment", negatives=5)
+    assert none["negatives"]["flows"] == [] and none["negatives"]["note"]
+
+
+def test_zero_negatives_is_allowed_and_a_negative_number_is_not():
+    assert blast.flow_set(big_run(), "service:payment", negatives=0)["negatives"]["flows"] == []
+    with pytest.raises(blast.BlastError, match="0 or more"):
+        blast.flow_set(big_run(), "service:payment", negatives=-1)
+
+
+def test_an_unknown_component_is_refused_with_the_known_ones_named():
+    with pytest.raises(blast.BlastError, match="service:payment"):
+        blast.flow_set(big_run(), "service:nope")
+
+
+def test_the_set_carries_the_reference_it_was_drawn_from():
+    run = big_run()
+    run.run_id = "abc123"
+    ref = blast.flow_set(run, "service:payment")["reference"]
+    assert ref == {"run_id": "abc123", "structure_sha256": blast.structure_hash(run)}
+
+
+# --- the structural hash: it moves with the structure and with nothing a later pass adds
+
+def test_the_structure_hash_ignores_what_later_passes_add():
+    run = big_run()
+    before = blast.structure_hash(run)
+    for f in run.flows:
+        for t in f.transitions:
+            t.backend_footprint = {"status": "complete", "services": ["something-else"], "span_count": 99}
+    run.production_heat = {"flows": [{"flow_id": 1, "count": 5}]}
+    run.blast = {"components": []}
+    assert blast.structure_hash(run) == before
+
+
+@pytest.mark.parametrize("change", ["replay_meta", "label", "signature", "to_fp", "outcome", "persona", "extra_flow",
+                                    "run_id", "status"])
+def test_the_structure_hash_moves_with_the_structure(change):
+    run = big_run()
+    before = blast.structure_hash(run)
+    t = run.flows[0].transitions[0]
+    if change == "replay_meta":
+        t.replay_meta = '{"x": 1}'
+    elif change == "label":
+        t.action_label = "Something else"
+    elif change == "signature":
+        t.action_norm_signature = "other-signature"
+    elif change == "to_fp":
+        t.to_fp = "s9"
+    elif change == "outcome":
+        t.outcome = "error"
+    elif change == "persona":
+        run.flows[0].persona = "admin"
+    elif change == "extra_flow":
+        run.flows.append(Flow(id=99, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[t]))
+    elif change == "run_id":
+        run.run_id = "other"
+    elif change == "status":
+        run.flows[0].status = FlowStatus.DUPLICATE
+    assert blast.structure_hash(run) != before
+
+
+def test_the_structure_hash_does_not_depend_on_the_order_of_flows():
+    run = big_run()
+    before = blast.structure_hash(run)
+    run.flows.reverse()
+    assert blast.structure_hash(run) == before
+
+
+def test_the_structure_hash_survives_a_round_trip_through_flows_json():
+    run = big_run()
+    run.run_id = "r1"
+    back = RunResult.from_json(json.loads(json.dumps(run.to_json())))
+    assert blast.structure_hash(back) == blast.structure_hash(run)
+
+
+def test_cli_writes_the_set_with_the_negatives_and_the_seed_asked_for(tmp_path, capsys):
+    d = run_dir(tmp_path, big_run())
+    main(["blast", "--run", str(d), "--component", "service:payment", "--negatives", "3", "--seed", "9"])
+    err = capsys.readouterr().err
+    assert "negatives 3 of 3 asked (seed 9, 12 eligible)" in err
+    sel = json.loads((d / "blast.json").read_text(encoding="utf-8"))
+    assert sel["set"]["negatives"]["seed"] == 9 and len(sel["set"]["negatives"]["flows"]) == 3
+    assert sel["set"]["touched"] == [1] and sel["set"]["unknown"] == [2]
+    again = blast.flow_set(RunResult.from_json(json.loads((d / "flows.json").read_text(encoding="utf-8"))),
+                           "service:payment", 3, 9)
+    assert again == sel["set"], "the file records exactly what a later draw with the same seed gives"
+
+
+def test_cli_reports_a_short_pool(tmp_path, capsys):
+    d = run_dir(tmp_path, big_run(n_plain=1))
+    main(["blast", "--run", str(d), "--component", "service:payment"])
+    assert "only 1 flow(s) were read completely" in capsys.readouterr().err
+
+
+def test_without_a_component_no_blast_json_and_no_set_are_written(tmp_path):
+    d = run_dir(tmp_path, big_run())
+    main(["blast", "--run", str(d)])
+    assert not (d / "blast.json").exists()
