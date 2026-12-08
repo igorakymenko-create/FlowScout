@@ -23,7 +23,9 @@ dedup or change detection, and nothing in them imports it.
 from __future__ import annotations
 
 import hashlib
+import copy
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -44,6 +46,23 @@ RAN, FAILED, NOT_REACHED = "ran", "failed", "not_reached"
 WITHHELD_MUTATING, WITHHELD_DESTRUCTIVE = "withheld_mutating", "withheld_destructive"
 NOT_EXECUTED_IN_REFERENCE = "not_executed_in_reference"
 HANDOFF_NOT_REPLAYED = "handoff_not_replayed"
+WITHHELD_HANDOFF = "withheld_handoff"
+_HANDOFF_STEP = re.compile(r"^handoff step (\d+)/(\d+):")
+_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+
+
+def is_handoff_flow(flow) -> bool:
+    return flow.origin_note == HANDOFF_NOTE
+
+
+def continues_a_handoff(flow) -> bool:
+    """A flow explored AFTER a handoff step, from that step's live session."""
+    return "after the handoff" in (flow.origin_note or "")
+
+
+def handoff_step_number(flow) -> int | None:
+    m = _HANDOFF_STEP.match(flow.dedup_reason or "")
+    return int(m.group(1)) if m else None
 
 
 class RerunError(ValueError):
@@ -89,21 +108,30 @@ def set_groups(blast_doc: dict) -> list[tuple[int, str]]:
 
 # ----------------------------------------------------------------------------- the plan
 
-def plan_flow(flow, include_mutating: bool) -> dict:
+def plan_flow(flow, include_mutating: bool, handoff_blocker: str = "") -> dict:
     """Which steps of a flow can be replayed, and why the others cannot. The runnable steps are a
     PREFIX of the flow: the first step that cannot run ends it (a later step needs the state the
-    earlier one would have made)."""
+    earlier one would have made). A handoff flow is one step of a scripted multi-actor scenario: it is
+    replayed only with `include_mutating` (a scenario changes data, and its earlier steps must be re-run to
+    make the session it continues), and only when `handoff_blocker` (from `plan_handoff`) is empty."""
     steps = []
     stop = ""                                   # why the flow's replay ends before its last step
-    handoff = flow.origin_note == HANDOFF_NOTE
+    handoff, after = is_handoff_flow(flow), continues_a_handoff(flow)
     for i, t in enumerate(flow.transitions):
         status, why = "", ""
         if stop:
             status, why = NOT_REACHED, f"after step {len(steps)}: {stop}"
-        elif handoff:
-            status, why = HANDOFF_NOT_REPLAYED, ("a handoff flow continues a session captured by earlier steps of its "
-                                                 "scenario and cannot be replayed from the start page alone")
-            stop = "handoff flow"
+        elif after:
+            status, why = HANDOFF_NOT_REPLAYED, ("explored after a handoff step, from that step's live session: it cannot "
+                                                 "be replayed from the start page")
+            stop = why
+        elif handoff and not include_mutating:
+            status, why = WITHHELD_HANDOFF, ("a handoff scenario changes data and must re-run its earlier steps: run "
+                                             "with --include-mutating to replay it")
+            stop = why
+        elif handoff and handoff_blocker:
+            status, why = HANDOFF_NOT_REPLAYED, handoff_blocker
+            stop = why
         elif t.outcome not in ("ok", "revisit"):
             status, why = NOT_EXECUTED_IN_REFERENCE, f"the reference crawl did not execute this step (outcome {t.outcome})"
             stop = why
@@ -181,6 +209,119 @@ def apply_log(plan: dict, log: list, checkpoints: list) -> None:
     plan["checkpoints"] = [{"kind": c.kind, "message": c.message, "detail": c.detail} for c in checkpoints]
 
 
+def plan_handoff(run: RunResult, flows: list) -> dict:
+    """Which of the handoff `flows` (in the replay set) can be replayed, and why not. A scenario step can be
+    replayed when the reference recorded its path and every step of that path ran there and is not destructive;
+    a "find" step whose target depends on a value captured earlier ({name}) cannot (the search is not re-run).
+    A flow also needs every EARLIER step of the scenario, because they make the session it continues."""
+    scenario = (run.config.get("handoff") or {}).get("steps") or []
+    creds = _credentials(run.config)
+    recorded: dict[int, object] = {}
+    for f in run.flows:
+        n = handoff_step_number(f)
+        if is_handoff_flow(f) and n is not None and scenario and re.match(rf"^handoff step \d+/{len(scenario)}:", f.dedup_reason):
+            recorded.setdefault(n, f)
+    problem: dict[int, str] = {}
+    for n, step in enumerate(scenario, 1):
+        f = recorded.get(n)
+        if f is None:
+            problem[n] = "the reference run recorded no flow for this scenario step (it failed there?)"
+        elif any(t.outcome not in ("ok", "revisit") for t in f.transitions):
+            problem[n] = "a step of it was not executed in the reference"
+        elif any(t.risk == Risk.DESTRUCTIVE for t in f.transitions):
+            problem[n] = "it contains a destructive step, which is never replayed"
+        elif step.get("persona", "default") not in creds:
+            problem[n] = f"unknown persona {step.get('persona', 'default')!r}"
+        elif "find" in step and any(_PLACEHOLDER.search(str(step["find"].get(k, ""))) for k in ("contains", "search_from")):
+            problem[n] = "its find target depends on a value captured by an earlier step; the search is not re-run"
+    blockers: dict[int, str] = {}
+    upto = 0
+    for flow in flows:
+        n = handoff_step_number(flow)
+        if not scenario:
+            blockers[flow.id] = "the reference run's config has no handoff scenario to re-run"
+        elif n is None or n not in recorded or recorded[n].id != flow.id:
+            blockers[flow.id] = "this flow does not match a step of the reference run's handoff scenario"
+        else:
+            bad = next((j for j in range(1, n + 1) if problem.get(j)), None)
+            if bad is None:
+                upto = max(upto, n)
+            else:
+                blockers[flow.id] = (f"scenario step {bad}: {problem[bad]}" if bad == n
+                                     else f"it needs scenario step {bad} first, which cannot be replayed: {problem[bad]}")
+    return {"steps": scenario, "recorded": recorded, "blockers": blockers, "upto": upto}
+
+
+def real_handoff_runner(browser):
+    """Re-run a handoff scenario's steps 1..upto IN ORDER (each in its own fresh context, with the session an
+    earlier step captured), replaying each step's recorded path with the step log. Mirrors
+    `run_handoff_scenario` for the step kinds it can replay: a seed_url (placeholders filled from the values
+    captured in THIS replay), a recorded find path; `capture` and `capture_session` as there. Returns
+    {step number: {"log", "checkpoints", "error"}}; the scenario stops at the first step that fails."""
+    from .actions import perform_action
+    from .crawler import _run_path
+
+    def run(cfg: dict, steps: list, recorded: dict, upto: int, creds_by_persona: dict) -> dict:
+        values: dict[str, str] = {}
+        sessions: dict[str, dict] = {}
+        results: dict[int, dict] = {}
+        timeout = (cfg.get("limits") or {}).get("action_timeout_ms", 8000)
+        for n in range(1, upto + 1):
+            step, flow = steps[n - 1], recorded[n]
+            res = results[n] = {"log": [], "checkpoints": [], "error": ""}
+            creds = creds_by_persona.get(step.get("persona", "default"), {})
+            storage = step.get("storage_state")
+            if isinstance(storage, str) and _PLACEHOLDER.fullmatch(storage):
+                name = _PLACEHOLDER.fullmatch(storage).group(1)
+                if name not in sessions:
+                    res["error"] = f"no captured session named {name!r}"
+                    return results
+                storage = sessions[name]
+            step_cfg = {**cfg, "storage_state": storage}
+            path = list(flow.transitions)
+            if "seed_url" in step and _PLACEHOLDER.search(step["seed_url"]):
+                try:
+                    url = _PLACEHOLDER.sub(lambda m: str(values[m.group(1)]), step["seed_url"])
+                except KeyError as exc:
+                    res["error"] = f"references {{{exc.args[0]}}}, never captured by an earlier step"
+                    return results
+                first = copy.copy(path[0])
+                meta = json.loads(first.replay_meta)
+                meta["href"] = url
+                first.replay_meta = json.dumps(meta)
+                path[0] = first
+            scratch = RunResult(project=cfg.get("project", ""), start_url=cfg.get("start_url", ""), config=cfg)
+            final = _run_path(browser, step_cfg, path, scratch, creds, step_log=res["log"])
+            res["checkpoints"] = scratch.checkpoints
+            if final is None:
+                res["error"] = (res["log"][-1].error if res["log"] and res["log"][-1].error
+                                else "the start page could not be loaded")
+                return results
+            capture = step.get("capture")
+            if capture:
+                m = re.search(capture["pattern"], final.raw_url)
+                if not m:
+                    res["error"] = f"the capture pattern {capture['pattern']!r} did not match {final.raw_url!r}"
+                    return results
+                values[capture["as"]] = m.group(1) if m.groups() else m.group(0)
+            name = step.get("capture_session")
+            if name:
+                context = browser.new_context(storage_state=storage) if storage else browser.new_context()
+                try:
+                    page = context.new_page()
+                    page.goto(cfg["start_url"], wait_until="load")
+                    for tr in path:
+                        perform_action(page, json.loads(tr.replay_meta), creds, timeout_ms=timeout)
+                    sessions[name] = context.storage_state()
+                except Exception as exc:
+                    res["error"] = f"could not capture session {name!r}: {str(exc)[:300]}"
+                    return results
+                finally:
+                    context.close()
+        return results
+    return run
+
+
 def real_runner(browser):
     """The replay of one flow's runnable steps in a fresh browser context (the crawl's own `_run_path`)."""
     from .crawler import _run_path
@@ -254,11 +395,62 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _not_reached(plan: dict, why: str) -> None:
+    for s in plan["steps"]:
+        if s["status"] == "pending":
+            s["status"], s["why"] = NOT_REACHED, why
+
+
+def _replay_handoffs(doc, run, handoff, deferred, cfg, creds, handoff_runner, stopped, progress) -> str:
+    """Re-run the scenario once, steps 1..upto in order, and give each replayed flow its own step's log. The
+    earlier steps that are not in the replay set still run (they make the session the later ones continue):
+    `doc["handoff"]` lists every step that ran. Returns the (possibly new) 'stopped' reason."""
+    from .crawler import BrowserClosed
+    started = _now()
+    if stopped or handoff_runner is None or not handoff["upto"]:
+        why = stopped or ("no handoff replay is available" if handoff_runner is None else "no scenario step can be replayed")
+        for plan, _ in deferred:
+            _not_reached(plan, why)
+        return stopped
+    progress(f"handoff scenario: steps 1..{handoff['upto']} of {len(handoff['steps'])}")
+    try:
+        results = handoff_runner(cfg, handoff["steps"], handoff["recorded"], handoff["upto"], creds)
+    except BrowserClosed as exc:
+        stopped = f"the browser closed: {str(exc)[:300]}"
+        doc["run_status"] = f"stopped: {stopped}"
+        for plan, _ in deferred:
+            _not_reached(plan, stopped)
+        return stopped
+    except Exception as exc:
+        why = f"the replay of the handoff scenario crashed: {type(exc).__name__}: {str(exc)[:300]}"
+        for plan, _ in deferred:
+            _not_reached(plan, why)
+            plan["crashed"] = why
+        return stopped
+    finished = _now()
+    wanted = {flow.id for _, flow in deferred}
+    doc["handoff"] = {"started_at": started, "finished_at": finished, "steps": [
+        {"step": n, "flow_id": handoff["recorded"][n].id, "in_replay_set": handoff["recorded"][n].id in wanted,
+         "ran": not r["error"], "error": r["error"]} for n, r in sorted(results.items())]}
+    failed = next((n for n, r in sorted(results.items()) if r["error"]), None)
+    for plan, flow in deferred:
+        n = handoff_step_number(flow)
+        r = results.get(n)
+        if r is None:
+            _not_reached(plan, f"scenario step {failed} failed: {results[failed]['error']}" if failed
+                         else "the scenario stopped before this step")
+            continue
+        apply_log(plan, r["log"], r["checkpoints"])
+        plan["started_at"], plan["finished_at"], plan["replayed"] = started, finished, True
+    return stopped
+
+
 def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, include_mutating: bool, wait_ms: int,
-          runner, progress=lambda text: None, footprint=None) -> dict:
+          runner, progress=lambda text: None, footprint=None, handoff_runner=None) -> dict:
     """Replay the set and return the `rerun.json` document. `runner(transitions, cfg, credentials, scratch)`
     returns the step log; the real one drives a browser, a test passes its own. `footprint(doc)`, if given, is the
-    footprint read pass that ends the rerun (it writes `otel_status`)."""
+    footprint read pass that ends the rerun (it writes `otel_status`). `handoff_runner(cfg, steps, recorded, upto,
+    credentials)` re-runs a handoff scenario's steps 1..upto and returns {step: {"log", "checkpoints", "error"}}."""
     from .crawler import BrowserClosed
     if label not in LABELS:
         raise RerunError(f"--label must be one of {', '.join(LABELS)}")
@@ -283,42 +475,43 @@ def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, incl
         doc["notes"].append("API calls were recorded for this rerun although record_api_calls is off in the "
                             "reference run's config: a rerun always records them")
     stopped = ""
+    handoff_flows = [by_id[fid] for fid, _ in groups if is_handoff_flow(by_id[fid])]
+    handoff = plan_handoff(run, handoff_flows) if handoff_flows and include_mutating else None
+    plans: list[dict] = []
+    deferred: list[tuple[dict, object]] = []              # handoff flows, replayed together after the ordinary ones
     for n, (fid, group) in enumerate(groups, 1):
         flow = by_id[fid]
-        plan = plan_flow(flow, include_mutating)
+        plan = plan_flow(flow, include_mutating, handoff["blockers"].get(fid, "") if handoff else "")
         plan["group"] = group
-        plan["started_at"], plan["finished_at"] = "", ""
+        plan["started_at"], plan["finished_at"], plan["replayed"] = "", "", False
+        plans.append(plan)
+        if plan["runnable"] == 0:
+            continue
+        if is_handoff_flow(flow):
+            deferred.append((plan, flow))
+            continue
         if stopped:
-            for s in plan["steps"]:
-                if s["status"] == "pending":
-                    s["status"], s["why"] = NOT_REACHED, stopped
-            plan["replayed"] = False
-        elif plan["runnable"] == 0:
-            plan["replayed"] = False
-        else:
-            progress(f"flow {fid} ({group}, {n}/{len(groups)}): {plan['runnable']} of {len(flow.transitions)} step(s)")
-            plan["started_at"] = _now()
-            scratch = RunResult(project=run.project, start_url=run.start_url, config=cfg)
-            try:
-                log = runner(flow.transitions[:plan["runnable"]], cfg, creds.get(flow.persona, {}), scratch)
-                apply_log(plan, log, scratch.checkpoints)
-                plan["replayed"] = True
-            except BrowserClosed as exc:
-                stopped = f"the browser closed: {str(exc)[:300]}"
-                doc["run_status"] = f"stopped: {stopped}"
-                for s in plan["steps"]:
-                    if s["status"] == "pending":
-                        s["status"], s["why"] = NOT_REACHED, stopped
-                plan["replayed"] = False
-            except Exception as exc:                 # one flow's crash must not lose the others' observations
-                why = f"the replay of this flow crashed: {type(exc).__name__}: {str(exc)[:300]}"
-                for s in plan["steps"]:
-                    if s["status"] == "pending":
-                        s["status"], s["why"] = NOT_REACHED, why
-                plan["replayed"] = False
-                plan["crashed"] = why
-            plan["finished_at"] = _now()
-        doc["flows"].append(plan)
+            _not_reached(plan, stopped)
+            continue
+        progress(f"flow {fid} ({group}, {n}/{len(groups)}): {plan['runnable']} of {len(flow.transitions)} step(s)")
+        plan["started_at"] = _now()
+        scratch = RunResult(project=run.project, start_url=run.start_url, config=cfg)
+        try:
+            log = runner(flow.transitions[:plan["runnable"]], cfg, creds.get(flow.persona, {}), scratch)
+            apply_log(plan, log, scratch.checkpoints)
+            plan["replayed"] = True
+        except BrowserClosed as exc:
+            stopped = f"the browser closed: {str(exc)[:300]}"
+            doc["run_status"] = f"stopped: {stopped}"
+            _not_reached(plan, stopped)
+        except Exception as exc:                 # one flow's crash must not lose the others' observations
+            why = f"the replay of this flow crashed: {type(exc).__name__}: {str(exc)[:300]}"
+            _not_reached(plan, why)
+            plan["crashed"] = why
+        plan["finished_at"] = _now()
+    if deferred:
+        stopped = _replay_handoffs(doc, run, handoff, deferred, cfg, creds, handoff_runner, stopped, progress)
+    doc["flows"] = plans
     doc["finished_at"] = _now()
     if footprint is not None:
         progress("reading the backend footprint ...")

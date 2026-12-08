@@ -305,7 +305,7 @@ def cmd_rerun(args) -> None:
         try:
             doc = rerun.rerun(run, args.run, blast_doc, args.blast, args.label, args.include_mutating, wait_ms,
                               rerun.real_runner(browser), progress=lambda t: print(f"[flowscout] rerun: {t}", file=sys.stderr),
-                              footprint=footprint_pass)
+                              footprint=footprint_pass, handoff_runner=rerun.real_handoff_runner(browser))
         except rerun.RerunError as exc:
             print(f"[flowscout] rerun: {exc}", file=sys.stderr)
             sys.exit(2)

@@ -122,13 +122,6 @@ def test_a_step_the_reference_never_executed_is_not_replayed(outcome):
     assert outcome in p["steps"][1]["why"]
 
 
-def test_a_handoff_flow_is_not_replayed_from_the_start_page_and_says_so():
-    run = make_run([step("Open URL directly"), step("Click Approve", Risk.MUTATING)], handoff={1})
-    p = rerun.plan_flow(run.flows[0], include_mutating=True)
-    assert [s["status"] for s in p["steps"]] == [rerun.HANDOFF_NOT_REPLAYED, rerun.NOT_REACHED] and p["runnable"] == 0
-    assert "session captured" in p["steps"][0]["why"]
-
-
 def test_a_revisit_is_replayed_like_an_ok_step():
     run = make_run([step("Click X", outcome="revisit")])
     assert rerun.plan_flow(run.flows[0], include_mutating=False)["runnable"] == 1
@@ -719,3 +712,454 @@ def test_the_footprint_url_and_wait_of_the_rerun_command_are_for_that_read_only(
           "--footprint-url", "http://other.test", "--footprint-wait", "7"])
     assert seen and set(seen) == {("http://other.test", 7.0)}
     assert json.loads((tmp_path / "o" / "rerun.json").read_text(encoding="utf-8"))["otel_backend"] == BLOCK
+
+
+# ------------------------------------------------------------- Stage 5b part 2b: handoff flows
+
+def handoff_run(steps_cfg=None, **kw):
+    """A reference run with a 2-step scenario (add to cart, then place the order in the session of step 1)
+    and the explore flow that followed step 2."""
+    steps_cfg = steps_cfg or [{"seed_url": "https://app.test/product", "action": "Add To Cart", "capture_session": "cart"},
+                              {"seed_url": "https://app.test/cart", "storage_state": "{cart}", "action": "Place Order"}]
+    run = make_run([step("Open URL directly: /product"), step("Add To Cart", Risk.MUTATING)],
+                   [step("Open URL directly: /cart"), step("Place Order", Risk.MUTATING)],
+                   [step("Open URL directly: /cart"), step("Place Order", Risk.MUTATING), step("Then more")],
+                   handoff={1, 2}, **kw)
+    run.config["handoff"] = {"steps": steps_cfg}
+    run.flows[0].dedup_reason = "handoff step 1/2: Open URL directly -> Add To Cart"
+    run.flows[1].dedup_reason = "handoff step 2/2: Open URL directly -> Place Order"
+    run.flows[2].origin_note = "handoff step 2/2: continued exploring after the handoff"
+    return run
+
+
+class FakeHandoff:
+    def __init__(self, results=None, error=None):
+        self.calls, self.results, self.error = [], results, error
+
+    def __call__(self, cfg, steps, recorded, upto, creds):
+        self.calls.append({"upto": upto, "steps": len(steps), "recorded": sorted(recorded), "creds": creds})
+        if self.error:
+            raise self.error
+        if self.results is not None:
+            return self.results
+        return {n: {"log": [obs(t.action_label) for t in recorded[n].transitions], "checkpoints": [], "error": ""}
+                for n in range(1, upto + 1)}
+
+
+def go_handoff(run, tmp_path, groups, handoff, include=True, runner=None, **kw):
+    path, doc = blast_for(run, tmp_path, **groups)
+    return rerun.rerun(run, "ref", doc, path, "control", include, 100, runner or Fake("ok"), handoff_runner=handoff, **kw)
+
+
+def test_a_handoff_flow_is_withheld_without_include_mutating_and_says_why():
+    run = handoff_run()
+    p = rerun.plan_flow(run.flows[1], include_mutating=False)
+    assert [s["status"] for s in p["steps"]] == [rerun.WITHHELD_HANDOFF, rerun.NOT_REACHED] and p["runnable"] == 0
+    assert "--include-mutating" in p["steps"][0]["why"]
+
+
+def test_a_handoff_flow_with_nothing_in_its_way_is_runnable_with_the_flag():
+    p = rerun.plan_flow(handoff_run().flows[1], include_mutating=True)
+    assert p["runnable"] == 2 and [s["status"] for s in p["steps"]] == ["pending", "pending"]
+
+
+def test_a_handoff_flow_with_a_blocker_is_not_replayed_and_the_reason_is_the_blockers():
+    p = rerun.plan_flow(handoff_run().flows[1], include_mutating=True, handoff_blocker="scenario step 1: it contains a destructive step")
+    assert [s["status"] for s in p["steps"]] == [rerun.HANDOFF_NOT_REPLAYED, rerun.NOT_REACHED]
+    assert p["steps"][0]["why"].startswith("scenario step 1")
+
+
+def test_a_flow_explored_after_a_handoff_step_is_never_replayed_from_the_start_page():
+    p = rerun.plan_flow(handoff_run().flows[2], include_mutating=True)
+    assert p["steps"][0]["status"] == rerun.HANDOFF_NOT_REPLAYED and "live session" in p["steps"][0]["why"] and p["runnable"] == 0
+
+
+def test_the_scenario_step_of_a_flow_comes_from_its_recorded_reason():
+    run = handoff_run()
+    assert [rerun.handoff_step_number(f) for f in run.flows] == [1, 2, None] or rerun.handoff_step_number(run.flows[2]) == 2
+    assert rerun.handoff_step_number(make_run([step("A")]).flows[0]) is None
+
+
+def test_plan_handoff_needs_the_earlier_steps_of_the_scenario():
+    run = handoff_run()
+    plan = rerun.plan_handoff(run, [run.flows[1]])
+    assert plan["upto"] == 2 and plan["blockers"] == {} and sorted(plan["recorded"]) == [1, 2]
+    assert rerun.plan_handoff(run, [run.flows[0]])["upto"] == 1
+
+
+@pytest.mark.parametrize("breakage, expect", [
+    (lambda r: setattr(r.flows[0].transitions[1], "risk", Risk.DESTRUCTIVE), "needs scenario step 1 first"),
+    (lambda r: setattr(r.flows[0].transitions[1], "outcome", "error"), "not executed in the reference"),
+    (lambda r: r.config["handoff"]["steps"][0].update(persona="ghost"), "unknown persona"),
+    (lambda r: r.flows.pop(0), "recorded no flow"),
+    (lambda r: r.config.pop("handoff"), "no handoff scenario"),
+    (lambda r: setattr(r.flows[1], "dedup_reason", "something else"), "does not match a step"),
+])
+def test_a_scenario_that_cannot_be_replayed_blocks_the_flow_with_a_reason(breakage, expect):
+    run = handoff_run()
+    target = run.flows[1]
+    breakage(run)
+    plan = rerun.plan_handoff(run, [target])
+    assert plan["upto"] == 0 and expect in plan["blockers"][target.id]
+
+
+def test_a_find_step_depending_on_a_captured_value_is_not_replayed_but_a_fixed_one_is():
+    cfg = [{"seed_url": "https://app.test/product", "action": "Add To Cart", "capture": {"pattern": "(\\d+)", "as": "rid"}},
+           {"find": {"contains": "Request {rid}"}, "action": "Approve"}]
+    run = handoff_run(cfg)
+    plan = rerun.plan_handoff(run, [run.flows[1]])
+    assert plan["upto"] == 0 and "captured by an earlier step" in plan["blockers"][run.flows[1].id]
+    fixed = handoff_run([cfg[0], {"find": {"contains": "Request 7"}, "action": "Approve"}])
+    assert rerun.plan_handoff(fixed, [fixed.flows[1]])["upto"] == 2
+
+
+def test_without_include_mutating_the_scenario_is_not_run_at_all(tmp_path):
+    run = handoff_run()
+    fake = FakeHandoff()
+    doc = go_handoff(run, tmp_path, dict(touched=[2]), fake, include=False)
+    assert fake.calls == [] and statuses(doc, 2) == [rerun.WITHHELD_HANDOFF, rerun.NOT_REACHED] and "handoff" not in doc
+
+
+def test_the_scenario_is_run_once_up_to_the_latest_step_asked_for_and_each_flow_gets_its_own_steps(tmp_path):
+    run = handoff_run()
+    fake = FakeHandoff()
+    doc = go_handoff(run, tmp_path, dict(touched=[2, 1]), fake)
+    assert len(fake.calls) == 1 and fake.calls[0]["upto"] == 2 and fake.calls[0]["recorded"] == [1, 2]
+    assert statuses(doc, 1) == [rerun.RAN, rerun.RAN] and statuses(doc, 2) == [rerun.RAN, rerun.RAN]
+    first = next(f for f in doc["flows"] if f["flow_id"] == 1)["steps"][1]["observation"]
+    second = next(f for f in doc["flows"] if f["flow_id"] == 2)["steps"][1]["observation"]
+    assert first["trace_ids"] == ["t-Add To Cart"] and second["trace_ids"] == ["t-Place Order"]
+    assert [f["flow_id"] for f in doc["flows"]] == [2, 1], "the set's order, not the scenario's"
+
+
+def test_an_earlier_scenario_step_outside_the_set_still_runs_and_is_listed(tmp_path):
+    run = handoff_run()
+    doc = go_handoff(run, tmp_path, dict(touched=[2]), FakeHandoff())
+    assert [(s["step"], s["flow_id"], s["in_replay_set"], s["ran"]) for s in doc["handoff"]["steps"]] == [(1, 1, False, True), (2, 2, True, True)]
+    assert statuses(doc, 2) == [rerun.RAN, rerun.RAN]
+
+
+def test_a_scenario_step_that_fails_keeps_what_it_saw_and_stops_the_later_steps(tmp_path):
+    run = handoff_run()
+    bad = {1: {"log": [obs("Open URL directly: /product"), StepObservation(label="Add To Cart", signature="x", from_fp="s1", error="not found")],
+               "checkpoints": [], "error": "not found"}}
+    doc = go_handoff(run, tmp_path, dict(touched=[1, 2]), FakeHandoff(results=bad))
+    assert statuses(doc, 1) == [rerun.RAN, rerun.FAILED] and statuses(doc, 2) == [rerun.NOT_REACHED, rerun.NOT_REACHED]
+    assert doc["flows"][1]["steps"][0]["why"] == "scenario step 1 failed: not found"
+    assert [s["ran"] for s in doc["handoff"]["steps"]] == [False]
+
+
+def test_a_blocked_flow_does_not_start_the_scenario_for_nothing(tmp_path):
+    run = handoff_run()
+    run.config.pop("handoff")
+    fake = FakeHandoff()
+    doc = go_handoff(run, tmp_path, dict(touched=[2]), fake)
+    assert fake.calls == [] and statuses(doc, 2) == [rerun.HANDOFF_NOT_REPLAYED, rerun.NOT_REACHED]
+
+
+def test_without_a_handoff_runner_the_flows_are_listed_as_not_reached(tmp_path):
+    doc = go_handoff(handoff_run(), tmp_path, dict(touched=[2]), None)
+    assert statuses(doc, 2) == [rerun.NOT_REACHED, rerun.NOT_REACHED]
+    assert "no handoff replay is available" in doc["flows"][0]["steps"][0]["why"]
+
+
+def test_a_browser_that_vanishes_in_the_scenario_stops_the_run(tmp_path):
+    doc = go_handoff(handoff_run(), tmp_path, dict(touched=[2]), FakeHandoff(error=BrowserClosed("gone")))
+    assert doc["run_status"].startswith("stopped: the browser closed") and statuses(doc, 2) == [rerun.NOT_REACHED] * 2
+
+
+def test_a_scenario_that_crashes_is_recorded_on_its_flows_and_does_not_stop_the_run(tmp_path):
+    doc = go_handoff(handoff_run(), tmp_path, dict(touched=[2]), FakeHandoff(error=RuntimeError("boom")))
+    assert "boom" in doc["flows"][0]["crashed"] and doc["run_status"] == "complete"
+
+
+def test_a_browser_that_vanished_earlier_keeps_the_scenario_from_starting(tmp_path):
+    run = handoff_run()
+    run.flows.append(Flow(id=4, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[step("Z")]))
+    fake = FakeHandoff()
+    doc = go_handoff(run, tmp_path, dict(touched=[4, 2]), fake, runner=Fake(BrowserClosed("gone")))
+    assert fake.calls == [] and statuses(doc, 2) == [rerun.NOT_REACHED] * 2 and doc["run_status"].startswith("stopped")
+
+
+def test_the_scenario_gets_the_persona_credentials_and_the_rerun_config(tmp_path):
+    run = handoff_run(personas=[{"name": "default", "credentials": {"u": "secret"}}])
+    seen = {}
+
+    class Spy(FakeHandoff):
+        def __call__(self, cfg, steps, recorded, upto, creds):
+            seen.update(cfg=cfg, creds=creds)
+            return super().__call__(cfg, steps, recorded, upto, creds)
+    go_handoff(run, tmp_path, dict(touched=[2]), Spy())
+    assert seen["creds"] == {"default": {"u": "secret"}} and seen["cfg"]["limits"]["api_wait_ms"] == 100
+    assert seen["cfg"]["otel_propagation"] is True
+
+
+# --------------------------------------------------- the scenario in a real browser: the session continues
+
+PRODUCT = """<!doctype html><title>Product</title><h1>Product</h1><button data-test="add">Add To Cart</button><script>
+document.querySelector('[data-test=add]').onclick = async () => { await fetch('/api/cart', {method: 'POST', body: '{}'}); };
+</script>"""
+CART = """<!doctype html><title>Cart</title><h1>Cart</h1><button data-test="order">Place Order</button><script>
+document.querySelector('[data-test=order]').onclick = async () => { await fetch('/api/order', {method: 'POST', body: '{}'}); };
+</script>"""
+
+
+class _Shop(BaseHTTPRequestHandler):
+    carts = set()
+    log = []
+
+    def log_message(self, *a):
+        pass
+
+    def _sid(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            if part.strip().startswith("sid="):
+                return part.strip()[4:]
+        return ""
+
+    def _send(self, body, ctype="text/html", status=200, cookie=""):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        if cookie:
+            self.send_header("Set-Cookie", f"sid={cookie}; Path=/")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def do_GET(self):
+        self._send(CART if self.path.startswith("/cart") else PRODUCT)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        sid = self._sid()
+        _Shop.log.append((self.path, sid, bool(self.headers.get("traceparent"))))
+        if self.path == "/api/cart":
+            sid = sid or f"s{len(_Shop.log)}"
+            _Shop.carts.add(sid)
+            return self._send("{}", "application/json", cookie=sid)
+        self._send("{}", "application/json", status=200 if sid in _Shop.carts else 409)
+
+
+@pytest.fixture(scope="module")
+def shop():
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as pw:
+            pw.chromium.launch().close()
+    except Exception:
+        pytest.skip("Playwright Chromium is not available")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    from flowscout.crawler import run_handoff_scenario
+    cfg = {"project": "it", "start_url": url + "/", "allow_mutating": True, "allowed_domains": ["127.0.0.1"],
+           "limits": {"max_depth": 3, "max_breadth_per_state": 6, "max_states": 10, "max_flows": 10},
+           "semantic_dedup": {"enabled": False}, "record_api_calls": True, "otel_propagation": True,
+           "handoff": {"steps": [{"seed_url": url + "/product", "action": "Add To Cart", "capture_session": "cart"},
+                                 {"seed_url": url + "/cart", "storage_state": "{cart}", "action": "Place Order"}]}}
+    run = run_handoff_scenario(cfg)
+    assert not run.checkpoints, [c.message for c in run.checkpoints]
+    yield url, run
+    server.shutdown()
+
+
+def _handoff_rerun(shop, tmp_path, include, groups):
+    from playwright.sync_api import sync_playwright
+    url, run = shop
+    path, doc = blast_for(run, tmp_path, **groups)
+    _Shop.log.clear()
+    _Shop.carts.clear()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            out = rerun.rerun(run, "ref", doc, path, "control", include, 3000, rerun.real_runner(browser),
+                              handoff_runner=rerun.real_handoff_runner(browser))
+        finally:
+            browser.close()
+    return run, out
+
+
+def test_a_real_handoff_replay_continues_the_session_of_the_earlier_step(shop, tmp_path):
+    run, out = _handoff_rerun(shop, tmp_path, True, dict(touched=[2]))
+    flow = out["flows"][0]
+    assert [s["status"] for s in flow["steps"]] == [rerun.RAN, rerun.RAN]
+    order = flow["steps"][1]["observation"]
+    assert order["api_calls"] == [{"method": "POST", "path": "/api/order", "status": 200, "count": 1}], \
+        "the order was accepted: the session with the cart in it was the one used"
+    assert order["trace_ids"] and [h["step"] for h in out["handoff"]["steps"]] == [1, 2]
+    posts = [p for p, _, _ in _Shop.log]
+    assert posts.count("/api/cart") == 2 and posts.count("/api/order") == 1, "step 1 ran, then ran again to capture its session"
+    order_sid = next(s for p, s, _ in _Shop.log if p == "/api/order")
+    sessions = sorted(_Shop.carts)                  # one per run of step 1: the step's own, then the captured one
+    assert len(sessions) == 2 and order_sid == sessions[1], "the order used the session captured from step 1"
+
+
+def test_a_real_handoff_flow_never_reaches_the_server_without_include_mutating(shop, tmp_path):
+    run, out = _handoff_rerun(shop, tmp_path, False, dict(touched=[1, 2]))
+    assert _Shop.log == [] and statuses(out, 1)[0] == rerun.WITHHELD_HANDOFF and statuses(out, 2)[0] == rerun.WITHHELD_HANDOFF
+
+
+def test_a_real_scenario_whose_first_step_cannot_run_stops_there(shop, tmp_path):
+    from playwright.sync_api import sync_playwright
+    url, run = shop
+    broken = RunResult.from_json(json.loads(json.dumps(run.to_json())))
+    meta = json.loads(broken.flows[0].transitions[1].replay_meta)
+    for k in ("dataTest", "testId", "id", "text", "ariaLabel"):
+        if k in meta:
+            meta[k] = "gone"
+    broken.flows[0].transitions[1].replay_meta = json.dumps(meta)
+    broken.config["limits"] = {**broken.config["limits"], "action_timeout_ms": 1500}
+    path, doc = blast_for(broken, tmp_path, touched=[1, 2])
+    _Shop.log.clear()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            out = rerun.rerun(broken, "ref", doc, path, "fault", True, 1000, rerun.real_runner(browser),
+                              handoff_runner=rerun.real_handoff_runner(browser))
+        finally:
+            browser.close()
+    assert statuses(out, 1) == [rerun.RAN, rerun.FAILED] and statuses(out, 2) == [rerun.NOT_REACHED] * 2
+    assert "/api/order" not in [p for p, _, _ in _Shop.log]
+
+
+# ------------------------------------------- the scenario runner's own rules (no browser: fakes under it)
+
+class _Ctx:
+    def __init__(self, fail=False):
+        self.fail, self.closed = fail, False
+
+    def new_page(self):
+        outer = self
+        return type("P", (), {"goto": lambda s, *a, **k: (_ for _ in ()).throw(RuntimeError("no route")) if outer.fail else None})()
+
+    def storage_state(self):
+        return {"cookies": ["captured"]}
+
+    def close(self):
+        self.closed = True
+
+
+class _Browser:
+    def __init__(self, fail=False):
+        self.fail, self.contexts = fail, []
+
+    def new_context(self, storage_state=None):
+        ctx = _Ctx(self.fail)
+        ctx.storage = storage_state
+        self.contexts.append(ctx)
+        return ctx
+
+
+def scenario_runner(monkeypatch, urls=None, fail_at=None, browser=None, performs=None):
+    """real_handoff_runner with `_run_path` and `perform_action` replaced: records what each step was asked."""
+    import flowscout.actions as actions
+    import flowscout.crawler as crawler
+    seen = []
+    urls = urls or {}
+
+    def fake_run_path(browser, cfg, path, scratch, creds, step_log=None):
+        meta = json.loads(path[0].replay_meta)
+        seen.append({"href": meta.get("href"), "storage": cfg.get("storage_state"), "creds": creds})
+        if fail_at == len(seen):
+            return None
+        step_log.extend(obs(t.action_label) for t in path)
+        return type("R", (), {"raw_url": urls.get(len(seen), "https://app.test/x")})()
+    monkeypatch.setattr(crawler, "_run_path", fake_run_path)
+    monkeypatch.setattr(actions, "perform_action", lambda page, meta, creds, **kw: (performs.append(meta) if performs is not None else None))
+    return rerun.real_handoff_runner(browser or _Browser()), seen
+
+
+def run_scenario(runner, run, upto=None):
+    steps = run.config["handoff"]["steps"]
+    plan = rerun.plan_handoff(run, [run.flows[1]])
+    cfg = {"start_url": "https://app.test/", "project": "p", "limits": {}}
+    return runner(cfg, steps, plan["recorded"], upto or len(steps), {"default": {"u": "x"}})
+
+
+def test_a_value_captured_from_a_step_url_fills_the_next_steps_seed_url(monkeypatch):
+    cfg = [{"seed_url": "https://app.test/product", "action": "Add", "capture": {"pattern": r"/order/(\d+)", "as": "rid"}},
+           {"seed_url": "https://app.test/review/{rid}", "action": "Approve"}]
+    runner, seen = scenario_runner(monkeypatch, urls={1: "https://app.test/order/42"})
+    res = run_scenario(runner, handoff_run(cfg))
+    assert [s["href"] for s in seen] == [json.loads(handoff_run(cfg).flows[0].transitions[0].replay_meta).get("href"), "https://app.test/review/42"]
+    assert res[1]["error"] == res[2]["error"] == "" and seen[1]["creds"] == {"u": "x"}
+
+
+def test_a_capture_with_no_group_takes_the_whole_match(monkeypatch):
+    cfg = [{"seed_url": "https://app.test/product", "action": "Add", "capture": {"pattern": r"order-\d+", "as": "rid"}},
+           {"seed_url": "https://app.test/review/{rid}", "action": "Approve"}]
+    runner, seen = scenario_runner(monkeypatch, urls={1: "https://app.test/order-42"})
+    run_scenario(runner, handoff_run(cfg))
+    assert seen[1]["href"] == "https://app.test/review/order-42"
+
+
+def test_a_capture_pattern_that_does_not_match_stops_the_scenario(monkeypatch):
+    cfg = [{"seed_url": "https://app.test/product", "action": "Add", "capture": {"pattern": r"/order/(\d+)", "as": "rid"}},
+           {"seed_url": "https://app.test/review/{rid}", "action": "Approve"}]
+    runner, seen = scenario_runner(monkeypatch, urls={1: "https://app.test/elsewhere"})
+    res = run_scenario(runner, handoff_run(cfg))
+    assert "did not match" in res[1]["error"] and 2 not in res and len(seen) == 1
+
+
+def test_a_seed_url_naming_a_value_nobody_captured_stops_the_scenario(monkeypatch):
+    cfg = [{"seed_url": "https://app.test/product", "action": "Add"}, {"seed_url": "https://app.test/review/{rid}", "action": "Approve"}]
+    runner, seen = scenario_runner(monkeypatch)
+    res = run_scenario(runner, handoff_run(cfg))
+    assert "never captured" in res[2]["error"] and len(seen) == 1
+
+
+def test_a_step_asking_for_a_session_nobody_captured_stops_the_scenario(monkeypatch):
+    cfg = [{"seed_url": "https://app.test/product", "action": "Add"},
+           {"seed_url": "https://app.test/cart", "storage_state": "{cart}", "action": "Place Order"}]
+    runner, seen = scenario_runner(monkeypatch)
+    res = run_scenario(runner, handoff_run(cfg))
+    assert res[2]["error"] == "no captured session named 'cart'" and len(seen) == 1
+
+
+def test_the_captured_session_is_handed_to_the_step_that_asks_for_it(monkeypatch):
+    browser, performs = _Browser(), []
+    runner, seen = scenario_runner(monkeypatch, browser=browser, performs=performs)
+    res = run_scenario(runner, handoff_run())
+    assert seen[1]["storage"] == {"cookies": ["captured"]} and res[2]["error"] == ""
+    assert len(browser.contexts) == 1 and browser.contexts[0].closed and len(performs) == 2, "the step's path was re-run to capture it"
+
+
+def test_a_session_that_cannot_be_captured_stops_the_scenario_and_closes_its_context(monkeypatch):
+    browser = _Browser(fail=True)
+    runner, seen = scenario_runner(monkeypatch, browser=browser)
+    res = run_scenario(runner, handoff_run())
+    assert "could not capture session 'cart'" in res[1]["error"] and 2 not in res and browser.contexts[0].closed
+
+
+def test_a_first_step_whose_start_page_does_not_load_stops_the_scenario_with_that_reason(monkeypatch):
+    runner, seen = scenario_runner(monkeypatch, fail_at=1)
+    res = run_scenario(runner, handoff_run())
+    assert res[1]["error"] == "the start page could not be loaded" and 2 not in res
+
+
+def test_a_failed_step_error_is_the_steps_own_error(monkeypatch):
+    import flowscout.crawler as crawler
+    runner, _ = scenario_runner(monkeypatch)
+
+    def failing(browser, cfg, path, scratch, creds, step_log=None):
+        step_log.append(StepObservation(label="x", signature="x", from_fp="s1", error="locator not found"))
+        return None
+    monkeypatch.setattr(crawler, "_run_path", failing)
+    runner = rerun.real_handoff_runner(_Browser())             # bound to `_run_path` when it is made
+    assert run_scenario(runner, handoff_run())[1]["error"] == "locator not found"
+
+
+def test_a_flow_that_shares_a_scenario_step_with_another_is_not_the_recorded_one():
+    run = handoff_run()
+    twin = Flow(id=9, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason=run.flows[1].dedup_reason,
+                transitions=list(run.flows[1].transitions), origin_note=rerun.HANDOFF_NOTE)
+    run.flows.append(twin)
+    plan = rerun.plan_handoff(run, [twin])
+    assert "does not match a step" in plan["blockers"][9] and plan["upto"] == 0
+
+
+def test_a_flow_recorded_for_a_scenario_of_another_length_is_not_a_step_of_this_one():
+    run = handoff_run()
+    run.flows[1].dedup_reason = "handoff step 2/3: Open URL directly -> Place Order"
+    plan = rerun.plan_handoff(run, [run.flows[1]])
+    assert "does not match a step" in plan["blockers"][run.flows[1].id] and plan["upto"] == 0
