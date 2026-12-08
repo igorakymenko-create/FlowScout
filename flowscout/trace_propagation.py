@@ -103,15 +103,16 @@ class HopWatcher:
 
     Fed by `Network.*` events (`on_event`), so it can be tested without a
     browser. A chain is identified by CDP's requestId, which stays the same
-    over a redirect chain."""
+    over a redirect chain; the chain key also carries which CDP session (page)
+    it came from, as ids are only unique within one session."""
 
     def __init__(self, allowed_domains: list[str]):
         self.allowed_domains = list(allowed_domains or [])
         self.chains: dict[str, dict] = {}
 
-    def on_sent(self, event: dict) -> None:
+    def on_sent(self, event: dict, source: int = 0) -> None:
         try:
-            rid, url = event["requestId"], event["request"]["url"]
+            rid, url = (source, event["requestId"]), event["request"]["url"]
             chain = self.chains.get(rid)
             if chain is None:
                 self.chains[rid] = {"urls": [url], "waiting": True, "done": False}
@@ -121,9 +122,9 @@ class HopWatcher:
         except Exception:
             pass
 
-    def on_response(self, event: dict) -> None:
+    def on_response(self, event: dict, source: int = 0) -> None:
         try:
-            chain = self.chains.get(event["requestId"])
+            chain = self.chains.get((source, event["requestId"]))
             if chain is not None:
                 status = int((event.get("response") or {}).get("status") or 0)
                 if not 300 <= status < 400:        # a redirect answer is not the end: its next hop follows
@@ -131,9 +132,9 @@ class HopWatcher:
         except Exception:
             pass
 
-    def on_end(self, event: dict) -> None:
+    def on_end(self, event: dict, source: int = 0) -> None:
         try:
-            chain = self.chains.get(event["requestId"])
+            chain = self.chains.get((source, event["requestId"]))
             if chain is not None:
                 chain["done"] = True
         except Exception:

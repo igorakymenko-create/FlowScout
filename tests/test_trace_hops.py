@@ -152,8 +152,11 @@ def test_the_flush_runs_before_the_hosts_are_read():
 
 # --- a real browser, Playwright's own request events switched off -------------------------------
 
-PAGE = ("<!doctype html><title>a</title><button id=b>go</button><script>"
-        "document.getElementById('b').onclick = async () => { try { await fetch('/api/bounce'); } catch (e) {} };</script>")
+PAGE = ("<!doctype html><title>a</title><button id=b>go</button><button id=pop>popup</button><script>"
+        "document.getElementById('b').onclick = async () => { try { await fetch('/api/bounce'); } catch (e) {} };"
+        "document.getElementById('pop').onclick = () => { window.open('/popup'); };</script>")
+POPUP = ("<!doctype html><title>p</title><h1>sign in</h1><script>"
+         "setTimeout(async () => { try { await fetch('/api/bounce'); } catch (e) {} }, 300);</script>")
 PORTS, SEEN = {}, []
 
 
@@ -179,6 +182,8 @@ def _handler(name):
             SEEN.append((name, self.path, self.headers.get("traceparent")))
             if name == "app" and self.path == "/":
                 self._send(PAGE)
+            elif name == "app" and self.path == "/popup":
+                self._send(POPUP)
             elif name == "app" and self.path == "/api/bounce":          # out to a third party ...
                 self._send(code=302, extra={"Location": f"http://127.0.0.1:{PORTS['ext']}/idp"})
             elif name == "ext" and self.path == "/idp":                 # ... and straight back to the app
@@ -234,13 +239,133 @@ def test_a_chain_that_leaves_and_returns_is_caught_from_the_browsers_own_events(
 
 
 def test_a_redirect_that_answers_after_the_click_returned_is_still_caught(page, servers):
-    """The hop is still ahead when the action window closes: the watcher waits for it."""
-    from flowscout.actions import _capture_trace_context
+    """The hop is still ahead when the click returns: the step's one wait holds for it."""
+    from flowscout.actions import _capture_trace_context, _wait_for_api_calls
     SEEN.clear()
     injector = TraceInjector([f"127.0.0.1:{servers['app']}"], "run1", "step1")
     remove = _capture_trace_context(page, injector)
     page.context.remove_listener("request", injector.on_request)
     page.goto(f"http://127.0.0.1:{servers['app']}/")
-    page.click("#b")                                   # no wait at all: remove() is called with the chain in flight
+    page.click("#b")                                   # no wait at all: the chain is in flight
+    _wait_for_api_calls(page, None, also_pending=remove.pending)
     remove()
     assert injector.redirect_leak_hosts == [f"127.0.0.1:{servers['ext']}"]
+
+
+def test_a_popup_is_watched_too(page, servers):
+    """A sign-in window opened by the click: its requests are tagged by the context-level
+    route, and its redirect hops are read from the popup's own CDP session."""
+    from flowscout.actions import _capture_trace_context, _wait_for_api_calls
+    SEEN.clear()
+    injector = TraceInjector([f"127.0.0.1:{servers['app']}"], "run1", "step1")
+    remove = _capture_trace_context(page, injector)
+    page.context.remove_listener("request", injector.on_request)
+    page.goto(f"http://127.0.0.1:{servers['app']}/")
+    with page.expect_popup() as popup_info:
+        page.click("#pop")
+    popup_info.value.wait_for_load_state("load")
+    _wait_for_api_calls(page, None, also_pending=remove.pending)
+    page.wait_for_timeout(600)                         # the popup fires its fetch a little after load
+    _wait_for_api_calls(page, None, also_pending=remove.pending)
+    remove()
+    assert [e for e in SEEN if e[0] == "ext" and e[1] == "/idp" and e[2]], ("the popup's header went out", SEEN)
+    assert injector.redirect_leak_hosts == [f"127.0.0.1:{servers['ext']}"]
+
+
+def test_the_sessions_are_all_let_go_and_no_listener_stays(page, servers):
+    from flowscout.actions import _capture_trace_context
+    injector = TraceInjector([f"127.0.0.1:{servers['app']}"], "run1", "step1")
+    ctx = page.context
+    events = ("page", "request", "requestfinished", "requestfailed")
+    before = {ev: len(ctx._impl_obj.listeners(ev)) for ev in events}
+    remove = _capture_trace_context(page, injector)
+    assert len(ctx._impl_obj.listeners("page")) == before["page"] + 1          # (the check is not vacuous)
+    remove()
+    after = {ev: len(ctx._impl_obj.listeners(ev)) for ev in events}
+    assert before == after
+
+
+# --- one wait, one ceiling ----------------------------------------------------------------------
+
+def test_the_call_wait_and_the_hop_wait_share_one_ceiling():
+    """A recorder that never settles AND a hop that never answers: the step waits max_wait_ms
+    once, not once for each."""
+    import flowscout.actions as actions
+    clock = [0.0]
+
+    class Never:
+        def settled(self, quiet):
+            return False
+
+    class Page_:
+        def wait_for_timeout(self, ms):
+            clock[0] += ms / 1000
+    real = actions.time.monotonic
+    actions.time.monotonic = lambda: clock[0]
+    try:
+        actions._wait_for_api_calls(Page_(), Never(), max_wait_ms=1500, also_pending=lambda: 1)
+    finally:
+        actions.time.monotonic = real
+    assert 1.5 <= clock[0] <= 1.6
+
+
+def test_either_alone_ends_the_wait_when_it_is_settled():
+    import flowscout.actions as actions
+
+    class Settled:
+        def settled(self, quiet):
+            return True
+
+    class Boom:
+        def wait_for_timeout(self, ms):
+            raise AssertionError("nothing to wait for")
+    actions._wait_for_api_calls(Boom(), Settled(), also_pending=lambda: 0)
+    actions._wait_for_api_calls(Boom(), None, also_pending=lambda: 0)
+    actions._wait_for_api_calls(Boom(), None, also_pending=None)
+
+
+def test_a_pending_hop_alone_holds_the_wait_until_it_answers():
+    import flowscout.actions as actions
+    left = [3]
+
+    class Page_:
+        def wait_for_timeout(self, ms):
+            left[0] -= 1
+    actions._wait_for_api_calls(Page_(), None, also_pending=lambda: left[0] if left[0] > 0 else 0)
+    assert left[0] == 0
+
+
+def test_the_same_request_id_in_two_sessions_is_two_chains():
+    w = watcher()
+    w.on_sent(sent("7", f"http://{APP}/a"), 0)
+    w.on_sent(sent("7", f"http://{EXT}/x"), 1)                   # another page happened to use the same id
+    assert w.leak_hosts({f"http://{APP}/a"}) == []
+    w.on_sent(sent("7", f"http://{EXT}/y"), 0)
+    assert w.leak_hosts({f"http://{APP}/a"}) == [EXT]
+
+
+def test_every_cdp_session_opened_is_detached_at_the_end(page, servers):
+    """Including a popup's: a session left attached would keep Network events flowing."""
+    from flowscout.actions import _capture_trace_context
+    ctx = page.context
+    opened, detached = [], []
+    real_new = ctx.new_cdp_session
+
+    def tracking(pg):
+        session = real_new(pg)
+        real_detach = session.detach
+        session.detach = lambda: (detached.append(session), real_detach())[1]
+        opened.append(session)
+        return session
+    ctx.new_cdp_session = tracking
+    try:
+        injector = TraceInjector([f"127.0.0.1:{servers['app']}"], "run1", "step1")
+        remove = _capture_trace_context(page, injector)
+        page.goto(f"http://127.0.0.1:{servers['app']}/")
+        with page.expect_popup() as pop:
+            page.click("#pop")
+        pop.value.wait_for_load_state("load")
+        remove()
+    finally:
+        ctx.new_cdp_session = real_new
+    assert len(opened) == 2 and detached == opened, "the tab's and the popup's session are both let go"

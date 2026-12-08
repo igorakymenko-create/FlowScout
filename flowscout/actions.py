@@ -1904,6 +1904,34 @@ def _capture_trace_context(page, injector):
         return _noop
     context = page.context
 
+    sessions: list = []                 # CDP sessions, one per page seen (the tab and its popups)
+    watcher = HopWatcher(injector.allowed_domains)
+
+    def _watch(pg) -> None:
+        """Read the Network events of one page. Playwright's own request events, with a route
+        installed, sometimes lose a redirect hop; the browser's events do not."""
+        try:
+            cdp = context.new_cdp_session(pg)
+            n = len(sessions)
+            cdp.on("Network.requestWillBeSent", lambda e, n=n: watcher.on_sent(e, n))
+            cdp.on("Network.responseReceived", lambda e, n=n: watcher.on_response(e, n))
+            cdp.on("Network.loadingFinished", lambda e, n=n: watcher.on_end(e, n))
+            cdp.on("Network.loadingFailed", lambda e, n=n: watcher.on_end(e, n))
+            sessions.append(cdp)
+            cdp.send("Network.enable")
+        except Exception:               # no CDP for this page: Playwright's events are all there is
+            pass
+
+    def _on_page(new_page) -> None:     # a popup (an OAuth sign-in window) opened during the action
+        _watch(new_page)
+
+    def _flush() -> None:
+        for cdp in list(sessions):
+            try:
+                cdp.send("Runtime.getIsolateId")
+            except Exception:
+                pass
+
     def _remove():
         try:
             context.unroute("**/*", injector.handle, behavior="wait")
@@ -1915,43 +1943,38 @@ def _capture_trace_context(page, injector):
                 context.unroute("**/*", injector.handle)
             except Exception:
                 pass
-        if hops["cdp"] is not None:
-            # Redirect hops from the browser's own Network events (Playwright, with a route
-            # installed, sometimes does not report a hop at all): read them, then let go.
+        try:
+            context.remove_listener("page", _on_page)
+        except Exception:
+            pass
+        if sessions:
+            # The waiting is done by the step's one wait (_wait_for_api_calls, which asks
+            # `_remove.pending` too); here the hops that arrived are read, then let go.
             try:
-                cdp = hops["cdp"]
-                injector.finish_hops(hops["watcher"], page, flush=lambda: cdp.send("Runtime.getIsolateId"))
+                injector.finish_hops(watcher, page, flush=_flush, max_ms=0)
             except Exception:
                 pass
-            try:
-                hops["cdp"].detach()
-            except Exception:
-                pass
-            hops["cdp"] = None
+            for cdp in sessions:
+                try:
+                    cdp.detach()
+                except Exception:
+                    pass
+            sessions.clear()
         try:
             context.remove_listener("request", injector.on_request)
         except Exception:
             pass
-    hops = {"cdp": None, "watcher": None}
     # Registered AFTER _remove exists so a failure half-way (route added,
     # listener not) takes the route back out instead of leaking it.
     try:
         context.route("**/*", injector.handle)
         context.on("request", injector.on_request)
-        try:                    # without CDP the Playwright events above are all there is
-            cdp = context.new_cdp_session(page)
-            watcher = HopWatcher(injector.allowed_domains)
-            cdp.on("Network.requestWillBeSent", watcher.on_sent)
-            cdp.on("Network.responseReceived", watcher.on_response)
-            cdp.on("Network.loadingFinished", watcher.on_end)
-            cdp.on("Network.loadingFailed", watcher.on_end)
-            cdp.send("Network.enable")
-            hops["cdp"], hops["watcher"] = cdp, watcher
-        except Exception:
-            hops["cdp"] = None
+        context.on("page", _on_page)
+        _watch(page)
     except BaseException:
         _remove()
         raise
+    _remove.pending = lambda: watcher.pending(injector.tagged_urls()) if sessions else 0
     return _remove
 
 
@@ -1989,7 +2012,7 @@ def _capture_api_calls(page, recorder):
 
 
 def _wait_for_api_calls(page, recorder, max_wait_ms: int = 1500, poll_ms: int = 50,
-                        quiet_ms: int = 300) -> None:
+                        quiet_ms: int = 300, also_pending=None) -> None:
     """After _settle (which only waits for CSS animations, not the
     network): wait until this action's own tracked XHR/fetch requests are
     all answered AND have been quiet for quiet_ms, up to max_wait_ms (a
@@ -1998,15 +2021,30 @@ def _wait_for_api_calls(page, recorder, max_wait_ms: int = 1500, poll_ms: int = 
     that fired nothing tracked returns immediately. The quiet period is
     what catches a request waterfall (see ApiCallRecorder.settled).
     Anything still pending at the ceiling is recorded as "pending", not
-    failed."""
-    if recorder is None:
+    failed.
+
+    `also_pending` (a callable returning how many tagged requests may still redirect, see
+    _capture_trace_context) is part of the SAME wait under the SAME ceiling: the redirect
+    watch is not a second wait after this one, or the step could take twice max_wait_ms."""
+    if recorder is None and also_pending is None:
         return
     deadline = time.monotonic() + max_wait_ms / 1000
-    while time.monotonic() < deadline and not recorder.settled(quiet_ms / 1000):
+    while time.monotonic() < deadline:
+        calls_settled = recorder is None or recorder.settled(quiet_ms / 1000)
+        hops_settled = also_pending is None or not _safe_count(also_pending)
+        if calls_settled and hops_settled:
+            return
         try:
             page.wait_for_timeout(poll_ms)
         except Exception:
             return
+
+
+def _safe_count(fn) -> int:
+    try:
+        return fn()
+    except Exception:
+        return 0
 
 
 def _api_fields(recorder) -> tuple[list | None, bool]:
@@ -2063,7 +2101,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             trace_remove = _capture_trace_context(page, trace_injector)
             page.goto(el_meta["href"], wait_until="load", timeout=timeout_ms)
             _settle(page)
-            _wait_for_api_calls(page, api_recorder)
+            _wait_for_api_calls(page, api_recorder, also_pending=getattr(trace_remove, "pending", None))
         finally:
             api_remove()
             trace_remove()
@@ -2103,7 +2141,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             except Exception:
                 pass
             _settle(page)
-            _wait_for_api_calls(page, api_recorder)
+            _wait_for_api_calls(page, api_recorder, also_pending=getattr(trace_remove, "pending", None))
         finally:
             api_remove()
             trace_remove()
@@ -2135,7 +2173,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         except Exception:
             pass
         _settle(page)
-        _wait_for_api_calls(page, api_recorder)
+        _wait_for_api_calls(page, api_recorder, also_pending=getattr(trace_remove, "pending", None))
     finally:
         api_remove()
         trace_remove()
