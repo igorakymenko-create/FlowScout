@@ -7303,3 +7303,28 @@ Findings, in order of weight:
 3. **A call cancelled by the browser makes a step unobservable** (`blast.classify_step`, shared): in one control four product-image fetches cancelled by a navigation turned a step "not finished", and a flow that should have been `silent` became `unknown`. The recorder drops assets by response content type; a cancelled request has no response, so it is never dropped. Open: drop a cancelled request whose path has an asset extension, or report it as `unobserved` for the images only.
 4. `accounting` / `fraud-detection` (kafka consumers) are outside the order step's trace, so a fault of them is invisible to blast and verify as the footprint stands. A heat-of-queue unit (`queue:kafka:orders`) exists, but a consumer is only reachable through it.
 5. Instrument cost: ~12 min per fault series (control, fault, restore + warm-up, control).
+
+
+### verify after the acceptance: impact levels, the cascade rule, cancelled asset fetches
+
+Done together, on the reviewer's decision, then `verify` was re-run on the ALREADY TAKEN acceptance data (no experiment repeated):
+
+1. **Impact of a change.** The verdict table is unchanged (`confirmed` still means a confirmed dependency); every changed flow also carries an `impact`: `broken` (a step failed, the answer is an error, the page's state or validation text changed), `degraded` (the interface works but a call hangs, fails, goes missing or is a different one), `backend_only` (the interface and its answers are the same, only the backend differs: error spans, a component not touched any more). Not a weaker kind of evidence: `email` is the quiet business failure (the order is placed, the confirmation is never sent) that UI testing cannot see and the footprint can. The summary line reads "touched 4: 3 confirmed (1 broken, 1 degraded, 1 backend_only), 1 silent". A signal without an impact is an `AssertionError`, not a guess.
+2. **The cascade rule.** The first diverging step is the headline, the later steps are compared too; they are a cascade only after a step that FAILED in the fault run (nothing after it was reached). With `ad` stopped, the order after the hanging ad request is now seen to be identical.
+3. **Cancelled asset fetches.** A request the browser cancelled has no response, so no content type; it is an asset by the extension of its path (`api_ignore_extensions`, default images/fonts/audio/video, `[]` = keep all). Applied at the source (the recorder) AND when reading a saved run (`unfinished_calls`, and the call comparison of `verify`), so runs saved before it are read without them too. A cancelled API call, and an asset that really fails (404, refused), are still signals. Two equivalent lines were found by mutation and removed.
+
+Mutations: 18 on the impact/cascade/summary code and 11 on the filter, all killed after the tests were extended (the first run left 2 and 3 alive).
+
+**Acceptance data, re-verified with the new code (the raw reruns are unchanged):**
+
+| Experiment | Verdict / impact now | Observable steps |
+|---|---|---|
+| 0 zero experiment | first line "fault may not have been applied"; touched flow `silent` (was `unknown`: the cancelled images), negative `consistent`; 0 false positives | -- |
+| 1 `paymentFailure` | Place Order `confirmed` / `broken`; Add To Cart `consistent` | 4 of 4 (was 3) |
+| 2 stop cart database | both flows `confirmed` / `broken` (a cart call that never answers; the next step's validation text and the order button are gone) | 0 of 4 (the pending request IS the effect) |
+| 3 stop `email` | `confirmed` / `backend_only`: the order is placed (200), one error span | 4 of 4 |
+| 4 stop `ad` | both flows `confirmed` / `degraded`: the ad call hangs on the page; the order after it is identical | 2 of 4 |
+
+Correction to the pre-written expectations: for 3 and 4 the prediction `silent` was wrong, and now the instrument can say HOW: `backend_only` and `degraded`.
+
+**Kafka consumers (`accounting`, `fraud-detection`) are outside the footprint -- a limit of the plan, confirmed on live data.** A consumer normally starts a NEW trace and is tied to the producer by a span LINK, not by a parent. The footprint reads only the trace ids the crawler tagged, so everything that happens after the queue is invisible: a fault of `fraud-detection` can never be predicted by blast nor seen by verify. Possible later: follow span links from the tagged traces (Tempo and Jaeger both return them) and read the linked traces into the step's footprint, marked as asynchronous.

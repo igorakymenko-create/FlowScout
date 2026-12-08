@@ -83,3 +83,61 @@ def test_the_crawler_hands_the_config_list_to_the_recorder():
     import inspect
     import flowscout.crawler as crawler
     assert "ignored_content_types=config.get(\"api_ignore_content_types\")" in inspect.getsource(crawler._run_path)
+
+
+# ----------------------------------------------------------------- cancelled requests: no response, no type
+class Cancelled(Req):
+    def __init__(self, url, failure="net::ERR_ABORTED"):
+        super().__init__(url)
+        self.failure = failure
+
+
+def cancel(rec, url, failure="net::ERR_ABORTED"):
+    r = Cancelled(url, failure)
+    rec.on_request(r)
+    rec.on_failed(r)
+    return r
+
+
+def test_a_cancelled_asset_fetch_is_not_an_api_call():
+    rec = ApiCallRecorder(["app.test"])
+    cancel(rec, "https://app.test/images/products/Kit.jpg?v=2")
+    cancel(rec, "https://app.test/fonts/x.WOFF2")
+    assert paths(rec) == [] and rec.pending_count() == 0
+
+
+def test_a_cancelled_call_that_is_not_an_asset_is_kept_and_a_real_failure_of_an_asset_too():
+    rec = ApiCallRecorder(["app.test"])
+    cancel(rec, "https://app.test/api/cart")
+    cancel(rec, "https://app.test/images/a.jpg", failure="net::ERR_CONNECTION_REFUSED")     # not a cancellation: the server refused
+    entries = rec.result()[0]
+    assert [(e["path"], e.get("aborted", False)) for e in entries] == [("/api/cart", True), ("/images/a.jpg", False)]
+
+
+def test_the_extension_list_is_configurable():
+    rec = ApiCallRecorder(["app.test"], ignored_extensions=[".dat"])
+    cancel(rec, "https://app.test/images/a.jpg")
+    cancel(rec, "https://app.test/blob.DAT")
+    assert paths(rec) == ["/images/a.jpg"]
+    keep = ApiCallRecorder(["app.test"], ignored_extensions=[])
+    cancel(keep, "https://app.test/images/a.jpg")
+    assert paths(keep) == ["/images/a.jpg"]
+
+
+def test_the_crawler_hands_the_extension_list_to_the_recorder():
+    import inspect
+    import flowscout.crawler as crawler
+    assert "ignored_extensions=config.get(\"api_ignore_extensions\")" in inspect.getsource(crawler._run_path)
+
+
+def test_a_saved_run_with_cancelled_images_is_read_without_them():
+    from types import SimpleNamespace
+    from flowscout.api_calls import is_asset_path
+    from flowscout.otel import unfinished_calls
+    img = {"method": "GET", "path": "/images/products/Kit.jpg", "status": None, "failed": True, "aborted": True, "count": 1}
+    api = {"method": "GET", "path": "/api/cart", "status": None, "failed": True, "aborted": True, "count": 1}
+    pending_img = {"method": "GET", "path": "/images/a.jpg", "status": None, "pending": True, "count": 1}
+    assert unfinished_calls(SimpleNamespace(api_calls=[img])) == []
+    assert unfinished_calls(SimpleNamespace(api_calls=[img, api])) == ["GET /api/cart (cancelled by the browser)"]
+    assert unfinished_calls(SimpleNamespace(api_calls=[pending_img])) == ["GET /images/a.jpg"]       # still unanswered: not cancelled
+    assert is_asset_path("/a/B.PNG") and not is_asset_path("/api/png") and not is_asset_path("/x.jpg", [])

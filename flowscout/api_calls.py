@@ -29,6 +29,10 @@ RECORDED_RESOURCE_TYPES = ("xhr", "fetch")
 # (the OpenTelemetry demo fetches every product image that way): left out of what a step is said to have called.
 # Config `api_ignore_content_types` replaces the list ([] = record everything the browser calls xhr/fetch).
 DEFAULT_IGNORED_CONTENT_TYPES = ("image/", "font/", "audio/", "video/")
+# A request the browser CANCELLED (a click navigated away) has no response, so its content type is not known: such a
+# request is an asset by its path's extension. Config `api_ignore_extensions` replaces the list ([] = keep them all).
+DEFAULT_IGNORED_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".bmp",
+                              ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4", ".webm")
 MAX_ENTRIES_PER_STEP = 50
 # Raw (pre-dedup) requests kept per step -- a polling page can fire
 # thousands; past this they're only counted as dropped.
@@ -63,6 +67,11 @@ def _is_identifier_segment(seg: str) -> bool:
     if len(seg) >= 20 and digits >= 1 and re.fullmatch(r"[A-Za-z0-9_\-]+", seg):
         return True
     return False
+
+
+def is_asset_path(path: str, extensions=DEFAULT_IGNORED_EXTENSIONS) -> bool:
+    """Whether a URL path names a static asset by its extension (a query string is not part of a path)."""
+    return path.lower().endswith(tuple(str(e).lower() for e in extensions))        # no extensions: nothing matches
 
 
 def normalize_api_path(url: str) -> str:
@@ -145,10 +154,12 @@ class ApiCallRecorder:
 
     def __init__(self, allowed_domains: list[str], graphql_paths: list[str] | None = None,
                  max_entries: int = MAX_ENTRIES_PER_STEP, clock=time.monotonic,
-                 telemetry_paths: list[str] | None = None, ignored_content_types=None):
+                 telemetry_paths: list[str] | None = None, ignored_content_types=None, ignored_extensions=None):
         self.allowed_domains = list(allowed_domains or [])
         self.ignored_content_types = tuple(
             str(t).lower() for t in (DEFAULT_IGNORED_CONTENT_TYPES if ignored_content_types is None else ignored_content_types))
+        self.ignored_extensions = tuple(
+            str(e).lower() for e in (DEFAULT_IGNORED_EXTENSIONS if ignored_extensions is None else ignored_extensions))
         self.telemetry_paths = as_pattern_list(telemetry_paths)
         self.graphql_paths = as_pattern_list(graphql_paths)
         self.max_entries = max_entries
@@ -230,6 +241,9 @@ class ApiCallRecorder:
                 # beacon was dropped). Only that fact is kept, never the error text.
                 failure = getattr(request, "failure", None)
                 record["aborted"] = isinstance(failure, str) and "ERR_ABORTED" in failure
+                if record["aborted"] and is_asset_path(urlsplit(request.url).path, self.ignored_extensions):
+                    self._records.remove(record)           # a cancelled asset fetch: not an API call, and it has no type to tell
+                    return
                 if not record["repeat"]:
                     self._last_activity = self._clock()
         except Exception:

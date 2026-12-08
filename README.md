@@ -145,6 +145,9 @@ verify quickly — it doesn't replace knowing what to point it at.
   Assets the page fetches with `fetch()`/XHR (images, fonts, audio, video: by the
   response's content type) are not listed as API calls either;
   `"api_ignore_content_types"` (a list of content-type prefixes, `[]` = list everything) replaces that default.
+  A request the browser cancelled (a click navigated away) has no response and so no content type: it is an
+  asset by the extension of its path (images, fonts, audio, video); `"api_ignore_extensions"` (a list such as
+  `[".jpg", ".woff2"]`, `[]` = keep them all) replaces that list.
 - **Optionally reads what each step touched in the backend**
   (`"otel_backend": {"kind": "jaeger"|"tempo", "url": ...}`) — after the crawl,
   the trace ids of each step are looked up in Jaeger v2 or Tempo and reduced to

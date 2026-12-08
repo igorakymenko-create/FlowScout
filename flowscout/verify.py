@@ -10,6 +10,12 @@ Two layers, kept apart on purpose:
     was incomplete); a negative that did not is `consistent`; a flow the estimate could not place (`unknown`)
     is `discovered` when it changed and `no_effect` when it did not. An undetermined fact is verdict `unknown`.
 
+IMPACT of a change (a second label, over the flows whose fact is `changed`, never part of the verdict): `broken`
+(the step failed, the answer is an error, the page's state or validation text changed), `degraded` (the interface
+works but a call it made hangs, fails or goes missing, or it made a different one) and `backend_only` (the interface
+and its answers are the same, only the backend differs: error spans, a component that is not touched any more --
+a silent business failure that UI testing cannot see, the order placed but the confirmation never sent).
+
 Stability: a signal that differs BETWEEN controls is noise of the system, not an effect of the fault: it is set
 aside and listed. With one control stability cannot be checked, and the report says so.
 
@@ -21,6 +27,7 @@ import json
 from pathlib import Path
 
 from . import rerun as rerun_mod
+from .api_calls import is_asset_path
 from .blast import classify_step, footprint_components
 
 FORMAT = "flowscout-verify/1"
@@ -29,6 +36,20 @@ VERDICTS = ("confirmed", "silent", "unexpected", "consistent", "discovered", "no
 _TABLE = {("touched", "changed"): "confirmed", ("touched", "unchanged"): "silent",
           ("negative", "changed"): "unexpected", ("negative", "unchanged"): "consistent",
           ("unknown", "changed"): "discovered", ("unknown", "unchanged"): "no_effect"}
+
+
+IMPACTS = ("backend_only", "degraded", "broken")          # least to most severe
+
+
+def impact_of(signal: str) -> str:
+    """The impact one signal stands for (see the module docstring)."""
+    if signal in ("step status", "response_status", "state", "validation_errors"):
+        return "broken"
+    if signal.startswith("api call "):
+        return "degraded"
+    if signal.startswith("component ") or signal == "server error spans":
+        return "backend_only"
+    raise AssertionError(f"a signal without an impact: {signal!r}")
 
 
 class VerifyError(ValueError):
@@ -123,7 +144,7 @@ def _calls(obs: dict) -> dict[str, str]:
     """key -> worst state of its calls in this step (a key may repeat with different statuses)."""
     states: dict[str, set] = {}
     for c in obs.get("api_calls") or []:
-        if isinstance(c, dict):
+        if isinstance(c, dict) and not (c.get("aborted") and is_asset_path(c.get("path", ""))):   # a cancelled image fetch is noise
             states.setdefault(_call_key(c), set()).add(_call_state(c))
     return {k: ("ok" if s == {"ok"} else sorted(s - {"ok"})[0]) for k, s in states.items()}
 
@@ -199,10 +220,11 @@ def compare_step(index: int, controls: list[dict], fault: dict, persona: str, in
 
 def compare_flow(controls: list[dict], fault: dict, intervention: str | None = None) -> dict:
     """The fact of one flow: changed / unchanged / undetermined, with evidence. `controls` and `fault` are the
-    flow's records of each run. The comparison stops at the first step that differs: what follows is a
-    cascade of it, not a separate effect."""
+    flow's records of each run. The first step that differs is the headline; the steps after it are compared too
+    (a page that lost its ads does not make the order after it a cascade). They are a CASCADE only after a step
+    that FAILED in the fault run: nothing after it was reached."""
     persona = fault.get("persona", "")
-    out = {"fact": "", "first_divergence": None, "evidence": [], "cascade_steps": [], "set_aside": [],
+    out = {"fact": "", "impact": None, "first_divergence": None, "evidence": [], "cascade_steps": [], "set_aside": [],
            "unobserved": [], "why_undetermined": ""}
     problems: list[str] = []
     n = len(fault["steps"])
@@ -234,13 +256,17 @@ def compare_flow(controls: list[dict], fault: dict, intervention: str | None = N
         if status_change:
             r["changes"].insert(0, {"step": i, "signal": "step status", "control": "ran", "fault": "failed",
                                     "detail": str(fstep.get("why", ""))[:200]})
-        if r["changes"]:
+        for c in r["changes"]:
+            c["impact"] = impact_of(c["signal"])
+        if r["changes"] and out["first_divergence"] is None:
             out["first_divergence"] = i
-            out["evidence"] = r["changes"]
+        out["evidence"] += r["changes"]
+        if status_change:
             out["cascade_steps"] = list(range(i + 1, n))
             break
     if out["evidence"]:
         out["fact"] = "changed"
+        out["impact"] = max((e["impact"] for e in out["evidence"]), key=IMPACTS.index)
     else:
         if out["unobserved"]:
             problems.append("steps whose backend footprint could not be read in every run: "
@@ -268,7 +294,8 @@ def verify(controls: list[dict], fault: dict) -> dict:
         group = ff.get("group")
         prediction = {"touched": "touched", "unknown": "unknown", "negative": "negative"}[group]
         verdict = "unknown" if res["fact"] == "undetermined" else _TABLE[(prediction, res["fact"])]
-        flows.append({"flow_id": ff["flow_id"], "prediction": prediction, "fact": res["fact"], "verdict": verdict, **{
+        flows.append({"flow_id": ff["flow_id"], "prediction": prediction, "fact": res["fact"], "verdict": verdict,
+                      "impact": res["impact"], **{
             k: res[k] for k in ("first_divergence", "evidence", "cascade_steps", "set_aside", "unobserved", "why_undetermined")}})
     changed = sum(1 for f in flows if f["fact"] == "changed")
     if not changed:
@@ -288,7 +315,9 @@ def verify(controls: list[dict], fault: dict) -> dict:
                    "flowscout": fault["params"]["flowscout"]},
         "warnings": warnings + ([] if len(controls) > 1 else
                                 ["control_runs: 1 - stability unchecked: a difference that is only the system's own variance would be read as an effect"]),
-        "summary": {"flows": len(flows), "changed": changed, "verdicts": counts, "by_prediction": by_prediction},
+        "summary": {"flows": len(flows), "changed": changed, "verdicts": counts, "by_prediction": by_prediction,
+                    "impacts": {p: {i: sum(1 for f in flows if f["prediction"] == p and f["impact"] == i) for i in IMPACTS}
+                                for p in ("touched", "unknown", "negative")}},
         "flows": flows,
     }
 
@@ -299,16 +328,27 @@ def render(doc: dict) -> list[str]:
     out += [f"  ! {w}" for w in doc["warnings"]]
     by = doc["summary"]["by_prediction"]
     t, u, n = by["touched"], by["unknown"], by["negative"]
-    out.append(f"  touched {sum(t.values())}: {t['confirmed']} confirmed, {t['silent']} silent, {t['unknown']} undetermined")
-    out.append(f"  not placed by the estimate {sum(u.values())}: {u['discovered']} discovered, {u['no_effect']} no effect, {u['unknown']} undetermined")
-    out.append(f"  negatives {sum(n.values())}: {n['consistent']} consistent, {n['unexpected']} UNEXPECTED, {n['unknown']} undetermined")
+    imp = doc["summary"]["impacts"]
+
+    def impacts(prediction):
+        shown = ", ".join(f"{imp[prediction][i]} {i}" for i in reversed(IMPACTS) if imp[prediction][i])
+        return f" ({shown})" if shown else ""
+    out.append(f"  touched {sum(t.values())}: {t['confirmed']} confirmed{impacts('touched')}, {t['silent']} silent, {t['unknown']} undetermined")
+    out.append(f"  not placed by the estimate {sum(u.values())}: {u['discovered']} discovered{impacts('unknown')}, "
+               f"{u['no_effect']} no effect, {u['unknown']} undetermined")
+    out.append(f"  negatives {sum(n.values())}: {n['consistent']} consistent, {n['unexpected']} UNEXPECTED{impacts('negative')}, "
+               f"{n['unknown']} undetermined")
     for f in doc["flows"]:
-        if f["verdict"] in ("unexpected", "discovered", "confirmed"):
-            shown = "; ".join(f"{e['signal']} ({str(e['control'])[:40]} -> {str(e['fault'])[:40]})" for e in f["evidence"][:4])
-            more = len(f["evidence"]) - 4
-            out.append(f"  flow {f['flow_id']}: {f['verdict']} - step {f['first_divergence'] + 1}: {shown}"
-                       + (f"; +{more} more signal(s)" if more > 0 else "")
-                       + (f"; {len(f['cascade_steps'])} later step(s) are its cascade" if f["cascade_steps"] else ""))
+        if f["fact"] == "changed":
+            steps: dict[int, list] = {}
+            for e in f["evidence"]:
+                steps.setdefault(e["step"], []).append(e)
+            parts = []
+            for step, evidence in steps.items():
+                shown = "; ".join(f"{e['signal']} ({str(e['control'])[:40]} -> {str(e['fault'])[:40]})" for e in evidence[:4])
+                parts.append(f"step {step + 1}: {shown}" + (f"; +{len(evidence) - 4} more" if len(evidence) > 4 else ""))
+            out.append(f"  flow {f['flow_id']}: {f['verdict']} / {f['impact']} - " + " | ".join(parts)
+                       + (f" | {len(f['cascade_steps'])} later step(s) not reached: its cascade" if f["cascade_steps"] else ""))
         elif f["verdict"] == "unknown":
             out.append(f"  flow {f['flow_id']}: unknown - {f['why_undetermined']}")
     return out

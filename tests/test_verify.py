@@ -77,11 +77,19 @@ def test_a_step_that_fails_in_the_fault_is_a_change_and_the_rest_is_a_cascade():
     assert f["evidence"][0]["signal"] == "step status"
 
 
-def test_the_first_diverging_step_is_named_even_when_later_ones_differ_too():
+def test_the_first_diverging_step_is_named_and_the_later_ones_are_compared_too():
     doc = pair("touched", [step(0), step(1), step(2)],
                [step(0), step(1, response=500), step(2, response=500)])
     f = doc["flows"][0]
-    assert f["first_divergence"] == 1 and f["cascade_steps"] == [2]
+    assert f["first_divergence"] == 1 and f["cascade_steps"] == []           # the step RAN: what follows is not a cascade
+    assert sorted({e["step"] for e in f["evidence"]}) == [1, 2]
+
+
+def test_a_step_after_a_difference_that_is_identical_is_seen_as_identical():
+    # the ads hang on the page, the order after it goes through exactly as in the controls
+    hang = [call(status=None, pending=True)]
+    f = pair("touched", [step(0), step(1, state="s2")], [step(0, calls=hang), step(1, state="s2")])["flows"][0]
+    assert f["first_divergence"] == 0 and {e["step"] for e in f["evidence"]} == {0} and f["cascade_steps"] == []
 
 
 def test_a_failed_call_that_the_controls_made_fine_is_a_change():
@@ -222,7 +230,7 @@ def test_summary_by_prediction_and_render():
     doc = V.verify(ctl, flt)
     assert doc["summary"]["by_prediction"]["touched"]["confirmed"] == 1 and doc["summary"]["by_prediction"]["negative"]["unexpected"] == 1
     text = "\n".join(V.render(doc))
-    assert "touched 1: 1 confirmed" in text and "1 UNEXPECTED" in text and "flow 2: unexpected - step 1" in text
+    assert "touched 1: 1 confirmed" in text and "1 UNEXPECTED" in text and "flow 2: unexpected / broken - step 1" in text
 
 
 def test_a_validation_text_is_compared_as_a_text_not_as_letters():
@@ -241,7 +249,7 @@ def test_the_report_names_several_signals_of_the_first_diverging_step():
     bad = [call(status=500), call("/api/b", 500), call("/api/c", 500), call("/api/d", 500), call("/api/e", 500)]
     doc = pair("touched", [step(0)], [step(0, calls=bad)])
     text = "\n".join(V.render(doc))
-    assert "api call GET /api/cart" in text and "api call GET /api/b" in text and "+" in text and "more signal(s)" in text
+    assert "api call GET /api/cart" in text and "api call GET /api/b" in text and "+1 more" in text
 
 
 def test_load_reads_a_file_or_a_directory_and_refuses_anything_else(tmp_path):
@@ -416,3 +424,84 @@ def test_the_component_the_fault_was_made_on_is_not_evidence_of_itself():
     assert go(("frontend",), ("frontend", "cart"))["fact"] == "unchanged"                 # nor is its appearance
     g = go(("frontend", "cart", "email"), ("frontend",))
     assert [e["signal"] for e in g["evidence"]] == ["component service:email"]
+
+
+# ------------------------------------------------------------------------------------- impact
+@pytest.mark.parametrize("signal,impact", [
+    ("step status", "broken"), ("response_status", "broken"), ("state", "broken"), ("validation_errors", "broken"),
+    ("api call GET /api/data", "degraded"), ("component service:email", "backend_only"), ("server error spans", "backend_only")])
+def test_what_each_signal_stands_for(signal, impact):
+    assert V.impact_of(signal) == impact
+
+
+def test_a_signal_without_an_impact_is_loud():
+    with pytest.raises(AssertionError, match="without an impact"):
+        V.impact_of("something new")
+
+
+def test_the_three_impacts_of_the_acceptance_runs():
+    # paymentFailure: the order answers 422 and the page's alert is gone
+    broken = pair("touched", [step(0)], [step(0, calls=[call(status=422)], state="s2")])["flows"][0]
+    assert broken["impact"] == "broken"                 # a changed state is the worst thing seen, the failed call alone would be degraded
+    # ad stopped: a call that never answers
+    degraded = pair("touched", [step(0)], [step(0, calls=[call(status=None, pending=True)])])["flows"][0]
+    assert degraded["impact"] == "degraded" and degraded["verdict"] == "confirmed"
+    # email stopped: the order is placed and answers as before, one error span in the backend
+    backend = pair("touched", [step(0, errors=0)], [step(0, errors=1)])["flows"][0]
+    assert backend["impact"] == "backend_only" and backend["verdict"] == "confirmed"
+    assert pair("touched", [step(0)], [step(0)])["flows"][0]["impact"] is None
+
+
+def test_the_impact_of_a_flow_is_the_worst_of_all_its_steps():
+    f = pair("touched", [step(0, errors=0), step(1)], [step(0, errors=1), step(1, response=500)])["flows"][0]
+    assert f["impact"] == "broken" and {e["impact"] for e in f["evidence"]} == {"backend_only", "broken"}
+
+
+def test_the_summary_counts_impacts_per_prediction_and_the_report_shows_them():
+    ctl = [run("control", [flow(1, "touched", [step(0)]), flow(2, "touched", [step(0)]), flow(3, "touched", [step(0)]),
+                           flow(4, "touched", [step(0)])], OFF) for _ in range(2)]
+    flt = run("fault", [flow(1, "touched", [step(0, response=500)]), flow(2, "touched", [step(0, calls=[call(status=None, pending=True)])]),
+                        flow(3, "touched", [step(0, errors=1)]), flow(4, "touched", [step(0)])], ON)
+    doc = V.verify(ctl, flt)
+    assert doc["summary"]["impacts"]["touched"] == {"backend_only": 1, "degraded": 1, "broken": 1}
+    text = chr(10).join(V.render(doc))
+    assert "touched 4: 3 confirmed (1 broken, 1 degraded, 1 backend_only), 1 silent" in text
+    assert "flow 1: confirmed / broken" in text and "flow 2: confirmed / degraded" in text and "flow 3: confirmed / backend_only" in text
+
+
+def test_impacts_are_counted_under_the_prediction_of_their_flow():
+    ctl = [run("control", [flow(1, "touched", [step(0)]), flow(2, "negative", [step(0)]), flow(3, "unknown", [step(0)])], OFF) for _ in range(2)]
+    flt = run("fault", [flow(1, "touched", [step(0, response=500)]), flow(2, "negative", [step(0, errors=1)]),
+                        flow(3, "unknown", [step(0, calls=[call(status=None, pending=True)])])], ON)
+    imp = V.verify(ctl, flt)["summary"]["impacts"]
+    assert imp["touched"] == {"backend_only": 0, "degraded": 0, "broken": 1}
+    assert imp["negative"] == {"backend_only": 1, "degraded": 0, "broken": 0}
+    assert imp["unknown"] == {"backend_only": 0, "degraded": 1, "broken": 0}
+
+
+def test_the_report_says_when_the_rest_of_a_flow_was_not_reached():
+    doc = pair("touched", [step(0), step(1), step(2)],
+               [step(0), step(1, status="failed", why="boom"), step(2, status="not_reached", footprint=None)])
+    assert "1 later step(s) not reached: its cascade" in chr(10).join(V.render(doc))
+    ran_on = pair("touched", [step(0), step(1)], [step(0, response=500), step(1)])
+    assert "not reached" not in chr(10).join(V.render(ran_on))
+
+
+def test_a_cancelled_image_fetch_is_neither_a_change_nor_an_unobserved_step():
+    img = {"method": "GET", "path": "/images/products/Kit.jpg", "status": None, "failed": True, "aborted": True, "count": 1}
+    # one control had it cancelled by a navigation, the others did not: that is not a difference, and not a doubt
+    ctl = [run("control", [flow(1, "touched", [step(0, calls=[call(), img])])], OFF), run("control", [flow(1, "touched", [step(0)])], OFF)]
+    f = V.verify(ctl, run("fault", [flow(1, "touched", [step(0)])], ON))["flows"][0]
+    assert f["fact"] == "unchanged" and f["unobserved"] == [] and f["set_aside"] == []
+    # a cancelled API call still is both
+    api = {"method": "GET", "path": "/api/x", "status": None, "failed": True, "aborted": True, "count": 1}
+    g = V.verify([run("control", [flow(1, "touched", [step(0, calls=[call(), api])])], OFF)],
+                 run("fault", [flow(1, "touched", [step(0)])], ON))["flows"][0]
+    assert g["fact"] != "unchanged"
+
+
+def test_an_image_that_really_fails_in_the_fault_run_is_still_a_signal():
+    gone = {"method": "GET", "path": "/images/products/Kit.jpg", "status": 404, "count": 1}
+    fine = {"method": "GET", "path": "/images/products/Kit.jpg", "status": 200, "count": 1}
+    f = pair("touched", [step(0, calls=[call(), fine])], [step(0, calls=[call(), gone])])["flows"][0]
+    assert f["fact"] == "changed" and any("Kit.jpg" in e["signal"] and e["fault"] == "http 404" for e in f["evidence"])

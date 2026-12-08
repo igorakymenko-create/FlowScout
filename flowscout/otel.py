@@ -34,7 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from urllib.parse import quote, urljoin, urlsplit
 
-from .api_calls import _is_identifier_segment
+from .api_calls import _is_identifier_segment, is_asset_path
 
 # One place for semantic-convention renames. OpenTelemetry renamed db.system
 # to db.system.name and messaging.destination to messaging.destination.name;
@@ -575,10 +575,12 @@ def unfinished_calls(step) -> list[str]:
     and quiet; the unfinished list says "cancelled by the browser" for it. "complete" in a footprint says the TRACE stopped growing, not
     that the request ended: a checkout still running when the step window
     closed leaves a short, quiet, "complete" trace of its first few spans.
-    Empty when calls were not recorded (nothing is known) or all finished."""
+    A cancelled request for a static asset (by the path's extension) is not one of them -- also in a run saved
+    before the recorder dropped it. Empty when calls were not recorded (nothing is known) or all finished."""
     return sorted({f'{c.get("method", "")} {c.get("path", "")}' + (" (cancelled by the browser)" if c.get("aborted") else "")
                    for c in getattr(step, "api_calls", None) or []
-                   if isinstance(c, dict) and (c.get("pending") or c.get("failed"))})
+                   if isinstance(c, dict) and (c.get("pending") or c.get("failed"))
+                   and not (c.get("aborted") and is_asset_path(c.get("path", "")))})
 
 
 def _quality(footprint: dict) -> tuple:
