@@ -2011,7 +2011,23 @@ def _capture_api_calls(page, recorder):
     return _remove
 
 
-def _wait_for_api_calls(page, recorder, max_wait_ms: int = 1500, poll_ms: int = 50,
+DEFAULT_API_WAIT_MS = 1500        # crawl; a rerun asks for more (limits.api_wait_ms, see crawler.py)
+MAX_API_WAIT_MS = 120_000
+
+
+def api_wait_ms_from(config: dict) -> int:
+    """`limits.api_wait_ms`: the one ceiling of the wait after a step for the requests it
+    started (API calls and redirect hops, see _wait_for_api_calls). Not a pause: the wait
+    ends as soon as nothing is pending. 0 turns the wait off. An invalid value is an error,
+    not a silent default: a ceiling that quietly stayed at 1500 would make the setting lie."""
+    value = (config.get("limits") or {}).get("api_wait_ms", DEFAULT_API_WAIT_MS)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_API_WAIT_MS:
+        raise ValueError(f"limits.api_wait_ms must be a whole number of milliseconds from 0 to {MAX_API_WAIT_MS}, "
+                         f"got {value!r}")
+    return value
+
+
+def _wait_for_api_calls(page, recorder, max_wait_ms: int = DEFAULT_API_WAIT_MS, poll_ms: int = 50,
                         quiet_ms: int = 300, also_pending=None) -> None:
     """After _settle (which only waits for CSS animations, not the
     network): wait until this action's own tracked XHR/fetch requests are
@@ -2052,13 +2068,14 @@ def _api_fields(recorder) -> tuple[list | None, bool]:
 
 
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
-                   api_recorder=None, trace_injector=None) -> ActionOutcome:
+                   api_recorder=None, trace_injector=None, api_wait_ms: int = DEFAULT_API_WAIT_MS) -> ActionOutcome:
     """Returns an ActionOutcome(fill_summary, choice_state,
     response_status, dialog_message, opened_new_page, api_calls,
     api_calls_truncated). `api_recorder` (api_calls.ApiCallRecorder or
     None): when given, the XHR/fetch requests this action causes are
     recorded into it (a fourth listener, see _capture_api_calls) and the
     action waits, bounded, for its own unanswered ones to finish.
+    `api_wait_ms`: the ceiling of that wait (limits.api_wait_ms, see api_wait_ms_from).
     `trace_injector` (trace_propagation.TraceInjector or None): when given,
     same-domain requests this action causes carry a W3C trace context
     (see _capture_trace_context); the outcome then carries the trace ids.
@@ -2101,7 +2118,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             trace_remove = _capture_trace_context(page, trace_injector)
             page.goto(el_meta["href"], wait_until="load", timeout=timeout_ms)
             _settle(page)
-            _wait_for_api_calls(page, api_recorder, also_pending=getattr(trace_remove, "pending", None))
+            _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
+                                also_pending=getattr(trace_remove, "pending", None))
         finally:
             api_remove()
             trace_remove()
@@ -2141,7 +2159,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             except Exception:
                 pass
             _settle(page)
-            _wait_for_api_calls(page, api_recorder, also_pending=getattr(trace_remove, "pending", None))
+            _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
+                                also_pending=getattr(trace_remove, "pending", None))
         finally:
             api_remove()
             trace_remove()
@@ -2173,7 +2192,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         except Exception:
             pass
         _settle(page)
-        _wait_for_api_calls(page, api_recorder, also_pending=getattr(trace_remove, "pending", None))
+        _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
+                                also_pending=getattr(trace_remove, "pending", None))
     finally:
         api_remove()
         trace_remove()
