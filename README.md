@@ -117,6 +117,72 @@ verify quickly — it doesn't replace knowing what to point it at.
   so both are exposed rather than guessing which one a given site
   needs. Only ever touches client-side JavaScript timing — a real
   server-side timestamp check is unreachable from outside the browser.
+- **Records which backend calls each UI step makes** (on by default,
+  `"record_api_calls": false` to turn off) — for every action, the
+  same-domain XHR/fetch requests it caused, as method + normalized path
+  (`/api/orders/{id}`) + status, shown per step in the report and as a
+  run-level "API endpoints by UI step" table. Never stores a query
+  string, header, cookie or request/response body. A GraphQL call shows
+  its operation *name* only (`"graphql_paths"` lists endpoints whose URL
+  doesn't contain "graphql"); other RPC-style protocols collapse into one
+  endpoint. It never changes which actions are explored; its one effect on the crawl is a
+  short, bounded wait (≤1.5 s, only when a step made a tracked request) on the final step of
+  each replay, so the page is a little more settled when it is fingerprinted.
+- **Optionally tags each step's requests for a trace backend**
+  (`"otel_propagation": true`, off by default) — on the final step of each
+  replay, same-domain document/XHR/fetch requests carry a W3C
+  `traceparent` (sampled) and an opaque `baggage`, and the trace ids are
+  stored on the step, so a later stage can ask an OpenTelemetry backend
+  "what did this step do". Needs no OTel package. It changes the requests
+  the app receives and turns off the browser cache and CORS preflight
+  while a step runs, so it is opt-in; what it can and can't promise
+  (headers on an XHR redirect, the app's own `traceparent`) is stated in
+  the report's "Run conditions" and in `ROADMAP.md`. An app's own
+  OpenTelemetry export (a non-GET to `.../v1/traces|metrics|logs`) is never
+  tagged and never listed as an API call (the path must have no prefix or one
+  naming otlp/otel/telemetry, so `POST /api/v1/logs` stays a normal call);
+  `"telemetry_paths"` (fnmatch patterns) names any other such endpoint.
+  Assets the page fetches with `fetch()`/XHR (images, fonts, audio, video: by the
+  response's content type) are not listed as API calls either;
+  `"api_ignore_content_types"` (a list of content-type prefixes, `[]` = list everything) replaces that default.
+  A request the browser cancelled (a click navigated away) has no response and so no content type: it is an
+  asset by the extension of its path (images, fonts, audio, video); `"api_ignore_extensions"` (a list such as
+  `[".jpg", ".woff2"]`, `[]` = keep them all) replaces that list.
+- **Optionally reads what each step touched in the backend**
+  (`"otel_backend": {"kind": "jaeger"|"tempo", "url": ...}`) — after the crawl,
+  the trace ids of each step are looked up in Jaeger v2 or Tempo and reduced to
+  the services, database systems and message queues involved, plus span and
+  error counts (no URLs, statements or error text are kept). Needs
+  `otel_propagation`, and no package beyond Python's standard library; a
+  bearer/basic secret comes from the environment variable named in
+  `"secret_env"` (e.g. via `.env.local`), never from the config. An
+  unreachable backend ends the pass as a status in the report, not a failed
+  crawl; `flowscout footprint --run DIR` finishes the reading later, for
+  traces the backend had not ingested yet, and never replaces a better
+  reading with a worse one.
+- **Estimates what a failing backend component would reach, and checks the
+  estimate against a real fault** (needs the footprint above).
+  `flowscout blast --run DIR --component service:payment` lists, per component,
+  the flows whose steps touched it (an UPPER estimate: touching is not
+  depending) and picks the replay set: the touched flows, the ones whose
+  footprint could not be read, and a few that did not touch it, as negatives.
+  `flowscout rerun` replays that set against the live system and records what
+  every step did (`--label control` with nothing broken, `--label fault` with the
+  component broken; `--include-mutating` for steps that change data; handoff
+  scenarios are replayed too). `flowscout verify --control A --control B --fault F`
+  then says, per flow, whether the estimate held: `confirmed` (touched and it
+  changed), `silent` (touched, nothing changed), `unexpected` (not predicted,
+  changed), `consistent`, `discovered`, `no_effect`, or `unknown` when the
+  steps could not be observed; every changed flow carries an impact, `broken`,
+  `degraded` or `backend_only` (e.g. the order is placed but the confirmation
+  never sent: invisible to UI testing, visible in the footprint). Two controls
+  are needed to tell the system's own variance from an effect; runs of
+  different FlowScout commits, or a reference taken while a fault flag was on
+  (`flowscout flags --flagd-file F --run DIR` records that), are refused.
+  **Limits:** an asynchronous consumer that starts a new trace (a Kafka
+  consumer) is outside the footprint, so a fault there is never predicted; the
+  procedure and the live acceptance run on the OpenTelemetry demo are in
+  `ROADMAP.md` ("Backend footprint and production heat via OpenTelemetry").
 - **Runs scripted multi-actor scenarios** (`flowscout handoff`, or the
   step-by-step builder in the local UI) for workflows no single
   autonomous persona can complete alone — an admin

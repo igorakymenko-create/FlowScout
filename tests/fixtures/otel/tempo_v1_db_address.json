@@ -1,0 +1,50 @@
+{
+ "batches": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "cart"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {},
+     "spans": [
+      {
+       "traceId": "TiyQi/D6ndBFM4GHkgnQIQ==",
+       "spanId": "K2YmYtUhPlI=",
+       "name": "valkey-cart:6379",
+       "kind": "SPAN_KIND_CLIENT",
+       "status": {},
+       "attributes": [
+        {
+         "key": "db.system",
+         "value": {
+          "stringValue": "redis"
+         }
+        },
+        {
+         "key": "server.port",
+         "value": {
+          "intValue": "6379"
+         }
+        },
+        {
+         "key": "server.address",
+         "value": {
+          "stringValue": "valkey-cart"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -57,8 +57,21 @@ def _locator_expr(el_meta: dict) -> tuple[str, bool]:
     if el_meta.get("id"):
         selector = f'#{el_meta["id"]}'
         return f"page.locator({json.dumps(selector)}).first", False
+    if el_meta.get("tag") == "select" and el_meta.get("selectName"):
+        selector = f'select[name={json.dumps(el_meta["selectName"])}]'
+        index = int(el_meta.get("selectNameIndex") or 0)
+        # several selects share the name: position on the page, which is as fragile as it sounds
+        return f"page.locator({json.dumps(selector)}).nth({index})", int(el_meta.get("selectNameCount") or 1) > 1
     if el_meta.get("href"):
         selector = f'{el_meta.get("tag", "a")}[href="{el_meta["href"]}"]'
+        return f"page.locator({json.dumps(selector)}).first", False
+    source = el_meta.get("textSource")
+    value = el_meta.get("textSourceValue") or el_meta.get("text", "")
+    tag = el_meta.get("tag") or "*"
+    if source == "alt":
+        return f"page.get_by_alt_text({json.dumps(value)}, exact=True).first", False
+    if source in ("aria-label", "title"):
+        selector = f"{tag}[{source}={json.dumps(value)}]"
         return f"page.locator({json.dumps(selector)}).first", False
     text = el_meta.get("text", "")
     return f"page.get_by_text({json.dumps(text)}, exact=True).first", True

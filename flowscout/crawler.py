@@ -28,10 +28,16 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import NamedTuple
 from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
-from .actions import discover_candidates, perform_action, current_domain, describe_action, _wait_for_render
+from .api_calls import ApiCallRecorder
+from . import otel
+from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
+from .trace_propagation import TraceInjector, new_run_id, step_key
+from .actions import (api_wait_ms_from, discover_candidates, perform_action, current_domain, describe_action,
+                      _wait_for_render)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
 from .models import (
@@ -261,7 +267,7 @@ def _discover_state(page, allowed_domains, run: RunResult
     # pre-submit state, so the crawler read it as a plain revisit and
     # never explored past it. captcha_signals is deliberately NOT folded
     # in here -- see Transition.captcha_detected's own docstring.
-    fp = state_fingerprint(url_pattern, [c.signature for c in candidates] + validation_signals)
+    fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config) + validation_signals)
     for o in occluded:
         run.skipped_candidates.append({
             "state_fp": fp, "label": o["label"], "reason": o["reason"], "risk": "n/a",
@@ -290,7 +296,121 @@ def _parse_clock_duration(value):
     return text
 
 
-def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict):
+class PathResult(NamedTuple):
+    """What _run_path() returns for the state reached after the last step
+    of a path -- named fields (previously a bare 15-tuple unpacked
+    positionally in seven places, where a swapped pair of same-typed
+    fields would never have been caught by a test). Field order and
+    meaning are unchanged; see _run_path's docstring for each one."""
+    fp: str
+    url_pattern: str
+    raw_url: str
+    title: str
+    candidates: list
+    fill_summary: dict | None
+    unclassified: list
+    disabled: list
+    choice_state: dict
+    response_status: int | None
+    dialog_message: str
+    opened_new_page: str | None
+    validation_errors: str
+    captcha_detected: str
+    external_domain: str
+    # XHR/fetch calls the FINAL step caused (api_calls.py): None = not
+    # recorded (record_api_calls off), [] = recorded, none fired.
+    api_calls: list | None = None
+    api_calls_truncated: bool = False
+    # W3C trace ids of the final step (trace_propagation.py): None = not on.
+    trace_ids: list | None = None
+    trace_note: str = ""
+    injected_trace_id: str = ""
+
+
+@dataclass
+class StepObservation:
+    """What ONE step of a replay did, for `_run_path(..., step_log=[])` (the replay mode of
+    `flowscout rerun`). The crawl itself never fills it: it observes the final step only."""
+    label: str
+    signature: str
+    from_fp: str
+    api_calls: list | None = None          # None = not recorded; [] = recorded, none fired
+    api_calls_truncated: bool = False
+    trace_ids: list | None = None          # None = propagation off
+    trace_note: str = ""
+    own_trace_id: str = ""
+    response_status: int | None = None
+    # The state the step left the page in (read only in step-log mode, on a throwaway run so
+    # no checkpoint of the discovery lands anywhere): the fourth thing `verify` compares.
+    state_fp: str = ""
+    url_pattern: str = ""
+    validation_errors: str = ""
+    captcha_detected: str = ""
+    state_note: str = ""                   # why the state could not be read, "" when it was
+    error: str = ""                        # set only on the step that raised: the replay stops there
+
+
+def _record_observations(t: Transition, result: "PathResult") -> None:
+    """Copy what _run_path observed on its FINAL step (API calls, trace
+    ids) onto the Transition that step was. One place, so a new observed
+    field can't be forgotten at one of the several call sites."""
+    t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
+    t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
+    t.injected_trace_id = result.injected_trace_id
+
+
+def _report_propagation_issues(run: RunResult, injector: TraceInjector) -> None:
+    """Checkpoints for what trace propagation could not prevent or did to a
+    request: a tagged XHR/fetch redirected to a domain outside
+    allowed_domains (the header went with it -- unavoidable, so it is
+    detected and told), and a document request that had to be aborted.
+    De-duplicated: every replay of the same path would otherwise repeat it."""
+    for host in injector.redirect_leak_hosts:
+        message = f"Trace headers followed an XHR/fetch redirect to {host}"
+        if not any(c.message == message for c in run.checkpoints):
+            run.checkpoints.append(Checkpoint(
+                kind="warning", flow_id=None, state_fp=None, message=message,
+                detail="A same-domain XHR/fetch carrying the (opaque) traceparent/baggage headers was redirected "
+                       "outside allowed_domains; the browser forwards those headers and they can't be stopped "
+                       "mid-redirect. Documents never do this."))
+    for err in injector.errors:
+        message = f"Trace propagation could not fetch a document request ({err})"
+        if not any(c.message == message for c in run.checkpoints):
+            run.checkpoints.append(Checkpoint(
+                kind="warning", flow_id=None, state_fp=None, message=message,
+                detail="Documents are fetched by FlowScout (redirects not followed) while propagation is on. "
+                       "A GET falls back to a plain browser request; a non-GET is failed rather than sent twice."))
+
+
+class BrowserClosed(RuntimeError):
+    """The browser process is gone (killed by a CI time limit, the machine
+    running out of memory, a crash). Every later replay would fail the same
+    way and fill the report with errors that look like findings, so the run
+    stops and says so instead."""
+
+
+def _close_quietly(browser) -> None:
+    """Closing a browser that is already gone must not replace the error that says so."""
+    try:
+        browser.close()
+    except Exception:
+        pass
+
+
+def _browser_lost_message(run: RunResult, doing: str) -> str:
+    return (f"stopped: the browser closed unexpectedly while {doing}; "
+            f"{len(run.flows)} flow(s) were recorded before that and the rest of the run did not happen")
+
+
+def _raise_if_browser_gone(browser, path: list, run: RunResult, doing: str = "loading the start page") -> None:
+    """Called BEFORE the failure is written down as a checkpoint: a dead
+    browser is the run's status, not one more finding."""
+    if not browser.is_connected():
+        raise BrowserClosed(_browser_lost_message(run, doing))
+
+
+def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict,
+              step_log: "list[StepObservation] | None" = None) -> "PathResult | None":
     """Execute `path` from a fresh, isolated browser context (fresh
     cookies/localStorage -- no leakage between DFS branches). Returns
     (fp, url_pattern, title, candidates, last_fill_summary, unclassified,
@@ -325,6 +445,12 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     only thing that actually differs between two personas walking the
     same replay path.
 
+    `step_log` (default None = off, and then nothing below differs from a
+    plain crawl): a list the replay appends one StepObservation per step to,
+    observing EVERY step instead of the final one only (API calls, trace
+    ids, the answer status), and a last one carrying `error` for the step
+    that raised. It is how a rerun sees what each step of a flow reached.
+
     `config.get("storage_state")` (Sep 2026), when set, seeds every
     fresh context with an already-authenticated session (cookies/
     localStorage) -- either a path to a Playwright storage-state JSON
@@ -357,6 +483,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     try:
         context = browser.new_context(storage_state=storage_state) if storage_state else browser.new_context()
     except Exception as exc:
+        _raise_if_browser_gone(browser, path, run, "creating a browser context")
         run.checkpoints.append(Checkpoint(
             kind="error", flow_id=None, state_fp=path[0].from_fp if path else None,
             message="Could not create a browser context with the configured storage_state",
@@ -390,6 +517,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             start_at = mock_clock.get("start_at")
             page.clock.install(time=start_at) if start_at else page.clock.install()
         except Exception as exc:
+            _raise_if_browser_gone(browser, path, run, "installing the mock clock")
             run.checkpoints.append(Checkpoint(
                 kind="error", flow_id=None, state_fp=path[0].from_fp if path else None,
                 message="Could not install the configured mock_clock",
@@ -401,12 +529,27 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     last_response_status: int | None = None
     last_dialog_message = ""
     last_opened_new_page: str | None = None
+    last_api_calls: list | None = None
+    last_api_calls_truncated = False
+    last_trace_ids: list | None = None
+    last_trace_note = ""
+    last_own_trace_id = ""
+    # otel_propagation (default OFF -- unlike recording it changes the
+    # requests the app receives): like recording, only the FINAL step is
+    # tagged, so each Transition gets exactly one trace.
+    otel_propagation = bool(config.get("otel_propagation"))
+    # record_api_calls (default on): observed ONLY on the final step of
+    # this replay -- the earlier steps are re-executions whose own calls
+    # were recorded when they were the final step, so they get no
+    # listener and no extra waiting (see api_calls.py).
+    record_api_calls = config.get("record_api_calls", True)
     # Not a required config key -- existing configs/*.json written before
     # this existed don't have it, same reasoning as max_action_repeat
     # above. Found necessary on a real production site (alternateqa.com,
     # not a local fixture): the previous hard-coded 8000ms wasn't always
     # enough, and there was no way to raise it short of patching code.
     action_timeout_ms = config.get("limits", {}).get("action_timeout_ms", 8000)
+    api_wait_ms = api_wait_ms_from(config)
     try:
         try:
             page.goto(config["start_url"], wait_until="load")
@@ -422,6 +565,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             # start_url first (see this function's own docstring), so
             # this one line runs on every single replay, not just root
             # discovery -- the exposure was universal, not an edge case.
+            _raise_if_browser_gone(browser, path, run)
             run.checkpoints.append(Checkpoint(
                 kind="error", flow_id=None, state_fp=path[0].from_fp if path else None,
                 message="Could not load start_url for this replay",
@@ -433,6 +577,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             try:
                 page.clock.fast_forward(_parse_clock_duration(mock_clock["fast_forward"]))
             except Exception as exc:
+                _raise_if_browser_gone(browser, path, run, "fast-forwarding the mock clock")
                 run.checkpoints.append(Checkpoint(
                     kind="error", flow_id=None, state_fp=path[0].from_fp if path else None,
                     message="Could not fast-forward the configured mock_clock",
@@ -442,20 +587,67 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         for i, t in enumerate(path):
             el_meta = json.loads(t.replay_meta)
             try:
-                fill_summary, choice_state, response_status, dialog_message, opened_new_page = perform_action(
-                    page, el_meta, credentials, timeout_ms=action_timeout_ms)
-                if i == len(path) - 1:
-                    last_fill_summary = fill_summary
-                    last_choice_state = choice_state
-                    last_response_status = response_status
-                    last_dialog_message = dialog_message
-                    last_opened_new_page = opened_new_page
+                is_final = i == len(path) - 1
+                observe = is_final or step_log is not None      # step_log: every step, not the final one only
+                # The recorder doubles as the "wait for this step's own requests"
+                # mechanism, so it also runs when only propagation is on
+                # (its result is then discarded): otherwise a request that
+                # fires a moment after the click would go out untagged.
+                recorder = (ApiCallRecorder(config.get("allowed_domains", []), config.get("graphql_paths"),
+                                           telemetry_paths=config.get("telemetry_paths"),
+                                           ignored_content_types=config.get("api_ignore_content_types"),
+                                           ignored_extensions=config.get("api_ignore_extensions"))
+                            if (record_api_calls or otel_propagation or step_log is not None) and observe else None)
+                if otel_propagation and observe and not run.run_id:
+                    run.run_id = new_run_id()
+                injector = (TraceInjector(config.get("allowed_domains", []), run.run_id,
+                                          step_key(t.from_fp, t.action_norm_signature),
+                                          fetch_timeout_ms=action_timeout_ms,
+                                          telemetry_paths=config.get("telemetry_paths"))
+                            if otel_propagation and observe else None)
+                try:
+                    outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
+                                             api_recorder=recorder, trace_injector=injector)
+                finally:
+                    if injector is not None:
+                        _report_propagation_issues(run, injector)
+                if step_log is not None:
+                    seen = StepObservation(
+                        label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
+                        api_calls=outcome.api_calls, api_calls_truncated=outcome.api_calls_truncated,
+                        trace_ids=outcome.trace_ids, trace_note=outcome.trace_note,
+                        own_trace_id=outcome.own_trace_id, response_status=outcome.response_status)
+                    try:                # on a throwaway run: a discovery checkpoint must not land in the caller's
+                        scratch = RunResult(project=run.project, start_url=run.start_url, config=run.config)
+                        found = _discover_state(page, config["allowed_domains"], scratch)
+                        seen.state_fp, seen.url_pattern = found[0], found[1]
+                        seen.validation_errors, seen.captcha_detected = "; ".join(found[7]), "; ".join(found[8])
+                    except Exception as exc:
+                        _raise_if_browser_gone(browser, path, run, f"reading the state after {t.action_label!r}")
+                        seen.state_note = f"could not read the state: {str(exc)[:200]}"
+                    step_log.append(seen)
+                if is_final:
+                    last_trace_ids, last_trace_note = outcome.trace_ids, outcome.trace_note
+                    last_own_trace_id = outcome.own_trace_id
+                    if record_api_calls:
+                        last_api_calls = outcome.api_calls
+                        last_api_calls_truncated = outcome.api_calls_truncated
+                    last_fill_summary = outcome.fill_summary
+                    last_choice_state = outcome.choice_state
+                    last_response_status = outcome.response_status
+                    last_dialog_message = outcome.dialog_message
+                    last_opened_new_page = outcome.opened_new_page
             except Exception as exc:
                 where = "final step" if i == len(path) - 1 else f"replay step {i + 1}/{len(path)}"
+                _raise_if_browser_gone(browser, path, run, f"replaying {t.action_label!r}")
+                if step_log is not None:
+                    step_log.append(StepObservation(
+                        label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
+                        error=(_not_found_on_replay_note(exc) + str(exc))[:1200]))
                 run.checkpoints.append(Checkpoint(
                     kind="error", flow_id=None, state_fp=t.from_fp,
                     message=f"Action '{t.action_label}' raised an error ({where})",
-                    detail=str(exc)[:1200],
+                    detail=(_not_found_on_replay_note(exc) + str(exc))[:1200],
                 ))
                 return None
         try:
@@ -469,6 +661,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             # discovery-time failure (e.g. a CDP session dying mid-
             # crawl) previously crashed the whole crawl uncaught instead
             # of degrading to a checkpoint like everything else.
+            _raise_if_browser_gone(browser, path, run, "reading the page reached by the last step")
             run.checkpoints.append(Checkpoint(
                 kind="error", flow_id=None, state_fp=path[-1].to_fp if path else None,
                 message="Could not discover the state reached after this replay",
@@ -477,11 +670,40 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             return None
         validation_errors = "; ".join(validation_signals)
         captcha_detected = "; ".join(captcha_signals)
-        return (fp, url_pattern, raw_url, title, candidates, last_fill_summary, unclassified, disabled,
-                last_choice_state, last_response_status, last_dialog_message, last_opened_new_page,
-                validation_errors, captcha_detected, external_domain)
+        return PathResult(
+            fp=fp, url_pattern=url_pattern, raw_url=raw_url, title=title, candidates=candidates,
+            fill_summary=last_fill_summary, unclassified=unclassified, disabled=disabled,
+            choice_state=last_choice_state, response_status=last_response_status,
+            dialog_message=last_dialog_message, opened_new_page=last_opened_new_page,
+            validation_errors=validation_errors, captcha_detected=captcha_detected,
+            external_domain=external_domain, api_calls=last_api_calls,
+            api_calls_truncated=last_api_calls_truncated, trace_ids=last_trace_ids,
+            trace_note=last_trace_note, injected_trace_id=last_own_trace_id)
     finally:
-        context.close()
+        try:
+            context.close()
+        except Exception:
+            # A context that cannot be closed because the BROWSER is gone must not replace what this call was doing
+            # (it would turn an interrupted run into a plain exception, or into a normal-looking return); with the
+            # browser alive a failed close is no finding and is dropped.
+            _raise_if_browser_gone(browser, path, run, "closing the page's context")
+
+
+def _not_found_on_replay_note(exc: Exception) -> str:
+    """A replay that times out waiting for a locator is either a broken
+    locator or an element that is simply not on the page this time (a
+    "recommended for you" block that changes on every load). The two look
+    alike in the log; this says which one the log actually shows. It cannot
+    tell them apart on its own, so it names the evidence, not a verdict."""
+    text = str(exc)
+    # Playwright's log says "locator resolved to <element>" once the element
+    # exists; a timeout after that is about the element's state (covered,
+    # disabled, moving), not about its absence.
+    if (type(exc).__name__ == "TimeoutError" and "waiting for " in text and "resolved to" not in text
+            and ("locator(" in text or "get_by_" in text)):
+        return ("[the element recorded when this page was first seen was not found again on replay; "
+                "if the page shows different content on each load (recommendations, ads), that is why]\n")
+    return ""
 
 
 def _ubiquitous_nav_signatures(node: StateNode, run: RunResult) -> set[str]:
@@ -521,6 +743,83 @@ def _ubiquitous_nav_signatures(node: StateNode, run: RunResult) -> set[str]:
             counts[sig] += 1
     threshold = max(3, round(0.8 * len(others)))
     return {sig for sig, n in counts.items() if n >= threshold}
+
+
+DEFAULT_CHOICE_GROUP_LIMIT = 6      # a <select> with more options than this is sampled
+DEFAULT_CHOICE_GROUP_SAMPLES = 3    # ...down to this many representatives
+
+
+def _choice_sampling_options(config: dict) -> tuple[int, int]:
+    """(limit, samples) from `choice_group_limit` / `choice_group_samples`.
+    A limit of 0 turns sampling off. Anything that is not a whole number
+    (or is negative, or samples < 1) is refused at once, not guessed at."""
+    values = []
+    for key, default, minimum in (("choice_group_limit", DEFAULT_CHOICE_GROUP_LIMIT, 0),
+                                  ("choice_group_samples", DEFAULT_CHOICE_GROUP_SAMPLES, 1)):
+        value = config.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f"{key} must be a whole number >= {minimum}, got {value!r}")
+        values.append(value)
+    return values[0], values[1]
+
+
+def _sample_choice_groups(node: StateNode, idxs: list[int], run: RunResult) -> list[int]:
+    """A long <select> (a currency or country list) offers dozens of
+    options that all do the same kind of thing, and tried one by one they
+    fill the breadth budget of every page ahead of the page's own
+    content. A list longer than `choice_group_limit` is cut to
+    `choice_group_samples` representatives: the first, middle and last of
+    the options that are NOT already selected (picking the shown value
+    changes nothing, and a first option is often a placeholder).
+    Everything left out is written to skipped_candidates saying so, and
+    the report's run conditions say it as well: it changes what a crawl
+    tries, so a run before and after this setting differs for that reason
+    alone. Only native <select> options are sampled; radios and
+    checkboxes are left alone."""
+    limit, samples = _choice_sampling_options(run.config)
+    if not limit:
+        return idxs
+    groups: dict[str, list[int]] = {}
+    for i in idxs:
+        c = node.candidates[i]
+        meta = json.loads(c.selector) if c.is_choice else {}
+        if meta.get("tag") == "select":
+            # Not c.choice_group: for a <select> without data-test/id that is
+            # the option's own text, so every option would be a group of one.
+            # Not the data-test/id either when the position is known: a header
+            # and a footer switcher often share one, and are two controls.
+            key = (f"select#{meta['selectOrdinal']}" if "selectOrdinal" in meta
+                   else meta.get("dataTest") or meta.get("id") or (
+                       f"name:{meta['selectName']}#{meta.get('selectNameIndex', 0)}" if meta.get("selectName") else ""))
+            if key:
+                groups.setdefault(key, []).append(i)
+    dropped: set[int] = set()
+    for group, members in groups.items():
+        if len(members) <= limit:
+            continue
+        shown = [i for i in members if json.loads(node.candidates[i].selector).get("selectedOption")]
+        pool = [i for i in members if i not in shown]
+        if len(pool) > samples:
+            picks = sorted({round(k * (len(pool) - 1) / (samples - 1)) for k in range(samples)} if samples > 1 else {0})
+            keep = {pool[k] for k in picks}
+        else:
+            keep = set(pool)
+        for i in members:
+            if i in keep:
+                continue
+            dropped.add(i)
+            c = node.candidates[i]
+            entry = {
+                "state_fp": node.fingerprint, "label": describe_action(json.loads(c.selector), None),
+                "reason": (f"choice group sampled: {len(members)} options, {len(keep)} tried "
+                           f"(choice_group_limit={limit}, choice_group_samples={samples})"
+                           + ("; this is the value already shown" if i in shown else "")),
+                "risk": c.risk.value, "sampled_group": group,
+            }
+            # _order_for runs again for the same state when a flow is resumed
+            if entry not in run.skipped_candidates:
+                run.skipped_candidates.append(entry)
+    return [i for i in idxs if i not in dropped]
 
 
 def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_history: set[str],
@@ -576,9 +875,12 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
     that's both a confirmed dead end AND ubiquitous still sorts to the
     very back, but page-unique candidates are tried before merely-
     ubiquitous ones even when neither has been confirmed a dead end
-    yet. Also exempt for is_choice candidates, same reasoning as
-    revisit_history above: a choice control's own options are never
-    global chrome."""
+    yet. Unlike revisit_history this key applies to is_choice candidates
+    too (Dec 2026): the exemption above exists because choosing an option
+    leaves the state fingerprint unchanged, which makes every option look
+    like a revisit; "this exact option is present on nearly every page"
+    is a structural count and has no such problem, and a currency
+    switcher repeated on every page is exactly global chrome."""
     idxs = list(range(len(node.candidates)))
     effective_breadth = max_breadth
     if node.external_domain and excursion_max_breadth is not None:
@@ -594,10 +896,13 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
                 })
         idxs = eligible
         effective_breadth = excursion_max_breadth
+    idxs = _sample_choice_groups(node, idxs, run)
     nav_signatures = _ubiquitous_nav_signatures(node, run)
+    tail = cluster_tail(node.candidates, run.config)      # empty unless collapse_link_clusters is on
     idxs.sort(key=lambda i: (
         not node.candidates[i].is_choice and node.candidates[i].norm_signature in revisit_history,
-        not node.candidates[i].is_choice and node.candidates[i].norm_signature in nav_signatures,
+        i in tail,
+        node.candidates[i].norm_signature in nav_signatures,
     ))
     if len(idxs) > effective_breadth:
         overflow = idxs[effective_breadth:]
@@ -881,9 +1186,13 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
                       extra_reason=f"Terminated: action '{trial.action_label}' raised an error")
             continue
 
-        (new_fp, url_pat, raw_url, title, new_candidates, fill_summary, new_unclassified, new_disabled,
-         choice_state, response_status, dialog_message, opened_new_page, validation_errors,
-         captcha_detected, external_domain) = result
+        new_fp, url_pat, raw_url, title = result.fp, result.url_pattern, result.raw_url, result.title
+        new_candidates, fill_summary = result.candidates, result.fill_summary
+        new_unclassified, new_disabled = result.unclassified, result.disabled
+        choice_state, response_status = result.choice_state, result.response_status
+        dialog_message, opened_new_page = result.dialog_message, result.opened_new_page
+        validation_errors, captcha_detected = result.validation_errors, result.captcha_detected
+        external_domain = result.external_domain
         # choice_state (radio/checkbox selections observed at submit time) is
         # merged into the label for human/gap-analysis visibility only -- it
         # must never reach trial.form_fields, since M4's codegen turns that
@@ -895,6 +1204,7 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
         trial.to_fp = new_fp
         trial.outcome = "revisit" if new_fp in run.states else "ok"
         trial.response_status = response_status
+        _record_observations(trial, result)
         trial.dialog_message = dialog_message
         trial.opened_new_page = opened_new_page
         trial.validation_errors = validation_errors
@@ -1086,7 +1396,27 @@ def _warn_if_start_url_not_allowed(run: RunResult, config: dict) -> None:
     ))
 
 
+def run_footprint_pass(run: RunResult, config: dict) -> None:
+    """Post-crawl: ask the configured trace backend what each traced step
+    touched (otel.read_footprints). Never fails a crawl: a bad config, an
+    unreachable backend or a bug ends as an `otel_status` the report shows.
+    A no-op without "otel_backend" -- then nothing about the run changes."""
+    block = config.get("otel_backend")
+    if not block:
+        return
+    try:
+        backend = otel.backend_from_config(block)
+        run.otel_status = otel.read_footprints(run, backend)
+    except otel.OtelBackendError as exc:
+        run.otel_status = f"unavailable: {exc}"
+    except Exception as exc:                       # same rule as the semantic-dedup pass
+        run.otel_status = f"error: {type(exc).__name__}"
+
+
 def crawl(config: dict) -> RunResult:
+    _choice_sampling_options(config)       # a bad setting stops the run before any browser starts
+    cluster_options(config)
+    api_wait_ms_from(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -1163,154 +1493,170 @@ def crawl(config: dict) -> RunResult:
         # the empty-path root state above.
         seed_fps: dict[str, tuple[str, str]] = {}  # url -> (fingerprint, captcha_detected)
 
-        for persona in personas:
-            persona_name = persona.get("name", "default")
-            credentials = persona.get("credentials", {})
+        try:
+            for persona in personas:
+                persona_name = persona.get("name", "default")
+                credentials = persona.get("credentials", {})
 
-            # Fresh per persona, not shared: a structural-dedup match
-            # against another persona's identical-looking action sequence
-            # is NOT the same flow (see identity.py's flow_identity) --
-            # what a persona is *allowed* to do getting there is exactly
-            # the thing multi-persona crawling exists to tell apart.
-            seq_to_flow_id: dict[tuple, int] = {}
+                # Fresh per persona, not shared: a structural-dedup match
+                # against another persona's identical-looking action sequence
+                # is NOT the same flow (see identity.py's flow_identity) --
+                # what a persona is *allowed* to do getting there is exactly
+                # the thing multi-persona crawling exists to tell apart.
+                seq_to_flow_id: dict[tuple, int] = {}
 
-            # Same "fresh per persona" reasoning as seq_to_flow_id above:
-            # a norm_signature converging on an already-known state for
-            # one persona doesn't mean it will for another -- personas can
-            # legitimately reach different states from the same action
-            # (that's the whole point of multi-persona crawling). See
-            # _order_for()'s own docstring for what this is used for.
-            revisit_history: set[str] = set()
+                # Same "fresh per persona" reasoning as seq_to_flow_id above:
+                # a norm_signature converging on an already-known state for
+                # one persona doesn't mean it will for another -- personas can
+                # legitimately reach different states from the same action
+                # (that's the whole point of multi-persona crawling). See
+                # _order_for()'s own docstring for what this is used for.
+                revisit_history: set[str] = set()
 
-            if root_fp is None:
-                # Only the very first persona actually visits start_url --
-                # an empty path never calls perform_action at all, so this
-                # state provably never depends on credentials and is safe
-                # (and cheaper) to reuse for every later persona rather
-                # than re-discovering it once per persona.
-                root = _run_path(browser, config, [], run, credentials)
-                if root is None:
-                    run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    browser.close()
-                    return run
-                (root_fp, root_url_pat, _, root_title, root_candidates, _, root_unclassified,
-                 root_disabled, _, _, _, _, _, root_captcha, root_external_domain) = root
-                run.states[root_fp] = StateNode(
-                    fingerprint=root_fp, url_pattern=root_url_pat, raw_url=config["start_url"],
-                    title=root_title, candidates=root_candidates,
-                    unclassified_interactive=root_unclassified, disabled_interactive=root_disabled,
-                    captcha_detected=root_captcha, external_domain=root_external_domain,
-                )
-                if root_captcha:
-                    # start_url itself is behind a CAPTCHA/challenge --
-                    # there's no Transition/Flow to attach this to (an
-                    # empty path never goes through emit_flow, same
-                    # reasoning _path_to_state's own docstring gives for
-                    # the root state), so this is a checkpoint, not a
-                    # blocked flow. Nothing past here is explorable for
-                    # ANY persona (root is shared across all of them), so
-                    # stop the crawl entirely rather than let every
-                    # persona separately "explore" a challenge page's own
-                    # incidental candidates.
-                    run.checkpoints.append(Checkpoint(
-                        kind="blocked", flow_id=None, state_fp=root_fp,
-                        message="start_url is itself behind a CAPTCHA/challenge page -- "
-                                "crawl stopped, nothing else is explorable",
-                        detail=root_captcha,
-                    ))
-                    run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    browser.close()
-                    return run
+                if root_fp is None:
+                    # Only the very first persona actually visits start_url --
+                    # an empty path never calls perform_action at all, so this
+                    # state provably never depends on credentials and is safe
+                    # (and cheaper) to reuse for every later persona rather
+                    # than re-discovering it once per persona.
+                    root = _run_path(browser, config, [], run, credentials)
+                    if root is None:
+                        run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                        _close_quietly(browser)
+                        return run
+                    root_fp, root_url_pat, root_title = root.fp, root.url_pattern, root.title
+                    root_candidates = root.candidates
+                    root_unclassified, root_disabled = root.unclassified, root.disabled
+                    root_captcha, root_external_domain = root.captcha_detected, root.external_domain
+                    run.states[root_fp] = StateNode(
+                        fingerprint=root_fp, url_pattern=root_url_pat, raw_url=config["start_url"],
+                        title=root_title, candidates=root_candidates,
+                        unclassified_interactive=root_unclassified, disabled_interactive=root_disabled,
+                        captcha_detected=root_captcha, external_domain=root_external_domain,
+                    )
+                    if root_captcha:
+                        # start_url itself is behind a CAPTCHA/challenge --
+                        # there's no Transition/Flow to attach this to (an
+                        # empty path never goes through emit_flow, same
+                        # reasoning _path_to_state's own docstring gives for
+                        # the root state), so this is a checkpoint, not a
+                        # blocked flow. Nothing past here is explorable for
+                        # ANY persona (root is shared across all of them), so
+                        # stop the crawl entirely rather than let every
+                        # persona separately "explore" a challenge page's own
+                        # incidental candidates.
+                        run.checkpoints.append(Checkpoint(
+                            kind="blocked", flow_id=None, state_fp=root_fp,
+                            message="start_url is itself behind a CAPTCHA/challenge page -- "
+                                    "crawl stopped, nothing else is explorable",
+                            detail=root_captcha,
+                        ))
+                        run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                        _close_quietly(browser)
+                        return run
 
-            root_node = run.states[root_fp]
-            root_frame = _Frame(fp=root_fp)
-            root_frame.order = _order_for(root_node, max_breadth, run, revisit_history, excursion_max_breadth)
-            stack: list[_Frame] = [root_frame]
+                root_node = run.states[root_fp]
+                root_frame = _Frame(fp=root_fp)
+                root_frame.order = _order_for(root_node, max_breadth, run, revisit_history, excursion_max_breadth)
+                stack: list[_Frame] = [root_frame]
 
-            # One additional root-like frame per seed URL -- each starts
-            # its own full DFS exploration from wherever that URL lands,
-            # exactly like root_frame does from start_url. Built fresh
-            # per persona (a fresh Transition instance each time, not
-            # shared/mutated across personas) since to_fp/response_status/
-            # etc. get written onto it below and a later persona must not
-            # see an earlier persona's own values there.
-            for seed_url in seed_urls:
-                # "text" is just for a shorter, readable label (the path,
-                # not the whole absolute URL) -- perform_action's own
-                # direct-nav replay only ever reads "href".
-                seed_el_meta = {"tag": "direct-nav", "href": seed_url,
-                                 "text": urlsplit(seed_url).path or seed_url}
-                seed_trial = Transition(
-                    from_fp="", to_fp=None,
-                    action_label=describe_action(seed_el_meta, None),
-                    action_norm_signature=f"direct-nav:{normalize_url(seed_url)}",
-                    risk=Risk.SAFE, risk_reason="operator-specified seed URL",
-                    replay_meta=json.dumps(seed_el_meta),
-                )
-                if seed_url not in seed_fps:
-                    seed_result = _run_path(browser, config, [seed_trial], run, credentials)
-                    if seed_result is None:
-                        # Already recorded as a checkpoint by _run_path
-                        # itself (an error, not a warning) -- this seed
-                        # URL just isn't explorable, nothing more to do.
+                # One additional root-like frame per seed URL -- each starts
+                # its own full DFS exploration from wherever that URL lands,
+                # exactly like root_frame does from start_url. Built fresh
+                # per persona (a fresh Transition instance each time, not
+                # shared/mutated across personas) since to_fp/response_status/
+                # etc. get written onto it below and a later persona must not
+                # see an earlier persona's own values there.
+                for seed_url in seed_urls:
+                    # "text" is just for a shorter, readable label (the path,
+                    # not the whole absolute URL) -- perform_action's own
+                    # direct-nav replay only ever reads "href".
+                    seed_el_meta = {"tag": "direct-nav", "href": seed_url,
+                                     "text": urlsplit(seed_url).path or seed_url}
+                    seed_trial = Transition(
+                        from_fp="", to_fp=None,
+                        action_label=describe_action(seed_el_meta, None),
+                        action_norm_signature=f"direct-nav:{normalize_url(seed_url)}",
+                        risk=Risk.SAFE, risk_reason="operator-specified seed URL",
+                        replay_meta=json.dumps(seed_el_meta),
+                    )
+                    if seed_url not in seed_fps:
+                        seed_result = _run_path(browser, config, [seed_trial], run, credentials)
+                        if seed_result is None:
+                            # Already recorded as a checkpoint by _run_path
+                            # itself (an error, not a warning) -- this seed
+                            # URL just isn't explorable, nothing more to do.
+                            continue
+                        seed_fp, seed_url_pat, seed_title = seed_result.fp, seed_result.url_pattern, seed_result.title
+                        seed_candidates = seed_result.candidates
+                        seed_unclassified, seed_disabled = seed_result.unclassified, seed_result.disabled
+                        seed_status, seed_dialog = seed_result.response_status, seed_result.dialog_message
+                        seed_new_page, seed_validation = seed_result.opened_new_page, seed_result.validation_errors
+                        seed_captcha, seed_external_domain = seed_result.captcha_detected, seed_result.external_domain
+                        seed_trial.response_status = seed_status
+                        _record_observations(seed_trial, seed_result)
+                        seed_trial.dialog_message = seed_dialog
+                        seed_trial.opened_new_page = seed_new_page
+                        seed_trial.validation_errors = seed_validation
+                        if seed_fp not in run.states:
+                            run.states[seed_fp] = StateNode(
+                                fingerprint=seed_fp, url_pattern=seed_url_pat, raw_url=seed_url,
+                                title=seed_title, candidates=seed_candidates,
+                                unclassified_interactive=seed_unclassified, disabled_interactive=seed_disabled,
+                                captcha_detected=seed_captcha, external_domain=seed_external_domain,
+                            )
+                        # Cached as (fp, captcha) together, not just fp --
+                        # otherwise a LATER persona reusing this seed_url
+                        # would skip straight to pushing an ordinary frame
+                        # for it, silently losing the captcha finding this
+                        # first persona already made.
+                        seed_fps[seed_url] = (seed_fp, seed_captcha)
+
+                    seed_fp, seed_captcha = seed_fps[seed_url]
+                    seed_trial.to_fp = seed_fp
+                    seed_trial.captcha_detected = seed_captcha
+                    if seed_captcha:
+                        # Same reasoning as the main DFS loop's own captcha
+                        # branch: a real Flow here (not just a checkpoint),
+                        # since a seed URL's own arrival -- unlike root's --
+                        # already has a non-empty path/action_label worth
+                        # reporting as its own "Blocked" card. Built directly
+                        # rather than through _run_dfs's own emit_flow closure
+                        # (not in scope here) -- same pattern
+                        # explore_combination() already uses for its own
+                        # one-off Flow construction outside that closure.
+                        seed_trial.outcome = "blocked"
+                        run.flows.append(Flow(
+                            id=next_flow_id[0], status=FlowStatus.BLOCKED, duplicate_of=None,
+                            dedup_reason=f"Blocked by a CAPTCHA/challenge page ({seed_captcha}) "
+                                         f"-- never explored further",
+                            transitions=[seed_trial], end_state_fp=seed_fp, persona=persona_name,
+                        ))
+                        next_flow_id[0] += 1
                         continue
-                    (seed_fp, seed_url_pat, _, seed_title, seed_candidates, _, seed_unclassified,
-                     seed_disabled, _, seed_status, seed_dialog, seed_new_page, seed_validation,
-                     seed_captcha, seed_external_domain) = seed_result
-                    seed_trial.response_status = seed_status
-                    seed_trial.dialog_message = seed_dialog
-                    seed_trial.opened_new_page = seed_new_page
-                    seed_trial.validation_errors = seed_validation
-                    if seed_fp not in run.states:
-                        run.states[seed_fp] = StateNode(
-                            fingerprint=seed_fp, url_pattern=seed_url_pat, raw_url=seed_url,
-                            title=seed_title, candidates=seed_candidates,
-                            unclassified_interactive=seed_unclassified, disabled_interactive=seed_disabled,
-                            captcha_detected=seed_captcha, external_domain=seed_external_domain,
-                        )
-                    # Cached as (fp, captcha) together, not just fp --
-                    # otherwise a LATER persona reusing this seed_url
-                    # would skip straight to pushing an ordinary frame
-                    # for it, silently losing the captcha finding this
-                    # first persona already made.
-                    seed_fps[seed_url] = (seed_fp, seed_captcha)
+                    seed_node = run.states[seed_fp]
+                    seed_frame = _Frame(fp=seed_fp, path=[seed_trial])
+                    seed_frame.order = _order_for(seed_node, max_breadth, run, revisit_history, excursion_max_breadth)
+                    stack.append(seed_frame)
 
-                seed_fp, seed_captcha = seed_fps[seed_url]
-                seed_trial.to_fp = seed_fp
-                seed_trial.captcha_detected = seed_captcha
-                if seed_captcha:
-                    # Same reasoning as the main DFS loop's own captcha
-                    # branch: a real Flow here (not just a checkpoint),
-                    # since a seed URL's own arrival -- unlike root's --
-                    # already has a non-empty path/action_label worth
-                    # reporting as its own "Blocked" card. Built directly
-                    # rather than through _run_dfs's own emit_flow closure
-                    # (not in scope here) -- same pattern
-                    # explore_combination() already uses for its own
-                    # one-off Flow construction outside that closure.
-                    seed_trial.outcome = "blocked"
-                    run.flows.append(Flow(
-                        id=next_flow_id[0], status=FlowStatus.BLOCKED, duplicate_of=None,
-                        dedup_reason=f"Blocked by a CAPTCHA/challenge page ({seed_captcha}) "
-                                     f"-- never explored further",
-                        transitions=[seed_trial], end_state_fp=seed_fp, persona=persona_name,
-                    ))
-                    next_flow_id[0] += 1
-                    continue
-                seed_node = run.states[seed_fp]
-                seed_frame = _Frame(fp=seed_fp, path=[seed_trial])
-                seed_frame.order = _order_for(seed_node, max_breadth, run, revisit_history, excursion_max_breadth)
-                stack.append(seed_frame)
+                states_before = len(run.states)
+                flows_before = len(run.flows)
 
-            states_before = len(run.states)
-            flows_before = len(run.flows)
+                _run_dfs(browser, config, run, credentials, persona_name, stack, next_flow_id,
+                         max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
+                         states_before, flows_before, len(personas) > 1,
+                         seq_to_flow_id, revisit_history)
 
-            _run_dfs(browser, config, run, credentials, persona_name, stack, next_flow_id,
-                     max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
-                     states_before, flows_before, len(personas) > 1,
-                     seq_to_flow_id, revisit_history)
-
-        browser.close()
+        except BrowserClosed as exc:
+            run.run_status = str(exc)
+        except Exception:
+            if browser.is_connected():
+                raise
+            run.run_status = _browser_lost_message(run, "exploring")
+        try:
+            _close_quietly(browser)
+        except Exception:
+            pass
 
     sem_cfg = config.get("semantic_dedup", {})
     if sem_cfg.get("enabled", True):
@@ -1321,6 +1667,7 @@ def crawl(config: dict) -> RunResult:
     else:
         run.semantic_dedup_status = "skipped: disabled in config"
 
+    run_footprint_pass(run, config)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return run
 
@@ -1418,7 +1765,7 @@ def resume_flow(run: RunResult, flow: Flow, limit_overrides: dict, credentials: 
                      states_before, flows_before, False, seq_to_flow_id, revisit_history,
                      origin_note=f"Resumed from flow #{flow.id}")
         finally:
-            browser.close()
+            _close_quietly(browser)
 
     # Reclassify the original blocked flow itself (Aug 2026), not just
     # append new ones alongside it -- asked directly after a live
@@ -1533,9 +1880,13 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
     result = _run_path(browser, config, combo_path, run, credentials)
     if result is None:
         raise RuntimeError("the combination failed to apply -- see this run's checkpoints for which step and why")
-    (new_fp, url_pat, raw_url, title, new_candidates, fill_summary, new_unclassified, new_disabled,
-     choice_state, response_status, dialog_message, opened_new_page, validation_errors,
-     captcha_detected, external_domain) = result
+    new_fp, url_pat, raw_url, title = result.fp, result.url_pattern, result.raw_url, result.title
+    new_candidates, fill_summary = result.candidates, result.fill_summary
+    new_unclassified, new_disabled = result.unclassified, result.disabled
+    choice_state, response_status = result.choice_state, result.response_status
+    dialog_message, opened_new_page = result.dialog_message, result.opened_new_page
+    validation_errors, captcha_detected = result.validation_errors, result.captcha_detected
+    external_domain = result.external_domain
 
     last = combo_path[-1]
     label_fields = {**(fill_summary or {}), **(choice_state or {})}
@@ -1544,6 +1895,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
         last.form_fields = list(fill_summary.keys())
     last.to_fp = new_fp
     last.response_status = response_status
+    _record_observations(last, result)
     last.dialog_message = dialog_message
     last.opened_new_page = opened_new_page
     last.validation_errors = validation_errors
@@ -1694,7 +2046,7 @@ def explore_combination(run: RunResult, state_fp: str, candidate_indices: list[i
                 excursion_max_breadth, combo_note="Set via a user-specified parameter combination",
                 origin_note="Continued after testing a parameter combination")
         finally:
-            browser.close()
+            _close_quietly(browser)
 
     sem_cfg = run.config.get("semantic_dedup", {})
     if sem_cfg.get("enabled", True):
@@ -1806,7 +2158,7 @@ def explore_combinations_pairwise(run: RunResult, state_fp: str, limit_overrides
                     continue
                 results.append({"candidate_indices": candidate_indices, "outcome": outcome})
         finally:
-            browser.close()
+            _close_quietly(browser)
 
     sem_cfg = run.config.get("semantic_dedup", {})
     if sem_cfg.get("enabled", True):
@@ -1858,9 +2210,12 @@ def _handoff_direct_step(browser, config: dict, credentials: dict, seed_url: str
     seed_result = _run_path(browser, config, [seed_trial], run, credentials)
     if seed_result is None:
         return None, [seed_trial], f"could not reach seed_url '{seed_url}'"
-    (seed_fp, seed_url_pat, _, seed_title, seed_candidates, _, seed_unclassified, seed_disabled,
-     _, _, _, _, _, seed_captcha, seed_external) = seed_result
+    seed_fp, seed_url_pat, seed_title = seed_result.fp, seed_result.url_pattern, seed_result.title
+    seed_candidates = seed_result.candidates
+    seed_unclassified, seed_disabled = seed_result.unclassified, seed_result.disabled
+    seed_captcha, seed_external = seed_result.captcha_detected, seed_result.external_domain
     seed_trial.to_fp = seed_fp
+    _record_observations(seed_trial, seed_result)
     if seed_fp not in run.states:
         run.states[seed_fp] = StateNode(
             fingerprint=seed_fp, url_pattern=seed_url_pat, raw_url=seed_url, title=seed_title,
@@ -1913,9 +2268,12 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
     root_result = _run_path(browser, config, [seed_trial], run, credentials)
     if root_result is None:
         return None, [seed_trial], f"could not reach search_from '{search_from}'"
-    (root_fp, root_url_pat, _, root_title, root_candidates, _, root_unclassified, root_disabled,
-     _, _, _, _, _, root_captcha, root_external) = root_result
+    root_fp, root_url_pat, root_title = root_result.fp, root_result.url_pattern, root_result.title
+    root_candidates = root_result.candidates
+    root_unclassified, root_disabled = root_result.unclassified, root_result.disabled
+    root_captcha, root_external = root_result.captcha_detected, root_result.external_domain
     seed_trial.to_fp = root_fp
+    _record_observations(seed_trial, root_result)
     if root_fp not in run.states:
         run.states[root_fp] = StateNode(
             fingerprint=root_fp, url_pattern=root_url_pat, raw_url=search_from, title=root_title,
@@ -1983,9 +2341,13 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
         follow_result = _run_path(browser, config, follow_path, run, credentials)
         if follow_result is None:
             return None, follow_path, f"found a link matching '{contains}' but following it failed"
-        (new_fp, new_url_pat, new_raw_url, new_title, new_candidates, _, new_unclassified, new_disabled,
-         _, _, _, _, _, new_captcha, new_external) = follow_result
+        new_fp, new_url_pat = follow_result.fp, follow_result.url_pattern
+        new_raw_url, new_title = follow_result.raw_url, follow_result.title
+        new_candidates = follow_result.candidates
+        new_unclassified, new_disabled = follow_result.unclassified, follow_result.disabled
+        new_captcha, new_external = follow_result.captcha_detected, follow_result.external_domain
         follow_trial.to_fp = new_fp
+        _record_observations(follow_trial, follow_result)
         if new_fp not in run.states:
             run.states[new_fp] = StateNode(
                 fingerprint=new_fp, url_pattern=new_url_pat, raw_url=new_raw_url, title=new_title,
@@ -2093,6 +2455,8 @@ def run_handoff_scenario(config: dict) -> RunResult:
     will simply fail to find what it's looking for, recorded honestly
     as a checkpoint) rather than silently skipping past it or
     fabricating a click that never really happened."""
+    _choice_sampling_options(config)       # refused before any browser starts
+    cluster_options(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -2171,8 +2535,17 @@ def run_handoff_scenario(config: dict) -> RunResult:
                     ))
                     break
 
-                (fp, url_pat, raw_url, title, candidates, _, unclassified, disabled,
-                 _, _, _, _, _, captcha_detected, external_domain) = result
+                fp, url_pat, raw_url, title = result.fp, result.url_pattern, result.raw_url, result.title
+                candidates = result.candidates
+                unclassified, disabled = result.unclassified, result.disabled
+                captcha_detected, external_domain = result.captcha_detected, result.external_domain
+                # The final step's calls (a handoff's own action step is
+                # only ever the last of its replay). Never overwrites a
+                # transition that already carries its own recording --
+                # a re-replay of an already-recorded path isn't new data.
+                if (path and path[-1].api_calls is None and path[-1].trace_ids is None
+                        and (result.api_calls is not None or result.trace_ids is not None)):
+                    _record_observations(path[-1], result)
                 if fp not in run.states:
                     run.states[fp] = StateNode(
                         fingerprint=fp, url_pattern=url_pat, raw_url=raw_url, title=title, candidates=candidates,
@@ -2260,8 +2633,17 @@ def run_handoff_scenario(config: dict) -> RunResult:
                              max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
                              states_before, flows_before, False, {}, set(),
                              origin_note=f"{where}: continued exploring after the handoff")
+        except BrowserClosed as exc:
+            run.run_status = str(exc)
+        except Exception:
+            if browser.is_connected():
+                raise
+            run.run_status = _browser_lost_message(run, "running a handoff step")
         finally:
-            browser.close()
+            try:
+                _close_quietly(browser)
+            except Exception:
+                pass
 
     sem_cfg = config.get("semantic_dedup", {})
     if sem_cfg.get("enabled", True):
@@ -2272,5 +2654,6 @@ def run_handoff_scenario(config: dict) -> RunResult:
     else:
         run.semantic_dedup_status = "skipped: disabled in config"
 
+    run_footprint_pass(run, config)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return run

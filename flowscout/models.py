@@ -221,6 +221,45 @@ class Transition:
     # candidates (if any) discovered and potentially clicked, its
     # occurrence never surfaced anywhere in the report.
     captcha_detected: str = ""
+    # The XHR/fetch requests this action caused (see api_calls.py): each
+    # {"method", "path" (normalized, ids -> "{id}"), "status", "count"}
+    # plus optional "failed"/"pending"/"operation" (a GraphQL operation
+    # NAME, nothing else from a body). None means NOT RECORDED (recording
+    # off, an older flows.json, a step that wasn't the recorded one);
+    # [] means recorded and the action caused none -- the report must not
+    # confuse the two ("no backend call" is a claim, "not recorded" isn't).
+    # Method/path/status only: never a query string, header, cookie or
+    # body. Feeds no fingerprint, dedup, identity or change detection
+    # (those read action_norm_signature only). Recording is not entirely
+    # free of side effects on the crawl: the final step of a replay waits,
+    # bounded, for its own tracked requests (see actions._wait_for_api_calls).
+    api_calls: Optional[list] = None
+    # True when the per-step entry cap (or the raw-request cap) dropped
+    # some calls, so a polling page can't bloat flows.json.
+    api_calls_truncated: bool = False
+    # W3C trace ids of the requests this action caused, when "otel_propagation"
+    # is on (see trace_propagation.py): the id FlowScout generated for this
+    # step, or the app's own where it already sent a sampled traceparent.
+    # None = propagation wasn't on for this step; [] = on, nothing was tagged.
+    # Random per execution, so -- like api_calls -- it feeds no fingerprint,
+    # dedup, identity or change detection.
+    trace_ids: Optional[list] = None
+    # How the context was supplied: "injected", "app-sampled" (the app's own
+    # sampled traceparent kept) and/or "app-unsampled-replaced". Shown in the
+    # report because a replaced or kept header is something the operator
+    # should be able to see, not infer.
+    trace_note: str = ""
+    # The id FlowScout itself generated for this step, "" when none of the
+    # tagged requests carried it (the app's own ids were kept instead). One
+    # of trace_ids when set -- the others are the app's.
+    injected_trace_id: str = ""
+    # What the trace backend says this step touched (otel.py): services, db
+    # systems, messaging, span/error counts, plus "status" (complete /
+    # partial / not_found) and how many of the step's traces were found.
+    # None = never read (no "otel_backend", or the step has no trace ids).
+    # Like trace_ids it is random-per-execution data and feeds no fingerprint,
+    # dedup, identity or change detection.
+    backend_footprint: Optional[dict] = None
 
 
 @dataclass
@@ -270,7 +309,7 @@ class Flow:
 
 @dataclass
 class Checkpoint:
-    kind: str   # blocked | error | ambiguous
+    kind: str   # blocked | error | ambiguous | warning
     flow_id: Optional[int]
     state_fp: Optional[str]
     message: str
@@ -289,6 +328,26 @@ class RunResult:
     started_at: str = ""
     finished_at: str = ""
     semantic_dedup_status: str = "not run"
+    # Opaque random id sent in the `baggage` header when "otel_propagation"
+    # is on (not the web UI's directory name, which carries the project
+    # name). Empty until propagation is first used, so a run that never
+    # used it serializes exactly as before.
+    run_id: str = ""
+    # Outcome of the post-crawl footprint pass (otel.read_footprints): "not run",
+    # "ok: ...", "incomplete: ...", "unavailable: <reason>", "skipped: ...".
+    otel_status: str = "not run"
+    # "complete", or why the run stopped early ("stopped: the browser closed
+    # ..."). A run that did not finish must not read like one that did.
+    run_status: str = "complete"
+    # What heat.analyze() made of a production-traffic file (Stage 4): per
+    # flow/step request counts, ranks and a confidence. None = never read.
+    # Context only: nothing in identity, dedup, fingerprints or change
+    # detection reads it.
+    production_heat: Optional[dict] = None
+    # blast.analyze(): which flows touch each service / database / queue the
+    # footprints name -- an upper estimate ("touched", never "depends").
+    # None = not computed. Context only, like production_heat.
+    blast: Optional[dict] = None
 
     def to_json(self) -> dict:
         return {
@@ -298,6 +357,11 @@ class RunResult:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "semantic_dedup_status": self.semantic_dedup_status,
+            **({"run_id": self.run_id} if self.run_id else {}),
+            **({"otel_status": self.otel_status} if self.otel_status != "not run" else {}),
+            **({"run_status": self.run_status} if self.run_status != "complete" else {}),
+            **({"production_heat": self.production_heat} if self.production_heat else {}),
+            **({"blast": self.blast} if self.blast else {}),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
@@ -314,6 +378,11 @@ class RunResult:
         run.started_at = d.get("started_at", "")
         run.finished_at = d.get("finished_at", "")
         run.semantic_dedup_status = d.get("semantic_dedup_status", "not run")
+        run.run_id = d.get("run_id", "")
+        run.otel_status = d.get("otel_status", "not run")
+        run.run_status = d.get("run_status", "complete")
+        run.production_heat = d.get("production_heat")
+        run.blast = d.get("blast")
         run.skipped_candidates = d.get("skipped_candidates", [])
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --
@@ -358,13 +427,19 @@ class RunResult:
         handler_discovered_total = sum(
             1 for s in self.states.values() for c in s.candidates if c.discovered_via == "handler")
         disabled_total = sum(u["count"] for s in self.states.values() for u in s.disabled_interactive)
-        return {
+        # "warning" checkpoints (e.g. trace headers following a redirect) are
+        # informational: shown in the Checkpoints list, but not counted as a
+        # run that "raised checkpoints" -- nothing was blocked or errored.
+        real_checkpoints = sum(1 for c in self.checkpoints if c.kind != "warning")
+        warnings = len(self.checkpoints) - real_checkpoints
+        summary = {
             "states_discovered": len(self.states),
             "flows_total": len(self.flows),
             "flows_unique": unique,
             "flows_duplicate": dup,
             "flows_blocked": blocked,
-            "checkpoints": len(self.checkpoints),
+            "checkpoints": real_checkpoints,
+            **({"checkpoint_warnings": warnings} if warnings else {}),
             "skipped_candidates": len(self.skipped_candidates),
             "semantic_merges": semantic_merges,
             "convergence_merges": convergence_merges,
@@ -375,6 +450,9 @@ class RunResult:
             "handler_discovered_total": handler_discovered_total,
             "disabled_interactive_total": disabled_total,
         }
+        if self.run_status != "complete":
+            summary["run_status"] = self.run_status
+        return summary
 
 
 @dataclass

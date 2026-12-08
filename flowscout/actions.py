@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -14,6 +16,57 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from .fingerprint import normalize_signature
 from .models import ElementCandidate, Risk
 from .risk import classify
+from .trace_propagation import HopWatcher
+
+# ONE source for "which container is this element's form", used by element discovery (the `inForm` flag)
+# and at action time (which fields to fill before a click). Two copies once drifted apart in intent.
+#
+# A <form> element is the form, unless it is really the whole page (ASP.NET WebForms wraps everything in one):
+# a form that contains page chrome (header/nav/footer or their ARIA roles) is not a form to fill.
+# Without a real form, modern JS apps build "forms" as plain containers (a <div> around the fields with a
+# type="button" submit), so the closest ancestor that holds a real input/select/textarea (at most 200
+# descendants) counts, with two limits learned from live pages (saucedemo: 175 of 439 recorded steps, the
+# OpenTelemetry demo: every header/body control, silently picked a value in the page's one <select> before
+# clicking):
+#   1. the climb stops at page chrome: a container that is, or contains, a header/nav/footer is a page
+#      region, not a form;
+#   2. only a button-like control can submit such a container (button, input submit/button/image,
+#      role=button); a link next to a select is a link;
+#   3. inside page chrome a container holding only a <select> (a language/currency switch) is not a form:
+#      it needs a text field too (a search box).
+_CLOSEST_FORM_LIKE_FN_JS = r"""
+    const LANDMARKS = 'header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]';
+    const TEXT_FIELDS = 'textarea, input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=checkbox]):not([type=radio])';
+    const landmarkMemo = new WeakMap();
+    function isPageChrome(n) {
+        if (n.matches(LANDMARKS)) return true;
+        if (!landmarkMemo.has(n)) landmarkMemo.set(n, !!n.querySelector(LANDMARKS));
+        return landmarkMemo.get(n);
+    }
+    function canSubmitLooseForm(el) {
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'button') return true;
+        if (tag === 'input') return ['submit', 'button', 'image'].includes((el.type || '').toLowerCase());
+        return el.getAttribute('role') === 'button';
+    }
+    function closestFormLike(el) {
+        const real = el.closest('form');
+        if (real && !isPageChrome(real)) return real;
+        const inChrome = !!el.closest(LANDMARKS);
+        let n = el.parentElement;
+        while (n && n !== document.body) {
+            if (isPageChrome(n)) return null;
+            if (n.querySelector('input, select, textarea') && n.querySelectorAll('*').length <= 200) {
+                if (!canSubmitLooseForm(el)) return null;
+                // inside the page's header/menu a lone <select> is a language/currency switch, not a form
+                if (inChrome && !n.querySelector(TEXT_FIELDS)) return null;
+                return n;
+            }
+            n = n.parentElement;
+        }
+        return null;
+    }
+"""
 
 _DISCOVER_JS = r"""
 () => {
@@ -108,31 +161,7 @@ _DISCOVER_JS = r"""
         return (raw || '').replace(/\s+/g, ' ').trim().slice(0, 500);
     }
 
-    // Real forms in modern JS apps commonly have no <form> element at
-    // all -- React/Vue apps build "forms" as plain containers (a <div>
-    // wrapping the fields) with a submit control marked type="button"
-    // specifically to suppress native form submission, since the app
-    // handles it via JS instead. Requiring a literal <form> ancestor
-    // made inForm false on exactly these apps, which meant
-    // fill_enclosing_form()/the choice-state reader (actions.py) never
-    // even tried to fill anything before clicking -- a login/search/
-    // filter submit on such a site was clicked with every field still
-    // empty, silently. Falls back to the closest ancestor that
-    // actually CONTAINS a real input/select/textarea -- capped by
-    // descendant count so this doesn't walk all the way up to <body>
-    // and "find" the whole page as one giant form.
-    function closestFormLike(el) {
-        const real = el.closest('form');
-        if (real) return real;
-        let n = el.parentElement;
-        while (n && n !== document.body) {
-            if (n.querySelector('input, select, textarea') && n.querySelectorAll('*').length <= 200) {
-                return n;
-            }
-            n = n.parentElement;
-        }
-        return null;
-    }
+    /*__CLOSEST_FORM_LIKE__*/
 
     // Real-world motivation: a live user question about a bank FAQ page
     // where a topic link had no matching anchor and silently "led to
@@ -258,6 +287,12 @@ _DISCOVER_JS = r"""
                 controlledClass = (controlled.className || '').toString();
             }
         }
+        // One ordered list decides both the text and where it came from, so
+        // the two can never disagree.
+        const pickedText = [
+            ['text', n.innerText], ['text', n.value], ['aria-label', n.getAttribute('aria-label')],
+            ['alt', (n.querySelector('img[alt]') || {}).alt], ['title', n.getAttribute('title')],
+        ].find(([, v]) => v) || ['text', ''];
         return {
             tag: n.tagName.toLowerCase(),
             dataTest: n.getAttribute('data-test') || n.getAttribute('data-testid') || '',
@@ -270,8 +305,13 @@ _DISCOVER_JS = r"""
             // alt="ACME">), or on a title attribute. Without this, the
             // label falls all the way through to the bare tag name ("a"),
             // which tells a reader nothing about what was actually clicked.
-            text: firstBlockText(n.innerText || n.value || n.getAttribute('aria-label')
-                   || (n.querySelector('img[alt]') || {}).alt || n.getAttribute('title') || ''),
+            text: firstBlockText(pickedText[1]),
+            // Where that text came from, and its full value. Only text the
+            // page itself shows can be found by text on replay; the others
+            // need their own lookup (see build_locator), which must use
+            // the untruncated value the page actually carries.
+            textSource: pickedText[0],
+            textSourceValue: pickedText[0] === 'text' ? '' : String(pickedText[1]).slice(0, 300),
             type: (n.getAttribute('type') || '').toLowerCase(),
             inForm: !!closestFormLike(n),
             occluded: occluded,
@@ -418,11 +458,14 @@ _DISCOVER_JS = r"""
     // value/text for identity -- see identity.py's mutating_signature_set
     // for why the choice itself, not just "a select happened", matters.
     const selects = [];
-    for (const s of queryAllDeep(document, 'select')) {
+    const allSelects = queryAllDeep(document, 'select');
+    for (const s of allSelects) {
         const r = s.getBoundingClientRect();
         const style = getComputedStyle(s);
         if (r.width <= 0 || r.height <= 0 || style.visibility === 'hidden'
             || style.display === 'none' || s.disabled) continue;
+        const sameName = allSelects.filter(x => (x.getAttribute('name') || '') === (s.getAttribute('name') || ''));
+        const selectOrdinal = allSelects.indexOf(s);
         for (const opt of s.options) {
             if (opt.disabled) continue;
             selects.push({
@@ -439,6 +482,22 @@ _DISCOVER_JS = r"""
                 ariaHasPopup: '', ariaExpandedSet: false,
                 ariaControls: '', controlledTag: '', controlledClass: '',
                 selectValue: opt.value,
+                // Located again by name when it has no data-test/id (a
+                // currency switcher usually has neither). The name need not
+                // be unique, so the position among same-named selects and
+                // their count travel along: replay uses the position and
+                // refuses to guess when the count has changed.
+                selectName: s.getAttribute('name') || '',
+                selectNameIndex: sameName.indexOf(s),
+                selectNameCount: sameName.length,
+                // The value the control already shows: choosing it again
+                // changes nothing, so sampling a long list leaves it out.
+                selectedOption: !!opt.selected,
+                // Which <select> this option belongs to when it has no
+                // data-test, id or name: only used to group a long list's
+                // options for sampling (such a select is still replayed by
+                // text, which cannot reach its hidden options).
+                selectOrdinal: selectOrdinal,
             });
         }
     }
@@ -721,6 +780,7 @@ _DISCOVER_JS = r"""
     };
 }
 """
+_DISCOVER_JS = _DISCOVER_JS.replace("/*__CLOSEST_FORM_LIKE__*/", _CLOSEST_FORM_LIKE_FN_JS)
 
 
 # Ordered so a more specific pattern (hamburger) wins over a broader one
@@ -1339,9 +1399,48 @@ def build_locator(page, el_meta: dict):
         role = {"role-checkbox": "checkbox", "role-radio": "radio", "role-tab": "tab"}[el_meta["tag"]]
         name = el_meta.get("roleAccessibleName") or el_meta.get("text") or ""
         return scope.get_by_role(role, name=name, exact=True).first
+    if el_meta.get("tag") == "select" and el_meta.get("selectName"):
+        return _locate_named_select(scope, el_meta)
     if el_meta.get("href"):
         return scope.locator(f'{el_meta["tag"]}[href="{el_meta["href"]}"]').first
+    source = el_meta.get("textSource")
+    value = el_meta.get("textSourceValue") or el_meta["text"]
+    tag = el_meta.get("tag") or "*"
+    if source == "alt":
+        # An icon-only control: its "text" is the <img alt> inside. The
+        # element with that accessible name is the image itself, not the
+        # <a> around it (an <a> without href has no role at all, so
+        # get_by_role("link") finds nothing -- checked live); a click on the
+        # image reaches the control around it.
+        return scope.get_by_alt_text(value, exact=True).first
+    if source == "aria-label":
+        return scope.locator(f'{tag}[aria-label={_css_string(value)}]').first
+    if source == "title":
+        return scope.locator(f'{tag}[title={_css_string(value)}]').first
     return scope.get_by_text(el_meta["text"], exact=True).first
+
+
+def _css_string(value: str) -> str:
+    return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _locate_named_select(scope, el_meta: dict):
+    """A <select> found by its name attribute. A name is not necessarily
+    unique (the same switcher in a header and a footer), so the position
+    recorded at discovery is used, and a page whose number of same-named
+    selects differs from the recorded one is an error, never a guess."""
+    loc = scope.locator(f'select[name={_css_string(el_meta["selectName"])}]')
+    recorded = int(el_meta.get("selectNameCount") or 1)
+    try:
+        loc.first.wait_for(state="attached", timeout=3000)     # count() alone does not wait for the page
+    except Exception:
+        pass
+    found = loc.count()
+    if found != recorded:
+        raise RuntimeError(
+            f"select named {el_meta['selectName']!r}: {found} found on replay, {recorded} at discovery "
+            f"-- not attempted (would be a guess)")
+    return loc.nth(int(el_meta.get("selectNameIndex") or 0))
 
 
 def _synth_value(name: str, type_: str, credentials: dict) -> str:
@@ -1362,23 +1461,7 @@ def _synth_value(name: str, type_: str, credentials: dict) -> str:
     return "flowscout_test"
 
 
-_CLOSEST_FORM_LIKE_JS = r"""(el) => {
-    // Same fallback as _DISCOVER_JS's own closestFormLike() -- kept as
-    // a separate copy here (not shared code) because this runs in a
-    // fresh evaluate_handle() call at action time, not inside the one
-    // big discovery script -- see this function's own call sites for
-    // why a literal <form> ancestor can't be assumed to exist.
-    const real = el.closest('form');
-    if (real) return real;
-    let n = el.parentElement;
-    while (n && n !== document.body) {
-        if (n.querySelector('input, select, textarea') && n.querySelectorAll('*').length <= 200) {
-            return n;
-        }
-        n = n.parentElement;
-    }
-    return null;
-}"""
+_CLOSEST_FORM_LIKE_JS = "(el) => {" + _CLOSEST_FORM_LIKE_FN_JS + " return closestFormLike(el); }"
 
 
 def _closest_form_like_handle(page, el_meta: dict):
@@ -1794,10 +1877,219 @@ def _capture_new_page(page):
     return holder, lambda: page.context.remove_listener("page", _on_page)
 
 
-def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000
-                    ) -> tuple[dict | None, dict, int | None, str, str | None]:
-    """Returns (fill_summary, choice_state, response_status,
-    dialog_message, opened_new_page).
+class ActionOutcome(NamedTuple):
+    """What perform_action observed for one action -- named fields so a
+    caller can't mix up positions (see perform_action's docstring for
+    what each one means)."""
+    fill_summary: dict | None
+    choice_state: dict
+    response_status: int | None
+    dialog_message: str
+    opened_new_page: str | None
+    # XHR/fetch calls this action caused (api_calls.py) -- None when no
+    # recorder was passed (not recorded), [] when recorded and none fired.
+    api_calls: list | None = None
+    api_calls_truncated: bool = False
+    # Trace ids of the requests this action caused (trace_propagation.py) --
+    # None when propagation wasn't on, [] when on and nothing was tagged --
+    # and how the trace context was supplied ("injected", "app-sampled", ...).
+    trace_ids: list | None = None
+    trace_note: str = ""
+    own_trace_id: str = ""      # the id FlowScout generated, when any request carried it
+
+
+def _noop():
+    return None
+
+
+def _capture_trace_context(page, injector):
+    """Register / act / remove, fifth of its kind: for the duration of ONE
+    action, tag same-domain document/xhr/fetch requests with a W3C trace
+    context (trace_propagation.TraceInjector) and watch for redirects of
+    tagged requests. A context-level route (not page-level) so a popup
+    and service-worker requests are covered. Returns remove_fn; with no
+    injector nothing is registered at all -- not even a route, because
+    routing has side effects (the HTTP cache is off while it's active and
+    CORS preflight is skipped) that must not apply when propagation is off."""
+    if injector is None:
+        return _noop
+    context = page.context
+
+    sessions: list = []                 # CDP sessions, one per page seen (the tab and its popups)
+    watcher = HopWatcher(injector.allowed_domains)
+
+    def _watch(pg) -> None:
+        """Read the Network events of one page. Playwright's own request events, with a route
+        installed, sometimes lose a redirect hop; the browser's events do not."""
+        try:
+            cdp = context.new_cdp_session(pg)
+            n = len(sessions)
+            cdp.on("Network.requestWillBeSent", lambda e, n=n: watcher.on_sent(e, n))
+            cdp.on("Network.responseReceived", lambda e, n=n: watcher.on_response(e, n))
+            cdp.on("Network.loadingFinished", lambda e, n=n: watcher.on_end(e, n))
+            cdp.on("Network.loadingFailed", lambda e, n=n: watcher.on_end(e, n))
+            sessions.append(cdp)
+            cdp.send("Network.enable")
+        except Exception:               # no CDP for this page: Playwright's events are all there is
+            pass
+
+    def _on_page(new_page) -> None:     # a popup (an OAuth sign-in window) opened during the action
+        _watch(new_page)
+
+    def _flush() -> None:
+        for cdp in list(sessions):
+            try:
+                cdp.send("Runtime.getIsolateId")
+            except Exception:
+                pass
+
+    def _remove():
+        try:
+            context.unroute("**/*", injector.handle, behavior="wait")
+        except Exception:
+            # Older Playwright (no `behavior`) or a failure while waiting for
+            # a running handler: ask once more, without waiting, so a route
+            # is never left behind just because the patient form failed.
+            try:
+                context.unroute("**/*", injector.handle)
+            except Exception:
+                pass
+        try:
+            context.remove_listener("page", _on_page)
+        except Exception:
+            pass
+        if sessions:
+            # The waiting is done by the step's one wait (_wait_for_api_calls, which asks
+            # `_remove.pending` too); here the hops that arrived are read, then let go.
+            try:
+                injector.finish_hops(watcher, page, flush=_flush, max_ms=0)
+            except Exception:
+                pass
+            for cdp in sessions:
+                try:
+                    cdp.detach()
+                except Exception:
+                    pass
+            sessions.clear()
+        try:
+            context.remove_listener("request", injector.on_request)
+        except Exception:
+            pass
+    # Registered AFTER _remove exists so a failure half-way (route added,
+    # listener not) takes the route back out instead of leaking it.
+    try:
+        context.route("**/*", injector.handle)
+        context.on("request", injector.on_request)
+        context.on("page", _on_page)
+        _watch(page)
+    except BaseException:
+        _remove()
+        raise
+    _remove.pending = lambda: watcher.pending(injector.tagged_urls()) if sessions else 0
+    return _remove
+
+
+def _trace_fields(injector) -> tuple[list | None, str, str]:
+    if injector is None:
+        return None, "", ""
+    return list(injector.trace_ids), injector.note(), injector.own_trace_id
+
+
+def _capture_api_calls(page, recorder):
+    """Fourth listener of the register / act / remove shape: feeds every
+    request/response/requestfailed event of ONE action to `recorder`
+    (api_calls.ApiCallRecorder). Returns remove_fn; with no recorder it
+    registers nothing and the returned remove is a no-op, so non-recorded
+    steps pay nothing. Purely a side channel -- the recorder swallows its
+    own errors, nothing here can change what the action does."""
+    if recorder is None:
+        return _noop
+
+    def _remove():
+        for event, handler in (("request", recorder.on_request), ("response", recorder.on_response),
+                               ("requestfailed", recorder.on_failed)):
+            try:
+                page.remove_listener(event, handler)
+            except Exception:
+                pass
+    try:
+        page.on("request", recorder.on_request)
+        page.on("response", recorder.on_response)
+        page.on("requestfailed", recorder.on_failed)
+    except BaseException:
+        _remove()               # a half-registered set must not stay attached
+        raise
+    return _remove
+
+
+DEFAULT_API_WAIT_MS = 1500        # crawl; a rerun asks for more (limits.api_wait_ms, see crawler.py)
+MAX_API_WAIT_MS = 120_000
+
+
+def api_wait_ms_from(config: dict) -> int:
+    """`limits.api_wait_ms`: the one ceiling of the wait after a step for the requests it
+    started (API calls and redirect hops, see _wait_for_api_calls). Not a pause: the wait
+    ends as soon as nothing is pending. 0 turns the wait off. An invalid value is an error,
+    not a silent default: a ceiling that quietly stayed at 1500 would make the setting lie."""
+    value = (config.get("limits") or {}).get("api_wait_ms", DEFAULT_API_WAIT_MS)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_API_WAIT_MS:
+        raise ValueError(f"limits.api_wait_ms must be a whole number of milliseconds from 0 to {MAX_API_WAIT_MS}, "
+                         f"got {value!r}")
+    return value
+
+
+def _wait_for_api_calls(page, recorder, max_wait_ms: int = DEFAULT_API_WAIT_MS, poll_ms: int = 50,
+                        quiet_ms: int = 300, also_pending=None) -> None:
+    """After _settle (which only waits for CSS animations, not the
+    network): wait until this action's own tracked XHR/fetch requests are
+    all answered AND have been quiet for quiet_ms, up to max_wait_ms (a
+    ceiling, not a fixed pause). Not a network-idle wait -- third party
+    analytics and polling outside allowed_domains don't count, and a step
+    that fired nothing tracked returns immediately. The quiet period is
+    what catches a request waterfall (see ApiCallRecorder.settled).
+    Anything still pending at the ceiling is recorded as "pending", not
+    failed.
+
+    `also_pending` (a callable returning how many tagged requests may still redirect, see
+    _capture_trace_context) is part of the SAME wait under the SAME ceiling: the redirect
+    watch is not a second wait after this one, or the step could take twice max_wait_ms."""
+    if recorder is None and also_pending is None:
+        return
+    deadline = time.monotonic() + max_wait_ms / 1000
+    while time.monotonic() < deadline:
+        calls_settled = recorder is None or recorder.settled(quiet_ms / 1000)
+        hops_settled = also_pending is None or not _safe_count(also_pending)
+        if calls_settled and hops_settled:
+            return
+        try:
+            page.wait_for_timeout(poll_ms)
+        except Exception:
+            return
+
+
+def _safe_count(fn) -> int:
+    try:
+        return fn()
+    except Exception:
+        return 0
+
+
+def _api_fields(recorder) -> tuple[list | None, bool]:
+    return recorder.result() if recorder is not None else (None, False)
+
+
+def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
+                   api_recorder=None, trace_injector=None, api_wait_ms: int = DEFAULT_API_WAIT_MS) -> ActionOutcome:
+    """Returns an ActionOutcome(fill_summary, choice_state,
+    response_status, dialog_message, opened_new_page, api_calls,
+    api_calls_truncated). `api_recorder` (api_calls.ApiCallRecorder or
+    None): when given, the XHR/fetch requests this action causes are
+    recorded into it (a fourth listener, see _capture_api_calls) and the
+    action waits, bounded, for its own unanswered ones to finish.
+    `api_wait_ms`: the ceiling of that wait (limits.api_wait_ms, see api_wait_ms_from).
+    `trace_injector` (trace_propagation.TraceInjector or None): when given,
+    same-domain requests this action causes carry a W3C trace context
+    (see _capture_trace_context); the outcome then carries the trace ids.
     fill_summary is None if this action wasn't a form submission -- see
     fill_enclosing_form. choice_state (see _read_choice_state) is always
     a dict, empty if there was nothing to observe; it's for the label
@@ -1831,14 +2123,24 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         holder, remove = _capture_nav_status(page)
         dlg_holder, dlg_remove = _capture_dialog(page)
         page_holder, page_remove = _capture_new_page(page)
+        api_remove = trace_remove = _noop
         try:
+            api_remove = _capture_api_calls(page, api_recorder)
+            trace_remove = _capture_trace_context(page, trace_injector)
             page.goto(el_meta["href"], wait_until="load", timeout=timeout_ms)
             _settle(page)
+            _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
+                                also_pending=getattr(trace_remove, "pending", None))
         finally:
+            api_remove()
+            trace_remove()
             remove()
             dlg_remove()
             page_remove()
-        return None, {}, holder["status"], "; ".join(dlg_holder["messages"]), page_holder["url"]
+        api_calls, api_truncated = _api_fields(api_recorder)
+        trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
+        return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
+                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
     loc = build_locator(page, el_meta)
     # Bounded occlusion recheck (Aug 2026), same grace period for both
     # branches below -- see _wait_until_unoccluded's own docstring for
@@ -1857,7 +2159,10 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         holder, remove = _capture_nav_status(page)
         dlg_holder, dlg_remove = _capture_dialog(page)
         page_holder, page_remove = _capture_new_page(page)
+        api_remove = trace_remove = _noop
         try:
+            api_remove = _capture_api_calls(page, api_recorder)
+            trace_remove = _capture_trace_context(page, trace_injector)
             _click_with_occlusion_retry(
                 lambda t: loc.select_option(value=el_meta["selectValue"], timeout=t), timeout_ms)
             try:
@@ -1865,11 +2170,18 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             except Exception:
                 pass
             _settle(page)
+            _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
+                                also_pending=getattr(trace_remove, "pending", None))
         finally:
+            api_remove()
+            trace_remove()
             remove()
             dlg_remove()
             page_remove()
-        return None, {}, holder["status"], "; ".join(dlg_holder["messages"]), page_holder["url"]
+        api_calls, api_truncated = _api_fields(api_recorder)
+        trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
+        return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
+                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
     fill_summary = fill_enclosing_form(page, el_meta, credentials)
     choice_state = _read_choice_state(page, el_meta)
     blocker = _wait_until_unoccluded(page, loc, max_wait_ms=occlusion_grace_ms)
@@ -1881,18 +2193,28 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     holder, remove = _capture_nav_status(page)
     dlg_holder, dlg_remove = _capture_dialog(page)
     page_holder, page_remove = _capture_new_page(page)
+    api_remove = trace_remove = _noop
     try:
+        api_remove = _capture_api_calls(page, api_recorder)
+        trace_remove = _capture_trace_context(page, trace_injector)
         _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
         try:
             page.wait_for_load_state("load", timeout=timeout_ms)
         except Exception:
             pass
         _settle(page)
+        _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
+                                also_pending=getattr(trace_remove, "pending", None))
     finally:
+        api_remove()
+        trace_remove()
         remove()
         dlg_remove()
         page_remove()
-    return fill_summary, choice_state, holder["status"], "; ".join(dlg_holder["messages"]), page_holder["url"]
+    api_calls, api_truncated = _api_fields(api_recorder)
+    trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
+    return ActionOutcome(fill_summary, choice_state, holder["status"],
+                         "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

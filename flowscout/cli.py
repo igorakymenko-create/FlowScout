@@ -5,11 +5,13 @@ import json
 import sys
 from pathlib import Path
 
-from . import codegen, project_state
+from . import blast, codegen, heat, project_state, rerun
 from .change_detection import detect_changes
-from .crawler import crawl, run_handoff_scenario
+from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
+from . import run_notes
+from . import verify as verify_mod
 from .models import ChangeEvent, ChangeReport, GapAnalysis, RunResult
 from .report import render_html
 from .tcms import load_tcms_csv
@@ -25,8 +27,17 @@ def _run_gap_analysis(run: RunResult, tcms_path: str, threshold: float) -> GapAn
 
 
 def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
-                    changes: ChangeReport | None = None) -> None:
+                    changes: ChangeReport | None = None, refresh_blast: bool = True) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
+    if run.blast and refresh_blast:
+        # Derived from the footprints and the heat in this same run: whatever
+        # command rewrote either (footprint, heat) must not leave it stale.
+        try:
+            run.blast = blast.analyze(run)
+        except Exception as exc:               # a stored estimate must never stop the command that is rewriting the run
+            print(f"[flowscout] blast radius dropped from this report ({type(exc).__name__}: {exc}); "
+                  "run `flowscout blast` to see why", file=sys.stderr)
+            run.blast = None
     (out_dir / "flows.json").write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
     if gap is not None:
         (out_dir / "gap_analysis.json").write_text(json.dumps(gap.to_json(), indent=2), encoding="utf-8")
@@ -44,6 +55,8 @@ def _finish_run(run: RunResult, args) -> None:
     print(f"[flowscout] done: {s['states_discovered']} states, {s['flows_total']} flows "
           f"({s['flows_unique']} unique / {s['flows_duplicate']} duplicate / {s['flows_blocked']} blocked), "
           f"{s['checkpoints']} checkpoints, {s['skipped_candidates']} actions withheld", file=sys.stderr)
+    if run.run_status != "complete":
+        print(f"[flowscout] RUN DID NOT FINISH -- {run.run_status}", file=sys.stderr)
 
     gap = _run_gap_analysis(run, args.tcms, args.gap_threshold) if args.tcms else None
 
@@ -51,8 +64,13 @@ def _finish_run(run: RunResult, args) -> None:
     # against. Runs AFTER gap analysis (Aug 2026) so a brand-new flow that
     # happens to match a TCMS item this same run gets linked in the change
     # report too -- see detect_changes()'s own gap parameter.
-    changes = detect_changes(run, gap)
-    if changes.baseline:
+    # An interrupted run is neither compared with earlier ones nor remembered:
+    # the next complete run would otherwise be measured against a fraction.
+    stopped = run.run_status != "complete"
+    changes = None if stopped else detect_changes(run, gap)
+    if stopped:
+        print("[flowscout] change detection and project state skipped: the run did not finish", file=sys.stderr)
+    elif changes.baseline:
         print("[flowscout] change detection: baseline run, nothing to compare against yet", file=sys.stderr)
     else:
         cs = changes.summary()
@@ -62,11 +80,14 @@ def _finish_run(run: RunResult, args) -> None:
               + (f" -- {changes.environment_mismatch}" if changes.environment_mismatch else ""), file=sys.stderr)
 
     out_dir = Path(args.out)
-    state = project_state.record_run(run, run_id=out_dir.name)
-    print(f"[flowscout] project state: {len(state.flows)} known flow identities "
-          f"({project_state.state_path(run.project, project_state.variant_of(run.config))})", file=sys.stderr)
+    if not stopped:
+        state = project_state.record_run(run, run_id=out_dir.name)
+        print(f"[flowscout] project state: {len(state.flows)} known flow identities "
+              f"({project_state.state_path(run.project, project_state.variant_of(run.config))})", file=sys.stderr)
 
     _write_outputs(run, out_dir, gap, changes)
+    if stopped:
+        sys.exit(3)         # reports were written; a CI job still has to see that the run was cut short
 
 
 def cmd_crawl(args) -> None:
@@ -100,6 +121,265 @@ def cmd_gap(args) -> None:
             events=[ChangeEvent(**e) for e in data.get("events", [])],
         )
     _write_outputs(run, Path(args.out or args.run), gap, changes)
+
+
+def cmd_footprint(args) -> None:
+    """Read (or finish reading) the backend footprint of an existing crawl:
+    for when traces reached the backend after the crawl ended, or the backend
+    was down at the time. A step already complete is left alone."""
+    if args.rerun:
+        return _footprint_of_rerun(args)
+    if not args.run:
+        print("[flowscout] footprint: give --run DIR (a crawl) or --rerun FILE (a rerun.json)", file=sys.stderr)
+        sys.exit(2)
+    out = Path(args.out or args.run)
+    run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+    block = dict(run.config.get("otel_backend") or {})
+    if not block:                 # checked BEFORE the overrides: --url/--wait alone do not make a backend
+        print('[flowscout] this run has no "otel_backend" in its config', file=sys.stderr)
+        sys.exit(2)
+    if args.url:
+        block["url"] = args.url
+    if args.wait is not None:
+        block["max_wait_s"] = args.wait
+    # The overrides apply to THIS reading only: they are not written back
+    # into the run's stored config (a typo'd --url must not replace the real one).
+    previous_status = run.otel_status
+    run_footprint_pass(run, {**run.config, "otel_backend": block})
+    print(f"[flowscout] footprint: {run.otel_status}", file=sys.stderr)
+    failed = run.otel_status.startswith(("unavailable", "error"))
+    if failed and previous_status != "not run":
+        run.otel_status = previous_status          # keep the good status; per-step data was only ever improved
+    gap, changes = _load_siblings(Path(args.run))
+    _write_outputs(run, out, gap, changes)
+    if failed:
+        sys.exit(1)
+
+
+def _footprint_of_rerun(args) -> None:
+    """The same reading for a rerun.json: a step already complete is left alone, a worse reading never
+    replaces a better one, so it is safe to repeat. The backend is the one stored in the rerun's header."""
+    if args.run:
+        print("[flowscout] footprint: --run and --rerun are two different inputs; give one", file=sys.stderr)
+        sys.exit(2)
+    path = Path(args.rerun)
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if doc.get("format") != rerun.FORMAT or not isinstance(doc.get("flows"), list):
+            raise ValueError(f"not a {rerun.FORMAT} file")
+    except (OSError, ValueError) as exc:
+        print(f"[flowscout] footprint: cannot read {path}: {exc}", file=sys.stderr)
+        sys.exit(2)
+    block = dict(doc.get("otel_backend") or {})
+    if not block:                 # checked BEFORE the overrides, as for a crawl
+        print("[flowscout] footprint: this rerun has no otel_backend (the reference run's config had none)", file=sys.stderr)
+        sys.exit(2)
+    if args.url:
+        block["url"] = args.url
+    if args.wait is not None:
+        block["max_wait_s"] = args.wait
+    previous = doc.get("otel_status", "not run")
+    status = rerun.read_footprints_into(doc, block)        # the override is not written back into the header
+    print(f"[flowscout] footprint: {status}", file=sys.stderr)
+    failed = status.startswith(("unavailable", "error"))
+    if failed and previous != "not run":
+        doc["otel_status"] = previous
+    out = Path(args.out) if args.out else path.parent
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "rerun.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    if failed:
+        sys.exit(1)
+
+
+def _load_siblings(run_dir: Path):
+    """The gap analysis and change report an earlier pass left next to
+    flows.json, so a re-render does not silently drop their sections."""
+    gap = changes = None
+    gap_path = run_dir / "gap_analysis.json"
+    if gap_path.exists():
+        gap = GapAnalysis.from_json(json.loads(gap_path.read_text(encoding="utf-8")))
+    change_path = run_dir / "change_report.json"
+    if change_path.exists():
+        data = json.loads(change_path.read_text(encoding="utf-8"))
+        changes = ChangeReport(project=data["project"], baseline=data["baseline"],
+                               environment_mismatch=data.get("environment_mismatch"),
+                               events=[ChangeEvent(**e) for e in data.get("events", [])])
+    return gap, changes
+
+
+def cmd_heat(args) -> None:
+    """Match a production-traffic file (see heat.py for the format) against
+    an existing crawl and add the "production heat" section to its report.
+    Reads two files, calls nothing, changes no flow."""
+    known = []
+    try:
+        run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+        for d in args.known_run or []:
+            other = RunResult.from_json(json.loads((Path(d) / "flows.json").read_text(encoding="utf-8")))
+            known.append((f"the run in {d}", heat.run_windows(other)))
+        data = heat.load_heat_file(args.file)
+        run.production_heat = heat.analyze(
+            run, data, ignore_routes=args.ignore or [], hot_quantile=args.hot_quantile,
+            min_count=args.min_count, known_runs=known)
+    except (heat.HeatFileError, OSError, ValueError, KeyError, ArithmeticError) as exc:
+        print(f"[flowscout] heat: {exc}", file=sys.stderr)
+        sys.exit(2)
+    ph = run.production_heat
+    n_hot = sum(1 for f in ph["flows"] if f["hot"])
+    print(f"[flowscout] heat: {len(ph['flows'])} flow(s) matched against {ph['rows']['used']} route(s) "
+          f"({n_hot} hot, {ph['unseen_total']} seen in production but not found by the crawl)", file=sys.stderr)
+    for w in ph["warnings"]:
+        print(f"[flowscout] heat warning: {w}", file=sys.stderr)
+    gap, changes = _load_siblings(Path(args.run))
+    _write_outputs(run, Path(args.out or args.run), gap, changes)
+
+
+def cmd_blast(args) -> None:
+    """Which flows touch each service, database and queue the footprints
+    name (an upper estimate; what a flow really needs is shown by a run with
+    the component broken). Reads flows.json only: no browser, no network."""
+    try:
+        run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"[flowscout] blast: cannot read {args.run}/flows.json: {exc!r}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        run.blast = blast.analyze(run)
+        detail = blast.component_detail(run.blast, args.component) if args.component else None
+        flow_set = (blast.flow_set(run, args.component, args.negatives, args.seed) if args.component else None)
+    except blast.BlastError as exc:
+        print(f"[flowscout] blast: {exc}", file=sys.stderr)
+        sys.exit(2)
+    b = run.blast
+    print(f"[flowscout] blast radius (an UPPER estimate: 'touched' is not 'needed'): {len(b['components'])} component(s) "
+          f"over {b['flows']} flow(s); {b['steps_reliable']} of {b['steps']} steps were read completely", file=sys.stderr)
+    for c in b["components"][:15]:
+        weight = "-" if c["weight"] is None else str(c["weight"])
+        flags = (" ubiquitous" if c["ubiquitous"] else "") + (" (coarse: no address in spans)" if c["coarse"] else "")
+        print(f"[flowscout]   {c['id']}: touched {c['touched_total']}, unknown {c['unknown_total']}, "
+              f"not touched {c['untouched_total']}, heat {weight}{flags}", file=sys.stderr)
+    out = Path(args.out or args.run)
+    if detail is not None:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "blast.json").write_text(json.dumps({"format": blast.FORMAT, "run": str(args.run), "component": detail,
+                                                    "set": flow_set}, indent=2), encoding="utf-8")
+        neg = flow_set["negatives"]
+        print(f"[flowscout] blast: {args.component}: touched {len(flow_set['touched'])}, unknown {len(flow_set['unknown'])}, "
+              f"negatives {len(neg['flows'])} of {neg['requested']} asked (seed {neg['seed']}, "
+              f"{neg['available']} eligible) -> {out / 'blast.json'}", file=sys.stderr)
+        if neg.get("note"):
+            print(f"[flowscout] blast: {neg['note']}", file=sys.stderr)
+    gap, changes = _load_siblings(Path(args.run))
+    _write_outputs(run, out, gap, changes, refresh_blast=False)         # analysed just above
+
+
+def cmd_rerun(args) -> None:
+    """Replay the flows a blast file selected against the live app and record what every step did.
+    Records only: the verdicts are `verify`'s (Stage 5c). Mutating steps run only with --include-mutating."""
+    from .actions import api_wait_ms_from
+    try:
+        run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"[flowscout] rerun: cannot read {args.run}/flows.json: {exc!r}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        wait_ms = api_wait_ms_from({"limits": {"api_wait_ms": args.wait_ms}})
+        blast_doc = rerun.load_blast(args.blast)
+        rerun.check_reference(run, blast_doc)
+    except (ValueError, rerun.RerunError) as exc:
+        print(f"[flowscout] rerun: {exc}", file=sys.stderr)
+        sys.exit(2)
+    flags_at_run = None
+    if args.flagd_file:
+        try:
+            flags_at_run = run_notes.read_flags(args.flagd_file)
+        except (OSError, run_notes.NotesError) as exc:
+            print(f"[flowscout] rerun: {exc}", file=sys.stderr)
+            sys.exit(2)
+    from playwright.sync_api import sync_playwright
+
+    def footprint_pass(doc: dict) -> None:
+        if args.no_footprint:
+            doc["otel_status"] = "skipped: --no-footprint (read it later with `flowscout footprint --rerun`)"
+            return
+        block = dict(doc.get("otel_backend") or {})
+        if block and args.footprint_url:
+            block["url"] = args.footprint_url
+        if block and args.footprint_wait is not None:
+            block["max_wait_s"] = args.footprint_wait
+        rerun.read_footprints_into(doc, block)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            doc = rerun.rerun(run, args.run, blast_doc, args.blast, args.label, args.include_mutating, wait_ms,
+                              rerun.real_runner(browser), progress=lambda t: print(f"[flowscout] rerun: {t}", file=sys.stderr),
+                              footprint=footprint_pass, handoff_runner=rerun.real_handoff_runner(browser),
+                              flags_at_run=flags_at_run, condition=args.condition)
+        except rerun.RerunError as exc:
+            print(f"[flowscout] rerun: {exc}", file=sys.stderr)
+            sys.exit(2)
+        finally:
+            browser.close()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "rerun.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    counts: dict[str, int] = {}
+    for f in doc["flows"]:
+        for st in f["steps"]:
+            counts[st["status"]] = counts.get(st["status"], 0) + 1
+    print(f"[flowscout] rerun ({args.label}): {len(doc['flows'])} flow(s), steps: "
+          + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) + f" -> {out / 'rerun.json'}", file=sys.stderr)
+    for note in doc["notes"]:
+        print(f"[flowscout] rerun: note: {note}", file=sys.stderr)
+    print(f"[flowscout] rerun: footprint: {doc['otel_status']}", file=sys.stderr)
+    if doc["run_status"] != "complete":
+        print(f"[flowscout] rerun: {doc['run_status']}", file=sys.stderr)
+        sys.exit(3)
+    if doc["otel_status"].startswith(("unavailable", "error")):
+        sys.exit(1)             # the replay is recorded; the footprint can be read later: `flowscout footprint --rerun`
+
+
+def cmd_verify(args) -> None:
+    """Compare a fault rerun with control reruns, per flow, against what the blast estimate predicted."""
+    unknown = [v for v in args.fail_on if v not in verify_mod.VERDICTS]
+    if unknown:
+        print(f"[flowscout] verify: --fail-on: not a verdict: {', '.join(unknown)} (one of {', '.join(verify_mod.VERDICTS)})", file=sys.stderr)
+        sys.exit(2)
+    try:
+        doc = verify_mod.verify([verify_mod.load(p) for p in args.control], verify_mod.load(args.fault))
+    except verify_mod.VerifyError as exc:
+        print(f"[flowscout] verify: {exc}", file=sys.stderr)
+        sys.exit(2)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "verify.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    for line in verify_mod.render(doc):
+        print(f"[flowscout] {line}", file=sys.stderr)
+    print(f"[flowscout] verify -> {out / 'verify.json'}", file=sys.stderr)
+    hit = [v for v in args.fail_on if doc["summary"]["verdicts"][v]]
+    if hit:
+        print(f"[flowscout] verify: --fail-on: {', '.join(hit)}", file=sys.stderr)
+        sys.exit(1)
+
+
+def cmd_flags(args) -> None:
+    """Record, next to a run, which fault flags were on when it was taken (run this BEFORE taking a reference)."""
+    try:
+        notes = run_notes.record_flags(args.run, args.flagd_file)
+    except (OSError, run_notes.NotesError) as exc:
+        print(f"[flowscout] flags: {exc}", file=sys.stderr)
+        sys.exit(2)
+    state = notes["flags"]
+    for a in state["active"]:
+        print(f"[flowscout] flags: ON  {a['flag']} = {a['variant']}", file=sys.stderr)
+    for u in state["unevaluated"]:
+        print(f"[flowscout] flags: ??  {u['flag']}: {u['why']}", file=sys.stderr)
+    print(f"[flowscout] flags: {state['flags_checked']} checked, "
+          + ("all off" if state["all_off"] else f"{len(state['active'])} on, {len(state['unevaluated'])} not evaluated")
+          + f" -> {Path(args.run) / run_notes.FILE}", file=sys.stderr)
+    if not state["all_off"]:
+        sys.exit(1)
 
 
 def cmd_confirm(args) -> None:
@@ -164,6 +444,92 @@ def main(argv=None):
     p_gap.add_argument("--out", help="output directory (default: overwrite --run in place)")
     p_gap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     p_gap.set_defaults(func=cmd_gap)
+
+    p_flags = sub.add_parser(
+        "flags", help="record which fault flags (a flagd file) are on, next to a run: do it before taking a reference")
+    p_flags.add_argument("--flagd-file", required=True, help="the flagd flag file the system is running with")
+    p_flags.add_argument("--run", required=True, help="the run directory to write run_notes.json into (created if absent)")
+    p_flags.set_defaults(func=cmd_flags)
+
+    p_footprint = sub.add_parser(
+        "footprint", help="read the backend footprint (services, databases, queues) of an existing crawl "
+                          "from the configured trace backend; safe to repeat")
+    p_footprint.add_argument("--run", help="directory of a previous crawl (contains flows.json)")
+    p_footprint.add_argument("--rerun", help="a rerun.json instead of a crawl: reads the footprint of its steps "
+                                              "(with --out: written there; default: the same directory)")
+    p_footprint.add_argument("--out", help="output directory (default: overwrite --run in place)")
+    p_footprint.add_argument("--url", help="override the backend URL from the run's config")
+    p_footprint.add_argument("--wait", type=float, help="seconds to wait for traces to settle (default 60)")
+    p_footprint.set_defaults(func=cmd_footprint)
+
+    p_heat = sub.add_parser(
+        "heat", help="add production heat (how often real traffic hits each flow's API call) from a "
+                     "traffic file of method,route,count (see flowscout/heat.py); changes no flow")
+    p_heat.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
+    p_heat.add_argument("--file", required=True, help="traffic file: .json (flowscout-heat/1) or .csv")
+    p_heat.add_argument("--out", help="output directory (default: overwrite --run in place)")
+    p_heat.add_argument("--ignore", action="append", metavar="PATTERN",
+                        help="route pattern to leave out (fnmatch, repeatable); probes and static files already are")
+    p_heat.add_argument("--known-run", action="append", metavar="DIR",
+                        help="another crawl whose time window must not be inside the file's counts (repeatable)")
+    p_heat.add_argument("--hot-quantile", type=float, default=heat.DEFAULT_HOT_QUANTILE,
+                        help="a flow is hot at or above this quantile of the file's route counts (default 0.75)")
+    p_heat.add_argument("--min-count", type=int, default=heat.DEFAULT_MIN_COUNT,
+                        help="list production routes the crawl did not find only from this count (default 1)")
+    p_heat.set_defaults(func=cmd_heat)
+
+    p_blast = sub.add_parser(
+        "blast", help="which flows touch each service/database/queue (from the footprints in flows.json; an "
+                      "upper estimate -- 'touched' is not 'needed'); changes no flow")
+    p_blast.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
+    p_blast.add_argument("--component", help='one unit to detail and select, e.g. "service:payment", '
+                                             '"db:redis@valkey-cart:6379", "queue:kafka:orders"')
+    p_blast.add_argument("--out", help="output directory (default: overwrite --run in place)")
+    p_blast.add_argument("--negatives", type=int, default=blast.DEFAULT_NEGATIVES,
+                         help="with --component: how many flows read completely as NOT touching it to draw "
+                              f"for a rerun's control group (default {blast.DEFAULT_NEGATIVES}); drawn once, "
+                              "here, so a control and a fault run replay the same set")
+    p_blast.add_argument("--seed", type=int, default=0, help="seed of that draw (default 0)")
+    p_blast.set_defaults(func=cmd_blast)
+
+    p_rerun = sub.add_parser(
+        "rerun", help="replay the flows a blast file selected and RECORD what every step did (no verdicts: "
+                      "that is `verify`); a mutating step runs only with --include-mutating")
+    p_rerun.add_argument("--run", required=True, help="the reference run the blast file was drawn from (contains flows.json)")
+    p_rerun.add_argument("--blast", required=True, help="blast.json written by `flowscout blast --component ...`")
+    p_rerun.add_argument("--out", required=True, help="output directory (rerun.json)")
+    p_rerun.add_argument("--label", required=True, choices=list(rerun.LABELS),
+                         help="control (nothing broken) or fault (the component is broken): `verify` pairs one of each")
+    p_rerun.add_argument("--include-mutating", action="store_true",
+                         help="also replay steps the reference classed as mutating (adds to a cart, places an order); "
+                              "without it such a step, and the ones after it, are not run")
+    p_rerun.add_argument("--wait-ms", type=int, default=rerun.DEFAULT_WAIT_MS,
+                         help=f"ceiling of the wait after each step for the requests it started (default {rerun.DEFAULT_WAIT_MS}; "
+                              "ends as soon as nothing is pending)")
+    p_rerun.add_argument("--no-footprint", action="store_true",
+                         help="do not read the backend footprint at the end (read it later with `flowscout footprint --rerun`)")
+    p_rerun.add_argument("--footprint-url", help="override the trace backend URL from the reference run's config, for this read only")
+    p_rerun.add_argument("--footprint-wait", type=float,
+                         help="seconds to wait for the traces to settle (default: the config's max_wait_s, else 60)")
+    p_rerun.add_argument("--flagd-file", help="the flagd flag file as it is NOW: its flag state is written into rerun.json "
+                                              "(`verify` refuses a control with a flag on)")
+    p_rerun.add_argument("--condition", default="",
+                         help="free text: what was done to the system for this run (e.g. \"docker stop email\"); "
+                              "recorded in rerun.json, and tells `verify` that a fault run with no flag was a fault")
+    p_rerun.set_defaults(func=cmd_rerun)
+
+    p_verify = sub.add_parser(
+        "verify", help="compare a fault rerun with control reruns and say, per flow, whether the blast estimate held "
+                       "(confirmed / silent / unexpected / consistent / discovered / no_effect / unknown)")
+    p_verify.add_argument("--control", action="append", required=True,
+                          help="a control rerun (rerun.json or its directory); repeat it: with one control, "
+                               "the system's own variance cannot be told from an effect")
+    p_verify.add_argument("--fault", required=True, help="the fault rerun (rerun.json or its directory)")
+    p_verify.add_argument("--out", required=True, help="output directory (verify.json)")
+    p_verify.add_argument("--fail-on", default="", type=lambda v: [x for x in v.split(",") if x],
+                          help="comma-separated verdicts that make the exit code 1 (e.g. unexpected,discovered); "
+                               "by default a finished comparison exits 0, a refusal to compare exits 2")
+    p_verify.set_defaults(func=cmd_verify)
 
     p_confirm = sub.add_parser(
         "confirm", help="record an operator decision against a flow identity (survives re-crawls)")

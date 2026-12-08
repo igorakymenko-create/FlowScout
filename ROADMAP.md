@@ -5787,3 +5787,1569 @@ fixture couldn't be exercised: checkout wasn't completed in that
 crawl (both tests `not_found`), so neither was grouped.
 
 6 new tests; 82 total pass. Saucedemo regression: see the commit.
+
+## Planned -- Backend footprint and production heat via OpenTelemetry (Stage 1 done, Dec 2026)
+
+### Why
+
+FlowScout knows what a user *can* do in the UI, but nothing about what
+each step does behind the frontend, and nothing about how often real
+users actually do it. Production monitoring (OpenTelemetry traces) has
+the opposite problem: it knows which services, databases and queues a
+request touched, and how often, but not which user action caused it.
+Joined together, the two answer questions neither can alone:
+
+- which UI flows touch which services/DBs/queues (a flow map);
+- which flows are hot in production and still have no TCMS coverage
+  (test prioritization by real usage, not by guess);
+- if service X goes down, which UI flows break, and how many of them
+  are hot (blast radius, stated in user terms).
+
+It also gives the first empirical, partial signal for the limitation
+recorded in "undiscovered and uncovered are not the same thing" above:
+production traffic walks paths nobody told the crawler about (feature
+flags, roles, tenant customizations). A route seen in production that
+no FlowScout flow ever reached is a concrete, named lead -- not proof
+of completeness, see "What this does not do".
+
+### Design, in independently shippable stages
+
+**Stage 1 -- capture every request per step (no OTel needed). DONE,
+see the next entry.** For every action, record the XHR/fetch requests it
+caused: method, normalized path, status. Stored on `Transition` as
+`api_calls`. Report gains a "UI step -> API endpoints" view. Useful on
+its own, even for apps with no tracing at all. (As built it extends a new
+fourth listener, `_capture_api_calls`, not `_capture_nav_status`, and uses
+a new `normalize_api_path`, since `norm_signature` generalizes UI
+signatures, not URL paths.)
+
+**Stage 2 -- propagate trace context. DONE, see the Stage 2 entry.**
+For the final step of every replay, tag same-domain requests with a W3C
+`traceparent` (sampled flag `01`, so the backend keeps the trace
+regardless of its own sampling rate) and an opaque `baggage` header
+(`flowscout.run_id`, `flowscout.step`). Injected via Playwright request
+routing. Stored on `Transition` as `trace_ids: list[str]`. Opt-in:
+`"otel_propagation": true`. As built it differs from the original text in
+three ways: there is no `flow_id` in the baggage (a flow's number is only
+assigned after its path was walked, and one step belongs to many flows;
+the flow is recovered by joining on the trace id); each request gets a
+fresh span id under one trace id per step; and "never leak headers to
+third parties" turned out to be enforceable for documents only (see the
+rule below).
+
+**Stage 3 -- read the backend footprint.** New module `otel.py`: a
+small adapter that queries a trace backend (Grafana Tempo and Jaeger
+first -- both have a plain HTTP query API) by trace id, and reduces
+each trace to a footprint: services, DB systems, messaging
+destinations, error spans. Stored on `Transition` as
+`backend_footprint`. Config: `"otel_backend": {"kind": "tempo", "url": ...}`.
+If the backend is unreachable, the run still completes and the report
+says so (same principle as embeddings being unavailable).
+
+*Decided before starting (Dec 2026):*
+- **First acceptance criterion -- closes the end-to-end gap Stage 2 left
+  open.** Trace ids FlowScout injected in Stage 2 are found in Jaeger or
+  Tempo, and each has backend spans, against the OpenTelemetry demo (a
+  real multi-service app). The Stage 2 echo server only proves the
+  headers *left*, not that a backend picked them up; until this passes,
+  "propagation works on a real instrumented app" is unverified (so is
+  OrangeHRM).
+- **No new packages.** Tempo/Jaeger read-by-trace-id are plain GET + JSON,
+  so `urllib`, as `embeddings.py` does for Gemini (batching, 429 retry).
+  No `flowscout[otel]` extra yet; a config flag is enough.
+- **Auth:** basic/bearer for cloud Tempo/Jaeger, the secret read from
+  `.env.local` like the embedding keys -- never in the run config, never
+  in the report or `flows.json`.
+- **Ingestion delay** (seconds to minutes after the request): footprint
+  reading is a separate post-crawl pass with retries, not inline. An
+  unreachable backend, or traces still missing after the retries, mark the
+  footprint *partial* -- the run still completes.
+- Spans whose parent is a FlowScout-generated span show "missing root
+  span" -- not an error (see Stage 2 limits).
+
+**Stage 4 -- production heat.** Import aggregated production data
+(per route / per endpoint request counts over a chosen period, from
+the same trace backend or an exported CSV) and match it to FlowScout
+flows by state `url_pattern` and the Stage 1 endpoint sequence. Each
+flow gets a `prod_frequency` and a match confidence. Report gains the
+three-way view:
+
+| Found by FlowScout | Seen in prod | In TCMS | Meaning |
+|---|---|---|---|
+| yes | hot | no | top priority for automation |
+| yes | no | -- | dead or new functionality, low priority |
+| no | yes | -- | path the crawler never reached: investigate |
+
+**Stage 5 -- blast radius and chaos verification.** From the
+footprints: for any service/DB/queue, list the flows that depend on
+it, weighted by `prod_frequency`. Then a "re-run affected flows" mode:
+after a fault is injected externally (FlowScout does not inject faults
+itself), re-run only those flows and diff against the baseline run
+using the existing change detection, 5xx detection and
+validation-error signals.
+
+### Data model changes
+
+- `Transition`: `api_calls` (done), `trace_ids`, `backend_footprint`.
+- `Flow`: `prod_frequency`, `prod_match_confidence`.
+- `RunResult`: `otel_status` (not run / ok / backend unreachable /
+  partial), mirroring `semantic_dedup_status`.
+
+### What this does not do
+
+- **FlowScout's own traffic is never heat.** It is synthetic; heat
+  comes only from imported production data.
+- **Staging is not production.** Matching works only where routes and
+  endpoint names are the same in both environments. Low-confidence
+  matches are shown as such, never silently merged.
+- **Matching is approximate.** Several UI actions can hit one API;
+  one action can hit several. Heat is a prioritization signal, not an
+  exact count.
+- **Async paths need backend instrumentation.** If the app doesn't
+  propagate context through its queues, the footprint stops at the
+  producer, and the report says the footprint may be incomplete.
+- **Mutating flows have no footprint unless `allow_mutating` is on** --
+  which means the most important paths (checkout, submit) can appear
+  empty. The report must say why, not show them as backend-free.
+- **"Seen in prod, not found by FlowScout" is not completeness.**
+  Rare flows nobody used during the import window stay invisible,
+  exactly as before.
+- **No fault injection.** Chaos tooling stays external; FlowScout only
+  says what to break and verifies what happened.
+
+### How to verify live
+
+- Stage 1: saucedemo -- confirm checkout steps show their API calls
+  (saucedemo is client-side and shows none; see the Stage 1 entry for
+  what was used instead).
+- Stages 2-3: a small demo app with OTel already wired (the
+  OpenTelemetry project's own multi-service demo app is a good fit),
+  local Jaeger or Tempo; confirm every step's trace ids resolve to a
+  footprint and that no headers reached a third-party domain.
+- Stage 4: generate load on the same demo app with its own load
+  generator, import the aggregates, check that hot flows rank as
+  expected.
+- Stage 5: stop one demo service, re-run affected flows, confirm the
+  diff names exactly the flows the footprint predicted.
+
+## Backend footprint, Stage 1: API calls recorded per UI step (done, Dec 2026)
+
+First stage of the "Backend footprint and production heat via
+OpenTelemetry" plan. Needs no OTel and adds no dependency: for every
+action, record which XHR/fetch requests it caused and show "UI step ->
+API endpoints" in the report. Useful on its own for an app with no
+tracing at all.
+
+**What was built.** `flowscout/api_calls.py` (no Playwright import, so
+it is unit-tested with fake requests): `normalize_api_path` (ids, UUIDs,
+long hex tokens, dates, emails, JWT-like and other opaque path segments
+become `{id}`; query string, fragment and `;params` are dropped
+entirely), `ApiCallRecorder` (XHR/fetch only, `domain_allowed()` against
+`allowed_domains`, dedup on method+path+operation+status with a `count`,
+50 entries per step with an `api_calls_truncated` flag, first-appearance
+order). `Transition.api_calls` is `None` for "not recorded" and `[]` for
+"recorded, none fired" -- the report never turns the first into a claim
+that the backend wasn't involved. `actions._capture_api_calls` is the
+fourth register/act/remove listener. It is attached only for the FINAL
+step of a replay (`_run_path`, the `last_*` pattern), so a replayed
+prefix pays nothing and each transition is recorded exactly once. After
+`_settle`, the step waits until its own tracked requests are answered
+and quiet for 300 ms, 1500 ms at most (a ceiling, not a pause; a step
+that fired nothing tracked doesn't wait). Handoff steps are recorded
+too. Report: a collapsed "API calls (N)" line per step (4xx/5xx/failed
+highlighted like `step-error`), a run-level "API endpoints by UI step"
+table, and the limits stated under "Run conditions". Config:
+`record_api_calls` (default true), `graphql_paths` (extra GraphQL
+endpoints beyond "graphql" in the path). Prep commit before this stage:
+`perform_action` returns `ActionOutcome` and `_run_path` returns
+`PathResult` (named fields instead of a 15-tuple), proven
+behavior-neutral by an identical saucedemo `flows.json`.
+
+**Nothing sensitive is stored.** Method, normalized path, status,
+count. No query values, headers, cookies or bodies. The one exception
+is a GraphQL operation NAME: read only for endpoints recognised as
+GraphQL (never by sniffing every POST body), only the `operationName`
+field (or the query-string parameter for a GET), only if it matches a
+plain identifier pattern; a batch gives each name comma-joined; no name
+or an unreadable body gives `(anonymous)`; the query text and
+`variables` are never looked at, and a body is never echoed into a log
+or an error. Tests put a password and a token in `variables`, in a
+query string and in an unparseable body, and assert none reaches
+`flows.json`, the report, stdout or the logs.
+
+**Verified live.**
+- *saucedemo* (`allow_mutating: true`): 19 states / 59 flows / 262
+  transitions, `flows.json` identical to the pre-change baseline apart
+  from the new field; all 262 steps recorded "none". Expected -- the
+  site is client-side -- and it is not a proof of anything on its own.
+- *Local fixture with real fetch/XHR* (positive control, no secrets in
+  the output): `POST /api/cart/{id}/items/{id}`, GraphQL `GetCart`, a
+  500, an 800 ms POST that is waited for and recorded with its status,
+  and a third-party-origin request that is correctly not recorded. A full
+  crawl with recording on vs off gave an identical `flows.json` apart
+  from `api_calls`; the secrets placed in the URL, a header, a body and
+  GraphQL variables appear nowhere in `flows.json` or the report. A
+  report regenerated from the saved `flows.json` keeps the calls.
+- *OrangeHRM public demo* (start from a saved `storage_state`, depth 2,
+  no mutating actions): 14 distinct steps, 53 calls, e.g. `GET
+  /web/index.php/api/v2/leave/workweek`, `.../recruitment/vacancies`,
+  `.../admin/job-titles`, statuses 200/304, none left pending.
+- *Handoff* (`flowscout handoff`, two personas, a `find` step, a
+  followed link and an `action` step, on a local fixture): every step
+  type carries its calls -- the user's "Submit request" (`POST
+  /api/requests`, `GET /api/requests/{id}`), the admin's list (`GET
+  /api/admin/requests`) and "Approve" (`POST /api/requests/{id}/approve`);
+  a followed link to a page that makes no call reads "none". The
+  secrets in that fixture's URL, header and body are absent from
+  `flows.json` and the report.
+- *Cost:* OrangeHRM 1m58s with recording vs 1m57s and 1m53s without;
+  saucedemo 2m52s vs 2m51s/2m57s. Within noise, so the default stays on.
+  The fixture shows the real price: about +0.25 s on a step that made a
+  tracked request, nothing on one that didn't.
+- *Step/flow counts unchanged (B7).* Exact on the deterministic fixture
+  and saucedemo. NOT provable on the public OrangeHRM demo: two runs
+  with recording OFF already differ from each other (11 vs 14 states),
+  so a difference there says nothing about this feature.
+
+**Bugs found.**
+- The prep refactor missed an 8th positional unpack of `_run_path`'s
+  result (`= root` in `crawl()`); it only broke once the tuple grew, and
+  no test touches a browser -- a live run caught it. Fixed; no
+  positional unpack of it remains.
+- The first wait stopped as soon as nothing was pending, which on
+  OrangeHRM is between two request waves (a translations call, then the
+  page's data calls in the same millisecond): 77 of 131 calls were
+  recorded as pending and later waves were lost. Fixed with the quiet
+  period; 0 of 53 pending afterwards.
+- The run-level table counted a step's calls once per flow it appears
+  in (4 instead of 2). Fixed; keyed by (persona, from state, action
+  signature) because `Transition` objects are shared in memory but are
+  separate copies after `flows.json` is reloaded.
+
+**Known limits.**
+- Only same-domain XHR/fetch. A request fired after the step settled
+  (lazy loading, polling, debounce), while typing into a form, from a
+  new tab, or the start-URL load itself is missed. Requests from service
+  workers may not appear at all -- not checked.
+- **Recording is not entirely side-effect free.** The final step of each
+  replay waits (bounded, 1.5 s ceiling, only if it made a tracked
+  request) before the state is fingerprinted; the same step replayed as a
+  non-final step of a deeper path does not wait. So the page is
+  slightly more settled at fingerprint time with recording on, and the
+  crawl is no longer byte-for-byte what `record_api_calls: false` does.
+  It changes no decision about WHICH actions are explored, but on a site
+  where a step's XHR fills the DOM the next replayed step needs, flows
+  could in principle differ between on and off. Not observed on
+  saucedemo, the fixtures, or OrangeHRM (where run-to-run noise is
+  larger); the flag exists for exactly this case.
+- A repeat of the same method+path within one step (a poller, a retry
+  loop) is recorded and counted but never extends the wait, so a 500 ms
+  poll doesn't pin every step at the ceiling. A request that is fired
+  once and never answered (a long poll) still costs the full ceiling on
+  that step.
+- Path segments that don't look like an id are kept verbatim, so
+  free-text segments (`/api/employees/john-smith`, a search term in the
+  path) end up in `flows.json` and the report. There is no general way to
+  tell a slug from data; treat the report as app-internal.
+- 401/403 are highlighted like any 4xx. That is the specified behavior
+  (B8), but for a low-privilege persona they are the correct result, and
+  they will read as failures.
+- A step with no tracked request returns without waiting, so a first
+  request that fires later than the settle is missed and the step reads
+  "no same-domain API calls observed" (wording chosen on purpose).
+- Other RPC-style protocols (JSON-RPC with a `method` field, gRPC-web)
+  are not covered by the GraphQL exception and collapse into one
+  endpoint. Persisted GraphQL queries without an operation name are
+  `(anonymous)`.
+- A combination run records only its last step (as `response_status`
+  already does); a second persona's seed transition is not re-run, so it
+  carries no calls.
+- Handoff recording: see "Verified live" -- exercised on a small
+  two-persona fixture only (user submits a request, admin finds it by
+  search and approves it), not on a real multi-role application.
+- Logging into the public OrangeHRM demo from credentials did not
+  complete in a crawl (the snapshot was taken before the post-login
+  redirect, with recording on or off) -- not caused by this stage, not
+  fixed; that run therefore used a saved `storage_state`.
+- FlowScout's own traffic is synthetic: this says what a step calls,
+  never how often anyone does it.
+
+119 tests pass (37 new: normalization, domain filter, dedup/cap,
+GraphQL names, settling, secrets, serialization, report, plus a real-
+browser integration test of the crawl and handoff wiring, checked by
+mutation: removing the copy onto `Transition` makes it fail).
+
+Code review (high) of the diff found, and this entry reflects: the
+"purely observational" wording was wrong (above); a poller pinned every
+step at the wait ceiling (fixed); an encoded `%2F` in a path segment
+became a fake path level (fixed); `graphql_paths` matching depended on
+the OS's case rules (fixed: `fnmatchcase`); and the wiring had no
+integration test (added).
+
+## Backend footprint, Stage 2: trace context on each step's requests (done, Dec 2026)
+
+Second stage of the OpenTelemetry plan. Still no OTel package and no new
+dependency: it is two HTTP headers. Opt-in, **off by default**
+(`"otel_propagation": true`), because unlike Stage 1 it changes what the
+app receives.
+
+**What was built.** `flowscout/trace_propagation.py` (no Playwright import,
+unit-tested with fake route/request objects). On the FINAL step of each
+replay -- the same rule as Stage 1, so every `Transition` gets exactly one
+trace and the backend isn't flooded by replays of known prefixes -- a
+context-level route (`actions._capture_trace_context`, the register / act /
+remove shape) tags same-domain `document`, `xhr` and `fetch` requests with
+a W3C `traceparent` (sampled `01`, one trace id per step, a fresh span id
+per request) and an opaque `baggage` (`flowscout.run_id`,
+`flowscout.step`). Seed-URL and handoff steps are tagged too (they are
+final steps of their own replay). `Transition.trace_ids` is `None` for "not
+on", `[]` for "on, nothing tagged"; `Transition.trace_note` says whether the
+context was `injected`, the app's own sampled one was kept (`app-sampled`),
+or an unsampled one was replaced. `RunResult.run_id` is a random 16-hex id,
+created only when propagation is first used (so a run that never used it
+serializes exactly as before). Report: a "trace xxxxxxxx…" note per step,
+a "Trace propagation is on" block with the limits below under "Run
+conditions", and a new `warning` checkpoint kind. With the flag off nothing
+is registered at all -- not even a route -- because routing has side
+effects (below).
+
+**Decisions that shaped it** (worked out with the operator, and two of them
+reversed what the original plan assumed):
+- *No `flow_id` in the baggage.* A flow's number is assigned in
+  `emit_flow` after its path was walked, and one `Transition` belongs to
+  many flows; the run has no id of its own either. The baggage carries an
+  opaque run id and an opaque step key (hash of state + action); flows are
+  recovered by joining on the trace id.
+- *Header leakage is not fully preventable, so the rule was reworded* (see
+  the design rule below). Measured on Chromium 1.62: a header added with
+  `route.continue_` is carried by the browser across a redirect and the
+  route handler is **never called for the redirect hop**, so it can't be
+  stripped there -- a same-domain URL redirecting to an SSO provider hands
+  it over. Fix for **documents**: `route.fetch(max_redirects=0)` +
+  `fulfill`, so the browser follows the redirect itself as a new request
+  that carries nothing (verified: the IDP receives no header). The same
+  technique **breaks `fetch()`** across a cross-origin redirect
+  ("Failed to fetch"), so XHR/fetch use `continue_`; a redirect of a tagged
+  XHR/fetch to a domain outside `allowed_domains` is detected afterwards
+  (`redirected_from`) and listed as a checkpoint. Hence the values are
+  opaque random identifiers and nothing else.
+- *The app's own `traceparent`.* Kept if it is sampled (its trace id goes
+  into `trace_ids`, so the app's frontend spans stay connected to the
+  backend ones); replaced by ours if the flag is `00` (the backend would
+  drop that trace anyway). Each step shows which happened.
+- *A failed document fetch:* a GET falls back to a plain browser request;
+  a non-GET is aborted rather than sent a second time (it may already have
+  reached the server). Reported as a checkpoint.
+- *Synthetic-traffic marker for Stage 4:* deferred; the `flowscout.run_id`
+  baggage is the marker for now (it only helps where the app records
+  baggage on its spans, which is not the OTel default).
+
+**Measured, and worth knowing** (Chromium, local fixtures unless noted):
+- Routing turns the **HTTP cache off** while it is active (a cacheable URL
+  hit the server twice, once without routing); it comes back after
+  `unroute`. It is registered only for the final step.
+- Routing makes the browser **skip CORS preflight**: a cross-origin JSON
+  POST sent an `OPTIONS` without routing and none with it. So a run with
+  propagation **cannot catch a CORS error that a run without it would**.
+- Popup and service-worker requests are covered by a context-level route.
+- Cost: about +0.35 s per recorded step (0.26 s -> 0.6 s for one link
+  click), the same with `route.fetch` or `continue_`.
+
+**Verified live.**
+- *Local servers that log the headers they receive* (real browser, 9
+  integration tests): every transition gets a distinct trace; the servers
+  saw only trace ids belonging to a recorded step (a replayed prefix step
+  is never tagged -- checked by mutation: tagging every replayed step makes
+  two tests fail); the document redirect to an SSO-style IDP (an approved
+  `excursion_domains` entry) carries **nothing** to it; a redirected XHR
+  **does** carry the headers to the external origin, and is detected and
+  reported; seed-URL navigations are tagged; baggage matches
+  `flowscout.run_id=<16 hex>,flowscout.step=<12 hex>` and contains no
+  project name; with the flag off no server sees any header and no trace
+  field is set; flows are identical with the flag on and off.
+- *saucedemo:* `flows.json` identical to the pre-change baseline (19
+  states / 59 flows / 262 transitions). Every step reads "no same-domain
+  request was tagged" -- the site navigates client-side with no network --
+  so it exercises nothing; 3m17s vs 2m51-2m57s without.
+- *the-internet.herokuapp.com* (server-rendered, POST forms, redirects):
+  with and without propagation the result is identical (6 states / 25 flows
+  / 15 unique, same signatures, outcomes and HTTP statuses), 1m22s vs
+  1m19s; 28 of 44 transitions carry a trace. A first run with propagation
+  was anomalous (6m43s, three "Could not load start_url" timeouts, 14
+  unique) and did not reproduce on a rerun; that failure is on the
+  start-URL load, which happens outside the injection window, so it is
+  treated as a network blip -- not proven.
+
+**Bugs and mistakes found on the way.**
+- Code review (high) found, and these are fixed: (1) if `fulfill` raised
+  after FlowScout had already sent a document POST, the outer handler fell
+  back to `continue_` and the browser would have sent it a **second time**
+  -- the exact thing the checkpoint text promised wouldn't happen; (2)
+  `route.fetch` used Playwright's 30 s default instead of the action
+  timeout (now passed in) and a failed document fetch is now also named in
+  `trace_note`; (3) with `otel_propagation` on and `record_api_calls` off
+  nothing waited for the step's requests, so a request fired after the
+  settle window went out untagged and the step read "nothing tagged" (the
+  recorder now runs whenever propagation is on, its result discarded);
+  (4) warning checkpoints were counted as "checkpoints raised" -- they are
+  still listed but counted separately (`checkpoint_warnings`, present only
+  when non-zero, so existing summaries are unchanged); (5) a version-00
+  `traceparent` with trailing fields was accepted as valid (W3C: exactly
+  55 characters).
+- Two of my tests were first blind to the bug they were written for, found
+  by mutating the code and seeing them still pass: the replayed-prefix test
+  (no step had a replayed prefix -- an `/about` -> button level was added)
+  and the recording-off waterfall test (both requests started inside the
+  window anyway -- the first is now slow, so the second starts after it).
+  Both mutations are now caught.
+- A backup/restore slip of mine left a mutation in place for one test run;
+  the failing suite showed it and it was restored. Nothing shipped with it.
+- One full-suite run showed a single failed test right after a mutation was
+  reverted; it was not reproduced in 14 later runs (6 full, 8 integration)
+  and I could not identify which test it was. Treat as unexplained.
+- A second single failure, this time identified: 1 of 40 consecutive
+  full-suite runs (Dec 2026) failed
+  `test_api_calls_integration.py::test_handoff_steps_carry_their_calls` --
+  the `POST /api/items` was recorded as `failed` (a real `requestfailed`
+  event) instead of status 200. **Not reproduced**: 150 isolated runs, 8x40
+  parallel (CPU load) runs and 60 further full-suite runs (with a probe
+  logging `request.failure`) were all clean, i.e. 1 failure in ~100 full
+  runs. Cause unknown; an environmental blip and a rare real race in the
+  recording of a request that is cut off are both still possible. If it
+  recurs, the first thing to capture is `request.failure`.
+
+**Known limits.**
+- `route.fetch` buffers a document's whole body; a very large document
+  download is not what it is built for.
+- A route that outlives its action would disable the HTTP cache and CORS
+  preflight and keep tagging. Audit result: the `finally` already removed it
+  when the action itself raised (two tests in
+  `tests/test_trace_route_cleanup.py` pin that; they would also pass on the
+  old code). The real gap was a *registration* that fails half-way (route
+  added, listener not): `_capture_trace_context` and `_capture_api_calls`
+  now take back what they added, and `perform_action` registers inside the
+  `try` so earlier listeners are removed too (two tests, mutation-checked).
+  `unroute` that fails while waiting is retried once without waiting. Still
+  outside `try`: the nav-status/dialog/new-page captures (pre-existing; the
+  page is discarded after such a failure anyway).
+- **Not verified:** the OrangeHRM public demo (its JS bundles hung from
+  this network that day), a *real* SSO provider (only a local IDP), and
+  `route.fetch` on documents beyond saucedemo/the-internet (large
+  downloads, HTTP auth, proxies, unusual encodings). The earlier open item
+  "a real app with an OpenTelemetry-instrumented backend" was checked on
+  the OpenTelemetry demo -- see the next section.
+- XHR/fetch headers can leave on a redirect (detected, not preventable).
+- The app's backend may forward `baggage` on its own outgoing calls,
+  including to external APIs (OpenTelemetry SDKs do this by default); the
+  values are random identifiers.
+- Backend spans whose parent is a FlowScout-generated request span show up
+  as "missing root span" in Jaeger/Tempo. That is cosmetic and the data is
+  intact -- **not a bug**; Stage 3 must not treat it as one.
+- Earlier replayed steps, the start-URL load, requests fired after the
+  window and a second persona's cached seed transition carry no header.
+- Tagged requests are stored by the app's tracing backend with sampled=01
+  (that is the point), including for mutating steps; the volume is one
+  trace per recorded step.
+
+## Backend footprint, Stage 2 checked end to end on the OpenTelemetry demo (Dec 2026)
+
+Run against the OpenTelemetry demo (a Next.js shop plus ~20 gRPC/Kafka
+services, Jaeger v2.23 as backend), not an echo server.
+
+**What held.**
+- FlowScout's `traceparent` is continued by the backend: a probe with a
+  known id gave a trace whose entry span (`frontend-proxy`) has our span id
+  as its parent, with `frontend`, `cart` and `flagd` below it.
+- Every trace id stored on the traced steps was found in Jaeger and had
+  backend spans (27 of 27 on the first crawl). The order step ("Place
+  Order", reached through a `handoff` scenario) resolved to 15 traces,
+  169 spans, 14 services, `postgresql` and `redis`, and
+  `messaging.system=kafka` / `messaging.destination.name=orders`.
+- Reading by trace id right after the crawl found 12 of 15 ids; after
+  10 s all 15 and the span count (169) did not change in the next
+  two minutes. One stack, one measurement -- not a general ingestion bound.
+
+**Found and fixed.**
+- **FlowScout tagged the app's own telemetry.** The demo's browser SDK
+  POSTs its spans to `/otlp-http/v1/traces` on the shop's own origin;
+  that was tagged (our id then identified a trace of nothing but
+  `frontend-proxy` spans) and would have been listed as an API call. An OTLP
+  export (a non-GET to `.../v1/{traces,metrics,logs,profiles}` whose prefix is
+  empty or names otlp/otel/telemetry) is now neither tagged nor recorded;
+  `"telemetry_paths"` takes fnmatch patterns for any other. A GET, and a path
+  like `/api/v1/logs`, stay ordinary calls -- code review caught that the first
+  version (any prefix) would have hidden a real "create a log entry" API and
+  made its step read as "caused no backend call". The step's own id is also
+  kept when the app's ids fill the 50-id cap, and is only claimed once a
+  request carrying it was actually sent (an aborted POST never claims it).
+- **A step's trace ids are mostly the app's.** A browser-instrumented app
+  puts its own sampled `traceparent` on its fetches, which D2 keeps, so
+  FlowScout's id covered little of the work (11/8/8 ids per step, one ours).
+  The step now stores `injected_trace_id` (empty when every tagged request
+  already carried the app's context). A footprint is therefore the union of
+  ALL of a step's ids.
+
+**Facts the reader must know (Stage 3 inputs).**
+- Jaeger v2.23 has no `/api/traces/<id>`; it answers `404 page not found`.
+  The working call is `GET <base>/jaeger/ui/api/v3/traces/<id>` (the prefix
+  is the instance's `base_path`), returning OTLP JSON
+  `{"result": {"resourceSpans": [...]}}`; a missing trace is `404` with a
+  JSON error body. All 30 responses checked were one line; the format is
+  newline-delimited, so parse every line.
+- PostgreSQL is `db.system.name` (current semantic conventions), redis is
+  `db.system` (older). Both must be read.
+- Tagged traffic adds a sampled trace to the app's backend for each
+  tagged request that had no context of its own.
+
+**A separate finding about the crawler, not about OpenTelemetry.** On this
+shop the DFS reaches little: "Open <product>" replays time out waiting for
+the link (`replay step 2/3`), and `breadth limit exceeded` skipped "Add To
+Cart" because each page offers ~30 currency options in a dropdown ahead of
+it. The same errors occur with propagation off. A `handoff` scenario (add
+to cart, then place the order in the captured session) reached checkout in
+9 s. Cause of the replay timeouts is not investigated.
+
+**Crawler leads (not investigated, from review).** The ~30 currency options
+crowd out "Add To Cart" under the breadth limit: "Candidate priority for
+repeated global nav" should demote controls that repeat on every page, but
+it probably does not cover choice options (`is_choice`, `<select>`
+options) -- look there first. "Open <product>" timing out on replay: the
+demo's product and recommendation order is not stable between loads, so a
+replay that finds the element by position or by surrounding context may be
+looking for something that is gone.
+
+**Still open.** The demo is not deterministic enough to prove "propagation
+changes nothing" there; that is proven on the deterministic fixtures of
+Stage 2.
+
+## Backend footprint, Stage 3: read the footprint from Jaeger or Tempo (done, Dec 2026)
+
+`otel.py` reads each traced step's trace ids from the backend after the crawl
+and stores `Transition.backend_footprint` (services, database systems,
+messaging system + normalized destination, span count, error-span count,
+`status` complete / partial / not_found, traces found of total) and
+`RunResult.otel_status`. Config: `"otel_backend": {"kind": "jaeger"|"tempo",
+"url": ..., "auth": "none"|"bearer"|"basic", "secret_env": NAME, "tenant": ...,
+"max_wait_s": 60, "poll_s": 3, "quiet_s": 10}`. `flowscout footprint --run DIR`
+repeats the reading on a saved run.
+
+**Verified live, not from documentation.** Against the OpenTelemetry demo:
+Jaeger v2.23 and Tempo, both fed by the same collector. The order step read
+as 14-15 traces, 165-173 spans, 15 services, postgresql + redis, and kafka
+"orders", `complete` on all four steps of the scenario, in 30-32 s per run
+including the quiet period. Reading the same run's trace ids from Jaeger and
+from Tempo gave **identical footprints on all four steps**, and the stored
+fixtures (sanitized real responses) give identical footprints from three
+different response shapes. Tempo is therefore verified, not "supported by
+documentation".
+
+**What the real responses taught (all in `otel.py`, none from the docs).**
+- Jaeger v2 answers `{"result": {"resourceSpans": ...}}`, ids in hex; Tempo
+  v1 `{"batches": ...}` with ids in **base64**; Tempo v2 `{"trace": ...}`.
+  Tempo v2 answers a missing trace with **200 and an empty trace**, v1 with a
+  404 and an empty body, Jaeger with a 404 and a JSON error. Tempo v1 is used.
+- A 404 can also mean "no such route" (a wrong base path, an old Jaeger).
+  Only the trace-not-found shapes count as "not found"; anything else is an
+  error, otherwise one typo in the URL would mark every step "not found".
+- `db.system.name` and `db.system` coexist in one trace; both generations
+  of every renamed attribute live in `ATTRIBUTE_ALIASES`, newest first.
+- Ingestion: right after the crawl 12 of 15 traces were found; ten seconds
+  later all of them, with a span count that then did not move. One stack, one
+  measurement; the defaults (10 s quiet, 60 s ceiling) are settings, not
+  constants of nature.
+
+**Rules that are enforced (each has a test that fails without it).**
+- The pass never fails a crawl: a bad config, an unreachable backend, a
+  refused credential or a bug ends as `otel_status` ("unavailable: ...").
+- "Could not ask" is not "not found": a step whose traces could not be asked
+  about is left unread, never marked not_found. (A test caught the first
+  version doing exactly that.)
+- A step is `complete` only when every one of its traces was found and its
+  span count held still for the quiet period; found-but-still-growing, or
+  some ids missing, is `partial` ("a minimum, not the whole footprint").
+  The wait is a ceiling, not a pause: polling ends when everything settled.
+- Repeating the pass reads only steps that are not `complete`, and a worse
+  reading never replaces a better one, so a late run against a dead backend
+  destroys nothing.
+- Found by code review and fixed: a step's ids can include the app's own,
+  which the backend may never hold -- the pass now stops one quiet period
+  after every trace that WAS found has settled, instead of holding every
+  run (and every repeat) open for the whole ceiling (that step stays
+  `partial`, truthfully); an id the backend rejects with HTTP 400/422 is
+  that trace's problem, not the pass's; "never replace better with worse"
+  compares traces found and spans, not just the status; a ceiling shorter
+  than `quiet_s` is refused (no step could ever be complete);
+  `flowscout footprint` keeps the previous good status, does not store its
+  `--url`/`--wait` overrides in the run's config, and exits 1 when the
+  backend could not be read.
+- The secret is read from the environment variable NAMED in `secret_env`,
+  never from the config; it appears in no error message, no `repr`, no
+  `flows.json`, no report. A URL carrying `user:password@` is rejected.
+- A footprint never contains a span attribute other than `service.name`,
+  `db.system(.name)`, `messaging.system` and the destination (identifier
+  parts normalized as in API paths), no status message, no exception text,
+  no URL, no statement. Test fixtures are made by a whitelist
+  (`tests/fixtures/otel/make_fixtures.py`) and a test fails if one holds
+  anything else: the repository is public.
+
+**Known limits.**
+- Jaeger v1's `/api/traces` (another response shape) is not supported; kind
+  `jaeger` means the v2 query API (v3). Tempo is read through its v1 route.
+- `partial` and `not_found` mean *unknown*: an uninstrumented service, work
+  done after the traces were read, or spans dropped by the backend's own
+  sampling are invisible. (Error counting was later checked on real error
+  spans; see "Error spans checked live" below.)
+- **Open item:** the web UI's "new run" form has no `otel_backend` field
+  yet; use the config file. Deferred on purpose, not forgotten.
+- One unit of data per step is the union of ALL its trace ids -- FlowScout's
+  and the app's -- so a step's footprint can include a request that the
+  app's own browser SDK made inside the step's window.
+
+### Error spans checked live (Dec 2026, no code changed)
+
+The demo's feature flag `paymentFailure` was set to 100% (flagd, a bind-mounted
+file outside the repository; restored to `off` afterwards) and the order
+scenario re-run with the Jaeger reader. All four steps read `complete`.
+The "Place Order" step came back with **43 spans, 7 of them errors**
+(against 155-173 spans and 0 errors for the same step on a healthy run). The
+seven are exactly where a payment failure belongs: `payment` (`charge` and
+`PaymentService/Charge`), `checkout` (`Charge` and `PlaceOrder`), `frontend`
+(the `/api/checkout` route and `PlaceOrder`) and `frontend-proxy` (one
+router span). The footprint also lost what the failed order never reached:
+no `email`, no `accounting`/`fraud-detection`, and no kafka entry under
+`messaging`. The other three steps showed no errors.
+
+What this does and does not show: the counting rule (status code only, never a
+message) is now confirmed against a real backend, and a broken downstream
+service is visible per UI step. It is one scenario and one fault; it says
+nothing about how errors look in other stacks. It is a first small taste of
+the Stage 5 idea ("break payment, which steps notice"), done by hand.
+
+## Crawler: finding elements again on replay, and long choice lists (done, Dec 2026)
+
+Found while checking the footprint reader on the OpenTelemetry demo shop, where
+the crawler reached almost nothing. Three separate causes, two of them plain
+bugs that would have been blamed on "unstable content":
+
+1. **An icon-only control was never found again.** The cart is
+   `<a data-cy="cart-icon"><img alt="Cart icon"></a>`: no `href`, no
+   `data-test`. Its recorded text came from the image's `alt`, but replay
+   looked for it with `get_by_text`, which never sees an `alt`
+   (`count() == 0`, checked live). Now the discovery records where the text
+   came from (`textSource`: text / aria-label / alt / title) and its full value
+   (`textSourceValue`, the stored `text` is cut to 60 characters), and
+   `build_locator` uses the matching lookup. **Checked live, and different
+   from what was proposed:** `get_by_role("link", name=...)` does not work
+   here, because an `<a>` without `href` has no role; the accessible name sits
+   on the `img` (`get_by_role("img")` and `get_by_alt_text` both find it, and
+   a click on the image reaches the `<a>`). aria-label and title lookups are
+   limited to the recorded tag, so a `<nav aria-label="Menu">` cannot be
+   mistaken for a `<button aria-label="Menu">`.
+2. **A `<select>` without `data-test` or `id` was never found again.** The
+   currency switcher has only `name="currency_code"`. Its options were
+   replayed by text, which finds the hidden `<option>` and cannot select it.
+   Now `select[name=...]` is used. A name is not necessarily unique, so the
+   position among same-named selects and their count are recorded; replay uses
+   the position and **refuses** (`found N on replay, M at discovery`) when the
+   count changed, instead of taking the first. Two identical selects in header
+   and footer give identical option signatures, so only the first one's
+   options are discovered; the position matters when that one is hidden.
+3. **A 33-option currency list filled the breadth budget of every page.**
+   `is_choice` options were exempt from the repeated-global-nav demotion, and
+   that demotion needs three other states before it says anything, so it could
+   not help on the first page at all. Two changes: a native `<select>` with
+   more than `choice_group_limit` options (default 6) is cut to
+   `choice_group_samples` (default 3): the first, middle and last of the
+   options that are not already selected. Everything left out is in
+   `skipped_candidates` with the reason and `sampled_group`, and the run
+   conditions say so. A limit of 0 turns it off; bad values are refused
+   before a browser starts. The demotion now also applies to choice options
+   (a structural count, unlike the revisit key, which stays exempt).
+   Radios and checkboxes are never sampled.
+
+**A replay that cannot find its element now says what the log shows.** A
+timeout whose log has no "locator resolved to" line gets a note on the
+checkpoint: the element recorded earlier was not found again, which on a page
+with changing content (recommendations, ads) is expected. A timeout after the
+element was found (covered, disabled) gets no such note. It is a hint with
+the evidence named, not a verdict.
+
+**Change detection.** For an already tracked project this changes what a crawl
+tries: flows through the options left out of a long `<select>` show as missing
+in the next comparison. The report's run conditions say that groups were
+sampled; set `choice_group_limit` to 0 to compare like with like.
+
+**Measured.** saucedemo unchanged before and after (19 states, 59 flows,
+9 unique / 44 duplicate / 6 blocked, 246 withheld; both runs, before the
+review fixes and after them). Demo shop, same config, no seed URLs and no
+handoff: before, the crawl never offered "Add To Cart" (breadth skipped
+it) and found the cart only through "Cart icon" errors; after, it clicks
+"Add To Cart" and reaches the cart. It still does **not** reach checkout
+itself: see below.
+
+**Open findings, not fixed.**
+- **The state fingerprint of a shop's product page is unstable.** Four loads
+  of one product page gave four different fingerprints (the home page: one),
+  because the five recommended products are part of the candidate signatures.
+  One page therefore counts as several states, which hurts deduplication, the
+  state count and the Stage 4 matching. Not changed here; it also means the
+  "number of flows" on this shop is not a fair measure of a fix.
+- **"The browser dies in the crawl" was not a crawler fault: it was the
+  test harness.** The demo crawls that showed 17-25 of 27-35 checkpoints as
+  "Could not create a browser context" had been started as
+  `timeout 110 flowscout crawl ...`. When `timeout` fires it ends the command
+  launcher, the Python process carries on (and still writes its report), and
+  the Chromium it started is gone, so every later replay fails. Reproduced on
+  purpose: `timeout 40` gives exit 124, then a finished report with "context
+  closed" checkpoints. The same config run **without** the wrapper took
+  11.5 minutes and had no "closed" and no "crashed" checkpoint at all; a
+  traced run (51 replays) showed 0 open contexts after every replay (also on
+  the timeout paths) and constant browser memory, so no context leak either.
+  The first version of this entry called it a crash of unknown cause; that was
+  wrong. What remains true: when the browser disappears for any reason, a
+  FlowScout run does not stop, it writes a normal-looking report in which most
+  checks are errors. That is worth handling (see the proposal in the review of
+  this change), but it is a different problem from the one first described.
+- **What really keeps the demo crawl from reaching checkout is the unstable
+  fingerprint above.** The unwrapped run found 31 "states" in 80 flows and
+  stopped on `max_flows` after clicking "Add To Cart" and reaching the cart:
+  most of the 31 are the same few product pages counted again.
+- A `<select>` with no name, id or data-test is still replayed by text and
+  cannot be selected; only its grouping for sampling works (`selectOrdinal`).
+- Generated tests (`playwright_codegen`) now use the same lookups, but still
+  take any `id` as stable, unlike `build_locator`, which skips ids that look
+  generated.
+- `data-cy`, `data-qa` and the like are not recognised as test attributes.
+  To be done as one change (the whole family at once) with a before and after
+  on tracked projects, because it changes locators and, through them, the
+  identity of states.
+
+## Crawler: an interrupted run looks interrupted; unstable pages (done, Dec 2026)
+
+**A run whose browser disappears now stops and says so.** Reproduced with
+`timeout N flowscout crawl` (see the entry above): the Python process
+outlived its Chromium and wrote a normal-looking report in which most checks
+were "could not create a browser context" errors. Now `_run_path` checks
+`browser.is_connected()` at each of its failure exits and raises
+`BrowserClosed`; `crawl()` and `run_handoff_scenario()` catch it and set
+`RunResult.run_status` to "stopped: the browser closed unexpectedly while
+replaying <step>; N flow(s) were recorded before that and the rest of the run
+did not happen". That status is in `flows.json` (only when not "complete"),
+in `summary()`, in a banner above everything else in the report, and the CLI
+prints "RUN DID NOT FINISH", **exits with 3** after writing the reports, and
+neither compares the run with earlier ones nor records it in the project
+state (the next complete run would be measured against a fraction). The web
+UI run executor does the same skipping. Restarting the browser was decided
+against: a large change for a failure that was not a crawler fault, and a
+restarted run would hide the loss rather than show it. `resume_flow` and the
+operator-triggered explorations are not wrapped: `BrowserClosed` reaches the
+caller as an error with the same message.
+
+**`collapse_link_clusters` (off by default) for pages whose links change on
+every load.** The state fingerprint is built from the URL pattern and the
+signatures of every candidate (the raw `signature`, not `norm_signature`). A
+product page's "you may also like" block gave `text:a:<product name>`
+signatures (names, not ids; normalization does not touch them), so four loads
+gave four fingerprints and the demo crawl found 31 "states" in 80 flows, mostly
+the same product pages again; that, not the browser, is what kept it from
+checkout. With the option on, links to pages of one **shape** (`/product/<x>`,
+`/category/<x>`, `item.html?id=<x>`; read from the href only, no label and no
+language) count once in the fingerprint when at least `link_cluster_min_size`
+(default 3) different ones exist. **Only the fingerprint changes: every link
+stays its own candidate and is explored one by one** (tested with a category
+menu). A single-segment path without a query (`/about`) has no shape.
+Off, the fingerprints are exactly what they were; on, the identity of a state
+changes, so turn it on for a tracked project deliberately and expect the next
+comparison to show that.
+
+**The report says when the option is worth turning on, even with it off.**
+`unstable_link_pages`: a URL pattern with at least 3 states whose candidates
+differ only in links of one shape is listed under the run conditions
+("Pages that look unstable"), with the option named. On the demo run this
+names the three product pages (6, 5 and 3 states); on saucedemo it names none.
+
+**Measured on the demo shop** (no seed URLs, no handoff, no `timeout`
+wrapper, so no killed browser; same config except where noted):
+
+| | states | product pages |
+|---|---|---|
+| option off, breadth 8, 80 flows | 31 | 5-6 states per page |
+| option on, breadth 8, 80 flows | 18 | 2 states per page |
+| option on, breadth 14, 120 flows | 14 | 1 state per page |
+| option on, breadth 20, 200 flows | 24 | 1-3 states per page |
+
+saucedemo, same config as always (breadth 8, 60 flows): option **off** 19
+states / 59 flows (9 unique / 44 duplicate / 6 blocked, 246 withheld), identical
+to the baseline from before any of this work; option **on** 19 / 59 (9 / 44 / 6,
+246 withheld), the same numbers. Its item links are a cluster
+(`inventory-item.html?id=<n>`), so the state identities differ from the
+off run's even though the counts do not.
+
+The first half of the acceptance is met: product pages collapse to one or two
+states and "Add To Cart" is clicked and the cart reached on its own. **The
+second half is not met: the crawler does not complete checkout by itself.**
+What was seen: with breadth 8 and 14, "Place Order" is on the cart page but is
+cut by the breadth limit (it comes after the page's own logo, quantity select,
+"Empty Cart", five recommended products, the currency list and two "Continue
+Shopping" links: more than 16 candidates). With breadth 20 it is clicked once,
+and the flow ends in an error that is **not** about the order: the path to a
+cart that holds an item went through "Open <product>" on the cart's own
+recommendations, and that link was not on the page when the path was replayed
+(77 replays failed this way in the run). The flow's final step is named in
+the failure although an earlier step failed; that attribution is as it was.
+So what keeps the crawl from checkout now is (a) the page's primary action
+sitting behind many ordinary links in breadth order and (b) recommendation
+links being part of paths that must be replayed. Neither is changed here.
+Ideas, not decided: within a cluster of same-shape links explore the first
+few and sort the rest after the page's other candidates (the same idea as the
+sampling of long selects); prefer, when several paths reach a state, the one
+that avoids links that failed to replay before.
+
+**Possible development, not done: a fingerprint made only of what is stable
+between two loads.** More general than shapes (ads, banners, "recently
+viewed" blocks that are not links of one shape would be covered too), but
+every new state costs an extra page load and the fingerprint is known later.
+Worth doing if link clusters turn out not to be enough on other sites.
+
+**Known limits of this change.**
+- Clusters collapse only when one load shows at least `link_cluster_min_size`
+  links of a shape. A block that shows 3 items on one load and 2 on the next
+  gives a collapsed fingerprint for the first and a different raw one for each
+  distinct pair of the second, so the instability survives near the threshold.
+  Lower `link_cluster_min_size` (to 2) if a site does that.
+- Handoff steps and the operator explorations (`resume_flow`,
+  `explore_combination`) lose a vanished browser at their own `new_context()` /
+  `goto` calls, outside `_run_path`. `crawl()` and `run_handoff_scenario()`
+  turn any error with a disconnected browser into the stopped status; the
+  operator explorations let the error through.
+
+## Crawler: later links of a cluster wait; otel pass fixes; web status (done, Dec 2026)
+
+**`link_cluster_explore_first` (default 2), only with `collapse_link_clusters`.**
+In each link cluster the first N different links keep their place; the others
+sort after the page's other candidates (after a confirmed dead end, which is
+the stronger signal, they still come first). Nothing is dropped, only
+reordered, and with the option off the order is exactly what it was. Done
+once, as agreed, and checked once on the demo shop.
+
+**Result: the crawler still does not reach checkout on its own.** Option on,
+breadth 8, 120-flow limit: the run ended by itself (78 flows, 13 states, 7.7
+minutes, no limit hit); product pages are 1-2 states each; "Add To Cart" and
+the cart are reached; "Place Order" is on the cart page's candidate list and
+was cut by the breadth limit in all three cart states. What stands in front of
+it is not the recommendations any more: it is the page's own form controls,
+the quantity and the card month and year `<select>`s, sampled to 3 options each,
+the currency list (3) and "Empty Cart", all of which precede the submit button
+in the page. **On the demo shop checkout is reached through a `handoff`
+scenario (add to cart in one step, place the order in the captured session),
+not autonomously.** In the three-layer table of Stage 4 this will show as
+"hot in production, not found by the crawler", and for this shop that is the
+truth about the crawler. No more crawler work is planned for this shop: each
+further step would fix this shop's layout, not a general pattern.
+
+**Idea 2, deferred (a change to the core):** when several paths reach a state,
+prefer the one that avoids links that already failed to replay. Today a state
+is always reproduced by the path that found it; choosing and remembering paths
+differently is a redesign, not a setting. Worth doing if unstable links turn
+out to cost real coverage on other sites.
+
+**Fixed in `otel.py` (both found by the review of the previous change).**
+A trace that was read once and then answered "not found", or with fewer spans,
+by a flapping backend no longer replaces what was read (a trace only grows;
+growth still restarts the quiet period; a dip does not). When no trace of any
+step is found, the pass stops at half of `max_wait_s` (30 s of the default
+60, at least two quiet periods) instead of polling for the whole ceiling: an
+uninstrumented app is not made to wait, and `flowscout footprint --wait 300`
+for a slow ingest path still waits up to 150 s for the first trace (a first
+version fixed it at 20 s, which the review showed would have cut that case
+short). A pretty-printed answer (a proxy that re-indents JSON) is now read
+whole before falling back to one document per line. An unreachable backend is still not
+cut short, and still reported as unavailable.
+
+**Web UI:** a run that did not finish is shown as "stopped" (red, with a
+tooltip). The API's `status` stays "done" for it, so a script that polls for
+done/error still ends; `run_status` in the run's JSON says it was cut short.
+
+**Also from the review:** a `tracestate` is dropped when FlowScout replaces
+or injects the `traceparent` it belonged to (kept when the app's own sampled
+context is kept); the options of a `<select>` are grouped by the select's
+position on the page, because a header and a footer switcher often share an
+id; a browser that is already gone no longer hides the real error when it is
+closed. Not changed: the review's claim that `context.close()` raises on a dead
+browser and hides the specific "stopped" message was not reproduced (a mutation
+of exactly that survived the test), so the plain close stays.
+
+## Design rule: the core does not depend on OpenTelemetry (decided, Dec 2026)
+
+Applies to every stage of the "Backend footprint and production heat via
+OpenTelemetry" plan. FlowScout stays a complete, standalone tool; OTel
+is an optional layer on top that adds information, never a requirement.
+
+- **No OTel, no change.** A config with no OTel settings behaves exactly
+  as before. Every stage must be useful without the stages after it
+  (Stage 1 already is: it needs no tracing at all).
+- **Optional dependencies only.** Anything that needs an OTel/trace
+  backend client lives behind an optional install (an extra such as
+  `flowscout[otel]`), never in the base install. Stage 1 added none.
+- **Opt-in config.** Propagation and backend access are enabled by their
+  own config blocks (`otel_propagation`, `otel_backend`); no block, no
+  behavior.
+- **Failure degrades, it doesn't stop.** An unreachable or empty trace
+  backend ends the run normally and says so in the report
+  (`otel_status`, like `semantic_dedup_status`); it is never a crash and
+  never a silent empty column.
+- **No effect on identity.** Backend footprints and production heat
+  never feed state fingerprints, flow identity, dedup or change
+  detection. Production traffic varies from week to week; if it fed
+  identity, two crawls of an unchanged app would stop being comparable.
+  Using them for prioritization and display is fine; for identity, only
+  by a separate, explicit decision.
+- **Honest scope.** FlowScout's own traffic is synthetic and is never
+  counted as heat; a missing footprint is reported as "not available",
+  never as "the backend wasn't involved".
+- **No claim stronger than what is enforced.** Trace headers do not leave
+  the app's own domains *for documents*: a redirect (an SSO hop) is
+  followed by the browser as a new request that carries nothing of ours.
+  For XHR/fetch they *may* leave on a redirect to another domain: the
+  browser carries the headers along and Playwright never calls the
+  handler for that hop (measured), so it cannot be prevented -- it is
+  detected and listed as a checkpoint and disclosed under "Run
+  conditions". Because of that the header values are opaque random
+  identifiers and nothing else. The app's own backend may also forward
+  `baggage` to its outgoing calls (OpenTelemetry SDKs do by default).
+
+## Backend footprint, Stage 4: production heat from a traffic file (done, Dec 2026)
+
+`flowscout heat --run DIR --file traffic.json|csv` matches a file of
+production request counts to the API calls the crawl recorded and adds a
+"Production heat" section to the report. It reads two files and calls
+nothing; it changes no flow. Code: `flowscout/heat.py`, stored in
+`RunResult.production_heat`, tests `tests/test_heat.py`.
+
+### Decisions (confirmed by the reviewer, with amendments)
+
+- **D1, a neutral file, not a backend.** Format `flowscout-heat/1` (JSON,
+  or CSV with `# key: value` header lines): `method, route, count` plus a
+  header with source, **the query that produced it**, period, **whether the
+  counts are sampled**, `count_unit: "requests"` and `excluded_windows`.
+  Readers for Tempo/Prometheus/Jaeger are separate and produce this file.
+- **`count` is requests, not spans.** One request that produced two spans
+  (old and new HTTP semantic conventions, client and server) must be one in
+  the file. Name aliases do not fix that (they unify names, the duplicate
+  span stays); the reader needs a one-request-one-span rule. Measured on
+  the demo: every `/api/cart` request had two server spans. The importer
+  cannot undo it; it can only say, in the header it requires, how the
+  numbers were made.
+- **D4, own traffic is excluded when the file is made**, not by the
+  importer: an aggregate cannot be subtracted from. The header lists the
+  excluded windows; the importer **warns** when the file's period overlaps
+  this run (or a `--known-run DIR`) and the exclusions do not cover its
+  whole window (a partial cover warns too). In real use the crawl runs on
+  staging and heat is read from production, so this mostly concerns a demo.
+- **D2, matching at API-call level.** A route template (`{id}`, `[id]`,
+  `:id`, `<id>`, `*`, or a concrete id) matches a recorded path segment by
+  segment; a call's own `{id}` fits only a template parameter (it must not
+  claim `/api/products/featured`); of several matching templates the one
+  with the most literal segments wins, an equal tie is reported (medium).
+  Heat is computed **per step**; a flow's heat is that of its last step.
+  The step's call is the "most specific": a mutating call over a read, then
+  the call fewest steps make, then more literal segments. The report names
+  the call it chose. A call that many steps make is **shared**: the flow
+  keeps the number but is marked medium, with how many steps share it.
+- **D3, confidence.** high = method and template matched, call not shared;
+  medium = shared, tied, or the file gives no method; low = matched by the
+  page's route only (a step with no API call); none = no route in the file
+  matches (not zero: unknown). Only high and medium are ranked (ties share
+  a rank). Hot = at or above the 75% quantile (`--hot-quantile`) of the
+  file's route counts, taken **after** dropping probes/static/no-route rows
+  (`--ignore` adds patterns), so 459 `route=nil` requests do not move it.
+- **D5, counts and ranks, not percentages.** Also: production routes no
+  step of the crawl calls are listed with a floor (`--min-count`), worded as
+  "no step of this crawl calls it", never "unused".
+- The endpoint table gains the matched production route and its count: the
+  per-product endpoints of Stage 1 can now be read as one template.
+
+### What it does not do
+
+- It does not feed identity: no fingerprint, flow identity, dedup or change
+  detection reads heat (a test fails if any of them imports it, and another
+  proves `flows.json` is byte-equal apart from the one new key).
+- No Tempo/Jaeger/Prometheus reader ships; the one used for verification
+  is a scratch script (query below). GraphQL is one route
+  (`POST /graphql`): all its operations are one shared call.
+- The web UI has no heat field yet.
+- A route written differently in the file than recorded (Next.js names
+  `/api/products/[productId]/index`) does not match until the reader
+  normalizes it: it shows as "no match", never as zero.
+
+### Checked live on the OpenTelemetry demo (Dec 2026)
+
+Crawl (25 flows) and a handoff (Add To Cart, Place Order) run first; then
+the demo's own load generator for 11 minutes with nothing else running; the
+file was made from Tempo 3.0 TraceQL metrics (scratch reader, not shipped):
+
+    {resource.service.name="frontend" && kind=server && span.http.request.method != nil}
+      | count_over_time() by (span.http.route, span.http.request.method)
+
+with `step=60s` (a step as long as the whole period returned no series),
+samples summed, and `.../index` stripped from Next.js route names.
+
+- **Own traffic:** a file for 14:36-14:52 that covers the crawl, with no
+  exclusion, produced the warning naming the crawl's window; the clean
+  window (14:41:30-14:52:30, 7046 requests, 2710 on named routes) did not.
+- **Matching:** the handoff's `POST /api/cart` matched `POST /api/cart` (191,
+  high, rank 1). In the crawl, `GET /api/recommendations` (699) and
+  `GET /api/products` (230) matched and were marked medium (shared by 5 and
+  9 steps); steps with no API call matched `/` and `/cart` by page, low, not
+  ranked. The production list showed `/api/products/[productId]` (355) as
+  "no step of this crawl calls it": true for this crawl's recorded calls (why the
+  crawl recorded no `/api/products/{id}` call was not investigated).
+- **`POST /api/checkout` did not match: no number, not zero.** On the demo's
+  Next.js server POST requests carry no `http.route` (24 `POST nil` rows),
+  so the file has nothing to match. Shown as "no match", never as 0.
+- **The weight order was not reproduced as stated, and it could not be:**
+  the generator's `flood_home` (weight 5) only requests `/` when a flagd
+  flag is on (it is not here), and `/api/recommendations`, `/api/cart`
+  also come from every page load, not only from the generator's own tasks.
+  What does follow from the generator's code and shows in the file:
+  `browse_product` (10) makes the product route the busiest API route
+  (322 + 33), and `add_to_cart`/`checkout`/`checkout_multi` together explain
+  `POST /api/cart` well above `POST /api/checkout`. A strict ranking of the
+  last pair would need a longer run; not done.
+- Before/after: no crawler code was touched; the existing 323 tests pass
+  unchanged, and a test shows `flows.json` is equal apart from the one key.
+
+## Review of the heat stage: five findings, what was done with each (Dec 2026)
+
+A code review of the Stage 4 commit found two defects in it (fixed in the
+commit: the empty-call dash showed as an escaped `&ndash;`; `Infinity` in a
+traffic file or a missing run directory ended in a traceback) and five in
+older code. Each is recorded here, fixed or not:
+
+1. **The trace backend's credential followed a redirect (fixed).**
+   `urllib` copies the headers it was given onto a redirected request, to
+   any host: the `Authorization` header and the tenant id would have gone
+   to whatever origin a gateway redirected to. `otel.fetch_trace` now uses
+   an opener that refuses a redirect to another scheme, host or port with a
+   plain error (no credential, no target URL in the message) and follows one
+   that stays on the same origin. Tests on real loopback sockets
+   (`tests/test_otel_redirect.py`). `http://` URLs with a credential are
+   still accepted: it is the operator's configuration, and loopback is the
+   normal case for a local Jaeger/Tempo; a warning for a non-loopback
+   `http://` with auth is possible later.
+2. **A step shared by flows was read several times after a reload (fixed).**
+   `otel._unique_steps` keyed steps by object identity; after `flows.json`
+   is reloaded each flow holds its own copy. Steps are now grouped by
+   (persona, start state, action, trace ids) and the reading is written to
+   every copy (two executions of one action have different trace ids and
+   stay two steps). The Stage 4 step table was checked: it keys steps by
+   (persona, start state, action) and never counted copies; a test shows a
+   reloaded run gives the same heat as the one in memory.
+3. **`flowscout footprint --url/--wait` on a run with no `otel_backend`
+   gave a misleading message (fixed):** the emptiness check now runs before
+   the overrides.
+4. **Generated Playwright selectors break on non-Latin text (not fixed; a
+   real bug, separate from this branch).** `playwright_codegen` dumps an
+   attribute value with `json.dumps` (ASCII escapes) into a string that is
+   itself dumped again, so a CSS selector for `aria-label="Café"` holds a
+   literal six-character escape (backslash, u, 00e9) and matches nothing. The crawler's own replay is fine
+   (`actions._css_string`). It hits any non-English UI (Russian/Ukrainian
+   sites FlowScout has already crawled). To do after this branch merges:
+   build the value with the same CSS-string escape (only `\` and `"`), add
+   a test with Cyrillic text and a newline.
+5. **Link-cluster collapsing can push navigation pages out of the breadth
+   limit (known limit, option off by default).** With `collapse_link_clusters`
+   on, any 3+ links shaped `/a/<x>` (a sidebar of `/settings/profile`,
+   `/settings/security`, ...) are a cluster; all after the first two sort
+   behind other candidates and `max_breadth_per_state` can cut them. The
+   option's docs said each link is still explored; that holds only without a
+   tight breadth limit. To measure when it comes up: a site with a
+   settings-style sidebar and a breadth limit near the number of actions.
+   A possible fix is exempting links that appear on most pages (global nav).
+
+### Heat: a request path where the source has no route (done)
+
+The Stage 4 run on the demo showed the most valuable action missing from
+the heat map: `POST /api/checkout` has no `http.route` on a Next.js server
+(`POST nil` rows), so it matched nothing. That is not specific to the demo:
+any stack whose instrumentation sets no route loses exactly those requests,
+and Stage 5 would weigh the blast radius without them. A row of the heat
+file may now give `path` (the concrete `url.path`) instead of `route`: ids
+are folded to a placeholder, the row is matched as a path, never above
+**medium**, with the reason shown, and a route template for the same call
+wins over a bare path. CSV: a `path` column may replace `route`. The reader
+takes the path as a fallback when the route attribute is absent.
+
+### Checked again on the demo: double counting, and the checkout (Dec 2026)
+
+Three minutes of the load generator (16:08:30-16:11:30 UTC) read from Tempo
+immediately (its metrics window is short: the run an hour earlier could not
+be queried any more), compared with an independent count: the envoy
+`frontend-proxy` ingress spans per URL.
+
+- **Every request has two server spans in `frontend`, never one span with
+  both attributes**: for each route `all = with http.request.method + with
+  http.method` exactly (`/api/cart`: 406 = 203 + 203; both-at-once: 0).
+  Static assets (route `nil`) have only the new attribute.
+- **Envoy's count against the two rules** (cart 203, currency 49, shipping
+  25, data 55, recommendations 152, checkout 6): the *new attribute only*
+  rule is exact for all of them except recommendations (147 against 152,
+  -3%: five requests whose new-attribute span is missing). The
+  *larger of the two* rule fixes recommendations but breaks checkout: for
+  one request the two spans disagree about the route. The reader therefore
+  counts the new attribute only, the undercount stays, and this is a
+  reader rule recorded here and in the file's `query` header; the importer
+  cannot repair it.
+- **`POST /api/checkout`, the missing action, now matches.** Its spans have
+  no `http.route` but carry `url.path`; the reader writes those requests as
+  `path` rows (6, equal to envoy's 6). One more span names the route
+  `/api/checkout` (1), so the file has a route row and a path row for one
+  call: they are added (7), the flow is **medium**, and the report says
+  that the result is an overcount if the file counts the same requests
+  in both. (The first version preferred the route row and would have
+  reported 1.) The file is expected to put requests with a route and
+  requests without one in separate rows; if a reader cannot guarantee that,
+  the sum is an upper bound.
+- The rest of the run: `POST /api/cart` matched (43, high, rank 1),
+  checkout rank 2, medium.
+- Still the reader's job, not the importer's: one request one span, route
+  names written the same way as the recorded paths (`.../index` stripped).
+
+A second review of these fixes found only small things, all fixed: the
+redirect refusal compared raw `netloc` strings (so `http://h` and
+`http://h:80` differed) and its message could carry a `user:pw@` part of the
+configured URL (now host and port only, the response is closed, and the same
+holds for every error `fetch_trace` raises); the now unused `_unique_steps`
+was removed; copies of a shared step get a deep copy of the footprint; a path
+row in the "not called by the crawl" list is marked as a path; the same path
+listed twice is a repeated row (different ids folding into one is not).
+
+## Blast radius, Stage 5a: which flows touch a component (done, Dec 2026)
+
+Stage 5 design (confirmed by the reviewer, with amendments) is split in
+three: **5a** `flowscout blast` (this entry: analysis of the footprints in
+`flows.json`, no browser), **5b** a replay mode that records every step and a
+`rerun` command, **5c** `verify` (control run, fault run, per-step verdicts).
+5a code: `flowscout/blast.py`, stored in `RunResult.blast`, tests
+`tests/test_blast.py`.
+
+### The main finding of the design review: touched is not needed
+
+A footprint lists what a step's trace passed through. On the demo `ad`,
+`recommendation`, `currency` and `flagd` are in every step, and the cart
+works without `ad`. So a blast radius from footprints is an **upper
+estimate**. The wording follows: the group is called **touched**, the report
+says "an upper estimate; touched is not needed", and the word "depends" is
+kept for the verdict "confirmed" of a run with the component broken (5c).
+A test fails if the blast section of a report says "depend".
+
+### Groups and units
+
+- Per component and flow: **touched** (a step has it in its footprint; a
+  sighting in a partial reading still counts), **not touched** (every step of
+  the flow read completely, finished, and the component in none) and
+  **unknown** (no trace ids, not read, no trace found, partial reading, step
+  not executed, or a request that had not finished). Absence is evidence only
+  from a complete reading of a finished request.
+- Units: `service:NAME`; `db:SYSTEM@ADDRESS`; `queue:SYSTEM:DESTINATION`.
+  A database is named by its **address** because an operator stops
+  `valkey-cart`, not "redis": the footprint now carries `db_instances`
+  (from `server.address`/`server.port`, or the older `net.peer.name`/
+  `net.peer.port`, only on database spans, only a bare host name or IPv4
+  address plus port; a connection string, credentials, a path or anything
+  else is dropped, not trimmed). Where the spans have no address the unit is
+  the coarse `db:SYSTEM` and the report says so. Checked against a real trace
+  of the demo (`tests/fixtures/otel/tempo_v1_db_address.json`: `redis@valkey-cart:6379`).
+- Weights come from Stage 4 heat when it was imported: for a component, the
+  request counts of the production routes behind the touching flows, each
+  shared route once, high and medium matches only. Ranked, not shown as a
+  share. Components touched by 90% of flows are marked.
+
+### A defect found on the way, fixed in the footprint (Stage 3)
+
+`status: complete` says the trace stopped growing, not that the request had
+ended. On the demo a "Place Order" step came back `complete` with 4 spans
+(frontend, frontend-proxy) because `POST /api/checkout` was still pending when
+the 1.5 s step window closed; with nothing else in the report that read as a
+checkout that touched two services. The footprint now carries
+`unfinished_calls` (the step's calls that were pending or failed), the report
+marks such a step, and `blast` treats it as unknown for absence. Footprints
+read before this change are marked too (derived from the step's recorded calls).
+
+### What 5a does not do
+
+- It says nothing about what a flow needs. Only 5c can.
+- A flow whose steps carry no footprint (the crawl had no `otel_backend`) is
+  "unknown" everywhere. The 25-flow demo crawl used here for Stage 4 had no
+  backend configured, so only the two handoff flows have footprints.
+
+### Mutation runner fault (found, fixed)
+
+While checking 5a the mutation script left Python's bytecode cache stale: a
+mutation and the restored file had the same size and were written in the same
+second, so tests ran against the old code. The runner now runs with `-B` and
+clears `__pycache__` around every mutation, and all mutation sets of this
+work were re-run: every current mutation is caught (a few stale entries in
+old sets no longer match the code and were replaced by new ones).
+
+### Checked live, and what the review of 5a changed (Dec 2026)
+
+On a fresh handoff with `otel_backend` (Jaeger) the footprints now name
+`db:postgresql@astronomy-db` and `db:redis@valkey-cart:6379` (the unit
+`docker stop valkey-cart` acts on) and `queue:kafka:orders`, which only the
+Place Order flow touches (the other flow: "not touched", read completely).
+`ad`, `recommendation` and the rest are touched by both flows, as expected.
+
+- **Even a healthy `POST /api/checkout` is still pending when the step
+  window closes.** The recorder waits at most 1.5 s (`actions._wait_for_api_calls`,
+  not configurable); a checkout (payment, shipping, email, kafka) takes
+  longer, so Place Order is `complete` with 75 spans (a longer wait showed
+  155-173 earlier) and now carries `unfinished_calls`. Consequence for 5b/5c:
+  a verification run needs a configurable, longer wait for such a step, or
+  every checkout verdict would be "unknown". Planned in 5b, not changed yet.
+  (That first demo checkout service was also unhealthy and was restarted;
+  that is why the earlier run showed a 4-span footprint.)
+- Review findings, fixed: a request the browser cancelled on navigation
+  (`net::ERR_ABORTED`) counted as unfinished and would have made a step
+  "unknown" for every component -- the recorder now keeps the fact `aborted`
+  (never the error text), the report words it "cancelled by the browser" and
+  does not style it as an error; a coarse `db:redis` unit was "not touched"
+  by flows whose spans carried an address -- an instance now counts as
+  touching its coarse unit; the heat weight keyed a route by the call's
+  wording (`GET /cart` and `page /cart` counted twice) -- now by (method,
+  route); `blast` stayed in `flows.json` when `footprint` or `heat` rewrote
+  the data it is derived from -- every write now recomputes it; `ubiquitous`
+  needs at least 5 flows; addresses are matched in full (a trailing newline
+  or non-ASCII digits no longer pass); `blast` no longer reports an internal
+  `KeyError` as a usage error.
+- Review finding, not fixed (older code, Stage 2): in
+  `trace_propagation._handle_document` a `route.fulfill` that raises after
+  the response was fetched leaves the route unresolved, so the navigation
+  waits out its timeout and the step gets an error that is really a harness
+  artifact. Fix when touched: `abort()` (or `continue_` for GET/HEAD) in a
+  guarded `except` after a failed `fulfill`.
+
+A second review of the 5a fixes, and what was done with it:
+
+- **Reversed in the conservative direction:** a request the browser cancelled
+  (`aborted`) counts as unfinished again, worded "(cancelled by the browser)".
+  The server may still have been working on it and its trace can be short and
+  quiet, so it must not prove a component "not touched". The recorder still
+  keeps only the fact `aborted` (never the error text), and the report does not
+  style it as an error (the endpoint table says "cancelled"). The cost: a step
+  whose request was cancelled on navigation is "unknown" for blast.
+- Old footprints: a "complete" footprint without `db_instances` (read before
+  addresses were captured) is read again by `flowscout footprint` (a vanished
+  trace keeps the old reading); until then blast says "read before addresses
+  were captured" instead of blaming the spans.
+- Instrumentation that sets `server.port` on only some spans of a server no
+  longer makes two units: `redis@h` joins the single `redis@h:PORT`.
+- A stored blast that cannot be recomputed no longer stops the command
+  rewriting the run: it is dropped with a message. `flowscout blast` analyses
+  once.
+- **Known limit, not fixed:** a long-poll or SSE request is `pending` at the
+  end of every step, so every step reads "unfinished" and no flow can be "not
+  touched". The recorder does not mark repeats in the stored calls; excluding
+  pollers needs that mark. Seen on no demo so far.
+
+### Two items from the 5a review, closed before 5b (Dec 2026)
+
+- **A route is always ended, also when `fulfill` fails (Stage 2 code, fixed).**
+  `trace_propagation._handle_document` left the route unresolved when
+  `route.fulfill` raised after the response had been fetched, so the page's
+  request waited out the action timeout. That matters for 5b: a run with a
+  backend down breaks connections and pages closing under it often, and a hang
+  caused by FlowScout's own handler would have been read as an effect of the
+  fault. Now a failed `fulfill` is noted (`document-fulfill-failed` in the
+  step's trace note, the error in its errors) and the route is ended by
+  method: a GET/HEAD goes back to the browser (a repeat is harmless), anything
+  else is aborted, never sent a second time; a route that cannot be ended any
+  more (already handled, page gone) is ignored. Our own trace id still counts
+  as sent (the server saw the request). Fake-route tests for every branch;
+  the earlier "no second send" test now also asserts the abort.
+- **Consequence of the long-poll limit, stated so nobody takes it for a
+  blast bug:** on an app with a long-poll or SSE request, every step ends with
+  that request `pending`, so `blast` never says "not touched", only "unknown".
+  The estimate is still right about what it does say ("touched").
+
+### Review of the fulfill fix (b055677): fixed and left open
+
+Fixed: an f-string in `report.py` (unseen-production-rows table) reused its quote inside the expression, a SyntaxError on Python 3.10/3.11 that `pyproject` allows; the optional note is now built before the f-string. `heat.parse_time` now normalises fractional seconds to 6 digits (nanosecond timestamps from exporters failed on < 3.11); test added.
+
+Not fixed, recorded:
+- `BrowserClosed` handling is bypassed when `context.close()` in the `finally` of `_run_path` raises, and `resume_flow` / `explore_combination*` lack the same handlers.
+- `otel.parse_spans`: spans without ids all collapse to the key ('', ''), so only one survives.
+- A truncated `textSourceValue` can be used for an exact locator.
+
+### Python 3.10 / 3.11 run (docker python:3.10, python:3.11, full suite)
+
+Result: no syntax error on either. 3.10: one failure, `test_a_redirect_to_another_origin...[308]` (urllib before 3.11 does not follow 308, so the redirect is refused as "answered HTTP 308", equally safe; test now accepts that message; a same-origin 308 is therefore not followed on 3.10). 3.10 and 3.11: 4 errors in `test_trace_route_cleanup.py` when run in the full suite ("Playwright Sync API inside the asyncio loop": an earlier test leaves a loop running on Linux; the file alone is skipped, not failing). NOT covered: the 31 browser tests are skipped in the containers (no Chromium), so the browser paths were not run on 3.10/3.11.
+
+To fix BEFORE merging the branch: `BrowserClosed` bypassed by `context.close()` in the `finally` of `_run_path` (an interrupted run can look normal again, a hole in guarantee A).
+
+### Before merging the branch (checklist)
+
+- [x] Event loop left running in the full suite: `tests/test_replay_locators.py` started the Playwright driver and, when Chromium could not launch, skipped WITHOUT stopping it, so every later sync-Playwright fixture (the route-cleanup tests) errored. Only happens where Chromium is missing; with Chromium (the main Windows environment) the four tests pass (checked: 4 passed). Fixed (`pw.stop()` before the skip). Without Chromium they are now skipped, not errors.
+- [x] Browser tests on 3.10 and 3.11: python:3.10 / python:3.11 containers with `playwright install --with-deps chromium`, full suite: 3.11 486 passed; 3.10 485 passed, 1 failed once (`test_an_xhr_redirect_outside_the_app_leaks_and_is_detected_and_reported`), which passed 3 of 3 times when the file was re-run alone: timing flake, cause not found, still open. 3.12 not run.
+- [ ] `BrowserClosed` bypassed when `context.close()` raises in the `finally` of `_run_path`; missing handlers in `resume_flow` / `explore_combination*` (an interrupted run can look normal again).
+- [x] **Redirect-leak detection misses sometimes: fixed by reading every redirect hop from the browser's own CDP Network events.** Cause (measured): with a Playwright route installed, Playwright sometimes does not report a redirect hop at all, although Chromium sends the headers to the redirect target. A minimal script (route on, tagged fetch redirected to another origin, fresh browser each time): Playwright 1.65.3 on Python 3.10 missed the hop 10 of 120 times, Playwright 1.62.0 3 of 120; a CDP `Network` session beside it saw every hop (0 misses in 240); without the route nobody missed (0 of 120 and 120). So it is not a timing race, and two timing fixes (keep the listener until tagged requests finish; keep the route installed meanwhile) were tried, measured (still 8/50 and 14/50 on 3.10) and reverted. The fix: `trace_propagation.HopWatcher` reads `Network.requestWillBeSent` / `responseReceived` / `loadingFinished` / `loadingFailed` per chain (CDP `requestId` is the same over a whole redirect chain) and checks the host of EVERY hop, not the final URL, so a chain that leaves for an SSO/third-party host and returns to the app is caught; after the action `TraceInjector.finish_hops` waits at most 2 s, and only while a tagged request has had no final answer (a 302 is not final), does a CDP round trip so earlier events are in, then adds the hosts to `redirect_leak_hosts`. Playwright's own `on_request` stays as a second source. Tests: tests/test_trace_hops.py (13: pure hop logic, the waiting, and two real-browser tests with Playwright's own request events switched off, so only CDP can find it), 10 of 10 mutations killed. Criterion: the fixture file + the new file 50 runs in a row without a failure on python:3.10 (0 of 50; it was 5/25, 3/25, 3/25, 8/50, 14/50) and on 3.12.1 (0 of 50); full suite 499 passed. Upstream: this is the known Playwright issue microsoft/playwright#44117 ("no `request` event for the target of a cross-origin redirect while a route is installed (Chromium)", reported 2026-11-14, closed 2026-11-20 after the report was passed on to Chromium, crbug 588328245). Its analysis: Playwright starts Chromium with `AvoidCorsURLLoaderRestartOnRedirect` in `--disable-features`, so a request that starts on the page's own origin and is redirected to another origin is re-issued as a new interception job without `redirectedRequestId`, and Playwright drops the redirect's events; the fix PR #44150 was closed unmerged. Checked 2026-12-07: not fixed in the newest release on PyPI (1.65.3), where our script still shows 10 misses in 120 (so a report of ours would be a duplicate; none was filed). Popups: each new page of the context gets its own CDP session while the action runs (a sign-in window opened by the click is watched too; chains are keyed by session and requestId; every session is detached at the end; tested in a real browser with Playwright's own request events off). One wait, one ceiling: the redirect watch is part of `_wait_for_api_calls` (`also_pending`), not a second wait after it, so the step waits at most `max_wait_ms` once (1500 now; the 5b `api_wait_ms` becomes that same ceiling). After this change the fixture file + tests/test_trace_hops.py ran 50 times in a row without a failure on python:3.10 (0 of 50) and on 3.12.1 (0 of 50); full suite 506 passed. Limits: a popup's session is opened after its `page` event, so an XHR the popup fires in its very first milliseconds is seen only by Playwright's events (sign-in popups mostly navigate by documents, which the injector handles separately; the standard way to close that race, if it is ever needed: CDP `Target.setAutoAttach` with `waitForDebuggerOnStart`, which pauses a new page until a session is attached, so its first milliseconds are not lost); a long-poll that never answers costs up to 2 s on its step; a hop Chromium blocked before sending (for example Local Network Access) is still reported, as before (the report says the headers "followed" the redirect: the hop was requested, not proven sent).
+
+Python of the main environment: 3.12.1 (full suite 486 passed on the current code).
+
+
+### Stage 5b, step 1: `limits.api_wait_ms` (own commit, before `record_steps`)
+
+The ceiling of the wait after a step for the requests it started (API calls and redirect hops, one wait, one ceiling) is now a config value, `limits.api_wait_ms`, for every mode. Default 1500 (the value that was hard-coded, so a crawl without the key behaves as before; the default is a named constant, `DEFAULT_API_WAIT_MS`). `rerun` will ask for about 10000. It is a ceiling, not a pause: the wait ends as soon as nothing is pending (tested: with 10000 the steps are not 10 s longer). Valid: a whole number 0..120000 (0 turns the wait off); anything else is an error, and `crawl` refuses it before a browser starts (a ceiling that silently stayed at 1500 would make the setting lie). The wait exists in three places of `perform_action` (direct navigation, select, click): each is tested against a real 700 ms request (default: finished; 150: recorded as pending; 10000: not longer). Mutation-tested: 12 of 12 killed (value ignored at each of the three places, default changed, bool accepted, either bound dropped, not passed by `_run_path`, no early validation, ceiling turned into a pause). Not done: the web UI's default `limits` do not list the key (it is optional, the default applies).
+
+### Stage 5b, step 2: `record_steps` (a `step_log` for the replay, own commit)
+
+`_run_path(..., step_log=[])` is the replay mode a rerun needs: it observes EVERY step of the path (API calls, trace ids, answer status) instead of the final one, one `StepObservation` per step, and a last one with `error` for the step that raised (the replay stops there, as before). Default off (`step_log=None`): then `observe` is exactly the old `is_final` and nothing else differs. With a step log the calls are recorded whatever `record_api_calls` says, and the steps are tagged only when `otel_propagation` is on.
+
+Neutrality, shown with an instrument that can tell (before = f2dee38, the commit before 5b; after = the working tree with `api_wait_ms` and `step_log`):
+- saucedemo (live), semantic dedup off, 5 crawls: base twice, new, and base/new with `otel_propagation`: states 19, flows 59, 0 checkpoints; flow shapes (signature, outcome, from/to fingerprint, API calls, answer status, trace presence) IDENTICAL in every pair, including base against base. Honest limit: saucedemo has no same-domain XHR, so it shows no API calls and no trace ids, and cannot show what recording or tagging does; it only shows exploration is unchanged.
+- a local app with real XHR, recording and propagation on, fixed port, base twice and new twice: 8 flows, API calls on 8 transitions, trace ids on 13; flow shapes AND the requests the app received (method, path, whether `traceparent` was present, counted) identical in all five pairings. Control: with the code deliberately broken (`observe = True`, i.e. every step tagged), the received requests DIFFER (extra tagged `/about` and `/api/about-load`), so the comparison can tell. A first version of this comparison looked at `flows.json` only and could not see that break (tagging a non-final step leaves no trace in the file): it was replaced by the request log.
+- tests/test_record_steps.py (5): every step observed with its own calls and its own trace; the last log entry equals the plain replay's final step; without a log the first step gets no recorder and no injector (a spy), with a log both; a raising step is logged and stops the replay; the log records calls even when the config does not. Mutation-tested: 9 of 9 killed (after one added test for the recording-off case).
+Cleanup note: crawls from the repo directory wrote `projects/saucedemo/state.json`; it is not tracked.
+
+### Stage 5b, `rerun`: agreed design (additions after review) and a state slip
+
+Agreed: `rerun` is its own compact format, `flowscout-rerun/1` (not a `RunResult`: no states or candidates, nothing that could write `projects/*/state.json` or touch flow identity). Set of flows for a component: touched + unknown + a negatives sample (`--negatives N --seed S`) drawn once at `blast` time from the flows read completely as "not touched" and stored in `blast.json`, so control and fault replay the same set. A step that fails is compared, not dropped: later steps are "not reached"; a step failing in the control run turns the whole flow "unknown" (environment noise). Mutating steps (the handoff replay included) run only with `--include-mutating`.
+
+Added by the review:
+- `rerun` ends with the same footprint read as a crawl (quiet period) over every traced step; `flowscout footprint` can read `rerun.json` later as it reads `flows.json`. Feasible as designed: `otel._read_steps` only needs `.trace_ids` and `.backend_footprint` on each step, so a step record with those two fields and a small adapter for the grouping is enough.
+- Per step also the resulting state fingerprint and the validation signals (the fourth difference `verify` looks at). They come from `_discover_state` after each step in step-log mode only, on a throwaway run so no checkpoint leaks into anything; it costs one discovery per step, in a rerun only.
+- Header of `rerun.json`: `format: flowscout-rerun/1`; the reference run (path, run id, sha256 of its `flows.json`); sha256 of `blast.json`; parameters (`wait_ms`, `include_mutating`, label, FlowScout commit); start and end time. `verify` refuses to compare a control and a fault run whose reference run, `blast.json` hash or parameters differ.
+- A line in the rerun output that API calls were recorded for the rerun even where the run's config had `record_api_calls` off (the step log records them regardless).
+
+State slip, found by the review and repaired: the five neutrality crawls (2026-12-07) ran from this repository, and the two "new" ones wrote nine extra flow identities (`last_seen_run` out_new_otel) into `projects/saucedemo/state.json`, the baseline change detection compares against (a later saucedemo crawl would have shown them as disappeared flows). The file held nine entries from the 2026-09-18 run, none confirmed or linked to a TCMS case. The nine extra ones were removed through `project_state`; the nine September entries are byte-for-byte equal to before, other keys unchanged (a backup of the state as found is in the scratchpad). The base-code crawls ran in a separate worktree, so their state files went away with it. From now on, verification crawls get their own project name (not a tracked project's).
+
+### Stage 5b, `rerun` part 1: the set a rerun replays (`flowscout blast --component X --negatives N --seed S`)
+
+Review points taken into the design before any rerun code: (1) the header of `rerun.json` hashes the STRUCTURE of the reference run, not its `flows.json` (which `footprint`, `heat` and `blast` rewrite without changing what a rerun replays); (2) the label (control / fault) is not part of the parameter check: `verify` compares everything else and checks only that one run is `control` and the other `fault`; (3) `rerun` only RECORDS (every step, the step that failed, and "not reached" after it); every comparison and verdict lives in `verify` (5c), so verdict logic can change without re-running an experiment.
+
+Done in this part:
+- `blast.structure_hash(run)`: sha256 over the run id and, per flow (sorted), id, persona, status and every step's from/to fingerprint, normalised signature, label, replay metadata and outcome. Footprints, heat, blast and API calls are left out. Tested: unchanged by footprints/heat/blast, moves with each structural field (9 cases), independent of flow order, survives a `flows.json` round trip.
+- `blast.flow_set(run, component, negatives, seed)`: touched + unknown + a seeded sample of flows read COMPLETELY as not touching the component (never from unknown or touched). Drawn from the sorted pool, so the draw does not depend on flow order; listed in flow order; the request, seed and size of the pool are recorded; fewer eligible flows than asked uses all of them and says so; 0 is allowed, a negative number and an unknown component are refused. Default 5 negatives, seed 0.
+- `blast.json` now carries `set` (that, plus `reference`: run id and the structure hash) next to the existing `component` detail; the CLI prints what was drawn. Mutation-tested: 17 of 17 killed.
+- `analyze` was refactored (`_prepare`, `_classify`) so both share one classification: its output is unchanged on all 10 saved runs with footprints that were compared before and after (identical), and the 37 existing blast tests pass unchanged except the CLI message.
+
+### Process: a red test run can no longer be committed
+
+The commit after part 1 went in with one failing test because the chain "run tests, then commit" did not stop on a red run. Fixed in the repository, not in habit: `.githooks/pre-commit` runs the whole test suite and refuses the commit if it is red, UNLESS every file of the commit is documentation (`.md`); anything else (code, test fixtures such as the recorded Jaeger/Tempo JSON, configs, `pyproject.toml`, the hook itself, deletions) runs it, so a new kind of file cannot slip through (first version ran only for `.py`; the review pointed out that fixtures and configs break tests too); installed with `git config core.hooksPath .githooks` (a clone must run that once; hooks are not copied by git on their own). Proven by committing a deliberately failing test: the hook ran the suite (553 passed, 1 failed) and refused (exit 1), and the log did not move. A commit of `.md` files only skips the run (checked: a docs-only change exits 0 at once; a staged JSON fixture and a deleted file both start the suite). `--no-verify` is not used.
+
+### Stage 5b, `rerun` part 2: the core (`flowscout rerun --run DIR --blast blast.json --label control|fault`)
+
+Replays the blast file's set (touched, unknown, negatives, in that order) in fresh browser contexts through the crawl's own `_run_path` with a step log, and RECORDS; no comparison, no verdict word anywhere in `rerun.json` (tested).
+- `rerun.json` (`flowscout-rerun/1`): header = format, label, reference (run path, run id, structure hash), blast (path, sha256 of the file's bytes, component, negatives), params (wait_ms, include_mutating, FlowScout commit + dirty flag), start/end times, run status, notes. Per flow: group, persona, started/finished, `replayed`, checkpoints, and per step the reference's label/signature/risk/outcome/from/to, a status and, for steps that ran, the observation (API calls, trace ids, answer status, the state fingerprint and url pattern it left, validation errors, captcha flag, state note; `backend_footprint` is null until part 3).
+- Step statuses: `ran`, `failed` (kept with its observation and error), `not_reached` (after a failure, after a withheld step, a start page that would not load, a browser that vanished), `withheld_mutating` (without `--include-mutating`), `withheld_destructive` (never replayed), `not_executed_in_reference` (the reference skipped/errored/was blocked there), `handoff_not_replayed`. Runnable steps are always a prefix of the flow.
+- A browser that vanishes stops the run (`run_status: stopped: ...`), the rest is `not_reached`; one flow raising does not lose the others. A note says API calls were recorded although `record_api_calls` is off in the reference config. A blast file drawn from another run is refused (structure hash), as are a bad label, a flow the run lacks and a flow in two groups. The footprint/heat/blast passes do not invalidate the blast file (tested).
+- Identity guard: no module that decides a fingerprint, flow identity, dedup, change detection or project state imports `rerun` (tested).
+- Tests: 33 (plan, recording, header, refusals, a real Chromium rerun that proves a mutating step does not reach the server without the flag and does with it, a real failed step, CLI end to end). Mutation-tested: 29 of 30 killed; the survivor (`return` -> `continue` in `_prefix`) is equivalent, because non-pending steps always form a suffix.
+- Found while testing: the "not reached after step N" text counted from 1 while `failed` counted from 0; both are 0-based now.
+
+Not done yet (parts that follow): the footprint read pass at the end of a rerun and `flowscout footprint` reading `rerun.json` (part 3); replaying handoff flows (part 2b; they are listed as `handoff_not_replayed`); `verify` (5c).
+
+### Review of part 2, and the first live control run (Dec 2026)
+
+Review points taken: (1) text a person reads counts steps from 1 ("after step 2: ..."), the indexes inside the JSON stay 0-based (tested both); (2) the "runnable steps are a prefix" invariant is no longer implicit: `_prefix` raises `AssertionError` if a pending step follows one that cannot run, so the old equivalent mutant is gone (both new mutants killed); (3) for `verify` (5c): the `dirty` flag of the FlowScout commit WARNS when the control or the fault run was made on uncommitted code, and a different commit between the two runs REFUSES the comparison; (4) the order of what remains: part 3 (footprint read at the end of a rerun, `footprint` reading `rerun.json`; without it `verify` has little to compare), then part 2b (handoff replay: on the demo, checkout is reachable only through a handoff, so the main acceptance experiment paymentFailure -> Place Order needs it), then 5c, then acceptance.
+
+First live run (OpenTelemetry demo, `service:cart`, 3 negatives, `--label control`, reference = a fresh crawl with tagging + Tempo, 36 flows / 65 steps with a footprint): 11 flows in 32 s, 19 steps ran, 1 withheld (mutating "Add To Cart"), 1 failed, 0 crashes, `run_status` complete. What it showed, none of it a rerun bug, all of it input for `verify`:
+- All 19 steps that ran reproduced the reference state fingerprint exactly (0 differ). A state comparison is a usable signal on this app.
+- The failed step ("Open Red Flashlight", a negative flow) is a product link from a recommendations strip that shows different products on each load; the replay's own message says so. In `verify` a failing step in the CONTROL run makes the flow `unknown`, as agreed: here it would be exactly right.
+- API calls differ from the reference in 14 steps, but only in which product images (`/images/products/*.jpg`, the image-provider) were requested: the page picks its images per load. A `verify` that compared API-call lists would call every flow "different". It must compare backend footprints (services, databases), not asset URLs.
+- One step ("Fill form and submit Cart icon", the currency form) gave 10 calls + 10 traces in the reference and 0 + 0 on most replays; replayed alone 12 times (6 with a 10 s ceiling, 6 with 1.5 s) it gave 10 once, so it is the app/browser cache deciding whether the images are fetched again, not the wait ceiling or the step log. Consequence for `verify`: a step with no trace ids has no footprint and must read "not observable" (so the flow stays `unknown`), never "silent" (not touched).
+- The state fingerprint of that same step was different once in 12 (the demo's own variance). One more reason the control run exists and why it is made on the whole set.
+
+### Second review of the live run: three points (Dec 2026)
+
+1. **Images in `api_calls`: fixed at the source.** The recorder already took only `xhr`/`fetch`; the demo's own JS `fetch()`es every product image (measured in a browser: 10 `fetch` + 2 `image` requests on the home page), so the type filter let them through, and they were in the endpoint map, the heat matching and the recorder everywhere. Now a response whose content type starts with `image/`, `font/`, `audio/` or `video/` is dropped from the recorded calls (an in-flight asset still holds the wait until it answers, then disappears); `"api_ignore_content_types"` replaces the list, `[]` records everything. Trace tagging is NOT changed: the image requests still carry `traceparent`, and the image-provider service really is in those steps' footprint (it is real backend work). Tests: 9 + 7 parametrised (fake objects); mutation-tested, 5 of 7 killed, the two survivors are equivalent (`startswith(())` is already False, so the empty-list early return is redundant; the `del` of the request map entry only frees memory). Live check: the same 11-flow control run before and after: 21 recorded calls after, 0 of them images, all `/api/*`. Existing flows.json files keep their image entries (a change in what is recorded, not in identity).
+2. **The reference can be the outlier; two controls.** Agreed. First data: two control runs of the same set (the first before the image filter): status 0 of 21 differ, state fingerprints 0 differ, `/api/*` call paths 0 differ (every difference in call lists is an image), and "has trace ids" differs in 2 steps, both the currency-form step below. For the acceptance: TWO control runs on the whole set and one after each fault restore; where the two controls disagree the step is unstable and `verify` says `unknown`, not a verdict. Whether one control is enough in everyday use is decided from the acceptance data, not assumed.
+3. **"Fill form and submit Cart icon (currency_code=...)": the cause.** The cart icon is a link in the page header; the header also holds the currency `<select>`; `closestFormLike` (no `<form>`, falls back to the closest ancestor holding an input/select within 200 descendants) returns the header, so the icon counts as a form submit and the replay FILLS the currency select (value `(selected)`) before clicking the icon. That is a real side effect of the step, it explains why the step's calls and traces are unstable (the select's change reloads the page or not), and it makes the report label misleading. Not fixed here (it touches how steps are performed and fingerprinted, which needs its own before/after proof): a header container that merely contains a select should not count as the icon's form. Open. Effect on risk NOT established: `risk.classify` is given the element's own text ("Cart icon"), not the described label, at the call sites looked at; whether the form-submit treatment changes a step's risk elsewhere is to be checked when this is fixed.
+
+### Form detection: the crawler no longer changes a page's select before a click (Dec 2026)
+
+**The bug.** A control with no real `<form>` around it took the closest ancestor holding an input/select/textarea (at most 200 descendants) as its "form", and before the click `fill_enclosing_form` ran `select_option(index=1)` on every `<select>` in it. On a page with one select anywhere near the page's header or content, every button and every link without a real `href` (including `href="#"`) first changed that select: saucedemo's sort order in 150 of 262 steps of one crawl (175 of 439 in a saved run), the OpenTelemetry demo's currency in 25 of 63 (the "Cart icon" step, the cause of its unstable replays). The label said so ("Fill form and submit "Open Menu" (product-sort-container="(selected)")") and nobody read it as a side effect. Two copies of the JS (discovery, action time) did this; there were no tests on it at all.
+
+**The rule** (one shared source for both places, tested to be identical; the real `<form>` case is unchanged unless it is the whole page):
+1. A real `<form>` that is, or contains, page chrome (`header`, `nav`, `footer`, `[role=banner|navigation|contentinfo]`) is a page wrapper (ASP.NET WebForms puts the whole page in one `<form>`), not a form; the formless search below applies instead.
+2. Without a real form, the climb stops at page chrome: a container that is, or contains, chrome is a page region.
+3. Only a button-like control (`button`, `input` submit/button/image, `role=button`) can submit a formless container; a link next to a select is a link. A behaviour change on purpose: `<a href="#">` as a "submit link" in a formless container is no longer a submit.
+4. Inside page chrome a formless container holding only a `<select>` (language / currency switch) is not a form; it needs a text field (a search box).
+`aside` is NOT chrome on purpose (a sidebar filter panel is a real formless form). No `legacy` switch: the old behaviour is a bug that silently changes the app's state.
+Known limit: in a wrapper form (WebForms) a submit LINK (`href="javascript:__doPostBack(...)"`) outside any local group no longer fills anything.
+
+**Tests.** `tests/test_form_detection.py`, 27 in a real Chromium on fixture pages (header link beside a select, page-wide container, a real form, a React-style login card, a header search without `<form>`, a quantity select beside its button, link vs `button`/`input`/`role=button`, the WebForms wrapper, every kind of chrome, discovery and action time agreeing on every control, one source for both). On the old code 7 of them fail (the behaviour ones) and the retention ones pass. Mutation-tested: 18 of 18 killed.
+
+**Before / after** (same config under its own project names, worktree of the previous commit vs this one):
+- saucedemo (59 flows, 19 states, 262 steps in both): steps with the "Fill form" label 209 -> 59 (the remaining 59 are the real login and checkout forms); 150 labels changed, all of them that drop; 0 new "Fill form"; action signatures 0 changed, outcomes 0 changed; the state fingerprint after the step differs in 98 steps (the page was re-sorted before) and 15 of 19 states are shared. The count of unique flows moved 9 -> 12 (labels no longer all read alike, so semantic dedup merges fewer).
+- **TCMS coverage on saucedemo changed, as the review expected:** "TC-10 Sort inventory items by price" was `covered` before ONLY by the flow `Login -> Fill form and submit "Open Menu" (product-sort-container=...)`, i.e. by the accidental sort; it is `not_found` now (the crawler does not exercise the sort control). "TC-04 View shopping cart contents" was `not_found` and is `covered` now (`Open "Cart, empty"`). Earlier coverage numbers on saucedemo include that false positive.
+- OpenTelemetry demo: "Fill form" 25 -> 2 (both are "Add To Cart" beside its quantity select, a real form); the replay of the "Cart icon" step, now `Open "Cart icon"`, is identical 12 of 12. The crawl size on the demo is NOT comparable between runs (10/29, 7/23, 10/30 states/flows with the same code and config: recommendations change each load), and the `Select "N" in "dropdown"` errors are still there, so they were not caused by this bug. One early "after" crawl with 7 states was read as an improvement; it was variance.
+
+**Consequences, decisions needed.**
+- Change detection against an existing baseline will report most flows of such a site as changed or new: step labels differ and states differ. The local baselines under `projects/` (amfit, fixture, flowscout-test, handoff-fixture, orangehrm-demo, otel-demo-*, saucedemo, ...) are NOT touched by this change. Recommended: after merging, run each project you track once as a new baseline and write "baselines re-based at commit X because of the form-detection fix" here. Better still, change detection should itself say "the baseline was made by an older FlowScout" instead of "everything is new": a small separate task, not done.
+- Any earlier result measured on a site with a select in its header/body (saucedemo, the demo, probably alternateqa) carries this artifact. Footprints, heat, blast sets and reference runs made before this commit should be regenerated before the acceptance run.
+- The image filter (`api_ignore_content_types`) is applied while recording, not when a saved run is displayed: old `flows.json` keep their image entries.
+
+### After the form-detection fix: what it means outside the code (Dec 2026)
+
+**Why TC-10 is `not_found` on the shipped example, and covered on the wide one.** The sort options ARE discovered (4 `select-option` candidates on the inventory page) and they are not lost in matching: with `configs/saucedemo.json` (`max_breadth_per_state` 8) all 12 occurrences are withheld with the reason "breadth limit exceeded" (23 candidates on that page; the menu and product links come first). With `configs/saucedemo_wide.json` (breadth 15) the real step `Select "Price (low to high)" in "product-sort-container"` runs and TC-10 is `covered` at 0.9041, the same score as the historical entry above, now after the fix: 8 of 10 covered, TC-08 and TC-09 `not_found` as always; the 152 "Fill form" steps left in that crawl are all real forms (150 logins, 1 checkout step each). So sort coverage that exists is earned by a real selection; the shipped example config simply does not reach the sort control. Open question, not done: whether `_order_for` should put a page's own controls (a sort `<select>`) ahead of the repeated menu links when the breadth budget is tight; the "Try it in 30 seconds" example would then cover TC-10 honestly.
+
+**The demo's crawl size is not a metric.** Same code and config gave 10 states / 29 flows, 7 / 23 and 10 / 30; a recommendations strip changes on every load. Do not measure an improvement or a regression of the crawler on the OpenTelemetry demo by states, flows, errors or blocked counts. Use it for what is deterministic enough: footprints of named steps, whether a mutating step reached the server, the replay of one fixed step repeated N times.
+
+**Public numbers.** The README promises no coverage figure for saucedemo ("Try it in 30 seconds" only says each flow is marked covered, partial or gap). Nothing else in the repository states the old TC-10 result as current (the earlier ROADMAP entries are history and say which config they used; the 0.904 one was a real selection and still holds). What was shown outside the repository (the launch post, demonstrations) cannot be checked from here: any saucedemo coverage figure made with `configs/saucedemo.json` before commit c984e88 includes the false "sort inventory by price" match and should be re-run or corrected. The finding itself is publishable: the coverage metric of a tool that sells honest reports reported a test as covered through a side effect of clicking the menu; the fix, the before/after numbers and the TC-10 case are above.
+
+### Stage 5b, `rerun` part 3: the footprint read pass (Dec 2026)
+
+- A rerun now ENDS like a crawl does: it asks the trace backend (the one in the reference run's config) what each traced step touched and writes it into the step's `observation.backend_footprint`, using the same reader (`otel.read_footprints`: polling, quiet period, never replace a better reading with a worse one) through a small adapter that presents a rerun step as a crawl step. `rerun.json` carries `otel_backend` (the config block: no secret, only the NAME of the variable) and `otel_status` ("not run", "ok: ...", "incomplete: ...", "skipped: ...", "unavailable: ...", "error: ..."). A backend that is down does not lose the replay: the file is written, the status says so, the exit code is 1.
+- `flowscout rerun --no-footprint` skips it, `--footprint-url` / `--footprint-wait` override the backend for that read only (never written back); `flowscout footprint --rerun rerun.json [--out DIR] [--url] [--wait]` repeats the read later from the header's backend, in place or elsewhere; a failed late read keeps the earlier good status and footprints; `--run` and `--rerun` together, or neither, are refused.
+- Tests: 20 more in `tests/test_rerun.py` (55 in all): fake backend on the real Jaeger fixture, only traced steps asked, steps that did not run untouched, repeat does not refetch a complete step, down backend, no/bad config, a bug in the reader, nothing but `backend_footprint` and `otel_status` changes, the command end to end in Chromium (read, `--no-footprint`, backend down, overrides). Mutation-tested: 21 of 23 killed on the new code; the two survivors are equivalent (a start-state id that only enters a grouping key whose trace ids are already unique per step).
+- Live (OpenTelemetry demo, Tempo, the earlier `service:cart` set): 20 steps ran, 10 had trace ids and all 10 were read `complete` in about 25 s of waiting; the 10 without ids (steps that made no API call) have no footprint and stay "not observable" for `verify`.
+
+**What the live read says about `verify`** (reference made BEFORE the form-detection fix, so the comparison is only an illustration):
+- The service set of a step differed from the reference's in 8 of 10 steps. Two causes, both of which `verify` has to know: (1) `currency` is in the reference footprints of the "Go to Shopping Cart" steps because the OLD replay first changed the currency select; the new replay does not, so the reference was a different experiment. This is why references, blast files and footprints made before commit c984e88 must be regenerated before the acceptance; (2) `frontend-web` (spans the BROWSER's own instrumentation sends) is present in the reference in 5 steps and absent in the rerun: whether a browser span reached the backend before the step ended depends on timing, not on the backend. `verify` should treat browser-origin services (`frontend-web` here) as not part of the backend footprint, or at least as unstable, and say which services it set aside; to be decided from the two-control acceptance data.
+
+### Stage 5b, `rerun` part 2b: handoff flows (Dec 2026)
+
+A handoff flow is ONE STEP of a scripted multi-actor scenario, and the session it continues is made by the scenario's earlier steps. So a handoff flow cannot be replayed alone from the start page; the replay re-runs the scenario.
+- **Gate.** Only with `--include-mutating` (a scenario changes data). Without it the flow's first step is `withheld_handoff`, the scenario is not started and nothing reaches the server (tested in a real browser).
+- **What runs.** `plan_handoff` maps each handoff flow in the set to its scenario step (from the recorded reason "handoff step i/n:", the first flow per step; a flow of a scenario of another length, or a twin, does not match) and finds what stops it: a step the reference did not execute, a destructive step, an unknown persona, a `find` step whose target depends on a value captured earlier (`{name}`: the search is not re-run), no flow recorded for the step. A flow also needs every EARLIER step to be replayable. Then the scenario runs ONCE, steps 1..upto in order, each in a fresh context: the step's recorded path replayed with the step log (so tagging, calls, trace ids and the state fingerprint per step), a `seed_url` with `{name}` re-filled from the values captured in this replay, `capture` by regex on the resulting URL, `capture_session` by re-running the step's path in a fresh context and saving its storage state, exactly as `run_handoff_scenario` does. It stops at the first step that fails; later flows are `not_reached` with the reason. Steps outside the replay set that were needed run anyway and are listed in `rerun.json` under `handoff.steps` (`in_replay_set`, `ran`, `error`). `run_handoff_scenario` itself is untouched.
+- A flow explored AFTER a handoff step (reason "continued exploring after the handoff") is `handoff_not_replayed`: it continues that step's live session and is not a step of the scenario.
+- **Tests:** 36 more (91 in `tests/test_rerun.py`): the plan and every blocker, the scenario with fakes (failure, crash, browser lost, no runner, order of flows, persona credentials), the runner's own rules with `_run_path` faked (captured value fills the next seed URL, no-group capture, a capture that does not match, a missing capture or session, a context that cannot be captured and is closed), and a real browser against a small shop whose "Place Order" answers 409 unless the session is the one captured from "Add To Cart": the replayed order is accepted (200) in that session, step 1 ran twice (once itself, once to capture), and without the flag the server sees nothing. Mutation-tested: 15 of 16 killed; the survivor (`not handoff["upto"]` in the guard) is defensive and unreachable (a flow with nothing runnable never reaches it).
+- **Live** (OpenTelemetry demo, the payment-failure scenario "add to cart, then Place Order in that session", `--label control --include-mutating`): both steps ran, `POST /api/checkout` answered 200, the footprint of "Place Order" has `checkout`, `payment`, `email`, `shipping`, `cart`, `currency`, `quote`; both steps' footprints read `complete`, 39 s for the whole command. Against the reference of that project (`otel-demo-payfail`, probably recorded with the payment fault on; not verified here) the rerun's "Place Order" has `email` in addition, which fits a control run succeeding where the reference failed, plus the browser/timing services (`frontend-web`, `image-provider`, `ad`, `recommendation`) that `verify` must treat as unstable. This is the path the main acceptance experiment (paymentFailure) needs.
+
+**Review points taken for `verify` (5c) and the footprint parse:**
+1. Browser telemetry is NOT a backend footprint. Spans the browser's own instrumentation sends (`frontend-web`; the SDK's telemetry language attribute for a browser JavaScript SDK is `webjs`) say what the browser did, not what a server did, and arrive depending on browser timing. To do (one change in the footprint parse, own commit, with before/after): keep them in a separate footprint field ("client telemetry"), out of the server set that `blast` and `verify` use, and say in the reports that they were set aside.
+2. A general stability rule for `verify`, not a special case: a component present in BOTH controls is stable and takes part in the verdict; present in only one is unstable, is left out of the verdict, and the report lists what was set aside (cache, background jobs, sampling and browser timing all show up this way). `frontend-web` is just the first example.
+
+### Review points after part 2b (Dec 2026)
+
+- **A reference taken while a fault flag is on is a reference of a broken world** (the `otel-demo-payfail` run, named for the paymentFailure experiment, must not be used as a reference: its "Place Order" has no `email` and nothing after the payment). Nothing in the data would show the mistake and every verdict against it would come out inverted, so the check is now part of the procedure and of the data: BEFORE taking a reference run `flowscout flags --flagd-file <the flagd file the system runs with> --run <the reference run dir>`; it writes `run_notes.json` (which flags are on, by default or by a targeting rule of the simple `if` shape; a flag with any other targeting is listed as "not evaluated", never assumed off; the file's sha256 and the time) and exits 1 when anything is on or not evaluated. `rerun` copies the notes into its header (`reference_notes`) and adds a note when they are missing or show a flag on. `verify` must refuse a comparison against a reference whose notes show a flag on and warn when they are missing. The live demo's file checked: 22 flags, all off (its one targeting rule, `productCatalogFailure`, returns "off" on both branches). Procedure for the acceptance: run `flags`, take the reference, run `flags` again, and keep the two `sha256` equal.
+- **No unreachable defensive branches.** The `not handoff["upto"]` guard of the handoff replay could not be reached by any test, which is how dead code is indistinguishable from defensive code. It is an `assert` now that fails loudly if the planning ever changes under it, and a test calls it with the impossible input.
+- The variant NAME "off" is not trusted in `flags`: the VALUE decides (a variant called "off" whose value is 1 is on).
+
+### Footprint parse: browser telemetry is not a backend footprint (Dec 2026)
+
+**Change** (`otel.py`, own commit): spans whose resource's `telemetry.sdk.language` is a browser one (`CLIENT_SDK_LANGUAGES`, today `webjs`; checked on the live demo: `frontend-web` says `webjs`, the servers say cpp, go, java, nodejs, dotnet or nothing at all, `image-provider` is nginx and has no language) are kept in `client_services` / `client_span_count` and left out of everything else a footprint says: `services`, databases, queues, `span_count`, `error_spans`. A browser span with an error status is not a backend error. The report names them ("browser telemetry (not backend) ..."). A footprint read before this (no `client_services`) counts as legacy exactly like one read before database addresses: `flowscout footprint` reads it again, a trace that has already left the backend keeps the old reading, and the blast report says N footprint(s) came from an older reader and that browser telemetry may still be listed there. The "never replace better with worse" quality counts server + browser spans, so the split does not look like a loss.
+**Before / after** (same spans, fetched once from Tempo after a live control run; the previous reducer from HEAD against the new one): 11 steps compared; the ONLY difference is `frontend-web` moved out of `services` in 8 of them; database systems, instances, queues, span counts (old total = new server + client) and error spans identical. Tests: 24 in `tests/test_client_telemetry.py` (synthetic OTLP, structure only), mutation-tested 11 of 11 killed. Hand-built "current" footprints in two older test files now carry `client_services`.
+**Not done, for `verify` (5c):** the general stability rule across controls (a component in both controls takes part in the verdict, in one only it is set aside and listed) still has to be built there; the language mark removes the one deterministic case, not the others.
+
+
+### Stage 5c prerequisite: `rerun --flagd-file / --condition`
+
+`rerun` records the conditions of ITS OWN run next to the reference's: `flags_at_run` (the flagd file's flag state now, same reader as `flowscout flags`) and `condition` (free text, e.g. `docker stop email`, for faults that no flag expresses). A control taken with a flag on (or a flag whose targeting is not evaluated) gets a note; `verify` will refuse such a control. A fault run is "nothing was broken" only when it has neither a flag on nor a `--condition`. Records only; nothing here feeds identity. Five mutations of the new code, all killed (one survived first: the unevaluated-flag branch had no test).
+
+
+### Stage 5c: `flowscout verify`
+
+`flowscout verify --control A [--control B ...] --fault F --out DIR [--fail-on v1,v2]` -> `verify.json` (`flowscout-verify/1`) + a console report. A pure function over `rerun.json` files (no browser, no backend): the verdicts can be recomputed, and the rules changed, without repeating an experiment. Code: `flowscout/verify.py`, tests: `tests/test_verify.py`.
+
+- **Two layers.** The FACT of a flow (`changed` / `unchanged` / `undetermined`, with evidence) and a VERDICT that is a label over prediction x fact: touched+changed `confirmed` (dependency confirmed), touched+unchanged `silent` (touching is not depending), negative+changed `unexpected` (the estimate was incomplete), negative+unchanged `consistent` (independence confirmed), unknown-group+changed `discovered`, unknown-group+unchanged `no_effect`, undetermined `unknown`. "confirmed" never means independence.
+- **Refusals (exit 2)** before anything is compared: different reference structure / run id / blast file / wait_ms / include_mutating / FlowScout commit / replay set; labels not one fault + >=1 control; the reference taken with a flag on; a control taken with a flag on (`rerun --flagd-file`); controls that disagree about a step the plan itself decides. Warnings: dirty tree, no recorded flag state of the reference or of a control, a fault run with neither a flag on nor a `--condition` (so `docker stop email` does not warn), stopped runs.
+- **"Fault not applied" check.** If no flow differs from the controls the report says so on its first line.
+- **Signals per step:** step status, answer status (200/304 are one state), state fingerprint, validation errors, API calls (a call state: ok / http N / failed / aborted / pending; a call that is new or gone is a change), server components (a component every control saw that the fault did not, or one no control saw), server error spans above every control.
+- **First diverging step.** Comparison stops at the first step that differs; the later steps are listed as its cascade, not as separate effects.
+- **Stability.** A signal that differs between the controls is set aside and listed, never read as an effect. With one control the report says `control_runs: 1 - stability unchecked`. A step that failed in a control makes its flow `unknown`.
+- **Absence of change is proof only when the step was observable:** a step whose footprint is partial / not found / not read in some run is listed under `unobserved` and the flow cannot be `unchanged` (a change in another signal still counts). A step that made no call at all has nothing to observe. A flow in which no step ran is `unknown`, not `unchanged`.
+- **Exit codes:** 0 comparison finished (an `unexpected` is a result of the experiment, not a failure of the tool), 2 refusal, 1 only with `--fail-on` naming a verdict that occurred.
+- **Checked:** about 50 mutations of verify.py; 20 survived the first test set (finer call states, stability of scalar signals and calls, new/gone calls, observability of a step that made no call, flows in which nothing ran, the fault warning); each got a test. One surviving mutant was equivalent code (a `break` before the `break` that follows) and was removed; one was an unreachable condition (controls disagreeing about a plan-decided status) and became an explicit refusal.
+- **Seen on real data** (old reruns of the demo, a control standing in as the fault, so a correct run says "nothing differs"): with the oldest control (before the image filter) 3 negatives came out `unexpected` -- images recorded as API calls -- which is why runs of different FlowScout commits are refused; with two controls of one commit nothing is called a change, but footprints were not read in those old reruns, so every flow with a traced step is `unknown`, not `unchanged`; flow 30 fails its step 2 in some runs of the app itself: with ONE control it came out `unexpected`, with two it is `unknown`. That is the case for two controls.
+- **Not done / for the acceptance run:** the controls must be taken with the footprint read (`rerun` without `--no-footprint`) or the verdicts are `unknown`; a signal that differs between the controls is set aside, not compared: a flow that is flaky in that way can still come out `unchanged`, with the flaky signal visible in its `set_aside` -- read that list before trusting an `unchanged` or `silent`.
+
+
+### verify: the component the fault was made on is not evidence of itself
+
+Found by reasoning about the acceptance experiments BEFORE running them (stopping `ad` makes its spans vanish from every footprint that had them, which `verify` read as a stable change: every touched flow would have been `confirmed` by construction). The presence or absence of the faulted component (`blast.component`) is now not a signal; a service that stays up and fails (a flag fault) still shows in the error spans and in what its callers do. Three mutations, all killed. The faulted component's own units only: a database unit `db:...` is a different component from the `service:` that uses it.
+
+
+### Acceptance of Stage 5 on the OpenTelemetry demo: expectations written BEFORE the runs
+
+Written on 2026-12-08, before any acceptance rerun, so that no result can be explained afterwards. Reference: a fresh crawl of the demo with every flag off (`flowscout flags` first), the blast file for the component of each experiment, two controls (one of them after the first fault was restored, and one more after each later restore), then one fault run per experiment, `rerun --include-mutating` for the experiments that reach Place Order. After the runs each line below gets a RESULT line next to it, hits and misses alike.
+
+| # | Experiment | Expected verdict and why | What would surprise me |
+|---|---|---|---|
+| 0 | **zero experiment**: a third control run, labelled `fault`, nothing broken | first report line "NO FLOW DIFFERS ... fault may not have been applied"; 0 `confirmed`, 0 `unexpected`, 0 `discovered`. Every verdict is `silent`, `consistent`, `no_effect` or `unknown`. | any `confirmed`, `unexpected` or `discovered`: then `verify` has a false-positive source and no other verdict can be trusted until it is found |
+| 1 | `paymentFailure` (flagd, 100%) at component `service:payment` | Place Order: `confirmed`. First diverging step is the order step: the footprint loses `email`, `accounting`, `fraud-detection` and the kafka queue (the order never completes), and `payment` and `checkout` have more error spans than in any control. The flows that only browse: `consistent` if they are negatives, `silent` if touched. (Repeats the manual check.) | the order step passing (the failure is probabilistic, not 100%: then the flag file is wrong); `payment` units missing (the flag fails the call, it does not stop the service) |
+| 2 | `docker stop valkey-cart` at `db:redis@valkey-cart...` (or whatever unit the footprint names) | the cart-view and add-to-cart flows: `confirmed` (the cart calls fail: failed calls, error spans in `cart` and `frontend`). Flows that never open a cart: `consistent` / `no_effect`. | cart flows `silent` (the frontend hides the failure); a failure that only shows as error spans and no failed call |
+| 3 | `docker stop email` at `service:email` | **an open question, recorded as one**: `checkout` logs a warning when the confirmation cannot be sent and, as far as I remember, completes the order -- then Place Order is `silent` (touching is not depending); if it does not, `confirmed`. I lean to `silent`. Because the faulted service's own absence is not a signal, `silent` would also be what a fault with no downstream effect gives. | `confirmed` through failed calls in `checkout`; or `unknown` because the order step is not observable |
+| 4 | stop `ad` at `service:ad` | `silent` for most of the touched flows (the frontend renders without ads): the counter-example to "touching is depending". A few may be `confirmed` if a slow `ad` call holds up a page (a changed state, a failed call). | most touched flows `confirmed` |
+
+Also recorded for each experiment: the share of OBSERVABLE steps (a step whose footprint was read completely in every run) among the steps compared. If most steps are `unobserved`, "nothing broke" says little, and the result of the experiment says so first.
+
+The first line of the zero experiment is a measurement of the instrument, not of the demo; if it fails, the other four are not read.
+
+
+### verify: found by the first acceptance run on live data
+
+The observation's `validation_errors` is a TEXT (`alert:Otel Demo - Checkout`), and `verify` sorted it as if it were a list: a changed text came out as a pile of letters. The synthetic fixtures had given it lists, so no test could see it; real data did (the first fault run of `paymentFailure`). Fixed, tests now use real-shaped text, three mutations killed. The console report now names up to four signals of the first diverging step and counts the rest (it named one, which hid the failed `POST /api/checkout`, the lost `email` and `kafka` and the 7 error spans behind a cosmetic alert text). Lesson kept: a fixture of a document another module writes should be copied from a real one.
+
+
+### Acceptance of Stage 5 on the OpenTelemetry demo: RESULTS (2026-12-08)
+
+Setup: a handoff reference (Add To Cart -> Place Order, `limits.api_wait_ms` 15000 so that a successful order finishes inside the wait; with the crawl's 1.5 s the order was still pending and the footprint held only `frontend` -- recorded, not hidden), flags all off before it (`flowscout flags`), replay sets of 2 flows (1 flow for `payment` and `email`: Add To Cart is the negative; no negatives for the cart database and `ad`: both flows touch them). Per experiment: control, fault, restore, control (`rerun --include-mutating --flagd-file ... --condition ...`, wait 10 s, footprint read), then `verify` over the two controls. FlowScout commits: 4ba1691 for the `payment` series, 32dd167 for the others (a commit between series; each series is internally one commit, as `verify` demands). The demo had to be restarted first: `product-catalog` sat at its 20 MiB limit and every `/api/products` was a 504 -- the first crawl, taken in that state, saw only an empty cart and was thrown away.
+
+| # | Expected (written before) | Result | Verdict of the prediction |
+|---|---|---|---|
+| 0 zero experiment | first line "fault may not have been applied"; 0 confirmed / unexpected / discovered | exactly that. Negative `consistent`; the touched flow `unknown` because in one control a step had 4 image fetches cancelled by the browser (see below), so "no change" could not be called proof | **hit** (the instrument's false-positive rate on this data: 0 in 2 flows; small, but it also kept its own caveat) |
+| 1 `paymentFailure` | Place Order `confirmed` from the step on; email, kafka lost; error spans; browse flows consistent | Place Order `confirmed`, first diverging step 2: `POST /api/checkout` 200 -> 422, validation alert gone, `email`, `kafka orders`, `ad`, `image-provider`, `recommendation` lost from the footprint, error spans 0 -> 7; Add To Cart `consistent` | **hit**, except: `accounting` and `fraud-detection` are NOT in any footprint of the reference (the kafka consumers' spans are in other traces), so they could not vanish; and I predicted error spans "at payment and checkout" -- `verify` counts them per step, not per service |
+| 2 `docker stop valkey-cart` | cart flows `confirmed` | both flows `confirmed`: `GET /api/cart` ok -> pending (the request hangs), later calls absent, and the next step of flow 2 fails (the cart page has nothing to click). Observable steps 0 of 4: every step of the fault run has an unfinished request, which IS the effect | **hit**; but the evidence is "a call that never answers", not an error |
+| 3 `docker stop email` | open question: `silent` if the order survives (my lean), else `confirmed` | the order SURVIVES (`POST /api/checkout` 200, same alert) and `verify` says `confirmed` on ONE signal: server error spans 0 -> 1 | **the question is answered (checkout survives); my lean (`silent`) is MISSED by the instrument**: a handled error is counted as a dependency |
+| 4 stop `ad` | mostly `silent` (counter-example to "touching is depending") | both flows `confirmed`: `GET /api/data` (the ads) ok -> pending on the page load. Place Order itself is identical to the control, but the comparison stopped at the first diverging step (step 1) and called the later steps its cascade | **MISSED**: and it shows two weaknesses (below) |
+
+Share of observable steps (a step that ran with a complete footprint in all three runs): `payment` 3 of 4, `email` 4 of 4, cart database 0 of 4, `ad` 2 of 4. For the last two the unobservable steps are those where the fault itself leaves a request pending, so "unobserved" there is part of the effect, not a measurement failure.
+
+Findings, in order of weight:
+1. **`confirmed` has no weight.** An order that fails with 422 (1) and an order that completes while one handled error span is logged (3) get the same word, and a hanging ad request (4) too. The reviewer's question for experiment 3 -- does checkout survive? -- is answered by the data (status, alert, state), but the verdict does not carry it. Proposal: tiers of evidence. STRONG: the step failed, an answer status or a call that is an error, a changed validation text/state. WEAK: error spans, a component or a call appearing or going, a call pending. `confirmed` only on strong evidence; weak-only evidence a separate verdict (e.g. `degraded`: touched, and something changes, but the user's flow completes as before). Not implemented: it changes what the word means and needs a decision.
+2. **The cascade rule hides a flow that continues normally.** Comparison stops at the first diverging step and calls the later steps a cascade. That is right when the step failed, wrong when it merely differs (4: Place Order identical to the control, not looked at). Proposal: keep the first diverging step as the headline but still compare the later steps, and report their signals as "later steps" (cascade only when the first divergence is a failed step).
+3. **A call cancelled by the browser makes a step unobservable** (`blast.classify_step`, shared): in one control four product-image fetches cancelled by a navigation turned a step "not finished", and a flow that should have been `silent` became `unknown`. The recorder drops assets by response content type; a cancelled request has no response, so it is never dropped. Open: drop a cancelled request whose path has an asset extension, or report it as `unobserved` for the images only.
+4. `accounting` / `fraud-detection` (kafka consumers) are outside the order step's trace, so a fault of them is invisible to blast and verify as the footprint stands. A heat-of-queue unit (`queue:kafka:orders`) exists, but a consumer is only reachable through it.
+5. Instrument cost: ~12 min per fault series (control, fault, restore + warm-up, control).
+
+
+### verify after the acceptance: impact levels, the cascade rule, cancelled asset fetches
+
+Done together, on the reviewer's decision, then `verify` was re-run on the ALREADY TAKEN acceptance data (no experiment repeated):
+
+1. **Impact of a change.** The verdict table is unchanged (`confirmed` still means a confirmed dependency); every changed flow also carries an `impact`: `broken` (a step failed, the answer is an error, the page's state or validation text changed), `degraded` (the interface works but a call hangs, fails, goes missing or is a different one), `backend_only` (the interface and its answers are the same, only the backend differs: error spans, a component not touched any more). Not a weaker kind of evidence: `email` is the quiet business failure (the order is placed, the confirmation is never sent) that UI testing cannot see and the footprint can. The summary line reads "touched 4: 3 confirmed (1 broken, 1 degraded, 1 backend_only), 1 silent". A signal without an impact is an `AssertionError`, not a guess.
+2. **The cascade rule.** The first diverging step is the headline, the later steps are compared too; they are a cascade only after a step that FAILED in the fault run (nothing after it was reached). With `ad` stopped, the order after the hanging ad request is now seen to be identical.
+3. **Cancelled asset fetches.** A request the browser cancelled has no response, so no content type; it is an asset by the extension of its path (`api_ignore_extensions`, default images/fonts/audio/video, `[]` = keep all). Applied at the source (the recorder) AND when reading a saved run (`unfinished_calls`, and the call comparison of `verify`), so runs saved before it are read without them too. A cancelled API call, and an asset that really fails (404, refused), are still signals. Two equivalent lines were found by mutation and removed.
+
+Mutations: 18 on the impact/cascade/summary code and 11 on the filter, all killed after the tests were extended (the first run left 2 and 3 alive).
+
+**Acceptance data, re-verified with the new code (the raw reruns are unchanged):**
+
+| Experiment | Verdict / impact now | Observable steps |
+|---|---|---|
+| 0 zero experiment | first line "fault may not have been applied"; touched flow `silent` (was `unknown`: the cancelled images), negative `consistent`; 0 false positives | -- |
+| 1 `paymentFailure` | Place Order `confirmed` / `broken`; Add To Cart `consistent` | 4 of 4 (was 3) |
+| 2 stop cart database | both flows `confirmed` / `broken` (a cart call that never answers; the next step's validation text and the order button are gone) | 0 of 4 (the pending request IS the effect) |
+| 3 stop `email` | `confirmed` / `backend_only`: the order is placed (200), one error span | 4 of 4 |
+| 4 stop `ad` | both flows `confirmed` / `degraded`: the ad call hangs on the page; the order after it is identical | 2 of 4 |
+
+Correction to the pre-written expectations: for 3 and 4 the prediction `silent` was wrong, and now the instrument can say HOW: `backend_only` and `degraded`.
+
+**Kafka consumers (`accounting`, `fraud-detection`) are outside the footprint -- a limit of the plan, confirmed on live data.** A consumer normally starts a NEW trace and is tied to the producer by a span LINK, not by a parent. The footprint reads only the trace ids the crawler tagged, so everything that happens after the queue is invisible: a fault of `fraud-detection` can never be predicted by blast nor seen by verify. Possible later: follow span links from the tagged traces (Tempo and Jaeger both return them) and read the linked traces into the step's footprint, marked as asynchronous.
+
+
+### Before merging the branch: status after Stage 5 (2026-12-08)
+
+Done:
+- [x] **`BrowserClosed` bypassed by `context.close()` in the `finally` of `_run_path`.** A context that cannot be closed because the browser is gone now raises `BrowserClosed` instead of an ordinary exception (or of a normal-looking return); with the browser alive a failed close is dropped. `tests/test_run_path_close.py` (fake browser), three mutations, one survived the first test (the in-flight `BrowserClosed` hid it) and got the test that was missing: a browser that is still there at the failed load and gone at the close. `resume_flow` / `explore_combination*` are NOT wrapped, by the earlier decision: the error reaches the caller with the same message; that is not a hole in guarantee A and the item is closed as designed.
+- [x] **Python 3.10 and 3.11, full suite with Chromium** (docker, `playwright install --with-deps chromium`): 834 passed on each; the one 3.10 timing flake recorded earlier did not occur (still unexplained, not hidden). Main environment (3.12): 834 passed. Without Chromium the container run shows the known "Playwright Sync API inside the asyncio loop" errors in the browser fixtures (17), not a failure of the code.
+- [x] **Public numbers.** README promises no saucedemo coverage figure; the old TC-10 result is not stated as current anywhere (see the form-detection entry).
+- [x] **README** documents `flags`, `blast`, `rerun`, `verify` and `api_ignore_extensions`, with the limits (asynchronous consumers).
+- [x] **Acceptance on the OpenTelemetry demo**, expectations written first (see the entries above). Reference conditions were checked (`flowscout flags`), all 22 flags off before and after.
+
+Open, and what they need:
+- [ ] **Local baselines under `projects/` (gitignored, not part of the branch) were made before c984e88.** Decision recorded earlier: one fresh run per project, with a ROADMAP line giving the commit; change detection against an old baseline reports most flows of a select-heavy site as changed. Needs the owner of those projects (amfit, orangehrm-demo, saucedemo*, ...): not done by me. Two scratch projects of the acceptance runs taken while the demo was broken (`accept-ref-1208`, `accept-ho-1208`) were deleted.
+- [ ] Change detection should say "the baseline was made by an older FlowScout" instead of listing everything as changed (needs the commit in the baseline's header). Not done.
+- [ ] `_order_for` / the breadth limit skipping sort options on the shipped saucedemo config (TC-10 `not_found` there). A question, not a bug.
+- [ ] Recorded, not fixed (older): `otel.parse_spans` collapses spans without ids to one key; a truncated `textSourceValue` can be used for an exact locator; the popup XHR first-ms limit; the WebForms submit-link limitation; the image filter is applied when recording AND when `unfinished_calls` / `verify` read a run, but not when a saved `flows.json` is DISPLAYED.
+- [ ] Not built, by design: asynchronous consumers (span links), `verify` for a fault with no flag and no condition is only a warning, weights between impacts are a label not a score.
+- [ ] No GitHub push has been made; the branch is local (44+ commits ahead of `main`).
+
+
+### Merging `otel-footprint`: merge commit only (2026-12-08)
+
+This log refers to commits by hash (`c984e88`, `9c327d0`, `d121cbb` and dozens of others). A squash or a rebase merge rewrites those hashes and every reference becomes dead, and the next agent reads this file to recover WHY a decision was made. So the branch is merged with a **merge commit** (GitHub: "Create a merge commit"), never squashed, never rebased. The branch was pushed (`origin/otel-footprint`) on this date; the pull request into `main` is opened from `https://github.com/igorakymenko-create/FlowScout/pull/new/otel-footprint`. The repository's own merge settings (Settings -> General -> Pull Requests: merge commits must be allowed; no "default to squash") could not be read without admin rights and are for the owner to check.
+
+After the merge: the local baselines under `projects/` are re-taken from `main` (one run per real project; scratch projects deleted), and one line is added here, "baselines rebased at merge commit X". Queue after that: (1) change detection says "the baseline was made by an older FlowScout"; (2) why TC-10 (sort) is not found by a real select step; (3) `_order_for` and the breadth limit on saucedemo, and the small leftovers. The demo (docker compose) stays available for the span-link work on Kafka consumers.
