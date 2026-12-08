@@ -340,6 +340,13 @@ class StepObservation:
     trace_note: str = ""
     own_trace_id: str = ""
     response_status: int | None = None
+    # The state the step left the page in (read only in step-log mode, on a throwaway run so
+    # no checkpoint of the discovery lands anywhere): the fourth thing `verify` compares.
+    state_fp: str = ""
+    url_pattern: str = ""
+    validation_errors: str = ""
+    captcha_detected: str = ""
+    state_note: str = ""                   # why the state could not be read, "" when it was
     error: str = ""                        # set only on the step that raised: the replay stops there
 
 
@@ -603,11 +610,20 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     if injector is not None:
                         _report_propagation_issues(run, injector)
                 if step_log is not None:
-                    step_log.append(StepObservation(
+                    seen = StepObservation(
                         label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
                         api_calls=outcome.api_calls, api_calls_truncated=outcome.api_calls_truncated,
                         trace_ids=outcome.trace_ids, trace_note=outcome.trace_note,
-                        own_trace_id=outcome.own_trace_id, response_status=outcome.response_status))
+                        own_trace_id=outcome.own_trace_id, response_status=outcome.response_status)
+                    try:                # on a throwaway run: a discovery checkpoint must not land in the caller's
+                        scratch = RunResult(project=run.project, start_url=run.start_url, config=run.config)
+                        found = _discover_state(page, config["allowed_domains"], scratch)
+                        seen.state_fp, seen.url_pattern = found[0], found[1]
+                        seen.validation_errors, seen.captcha_detected = "; ".join(found[7]), "; ".join(found[8])
+                    except Exception as exc:
+                        _raise_if_browser_gone(browser, path, run, f"reading the state after {t.action_label!r}")
+                        seen.state_note = f"could not read the state: {str(exc)[:200]}"
+                    step_log.append(seen)
                 if is_final:
                     last_trace_ids, last_trace_note = outcome.trace_ids, outcome.trace_note
                     last_own_trace_id = outcome.own_trace_id

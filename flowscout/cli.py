@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import blast, codegen, heat, project_state
+from . import blast, codegen, heat, project_state, rerun
 from .change_detection import detect_changes
 from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
@@ -231,6 +231,49 @@ def cmd_blast(args) -> None:
     _write_outputs(run, out, gap, changes, refresh_blast=False)         # analysed just above
 
 
+def cmd_rerun(args) -> None:
+    """Replay the flows a blast file selected against the live app and record what every step did.
+    Records only: the verdicts are `verify`'s (Stage 5c). Mutating steps run only with --include-mutating."""
+    from .actions import api_wait_ms_from
+    try:
+        run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"[flowscout] rerun: cannot read {args.run}/flows.json: {exc!r}", file=sys.stderr)
+        sys.exit(2)
+    try:
+        wait_ms = api_wait_ms_from({"limits": {"api_wait_ms": args.wait_ms}})
+        blast_doc = rerun.load_blast(args.blast)
+        rerun.check_reference(run, blast_doc)
+    except (ValueError, rerun.RerunError) as exc:
+        print(f"[flowscout] rerun: {exc}", file=sys.stderr)
+        sys.exit(2)
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            doc = rerun.rerun(run, args.run, blast_doc, args.blast, args.label, args.include_mutating, wait_ms,
+                              rerun.real_runner(browser), progress=lambda t: print(f"[flowscout] rerun: {t}", file=sys.stderr))
+        except rerun.RerunError as exc:
+            print(f"[flowscout] rerun: {exc}", file=sys.stderr)
+            sys.exit(2)
+        finally:
+            browser.close()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "rerun.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    counts: dict[str, int] = {}
+    for f in doc["flows"]:
+        for st in f["steps"]:
+            counts[st["status"]] = counts.get(st["status"], 0) + 1
+    print(f"[flowscout] rerun ({args.label}): {len(doc['flows'])} flow(s), steps: "
+          + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) + f" -> {out / 'rerun.json'}", file=sys.stderr)
+    for note in doc["notes"]:
+        print(f"[flowscout] rerun: note: {note}", file=sys.stderr)
+    if doc["run_status"] != "complete":
+        print(f"[flowscout] rerun: {doc['run_status']}", file=sys.stderr)
+        sys.exit(3)
+
+
 def cmd_confirm(args) -> None:
     # --variant must match whatever the crawl ran under, or this writes
     # a confirmation into the wrong (or a brand-new) state file --
@@ -332,6 +375,22 @@ def main(argv=None):
                               "here, so a control and a fault run replay the same set")
     p_blast.add_argument("--seed", type=int, default=0, help="seed of that draw (default 0)")
     p_blast.set_defaults(func=cmd_blast)
+
+    p_rerun = sub.add_parser(
+        "rerun", help="replay the flows a blast file selected and RECORD what every step did (no verdicts: "
+                      "that is `verify`); a mutating step runs only with --include-mutating")
+    p_rerun.add_argument("--run", required=True, help="the reference run the blast file was drawn from (contains flows.json)")
+    p_rerun.add_argument("--blast", required=True, help="blast.json written by `flowscout blast --component ...`")
+    p_rerun.add_argument("--out", required=True, help="output directory (rerun.json)")
+    p_rerun.add_argument("--label", required=True, choices=list(rerun.LABELS),
+                         help="control (nothing broken) or fault (the component is broken): `verify` pairs one of each")
+    p_rerun.add_argument("--include-mutating", action="store_true",
+                         help="also replay steps the reference classed as mutating (adds to a cart, places an order); "
+                              "without it such a step, and the ones after it, are not run")
+    p_rerun.add_argument("--wait-ms", type=int, default=rerun.DEFAULT_WAIT_MS,
+                         help=f"ceiling of the wait after each step for the requests it started (default {rerun.DEFAULT_WAIT_MS}; "
+                              "ends as soon as nothing is pending)")
+    p_rerun.set_defaults(func=cmd_rerun)
 
     p_confirm = sub.add_parser(
         "confirm", help="record an operator decision against a flow identity (survives re-crawls)")

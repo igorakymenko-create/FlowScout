@@ -167,3 +167,56 @@ def test_a_step_log_records_the_calls_even_when_the_config_does_not(app_url, cra
     assert [o.api_calls for o in log] == [[{"method": "GET", "path": "/api/about-load", "status": 200, "count": 1}],
                                           [{"method": "POST", "path": "/api/ping", "status": 200, "count": 1}]]
     assert all(o.trace_ids is None for o in log)
+
+
+def test_each_step_logs_the_state_it_left_and_it_is_the_state_the_crawl_recorded(app_url, crawled):
+    """The fingerprint after step i is the crawl's own `to_fp` for that step: a rerun of an unchanged app
+    reproduces the reference states exactly, so a difference later means something."""
+    run, flow = crawled
+    log = []
+    _replay(app_url, run, flow, log)
+    assert [o.state_fp for o in log] == [t.to_fp for t in flow.transitions]
+    assert all(o.url_pattern and o.state_note == "" for o in log)
+    assert [o.validation_errors for o in log] == [t.validation_errors for t in flow.transitions]
+
+
+def test_the_state_is_read_after_every_step_only_when_a_step_log_is_asked_for(app_url, crawled):
+    import flowscout.crawler as crawler
+    run, flow = crawled
+    calls = []
+    real = crawler._discover_state
+
+    def counting(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+    crawler._discover_state = counting
+    try:
+        _replay(app_url, run, flow, None)
+        plain = len(calls)
+        calls.clear()
+        _replay(app_url, run, flow, [])
+        logged = len(calls)
+    finally:
+        crawler._discover_state = real
+    assert plain == 1 and logged == len(flow.transitions) + 1
+
+
+def test_a_discovery_that_fails_is_noted_on_the_step_and_does_not_stop_the_replay(app_url, crawled):
+    import flowscout.crawler as crawler
+    run, flow = crawled
+    real = crawler._discover_state
+    state = {"n": 0}
+
+    def flaky(*a, **kw):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise RuntimeError("discovery broke")
+        return real(*a, **kw)
+    crawler._discover_state = flaky
+    try:
+        log = []
+        assert _replay(app_url, run, flow, log) is not None
+    finally:
+        crawler._discover_state = real
+    assert "discovery broke" in log[0].state_note and log[0].state_fp == ""
+    assert log[1].state_note == "" and log[1].state_fp
