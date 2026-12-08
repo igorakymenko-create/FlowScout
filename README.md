@@ -160,6 +160,29 @@ verify quickly — it doesn't replace knowing what to point it at.
   crawl; `flowscout footprint --run DIR` finishes the reading later, for
   traces the backend had not ingested yet, and never replaces a better
   reading with a worse one.
+- **Estimates what a failing backend component would reach, and checks the
+  estimate against a real fault** (needs the footprint above).
+  `flowscout blast --run DIR --component service:payment` lists, per component,
+  the flows whose steps touched it (an UPPER estimate: touching is not
+  depending) and picks the replay set: the touched flows, the ones whose
+  footprint could not be read, and a few that did not touch it, as negatives.
+  `flowscout rerun` replays that set against the live system and records what
+  every step did (`--label control` with nothing broken, `--label fault` with the
+  component broken; `--include-mutating` for steps that change data; handoff
+  scenarios are replayed too). `flowscout verify --control A --control B --fault F`
+  then says, per flow, whether the estimate held: `confirmed` (touched and it
+  changed), `silent` (touched, nothing changed), `unexpected` (not predicted,
+  changed), `consistent`, `discovered`, `no_effect`, or `unknown` when the
+  steps could not be observed; every changed flow carries an impact, `broken`,
+  `degraded` or `backend_only` (e.g. the order is placed but the confirmation
+  never sent: invisible to UI testing, visible in the footprint). Two controls
+  are needed to tell the system's own variance from an effect; runs of
+  different FlowScout commits, or a reference taken while a fault flag was on
+  (`flowscout flags --flagd-file F --run DIR` records that), are refused.
+  **Limits:** an asynchronous consumer that starts a new trace (a Kafka
+  consumer) is outside the footprint, so a fault there is never predicted; the
+  procedure and the live acceptance run on the OpenTelemetry demo are in
+  `ROADMAP.md` ("Backend footprint and production heat via OpenTelemetry").
 - **Runs scripted multi-actor scenarios** (`flowscout handoff`, or the
   step-by-step builder in the local UI) for workflows no single
   autonomous persona can complete alone — an admin

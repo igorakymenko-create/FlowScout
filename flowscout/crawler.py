@@ -680,7 +680,13 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             api_calls_truncated=last_api_calls_truncated, trace_ids=last_trace_ids,
             trace_note=last_trace_note, injected_trace_id=last_own_trace_id)
     finally:
-        context.close()
+        try:
+            context.close()
+        except Exception:
+            # A context that cannot be closed because the BROWSER is gone must not replace what this call was doing
+            # (it would turn an interrupted run into a plain exception, or into a normal-looking return); with the
+            # browser alive a failed close is no finding and is dropped.
+            _raise_if_browser_gone(browser, path, run, "closing the page's context")
 
 
 def _not_found_on_replay_note(exc: Exception) -> str:

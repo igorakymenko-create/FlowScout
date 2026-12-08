@@ -7328,3 +7328,21 @@ Mutations: 18 on the impact/cascade/summary code and 11 on the filter, all kille
 Correction to the pre-written expectations: for 3 and 4 the prediction `silent` was wrong, and now the instrument can say HOW: `backend_only` and `degraded`.
 
 **Kafka consumers (`accounting`, `fraud-detection`) are outside the footprint -- a limit of the plan, confirmed on live data.** A consumer normally starts a NEW trace and is tied to the producer by a span LINK, not by a parent. The footprint reads only the trace ids the crawler tagged, so everything that happens after the queue is invisible: a fault of `fraud-detection` can never be predicted by blast nor seen by verify. Possible later: follow span links from the tagged traces (Tempo and Jaeger both return them) and read the linked traces into the step's footprint, marked as asynchronous.
+
+
+### Before merging the branch: status after Stage 5 (2026-12-08)
+
+Done:
+- [x] **`BrowserClosed` bypassed by `context.close()` in the `finally` of `_run_path`.** A context that cannot be closed because the browser is gone now raises `BrowserClosed` instead of an ordinary exception (or of a normal-looking return); with the browser alive a failed close is dropped. `tests/test_run_path_close.py` (fake browser), three mutations, one survived the first test (the in-flight `BrowserClosed` hid it) and got the test that was missing: a browser that is still there at the failed load and gone at the close. `resume_flow` / `explore_combination*` are NOT wrapped, by the earlier decision: the error reaches the caller with the same message; that is not a hole in guarantee A and the item is closed as designed.
+- [x] **Python 3.10 and 3.11, full suite with Chromium** (docker, `playwright install --with-deps chromium`): 834 passed on each; the one 3.10 timing flake recorded earlier did not occur (still unexplained, not hidden). Main environment (3.12): 834 passed. Without Chromium the container run shows the known "Playwright Sync API inside the asyncio loop" errors in the browser fixtures (17), not a failure of the code.
+- [x] **Public numbers.** README promises no saucedemo coverage figure; the old TC-10 result is not stated as current anywhere (see the form-detection entry).
+- [x] **README** documents `flags`, `blast`, `rerun`, `verify` and `api_ignore_extensions`, with the limits (asynchronous consumers).
+- [x] **Acceptance on the OpenTelemetry demo**, expectations written first (see the entries above). Reference conditions were checked (`flowscout flags`), all 22 flags off before and after.
+
+Open, and what they need:
+- [ ] **Local baselines under `projects/` (gitignored, not part of the branch) were made before c984e88.** Decision recorded earlier: one fresh run per project, with a ROADMAP line giving the commit; change detection against an old baseline reports most flows of a select-heavy site as changed. Needs the owner of those projects (amfit, orangehrm-demo, saucedemo*, ...): not done by me. Two scratch projects of the acceptance runs taken while the demo was broken (`accept-ref-1208`, `accept-ho-1208`) were deleted.
+- [ ] Change detection should say "the baseline was made by an older FlowScout" instead of listing everything as changed (needs the commit in the baseline's header). Not done.
+- [ ] `_order_for` / the breadth limit skipping sort options on the shipped saucedemo config (TC-10 `not_found` there). A question, not a bug.
+- [ ] Recorded, not fixed (older): `otel.parse_spans` collapses spans without ids to one key; a truncated `textSourceValue` can be used for an exact locator; the popup XHR first-ms limit; the WebForms submit-link limitation; the image filter is applied when recording AND when `unfinished_calls` / `verify` read a run, but not when a saved `flows.json` is DISPLAYED.
+- [ ] Not built, by design: asynchronous consumers (span links), `verify` for a fault with no flag and no condition is only a warning, weights between impacts are a label not a score.
+- [ ] No GitHub push has been made; the branch is local (44+ commits ahead of `main`).
