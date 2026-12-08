@@ -327,6 +327,22 @@ class PathResult(NamedTuple):
     injected_trace_id: str = ""
 
 
+@dataclass
+class StepObservation:
+    """What ONE step of a replay did, for `_run_path(..., step_log=[])` (the replay mode of
+    `flowscout rerun`). The crawl itself never fills it: it observes the final step only."""
+    label: str
+    signature: str
+    from_fp: str
+    api_calls: list | None = None          # None = not recorded; [] = recorded, none fired
+    api_calls_truncated: bool = False
+    trace_ids: list | None = None          # None = propagation off
+    trace_note: str = ""
+    own_trace_id: str = ""
+    response_status: int | None = None
+    error: str = ""                        # set only on the step that raised: the replay stops there
+
+
 def _record_observations(t: Transition, result: "PathResult") -> None:
     """Copy what _run_path observed on its FINAL step (API calls, trace
     ids) onto the Transition that step was. One place, so a new observed
@@ -386,8 +402,8 @@ def _raise_if_browser_gone(browser, path: list, run: RunResult, doing: str = "lo
         raise BrowserClosed(_browser_lost_message(run, doing))
 
 
-def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict
-              ) -> "PathResult | None":
+def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict,
+              step_log: "list[StepObservation] | None" = None) -> "PathResult | None":
     """Execute `path` from a fresh, isolated browser context (fresh
     cookies/localStorage -- no leakage between DFS branches). Returns
     (fp, url_pattern, title, candidates, last_fill_summary, unclassified,
@@ -421,6 +437,12 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     so each persona's own pass (see crawl()) can supply its own -- the
     only thing that actually differs between two personas walking the
     same replay path.
+
+    `step_log` (default None = off, and then nothing below differs from a
+    plain crawl): a list the replay appends one StepObservation per step to,
+    observing EVERY step instead of the final one only (API calls, trace
+    ids, the answer status), and a last one carrying `error` for the step
+    that raised. It is how a rerun sees what each step of a flow reached.
 
     `config.get("storage_state")` (Sep 2026), when set, seeds every
     fresh context with an already-authenticated session (cookies/
@@ -559,26 +581,33 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             el_meta = json.loads(t.replay_meta)
             try:
                 is_final = i == len(path) - 1
+                observe = is_final or step_log is not None      # step_log: every step, not the final one only
                 # The recorder doubles as the "wait for this step's own requests"
                 # mechanism, so it also runs when only propagation is on
                 # (its result is then discarded): otherwise a request that
                 # fires a moment after the click would go out untagged.
                 recorder = (ApiCallRecorder(config.get("allowed_domains", []), config.get("graphql_paths"),
                                            telemetry_paths=config.get("telemetry_paths"))
-                            if (record_api_calls or otel_propagation) and is_final else None)
-                if otel_propagation and is_final and not run.run_id:
+                            if (record_api_calls or otel_propagation or step_log is not None) and observe else None)
+                if otel_propagation and observe and not run.run_id:
                     run.run_id = new_run_id()
                 injector = (TraceInjector(config.get("allowed_domains", []), run.run_id,
                                           step_key(t.from_fp, t.action_norm_signature),
                                           fetch_timeout_ms=action_timeout_ms,
                                           telemetry_paths=config.get("telemetry_paths"))
-                            if otel_propagation and is_final else None)
+                            if otel_propagation and observe else None)
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
                                              api_recorder=recorder, trace_injector=injector)
                 finally:
                     if injector is not None:
                         _report_propagation_issues(run, injector)
+                if step_log is not None:
+                    step_log.append(StepObservation(
+                        label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
+                        api_calls=outcome.api_calls, api_calls_truncated=outcome.api_calls_truncated,
+                        trace_ids=outcome.trace_ids, trace_note=outcome.trace_note,
+                        own_trace_id=outcome.own_trace_id, response_status=outcome.response_status))
                 if is_final:
                     last_trace_ids, last_trace_note = outcome.trace_ids, outcome.trace_note
                     last_own_trace_id = outcome.own_trace_id
@@ -593,6 +622,10 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             except Exception as exc:
                 where = "final step" if i == len(path) - 1 else f"replay step {i + 1}/{len(path)}"
                 _raise_if_browser_gone(browser, path, run, f"replaying {t.action_label!r}")
+                if step_log is not None:
+                    step_log.append(StepObservation(
+                        label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
+                        error=(_not_found_on_replay_note(exc) + str(exc))[:1200]))
                 run.checkpoints.append(Checkpoint(
                     kind="error", flow_id=None, state_fp=t.from_fp,
                     message=f"Action '{t.action_label}' raised an error ({where})",
