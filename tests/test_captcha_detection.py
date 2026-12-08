@@ -1,6 +1,6 @@
 """When a page counts as behind a CAPTCHA. A reCAPTCHA/hCaptcha/Turnstile iframe counts only when it is RENDERED for
-a user. Found on a real site (amfit.net): the invisible reCAPTCHA v3 loads a 0x0 `api2/aframe` frame on EVERY page, the
-detector took the word "recaptcha" in an iframe address for a challenge, and 13 of 16 flows of the crawl were
+a user. Found on a real site (amfit.net, which has no captcha): Google AdSense loads a hidden 0x0 `recaptcha/api2/aframe` frame on
+EVERY page, the detector took the word "recaptcha" in an iframe address for a challenge, and 13 of 16 flows of the crawl were
 "blocked by a CAPTCHA". Real Chromium, small fixture pages (the frames point at a closed local port: only the
 element and its size matter)."""
 import pytest
@@ -37,7 +37,7 @@ def frame(path, style="", host=DEAD):
 
 # ------------------------------------------------------------------- not a challenge (nothing a user could be asked)
 @pytest.mark.parametrize("name,body", [
-    ("invisible v3 background frame, 0x0 (the real amfit.net case)", frame("recaptcha/api2/aframe", "width:0;height:0;border:0")),
+    ("hidden 0x0 background frame (the real amfit.net case: Google AdSense)", frame("recaptcha/api2/aframe", "width:0;height:0;border:0")),
     ("1x1 pixel frame", frame("recaptcha/api2/aframe", "width:1px;height:1px;border:0")),
     ("display:none", frame("recaptcha/api2/anchor", "display:none;width:300px;height:80px")),
     ("visibility:hidden (the v2 challenge frame before it is needed)", frame("recaptcha/api2/bframe", "visibility:hidden;width:400px;height:580px")),
