@@ -7346,3 +7346,10 @@ Open, and what they need:
 - [ ] Recorded, not fixed (older): `otel.parse_spans` collapses spans without ids to one key; a truncated `textSourceValue` can be used for an exact locator; the popup XHR first-ms limit; the WebForms submit-link limitation; the image filter is applied when recording AND when `unfinished_calls` / `verify` read a run, but not when a saved `flows.json` is DISPLAYED.
 - [ ] Not built, by design: asynchronous consumers (span links), `verify` for a fault with no flag and no condition is only a warning, weights between impacts are a label not a score.
 - [ ] No GitHub push has been made; the branch is local (44+ commits ahead of `main`).
+
+
+### Merging `otel-footprint`: merge commit only (2026-12-08)
+
+This log refers to commits by hash (`c984e88`, `9c327d0`, `d121cbb` and dozens of others). A squash or a rebase merge rewrites those hashes and every reference becomes dead, and the next agent reads this file to recover WHY a decision was made. So the branch is merged with a **merge commit** (GitHub: "Create a merge commit"), never squashed, never rebased. The branch was pushed (`origin/otel-footprint`) on this date; the pull request into `main` is opened from `https://github.com/igorakymenko-create/FlowScout/pull/new/otel-footprint`. The repository's own merge settings (Settings -> General -> Pull Requests: merge commits must be allowed; no "default to squash") could not be read without admin rights and are for the owner to check.
+
+After the merge: the local baselines under `projects/` are re-taken from `main` (one run per real project; scratch projects deleted), and one line is added here, "baselines rebased at merge commit X". Queue after that: (1) change detection says "the baseline was made by an older FlowScout"; (2) why TC-10 (sort) is not found by a real select step; (3) `_order_for` and the breadth limit on saucedemo, and the small leftovers. The demo (docker compose) stays available for the span-link work on Kafka consumers.
