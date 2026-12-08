@@ -163,7 +163,7 @@ def compare_step(index: int, controls: list[dict], fault: dict, persona: str, in
 
     scalar("response_status", lambda o: _http_state(o.get("response_status")))
     scalar("state", lambda o: o.get("state_fp"))
-    scalar("validation_errors", lambda o: sorted(o.get("validation_errors") or []))
+    scalar("validation_errors", lambda o: o.get("validation_errors") or "")      # a text (the page's alert / inline errors)
     if fault["status"] != "ran":
         return {"changes": changes, "set_aside": set_aside, "unobserved": ""}
     maps = [_calls(c["observation"]) for c in controls]
@@ -304,9 +304,11 @@ def render(doc: dict) -> list[str]:
     out.append(f"  negatives {sum(n.values())}: {n['consistent']} consistent, {n['unexpected']} UNEXPECTED, {n['unknown']} undetermined")
     for f in doc["flows"]:
         if f["verdict"] in ("unexpected", "discovered", "confirmed"):
-            e = f["evidence"][0]
-            out.append(f"  flow {f['flow_id']}: {f['verdict']} - step {f['first_divergence'] + 1}: {e['signal']} "
-                       f"({e['control']} -> {e['fault']})" + (f"; {len(f['cascade_steps'])} later step(s) are its cascade" if f["cascade_steps"] else ""))
+            shown = "; ".join(f"{e['signal']} ({str(e['control'])[:40]} -> {str(e['fault'])[:40]})" for e in f["evidence"][:4])
+            more = len(f["evidence"]) - 4
+            out.append(f"  flow {f['flow_id']}: {f['verdict']} - step {f['first_divergence'] + 1}: {shown}"
+                       + (f"; +{more} more signal(s)" if more > 0 else "")
+                       + (f"; {len(f['cascade_steps'])} later step(s) are its cascade" if f["cascade_steps"] else ""))
         elif f["verdict"] == "unknown":
             out.append(f"  flow {f['flow_id']}: unknown - {f['why_undetermined']}")
     return out

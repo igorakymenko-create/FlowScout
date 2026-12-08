@@ -225,6 +225,25 @@ def test_summary_by_prediction_and_render():
     assert "touched 1: 1 confirmed" in text and "1 UNEXPECTED" in text and "flow 2: unexpected - step 1" in text
 
 
+def test_a_validation_text_is_compared_as_a_text_not_as_letters():
+    # the observation's validation_errors is a string (the page's alert); a list-minded sort once made it a pile of letters
+    def s(v):
+        x = step(0)
+        x["observation"]["validation_errors"] = v
+        return x
+    f = pair("touched", [s("alert:Checkout")], [s("")])["flows"][0]
+    e = [x for x in f["evidence"] if x["signal"] == "validation_errors"][0]
+    assert e["control"] == "alert:Checkout" and e["fault"] == ""
+    assert pair("touched", [s("")], [s(None)])["flows"][0]["fact"] == "unchanged"      # none and empty are the same
+
+
+def test_the_report_names_several_signals_of_the_first_diverging_step():
+    bad = [call(status=500), call("/api/b", 500), call("/api/c", 500), call("/api/d", 500), call("/api/e", 500)]
+    doc = pair("touched", [step(0)], [step(0, calls=bad)])
+    text = "\n".join(V.render(doc))
+    assert "api call GET /api/cart" in text and "api call GET /api/b" in text and "+" in text and "more signal(s)" in text
+
+
 def test_load_reads_a_file_or_a_directory_and_refuses_anything_else(tmp_path):
     d = run("control", [])
     d.pop("_path")
@@ -272,7 +291,7 @@ def test_controls_that_disagree_on_a_call_set_it_aside():
         assert not any(e["signal"] == "api call GET /api/x" for e in f["evidence"])
 
 
-@pytest.mark.parametrize("field,a,b", [("response_status", 200, 500), ("state_fp", "s1", "s2"), ("validation_errors", [], ["required"])])
+@pytest.mark.parametrize("field,a,b", [("response_status", 200, 500), ("state_fp", "s1", "s2"), ("validation_errors", "", "alert:Otel Demo - Checkout")])
 def test_scalar_signals_change_and_are_set_aside_when_the_controls_differ(field, a, b):
     def s(v):
         x = step(0)

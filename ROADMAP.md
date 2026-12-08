@@ -7276,3 +7276,8 @@ Written on 2026-12-08, before any acceptance rerun, so that no result can be exp
 Also recorded for each experiment: the share of OBSERVABLE steps (a step whose footprint was read completely in every run) among the steps compared. If most steps are `unobserved`, "nothing broke" says little, and the result of the experiment says so first.
 
 The first line of the zero experiment is a measurement of the instrument, not of the demo; if it fails, the other four are not read.
+
+
+### verify: found by the first acceptance run on live data
+
+The observation's `validation_errors` is a TEXT (`alert:Otel Demo - Checkout`), and `verify` sorted it as if it were a list: a changed text came out as a pile of letters. The synthetic fixtures had given it lists, so no test could see it; real data did (the first fault run of `paymentFailure`). Fixed, tests now use real-shaped text, three mutations killed. The console report now names up to four signals of the first diverging step and counts the rest (it named one, which hid the failed `POST /api/checkout`, the lost `email` and `kafka` and the 7 error spans behind a cosmetic alert text). Lesson kept: a fixture of a document another module writes should be copied from a real one.
