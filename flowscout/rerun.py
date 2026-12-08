@@ -34,6 +34,7 @@ from types import SimpleNamespace
 
 from . import blast as blast_mod
 from . import otel
+from . import run_notes
 from .models import Risk, RunResult
 
 FORMAT = "flowscout-rerun/1"
@@ -407,8 +408,11 @@ def _replay_handoffs(doc, run, handoff, deferred, cfg, creds, handoff_runner, st
     `doc["handoff"]` lists every step that ran. Returns the (possibly new) 'stopped' reason."""
     from .crawler import BrowserClosed
     started = _now()
-    if stopped or handoff_runner is None or not handoff["upto"]:
-        why = stopped or ("no handoff replay is available" if handoff_runner is None else "no scenario step can be replayed")
+    # A deferred flow is one with runnable steps: with the flag on and no blocker, so its scenario step counts
+    # towards `upto`. If that ever stops holding, the planning changed under this function: fail loudly.
+    assert handoff and handoff["upto"] > 0, "a handoff flow is deferred but the plan has no scenario step to run"
+    if stopped or handoff_runner is None:
+        why = stopped or "no handoff replay is available"
         for plan, _ in deferred:
             _not_reached(plan, why)
         return stopped
@@ -468,9 +472,11 @@ def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, incl
         "blast": {"path": str(blast_path), "sha256": sha256_file(blast_path), "component": blast_doc["set"].get("component"),
                   "negatives": blast_doc["set"].get("negatives")},
         "params": {"wait_ms": wait_ms, "include_mutating": include_mutating, "flowscout": flowscout_commit()},
+        "reference_notes": run_notes.read(run_dir),
         "otel_backend": run.config.get("otel_backend") or None, "otel_status": "not run",
         "started_at": _now(), "finished_at": "", "run_status": "complete", "notes": [], "flows": [],
     }
+    doc["notes"] += run_notes.concerns(doc["reference_notes"])
     if run.config.get("record_api_calls") is False:
         doc["notes"].append("API calls were recorded for this rerun although record_api_calls is off in the "
                             "reference run's config: a rerun always records them")

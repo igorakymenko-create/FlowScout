@@ -10,6 +10,7 @@ from .change_detection import detect_changes
 from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
+from . import run_notes
 from .models import ChangeEvent, ChangeReport, GapAnalysis, RunResult
 from .report import render_html
 from .tcms import load_tcms_csv
@@ -330,6 +331,25 @@ def cmd_rerun(args) -> None:
         sys.exit(1)             # the replay is recorded; the footprint can be read later: `flowscout footprint --rerun`
 
 
+def cmd_flags(args) -> None:
+    """Record, next to a run, which fault flags were on when it was taken (run this BEFORE taking a reference)."""
+    try:
+        notes = run_notes.record_flags(args.run, args.flagd_file)
+    except (OSError, run_notes.NotesError) as exc:
+        print(f"[flowscout] flags: {exc}", file=sys.stderr)
+        sys.exit(2)
+    state = notes["flags"]
+    for a in state["active"]:
+        print(f"[flowscout] flags: ON  {a['flag']} = {a['variant']}", file=sys.stderr)
+    for u in state["unevaluated"]:
+        print(f"[flowscout] flags: ??  {u['flag']}: {u['why']}", file=sys.stderr)
+    print(f"[flowscout] flags: {state['flags_checked']} checked, "
+          + ("all off" if state["all_off"] else f"{len(state['active'])} on, {len(state['unevaluated'])} not evaluated")
+          + f" -> {Path(args.run) / run_notes.FILE}", file=sys.stderr)
+    if not state["all_off"]:
+        sys.exit(1)
+
+
 def cmd_confirm(args) -> None:
     # --variant must match whatever the crawl ran under, or this writes
     # a confirmation into the wrong (or a brand-new) state file --
@@ -392,6 +412,12 @@ def main(argv=None):
     p_gap.add_argument("--out", help="output directory (default: overwrite --run in place)")
     p_gap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     p_gap.set_defaults(func=cmd_gap)
+
+    p_flags = sub.add_parser(
+        "flags", help="record which fault flags (a flagd file) are on, next to a run: do it before taking a reference")
+    p_flags.add_argument("--flagd-file", required=True, help="the flagd flag file the system is running with")
+    p_flags.add_argument("--run", required=True, help="the run directory to write run_notes.json into (created if absent)")
+    p_flags.set_defaults(func=cmd_flags)
 
     p_footprint = sub.add_parser(
         "footprint", help="read the backend footprint (services, databases, queues) of an existing crawl "

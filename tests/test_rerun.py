@@ -173,7 +173,7 @@ def test_the_runner_gets_only_the_runnable_prefix_with_the_flows_own_persona_and
 
 def test_without_the_recording_switched_off_there_is_no_such_note(tmp_path):
     doc = go(make_run([step("A")]), tmp_path, Fake("ok"), dict(touched=[1]))
-    assert doc["notes"] == []
+    assert not any("record_api_calls" in n for n in doc["notes"])
 
 
 def test_the_flow_groups_come_in_a_fixed_order_and_each_flow_knows_its_group(tmp_path):
@@ -1163,3 +1163,30 @@ def test_a_flow_recorded_for_a_scenario_of_another_length_is_not_a_step_of_this_
     run.flows[1].dedup_reason = "handoff step 2/3: Open URL directly -> Place Order"
     plan = rerun.plan_handoff(run, [run.flows[1]])
     assert "does not match a step" in plan["blockers"][run.flows[1].id] and plan["upto"] == 0
+
+
+def test_a_deferred_flow_with_no_scenario_step_to_run_fails_loudly_instead_of_being_papered_over(tmp_path):
+    run = handoff_run()
+    plan = rerun.plan_flow(run.flows[1], include_mutating=True)
+    for handoff in (None, {"steps": [], "recorded": {}, "blockers": {}, "upto": 0}):
+        with pytest.raises(AssertionError, match="no scenario step to run"):
+            rerun._replay_handoffs({}, run, handoff, [(plan, run.flows[1])], {}, {}, FakeHandoff(), "", lambda t: None)
+
+
+def test_the_rerun_header_carries_the_conditions_the_reference_was_taken_under(tmp_path):
+    from flowscout import run_notes
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    flagd = tmp_path / "f.json"
+    flagd.write_text(json.dumps({"flags": {"paymentFailure": {"state": "ENABLED", "defaultVariant": "100%", "variants": {"100%": 1}}}}), encoding="utf-8")
+    run_notes.record_flags(ref, flagd)
+    run = make_run([step("A")])
+    path, bl = blast_for(run, tmp_path, touched=[1])
+    doc = rerun.rerun(run, str(ref), bl, path, "control", False, 100, Fake("ok"))
+    assert doc["reference_notes"]["flags"]["active"][0]["flag"] == "paymentFailure"
+    assert any("fault flags ON: paymentFailure=100%" in n for n in doc["notes"])
+
+
+def test_a_reference_without_recorded_conditions_says_so(tmp_path):
+    doc = go(make_run([step("A")]), tmp_path, Fake("ok"), dict(touched=[1]))
+    assert doc["reference_notes"] is None and any("no recorded flag state" in n for n in doc["notes"])
