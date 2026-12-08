@@ -11,6 +11,7 @@ from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from . import run_notes
+from . import verify as verify_mod
 from .models import ChangeEvent, ChangeReport, GapAnalysis, RunResult
 from .report import render_html
 from .tcms import load_tcms_csv
@@ -339,6 +340,29 @@ def cmd_rerun(args) -> None:
         sys.exit(1)             # the replay is recorded; the footprint can be read later: `flowscout footprint --rerun`
 
 
+def cmd_verify(args) -> None:
+    """Compare a fault rerun with control reruns, per flow, against what the blast estimate predicted."""
+    unknown = [v for v in args.fail_on if v not in verify_mod.VERDICTS]
+    if unknown:
+        print(f"[flowscout] verify: --fail-on: not a verdict: {', '.join(unknown)} (one of {', '.join(verify_mod.VERDICTS)})", file=sys.stderr)
+        sys.exit(2)
+    try:
+        doc = verify_mod.verify([verify_mod.load(p) for p in args.control], verify_mod.load(args.fault))
+    except verify_mod.VerifyError as exc:
+        print(f"[flowscout] verify: {exc}", file=sys.stderr)
+        sys.exit(2)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "verify.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    for line in verify_mod.render(doc):
+        print(f"[flowscout] {line}", file=sys.stderr)
+    print(f"[flowscout] verify -> {out / 'verify.json'}", file=sys.stderr)
+    hit = [v for v in args.fail_on if doc["summary"]["verdicts"][v]]
+    if hit:
+        print(f"[flowscout] verify: --fail-on: {', '.join(hit)}", file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_flags(args) -> None:
     """Record, next to a run, which fault flags were on when it was taken (run this BEFORE taking a reference)."""
     try:
@@ -493,6 +517,19 @@ def main(argv=None):
                          help="free text: what was done to the system for this run (e.g. \"docker stop email\"); "
                               "recorded in rerun.json, and tells `verify` that a fault run with no flag was a fault")
     p_rerun.set_defaults(func=cmd_rerun)
+
+    p_verify = sub.add_parser(
+        "verify", help="compare a fault rerun with control reruns and say, per flow, whether the blast estimate held "
+                       "(confirmed / silent / unexpected / consistent / discovered / no_effect / unknown)")
+    p_verify.add_argument("--control", action="append", required=True,
+                          help="a control rerun (rerun.json or its directory); repeat it: with one control, "
+                               "the system's own variance cannot be told from an effect")
+    p_verify.add_argument("--fault", required=True, help="the fault rerun (rerun.json or its directory)")
+    p_verify.add_argument("--out", required=True, help="output directory (verify.json)")
+    p_verify.add_argument("--fail-on", default="", type=lambda v: [x for x in v.split(",") if x],
+                          help="comma-separated verdicts that make the exit code 1 (e.g. unexpected,discovered); "
+                               "by default a finished comparison exits 0, a refusal to compare exits 2")
+    p_verify.set_defaults(func=cmd_verify)
 
     p_confirm = sub.add_parser(
         "confirm", help="record an operator decision against a flow identity (survives re-crawls)")

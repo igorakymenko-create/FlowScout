@@ -1,0 +1,308 @@
+"""`flowscout verify` (Stage 5c): compare a FAULT rerun with one or more CONTROL reruns and say, per flow, whether
+the blast estimate's prediction held. A pure function over `rerun.json` files: no browser, no backend, so a verdict
+can be recomputed (or the rules changed) without repeating an experiment.
+
+Two layers, kept apart on purpose:
+  - the FACT of a flow: `changed` (a stable signal differs between the controls and the fault), `unchanged`
+    (every step was compared and nothing differs) or `undetermined` (something was not observable);
+  - the VERDICT: a label over (prediction x fact). A touched flow that changed CONFIRMS a dependency; a touched
+    flow that did not is `silent` (touching is not depending); a negative that changed is `unexpected` (the estimate
+    was incomplete); a negative that did not is `consistent`; a flow the estimate could not place (`unknown`)
+    is `discovered` when it changed and `no_effect` when it did not. An undetermined fact is verdict `unknown`.
+
+Stability: a signal that differs BETWEEN controls is noise of the system, not an effect of the fault: it is set
+aside and listed. With one control stability cannot be checked, and the report says so.
+
+Nothing here feeds identity (fingerprints, flow identity, dedup, change detection).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from . import rerun as rerun_mod
+from .blast import classify_step, footprint_components
+
+FORMAT = "flowscout-verify/1"
+VERDICTS = ("confirmed", "silent", "unexpected", "consistent", "discovered", "no_effect", "unknown")
+# (prediction, fact) -> verdict
+_TABLE = {("touched", "changed"): "confirmed", ("touched", "unchanged"): "silent",
+          ("negative", "changed"): "unexpected", ("negative", "unchanged"): "consistent",
+          ("unknown", "changed"): "discovered", ("unknown", "unchanged"): "no_effect"}
+
+
+class VerifyError(ValueError):
+    """The runs cannot be compared (they do not belong together): nothing is written."""
+
+
+# ------------------------------------------------------------------------------------------- loading
+
+def load(path) -> dict:
+    p = Path(path)
+    p = p / "rerun.json" if p.is_dir() else p
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise VerifyError(f"cannot read {p}: {exc}") from exc
+    if not isinstance(doc, dict) or doc.get("format") != rerun_mod.FORMAT:
+        raise VerifyError(f"{p} is not a {rerun_mod.FORMAT} file")
+    doc["_path"] = str(p)
+    return doc
+
+
+def _active(flags) -> list[str]:
+    return [f"{a['flag']}={a['variant']}" for a in (flags or {}).get("active", [])]
+
+
+def check_comparable(controls: list[dict], fault: dict) -> list[str]:
+    """Refuse (VerifyError) what cannot be compared; return the warnings of what can."""
+    warnings: list[str] = []
+    for doc in controls:
+        if doc.get("label") != "control":
+            raise VerifyError(f"{doc['_path']} is labelled {doc.get('label')!r}, not 'control'")
+    if fault.get("label") != "fault":
+        raise VerifyError(f"{fault['_path']} is labelled {fault.get('label')!r}, not 'fault'")
+    everyone = controls + [fault]
+    for what, get in (("reference structure", lambda d: d["reference"]["structure_sha256"]),
+                      ("reference run id", lambda d: d["reference"]["run_id"]),
+                      ("blast file", lambda d: d["blast"]["sha256"]),
+                      ("wait_ms", lambda d: d["params"]["wait_ms"]),
+                      ("include_mutating", lambda d: d["params"]["include_mutating"]),
+                      ("FlowScout commit", lambda d: d["params"]["flowscout"]["commit"]),
+                      ("replay set", lambda d: [(f["flow_id"], f.get("group")) for f in d["flows"]])):
+        values = [get(d) for d in everyone]
+        if any(v != values[0] for v in values):
+            raise VerifyError(f"the runs differ in {what}: " + "; ".join(
+                f"{Path(d['_path']).parent.name or d['_path']}={str(v)[:16]}" for d, v in zip(everyone, values)))
+    if any(d["params"]["flowscout"].get("dirty") for d in everyone):
+        warnings.append("a run was taken with uncommitted changes in FlowScout: the commit does not say what ran")
+    notes = fault.get("reference_notes")
+    if not notes or "flags" not in notes:
+        warnings.append("the reference run has no recorded flag state: whether the system was healthy when it was taken is not known")
+    elif _active(notes["flags"]):
+        raise VerifyError("the reference run was taken with fault flags ON (" + ", ".join(_active(notes["flags"]))
+                          + "): every verdict against it would be inverted; take a new reference")
+    for doc in controls:
+        on = _active(doc.get("flags_at_run"))
+        if on:
+            raise VerifyError(f"{doc['_path']} is a control taken with flags ON ({', '.join(on)}): it is not a control")
+        if doc.get("flags_at_run") is None and not doc.get("condition"):
+            warnings.append(f"{doc['_path']}: no flag state recorded for this control (--flagd-file): that nothing was broken is not known")
+        elif (doc.get("flags_at_run") or {}).get("unevaluated"):
+            warnings.append(f"{doc['_path']}: flags with targeting rules were not evaluated in this control")
+    if not _active(fault.get("flags_at_run")) and not fault.get("condition"):
+        warnings.append("the fault run records neither a flag that is on nor a --condition: nothing is known to have been broken in it")
+    for doc in everyone:
+        if doc.get("run_status") != "complete":
+            warnings.append(f"{doc['_path']}: {doc.get('run_status')}: the flows it did not reach are undetermined")
+    return warnings
+
+
+# ------------------------------------------------------------------------------------------ signals
+
+def _http_state(code) -> str:
+    """A status as a state: 200/304 (a cache answers differently from one run to the next) are the same."""
+    if code is None:
+        return "none"
+    return "ok" if code < 400 else f"http {code}"
+
+
+def _call_state(call: dict) -> str:
+    if call.get("pending"):
+        return "pending"
+    if call.get("failed"):
+        return "aborted" if call.get("aborted") else "failed"
+    return _http_state(call.get("status"))
+
+
+def _call_key(call: dict) -> str:
+    return " ".join(x for x in (call.get("method", ""), call.get("path", ""), call.get("operation") or "") if x)
+
+
+def _calls(obs: dict) -> dict[str, str]:
+    """key -> worst state of its calls in this step (a key may repeat with different statuses)."""
+    states: dict[str, set] = {}
+    for c in obs.get("api_calls") or []:
+        if isinstance(c, dict):
+            states.setdefault(_call_key(c), set()).add(_call_state(c))
+    return {k: ("ok" if s == {"ok"} else sorted(s - {"ok"})[0]) for k, s in states.items()}
+
+
+def _view(step: dict, persona: str):
+    return rerun_mod._StepView(step, persona)
+
+
+def _footprint_reason(step: dict, persona: str) -> str:
+    """"" when this step's footprint is a complete reading (or there is nothing to read: no call at all was
+    made); otherwise why absence of a component proves nothing."""
+    obs = step["observation"]
+    if not obs.get("trace_ids") and obs.get("api_calls") == []:
+        return ""                                      # the step called nothing: an empty footprint is the whole truth
+    return classify_step(_view(step, persona))[1]
+
+
+def _stable(values: list):
+    """(value, True) when every control agrees; (None, False) when they differ."""
+    return (values[0], True) if all(v == values[0] for v in values) else (None, False)
+
+
+def compare_step(index: int, controls: list[dict], fault: dict, persona: str) -> dict:
+    """Signals of one step that RAN in every control and ran or failed in the fault. Returns
+    {"changes": [...], "set_aside": [...], "unobserved": "reason" or ""}."""
+    changes, set_aside = [], []
+
+    def scalar(name, get):
+        values = [get(c["observation"]) for c in controls]
+        value, agree = _stable(values)
+        if not agree:
+            set_aside.append({"step": index, "signal": name, "controls": values})
+        elif fault["status"] == "ran" and get(fault["observation"]) != value:
+            changes.append({"step": index, "signal": name, "control": value, "fault": get(fault["observation"])})
+
+    scalar("response_status", lambda o: _http_state(o.get("response_status")))
+    scalar("state", lambda o: o.get("state_fp"))
+    scalar("validation_errors", lambda o: sorted(o.get("validation_errors") or []))
+    if fault["status"] != "ran":
+        return {"changes": changes, "set_aside": set_aside, "unobserved": ""}
+    maps = [_calls(c["observation"]) for c in controls]
+    fmap = _calls(fault["observation"])
+    for key in sorted(set(fmap).union(*maps)):
+        states = [m.get(key, "absent") for m in maps]
+        state, agree = _stable(states)
+        if not agree:
+            set_aside.append({"step": index, "signal": f"api call {key}", "controls": states})
+        elif fmap.get(key, "absent") != state:
+            changes.append({"step": index, "signal": f"api call {key}", "control": state, "fault": fmap.get(key, "absent")})
+    reasons = [_footprint_reason(s, persona) for s in controls + [fault]]
+    if any(reasons):
+        return {"changes": changes, "set_aside": set_aside, "unobserved": next(r for r in reasons if r)}
+    seen = [footprint_components(c["observation"]["backend_footprint"]) if c["observation"].get("backend_footprint") else set()
+            for c in controls]
+    fseen = footprint_components(fault["observation"]["backend_footprint"]) if fault["observation"].get("backend_footprint") else set()
+    always, ever = set.intersection(*seen), set().union(*seen)
+    for c in sorted(ever - always):
+        set_aside.append({"step": index, "signal": f"component {c}", "controls": [c in s for s in seen]})
+    for c in sorted(always - fseen):
+        changes.append({"step": index, "signal": f"component {c}", "control": "touched", "fault": "not touched"})
+    for c in sorted(fseen - ever):
+        changes.append({"step": index, "signal": f"component {c}", "control": "not touched", "fault": "touched"})
+    errors = [(c["observation"].get("backend_footprint") or {}).get("error_spans", 0) for c in controls]
+    ferr = (fault["observation"].get("backend_footprint") or {}).get("error_spans", 0)
+    if ferr > max(errors):
+        changes.append({"step": index, "signal": "server error spans", "control": max(errors), "fault": ferr})
+    return {"changes": changes, "set_aside": set_aside, "unobserved": ""}
+
+
+def compare_flow(controls: list[dict], fault: dict) -> dict:
+    """The fact of one flow: changed / unchanged / undetermined, with evidence. `controls` and `fault` are the
+    flow's records of each run. The comparison stops at the first step that differs: what follows is a
+    cascade of it, not a separate effect."""
+    persona = fault.get("persona", "")
+    out = {"fact": "", "first_divergence": None, "evidence": [], "cascade_steps": [], "set_aside": [],
+           "unobserved": [], "why_undetermined": ""}
+    problems: list[str] = []
+    n = len(fault["steps"])
+    for i in range(n):
+        csteps = [c["steps"][i] for c in controls]
+        fstep = fault["steps"][i]
+        bad = next((s for s in csteps if s["status"] != "ran"), None)
+        if bad is not None:
+            if bad["status"] == rerun_mod.FAILED:
+                problems.append(f"step {i + 1} failed in a control: the flow is not stable enough to compare")
+            elif bad["status"] != rerun_mod.NOT_REACHED and fstep["status"] == bad["status"]:
+                # a status the PLAN decides (withheld, not executed in the reference) is the same in every run of one
+                # set: two controls that differ here are not runs of the same plan
+                if any(s["status"] != bad["status"] for s in csteps):
+                    raise VerifyError(f"flow {fault['flow_id']} step {i + 1}: the controls disagree about a step the plan "
+                                      "decides: " + ", ".join(sorted({s["status"] for s in csteps})))
+                # withheld the same way everywhere: nothing more to compare (the break below ends the flow)
+            else:
+                problems.append(f"step {i + 1}: {bad['status']} in a control")
+            break
+        if fstep["status"] not in ("ran", rerun_mod.FAILED):
+            problems.append(f"step {i + 1}: {fstep['status']} in the fault run")
+            break
+        r = compare_step(i, csteps, fstep, persona)
+        out["set_aside"] += r["set_aside"]
+        if r["unobserved"]:
+            out["unobserved"].append({"step": i, "why": r["unobserved"]})
+        status_change = fstep["status"] == rerun_mod.FAILED
+        if status_change:
+            r["changes"].insert(0, {"step": i, "signal": "step status", "control": "ran", "fault": "failed",
+                                    "detail": str(fstep.get("why", ""))[:200]})
+        if r["changes"]:
+            out["first_divergence"] = i
+            out["evidence"] = r["changes"]
+            out["cascade_steps"] = list(range(i + 1, n))
+            break
+    if out["evidence"]:
+        out["fact"] = "changed"
+    else:
+        if out["unobserved"]:
+            problems.append("steps whose backend footprint could not be read in every run: "
+                            + ", ".join(str(u["step"] + 1) for u in out["unobserved"]))
+        if not any(s["status"] == "ran" for s in fault["steps"]):
+            problems.append("no step ran")
+        out["fact"] = "undetermined" if problems else "unchanged"
+        out["why_undetermined"] = "; ".join(problems)
+    return out
+
+
+# ------------------------------------------------------------------------------------------- verify
+
+def verify(controls: list[dict], fault: dict) -> dict:
+    """The `verify.json` document. Raises VerifyError when the runs are not comparable."""
+    warnings = check_comparable(controls, fault)
+    flows = []
+    for ff in fault["flows"]:
+        records = []
+        for c in controls:
+            match = [x for x in c["flows"] if x["flow_id"] == ff["flow_id"]]
+            records.append(match[0])
+        # the controls' steps lists have the plan's length, the same in every run (the replay set is checked equal)
+        res = compare_flow(records, ff)
+        group = ff.get("group")
+        prediction = {"touched": "touched", "unknown": "unknown", "negative": "negative"}[group]
+        verdict = "unknown" if res["fact"] == "undetermined" else _TABLE[(prediction, res["fact"])]
+        flows.append({"flow_id": ff["flow_id"], "prediction": prediction, "fact": res["fact"], "verdict": verdict, **{
+            k: res[k] for k in ("first_divergence", "evidence", "cascade_steps", "set_aside", "unobserved", "why_undetermined")}})
+    changed = sum(1 for f in flows if f["fact"] == "changed")
+    if not changed:
+        warnings.insert(0, "NO FLOW DIFFERS from the control: the fault may not have been applied "
+                           "(check the condition before reading anything into the verdicts)")
+    counts = {v: sum(1 for f in flows if f["verdict"] == v) for v in VERDICTS}
+    by_prediction = {p: {v: sum(1 for f in flows if f["prediction"] == p and f["verdict"] == v) for v in VERDICTS}
+                     for p in ("touched", "unknown", "negative")}
+    return {
+        "format": FORMAT,
+        "component": fault["blast"].get("component"),
+        "control_runs": len(controls), "stability_checked": len(controls) > 1,
+        "inputs": {"controls": [c["_path"] for c in controls], "fault": fault["_path"],
+                   "fault_condition": {"flags_on": _active(fault.get("flags_at_run")), "condition": fault.get("condition", "")},
+                   "reference": fault["reference"], "blast_sha256": fault["blast"]["sha256"],
+                   "wait_ms": fault["params"]["wait_ms"], "include_mutating": fault["params"]["include_mutating"],
+                   "flowscout": fault["params"]["flowscout"]},
+        "warnings": warnings + ([] if len(controls) > 1 else
+                                ["control_runs: 1 - stability unchecked: a difference that is only the system's own variance would be read as an effect"]),
+        "summary": {"flows": len(flows), "changed": changed, "verdicts": counts, "by_prediction": by_prediction},
+        "flows": flows,
+    }
+
+
+def render(doc: dict) -> list[str]:
+    """The console report: warnings first, then what the estimate got right and wrong."""
+    out = [f"verify {doc['component'] or '?'}: {doc['control_runs']} control run(s) vs the fault run"]
+    out += [f"  ! {w}" for w in doc["warnings"]]
+    by = doc["summary"]["by_prediction"]
+    t, u, n = by["touched"], by["unknown"], by["negative"]
+    out.append(f"  touched {sum(t.values())}: {t['confirmed']} confirmed, {t['silent']} silent, {t['unknown']} undetermined")
+    out.append(f"  not placed by the estimate {sum(u.values())}: {u['discovered']} discovered, {u['no_effect']} no effect, {u['unknown']} undetermined")
+    out.append(f"  negatives {sum(n.values())}: {n['consistent']} consistent, {n['unexpected']} UNEXPECTED, {n['unknown']} undetermined")
+    for f in doc["flows"]:
+        if f["verdict"] in ("unexpected", "discovered", "confirmed"):
+            e = f["evidence"][0]
+            out.append(f"  flow {f['flow_id']}: {f['verdict']} - step {f['first_divergence'] + 1}: {e['signal']} "
+                       f"({e['control']} -> {e['fault']})" + (f"; {len(f['cascade_steps'])} later step(s) are its cascade" if f["cascade_steps"] else ""))
+        elif f["verdict"] == "unknown":
+            out.append(f"  flow {f['flow_id']}: unknown - {f['why_undetermined']}")
+    return out
