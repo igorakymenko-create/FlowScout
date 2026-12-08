@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+import time
 from urllib.parse import urlsplit
 
 from .risk import domain_allowed
@@ -37,6 +38,7 @@ from .telemetry_paths import as_pattern_list, is_telemetry_export
 
 INJECTED_RESOURCE_TYPES = ("document", "xhr", "fetch")
 MAX_TRACE_IDS = 50
+HOP_DRAIN_MS = 2000     # how long a tagged request still waiting for its first answer is watched for a redirect
 
 _TRACEPARENT = re.compile(r"^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(?:-.*)?$")
 
@@ -86,6 +88,73 @@ def parse_traceparent(value) -> dict | None:
     if version == "00" and len(value.strip()) != 55:     # W3C: version 00 allows no extra fields
         return None
     return {"trace_id": trace_id, "span_id": span_id, "sampled": bool(int(flags, 16) & 1)}
+
+
+class HopWatcher:
+    """Every hop of every redirect chain, read from a CDP Network session.
+
+    Playwright's own `request` events are not enough: with a route installed
+    it sometimes does not report a redirect hop at all (measured: 3 to 10 of
+    120 in a minimal script, Playwright 1.62 and 1.65, Chromium), although the
+    browser sent the headers to the redirect target. The browser's own
+    Network events do not depend on that. They are read per hop, not per final
+    URL: a chain that goes to a third party and comes back to the app ends on
+    an allowed host, but the header has already been there.
+
+    Fed by `Network.*` events (`on_event`), so it can be tested without a
+    browser. A chain is identified by CDP's requestId, which stays the same
+    over a redirect chain."""
+
+    def __init__(self, allowed_domains: list[str]):
+        self.allowed_domains = list(allowed_domains or [])
+        self.chains: dict[str, dict] = {}
+
+    def on_sent(self, event: dict) -> None:
+        try:
+            rid, url = event["requestId"], event["request"]["url"]
+            chain = self.chains.get(rid)
+            if chain is None:
+                self.chains[rid] = {"urls": [url], "waiting": True, "done": False}
+            else:
+                chain["urls"].append(url)
+                chain["waiting"] = True            # a new hop, its answer is still to come
+        except Exception:
+            pass
+
+    def on_response(self, event: dict) -> None:
+        try:
+            chain = self.chains.get(event["requestId"])
+            if chain is not None:
+                status = int((event.get("response") or {}).get("status") or 0)
+                if not 300 <= status < 400:        # a redirect answer is not the end: its next hop follows
+                    chain["waiting"] = False
+        except Exception:
+            pass
+
+    def on_end(self, event: dict) -> None:
+        try:
+            chain = self.chains.get(event["requestId"])
+            if chain is not None:
+                chain["done"] = True
+        except Exception:
+            pass
+
+    def pending(self, tagged_urls: set[str]) -> int:
+        """Chains of tagged requests that may still redirect: no final answer yet."""
+        return sum(1 for c in self.chains.values()
+                   if c["urls"][0] in tagged_urls and c["waiting"] and not c["done"])
+
+    def leak_hosts(self, tagged_urls: set[str]) -> list[str]:
+        """Hosts outside allowed_domains that a tagged request was sent on to, hop by hop."""
+        hosts: list[str] = []
+        for chain in self.chains.values():
+            if chain["urls"][0] not in tagged_urls:
+                continue
+            for url in chain["urls"][1:]:
+                host = urlsplit(url).netloc
+                if host and not domain_allowed(host, self.allowed_domains) and host not in hosts:
+                    hosts.append(host)
+        return hosts
 
 
 class TraceInjector:
@@ -235,6 +304,37 @@ class TraceInjector:
                 hops += 1
         except Exception:
             pass
+
+    def tagged_urls(self) -> set[str]:
+        out = set()
+        for request in list(self._injected):
+            try:
+                out.add(request.url)
+            except Exception:
+                pass
+        return out
+
+    def finish_hops(self, watcher: "HopWatcher", page, flush=None, max_ms: int = HOP_DRAIN_MS, poll_ms: int = 25) -> None:
+        """Read the redirect hops of what we tagged into `redirect_leak_hosts`. Waits (at most
+        max_ms) only while a tagged request has not had its first final answer yet: a redirect
+        can still come. `flush` is a round trip on the CDP session: its answer arrives after
+        every Network event the browser had already sent."""
+        deadline = time.monotonic() + max_ms / 1000
+        tagged = self.tagged_urls()
+        while time.monotonic() < deadline and watcher.pending(tagged):
+            try:
+                page.wait_for_timeout(poll_ms)
+            except Exception:
+                break
+            tagged = self.tagged_urls()
+        if flush is not None:
+            try:
+                flush()
+            except Exception:
+                pass
+        for host in watcher.leak_hosts(self.tagged_urls()):
+            if host not in self.redirect_leak_hosts:
+                self.redirect_leak_hosts.append(host)
 
     # -- result ----------------------------------------------------------
     @property

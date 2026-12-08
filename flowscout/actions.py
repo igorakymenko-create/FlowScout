@@ -16,6 +16,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from .fingerprint import normalize_signature
 from .models import ElementCandidate, Risk
 from .risk import classify
+from .trace_propagation import HopWatcher
 
 _DISCOVER_JS = r"""
 () => {
@@ -1914,15 +1915,40 @@ def _capture_trace_context(page, injector):
                 context.unroute("**/*", injector.handle)
             except Exception:
                 pass
+        if hops["cdp"] is not None:
+            # Redirect hops from the browser's own Network events (Playwright, with a route
+            # installed, sometimes does not report a hop at all): read them, then let go.
+            try:
+                cdp = hops["cdp"]
+                injector.finish_hops(hops["watcher"], page, flush=lambda: cdp.send("Runtime.getIsolateId"))
+            except Exception:
+                pass
+            try:
+                hops["cdp"].detach()
+            except Exception:
+                pass
+            hops["cdp"] = None
         try:
             context.remove_listener("request", injector.on_request)
         except Exception:
             pass
+    hops = {"cdp": None, "watcher": None}
     # Registered AFTER _remove exists so a failure half-way (route added,
     # listener not) takes the route back out instead of leaking it.
     try:
         context.route("**/*", injector.handle)
         context.on("request", injector.on_request)
+        try:                    # without CDP the Playwright events above are all there is
+            cdp = context.new_cdp_session(page)
+            watcher = HopWatcher(injector.allowed_domains)
+            cdp.on("Network.requestWillBeSent", watcher.on_sent)
+            cdp.on("Network.responseReceived", watcher.on_response)
+            cdp.on("Network.loadingFinished", watcher.on_end)
+            cdp.on("Network.loadingFailed", watcher.on_end)
+            cdp.send("Network.enable")
+            hops["cdp"], hops["watcher"] = cdp, watcher
+        except Exception:
+            hops["cdp"] = None
     except BaseException:
         _remove()
         raise
