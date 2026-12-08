@@ -7259,3 +7259,20 @@ A handoff flow is ONE STEP of a scripted multi-actor scenario, and the session i
 ### verify: the component the fault was made on is not evidence of itself
 
 Found by reasoning about the acceptance experiments BEFORE running them (stopping `ad` makes its spans vanish from every footprint that had them, which `verify` read as a stable change: every touched flow would have been `confirmed` by construction). The presence or absence of the faulted component (`blast.component`) is now not a signal; a service that stays up and fails (a flag fault) still shows in the error spans and in what its callers do. Three mutations, all killed. The faulted component's own units only: a database unit `db:...` is a different component from the `service:` that uses it.
+
+
+### Acceptance of Stage 5 on the OpenTelemetry demo: expectations written BEFORE the runs
+
+Written on 2026-12-08, before any acceptance rerun, so that no result can be explained afterwards. Reference: a fresh crawl of the demo with every flag off (`flowscout flags` first), the blast file for the component of each experiment, two controls (one of them after the first fault was restored, and one more after each later restore), then one fault run per experiment, `rerun --include-mutating` for the experiments that reach Place Order. After the runs each line below gets a RESULT line next to it, hits and misses alike.
+
+| # | Experiment | Expected verdict and why | What would surprise me |
+|---|---|---|---|
+| 0 | **zero experiment**: a third control run, labelled `fault`, nothing broken | first report line "NO FLOW DIFFERS ... fault may not have been applied"; 0 `confirmed`, 0 `unexpected`, 0 `discovered`. Every verdict is `silent`, `consistent`, `no_effect` or `unknown`. | any `confirmed`, `unexpected` or `discovered`: then `verify` has a false-positive source and no other verdict can be trusted until it is found |
+| 1 | `paymentFailure` (flagd, 100%) at component `service:payment` | Place Order: `confirmed`. First diverging step is the order step: the footprint loses `email`, `accounting`, `fraud-detection` and the kafka queue (the order never completes), and `payment` and `checkout` have more error spans than in any control. The flows that only browse: `consistent` if they are negatives, `silent` if touched. (Repeats the manual check.) | the order step passing (the failure is probabilistic, not 100%: then the flag file is wrong); `payment` units missing (the flag fails the call, it does not stop the service) |
+| 2 | `docker stop valkey-cart` at `db:redis@valkey-cart...` (or whatever unit the footprint names) | the cart-view and add-to-cart flows: `confirmed` (the cart calls fail: failed calls, error spans in `cart` and `frontend`). Flows that never open a cart: `consistent` / `no_effect`. | cart flows `silent` (the frontend hides the failure); a failure that only shows as error spans and no failed call |
+| 3 | `docker stop email` at `service:email` | **an open question, recorded as one**: `checkout` logs a warning when the confirmation cannot be sent and, as far as I remember, completes the order -- then Place Order is `silent` (touching is not depending); if it does not, `confirmed`. I lean to `silent`. Because the faulted service's own absence is not a signal, `silent` would also be what a fault with no downstream effect gives. | `confirmed` through failed calls in `checkout`; or `unknown` because the order step is not observable |
+| 4 | stop `ad` at `service:ad` | `silent` for most of the touched flows (the frontend renders without ads): the counter-example to "touching is depending". A few may be `confirmed` if a slow `ad` call holds up a page (a changed state, a failed call). | most touched flows `confirmed` |
+
+Also recorded for each experiment: the share of OBSERVABLE steps (a step whose footprint was read completely in every run) among the steps compared. If most steps are `unobserved`, "nothing broke" says little, and the result of the experiment says so first.
+
+The first line of the zero experiment is a measurement of the instrument, not of the demo; if it fails, the other four are not read.
