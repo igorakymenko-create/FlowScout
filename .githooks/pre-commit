@@ -1,0 +1,10 @@
+#!/bin/sh
+# A commit that changes Python code cannot pass while the test suite is red.
+# Installed with:  git config core.hooksPath .githooks
+changed=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.py$')
+[ -z "$changed" ] && exit 0
+echo "[pre-commit] Python changed: running the whole test suite (a red run refuses the commit)" >&2
+if ! python -B -m pytest -q -x -p no:cacheprovider; then
+    echo "[pre-commit] the tests are red: commit refused" >&2
+    exit 1
+fi
