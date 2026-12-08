@@ -52,10 +52,17 @@ ATTRIBUTE_ALIASES = {
     "server_port": ("server.port", "net.peer.port"),
 }
 SERVICE_NAME = "service.name"
+# Spans a BROWSER's instrumentation sends are not backend work: they say what the page did, and whether they
+# reach the backend before a step ends depends on the browser's timing, not on the state of any server. They
+# are kept apart ("client_services"), never in the server set `blast` and `verify` work with. The mark is the
+# resource's telemetry SDK language (checked against the OpenTelemetry demo: its frontend-web says "webjs",
+# every server says cpp, go, java, nodejs, dotnet or nothing).
+SDK_LANGUAGE = "telemetry.sdk.language"
+CLIENT_SDK_LANGUAGES = frozenset({"webjs"})
 # Every attribute key the reader ever looks at -- and so the only ones a
 # test fixture may contain (test_fixtures_contain_only_whitelisted_data in
 # tests/test_otel.py).
-RECOGNISED_ATTRIBUTES = frozenset({SERVICE_NAME, *(n for names in ATTRIBUTE_ALIASES.values() for n in names)})
+RECOGNISED_ATTRIBUTES = frozenset({SERVICE_NAME, SDK_LANGUAGE, *(n for names in ATTRIBUTE_ALIASES.values() for n in names)})
 
 _UUID_ANYWHERE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _ERROR_CODES = {2, "2", "STATUS_CODE_ERROR"}
@@ -150,6 +157,7 @@ def parse_spans(body: str) -> list[dict] | None:
         for rs in _resource_spans(doc):
             resource_attrs = ((rs.get("resource") or {}).get("attributes")) if isinstance(rs, dict) else None
             service = _attr_value(resource_attrs, (SERVICE_NAME,)) or "(unknown service)"
+            client = _attr_value(resource_attrs, (SDK_LANGUAGE,)).strip().lower() in CLIENT_SDK_LANGUAGES
             for scope in (rs.get("scopeSpans") or rs.get("instrumentationLibrarySpans") or []) if isinstance(rs, dict) else []:
                 for s in scope.get("spans") or []:
                     if not isinstance(s, dict):
@@ -163,7 +171,7 @@ def parse_spans(body: str) -> list[dict] | None:
                     messaging_system = _attr_value(attrs, ATTRIBUTE_ALIASES["messaging_system"])
                     db_system = _attr_value(attrs, ATTRIBUTE_ALIASES["db_system"])
                     spans.append({
-                        "trace_id": key[0], "span_id": key[1], "service": service,
+                        "trace_id": key[0], "span_id": key[1], "service": service, "client": client,
                         "db_system": db_system,
                         "db_address": (_clean_address(_attr_value(attrs, ATTRIBUTE_ALIASES["server_address"]),
                                                       _attr_port(attrs, ATTRIBUTE_ALIASES["server_port"]))
@@ -182,6 +190,8 @@ def reduce_footprint(spans: list[dict]) -> dict:
     own id and the app's: a browser-instrumented app puts its own sampled
     context on most of its requests). Deterministic and sorted, so two
     readings of the same traces compare equal."""
+    client_spans = [s for s in spans if s.get("client")]
+    spans = [s for s in spans if not s.get("client")]            # the SERVER footprint: what the rest is computed from
     services = sorted({s["service"] for s in spans})
     databases = sorted({s["db_system"] for s in spans if s["db_system"]})
     # A database is a unit that can be stopped by its address, not by its
@@ -201,6 +211,8 @@ def reduce_footprint(spans: list[dict]) -> dict:
         "messaging": [{"system": system, "destination": destination} for system, destination in messaging][:MAX_LISTED],
         "span_count": len(spans),
         "error_spans": sum(1 for s in spans if s["error"]),
+        "client_services": sorted({s["service"] for s in client_spans})[:MAX_LISTED],
+        "client_span_count": len(client_spans),
     }
 
 
@@ -463,7 +475,7 @@ def _read_steps(all_steps: list, cfg: BackendConfig, fetch, clock, sleep, worker
     # addresses were captured ("db_instances" missing): it is read again, and
     # "never replace better with worse" keeps the old one if the trace is gone.
     steps = [t for t in all_steps
-             if (t.backend_footprint or {}).get("status") != "complete" or "db_instances" not in t.backend_footprint]
+             if (t.backend_footprint or {}).get("status") != "complete" or is_legacy_footprint(t.backend_footprint)]
     if not steps:
         return f"ok: all {len(all_steps)} traced steps were already complete"
 
@@ -548,6 +560,13 @@ def _read_steps(all_steps: list, cfg: BackendConfig, fetch, clock, sleep, worker
             else f"incomplete: {summary}")
 
 
+def is_legacy_footprint(fp: dict) -> bool:
+    """A footprint read before database addresses (`db_instances`) or the browser/server split
+    (`client_services`) existed: it is read again, and "never replace better with worse" keeps the old one if
+    the trace is gone."""
+    return "db_instances" not in fp or "client_services" not in fp
+
+
 def unfinished_calls(step) -> list[str]:
     """The step's API calls that had NOT finished when the step was recorded:
     no response within the step window ("pending") or a request that failed
@@ -565,7 +584,8 @@ def unfinished_calls(step) -> list[str]:
 def _quality(footprint: dict) -> tuple:
     """How good a reading is, for "never replace better with worse": its
     status first, then how many traces and spans it found."""
-    return (STATUS_RANK.get(footprint.get("status"), 0), footprint.get("traces_found", 0), footprint.get("span_count", 0))
+    return (STATUS_RANK.get(footprint.get("status"), 0), footprint.get("traces_found", 0),
+            footprint.get("span_count", 0) + footprint.get("client_span_count", 0))
 
 
 def _safe_fetch(fetch, trace_id):

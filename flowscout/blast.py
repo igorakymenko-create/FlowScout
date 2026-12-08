@@ -31,7 +31,7 @@ import hashlib
 import json
 import random
 
-from .otel import unfinished_calls
+from .otel import is_legacy_footprint, unfinished_calls
 
 FORMAT = "flowscout-blast/1"
 UBIQUITOUS_SHARE = 0.9          # touched by this share of all flows: a platform component
@@ -178,7 +178,7 @@ def analyze(run) -> dict:
     for i, c in enumerate(components, 1):
         c["rank"] = i if c["weight"] is not None else None
     legacy = sum(1 for flow in flows for t in flow.transitions
-                 if t.backend_footprint and "db_instances" not in t.backend_footprint)
+                 if t.backend_footprint and is_legacy_footprint(t.backend_footprint))
     return {
         "format": FORMAT, "flows": len(flows), "steps": len(steps), "legacy_footprints": legacy,
         "steps_reliable": sum(1 for _, why, _ in steps.values() if not why),

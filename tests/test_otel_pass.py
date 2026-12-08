@@ -115,7 +115,7 @@ def test_a_step_without_trace_ids_is_left_alone_and_a_run_without_any_says_why()
 
 def test_a_complete_step_is_never_read_again_and_a_partial_one_is_finished():
     clock = FakeClock()
-    done = _step(["1" * 32], footprint={"status": "complete", "services": ["kept"], "db_instances": [], "traces_found": 1, "traces_total": 1})
+    done = _step(["1" * 32], footprint={"status": "complete", "services": ["kept"], "db_instances": [], "client_services": [], "traces_found": 1, "traces_total": 1})
     todo = _step([TRACE_ID], footprint={"status": "partial", "traces_found": 0, "traces_total": 1})
     asked = []
 
@@ -539,7 +539,7 @@ def test_a_step_shared_by_flows_is_read_once_after_a_reload_and_every_copy_gets_
 
 def test_an_already_read_copy_is_shared_with_the_others_without_asking_the_backend():
     run = _reloaded_shared_run()
-    run.flows[0].transitions[0].backend_footprint = {"status": "complete", "span_count": 3, "db_instances": [], "traces_found": 1, "traces_total": 1}
+    run.flows[0].transitions[0].backend_footprint = {"status": "complete", "span_count": 3, "db_instances": [], "client_services": [], "traces_found": 1, "traces_total": 1}
     status = read_footprints(run, _cfg(), fetch=lambda t: 1 / 0)
     assert status.startswith("ok: all 1 traced steps were already complete")
     assert run.flows[1].transitions[0].backend_footprint["span_count"] == 3

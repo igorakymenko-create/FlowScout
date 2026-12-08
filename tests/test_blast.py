@@ -17,6 +17,7 @@ def fp(services=(), status="complete", dbs=(), instances=None, unaddressed=(), m
            "span_count": 10, "error_spans": 0, "traces_found": found, "traces_total": total}
     if instances is not None:
         out["db_instances"], out["db_unaddressed"] = list(instances), list(unaddressed)
+        out["client_services"], out["client_span_count"] = [], 0         # a footprint read by the current reader
     return out
 
 

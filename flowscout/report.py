@@ -810,6 +810,8 @@ def _footprint_step_html(t) -> str:
     bits = []                                  # already-escaped HTML fragments
     if fp.get("services"):
         bits.append(_esc("services " + ", ".join(fp["services"])))
+    if fp.get("client_services"):
+        bits.append(_esc("browser telemetry (not backend) " + ", ".join(fp["client_services"])))
     if fp.get("db_systems"):
         bits.append(_esc("databases " + ", ".join(fp["db_systems"])))
     if fp.get("messaging"):
@@ -965,6 +967,9 @@ def _blast_html(run: RunResult) -> str:
         f"read completely (not completely, by reason: {reasons}). "
         + ("Heat is the request count of the production routes behind the touching flows (each shared route "
            "once)." if b["heat"] else "No production heat was imported, so components are not weighted.")
+        + (f" <b>{b['legacy_footprints']} footprint(s) were read by an older reader</b> (before database addresses "
+           "or the browser/server split): browser telemetry may be listed here as a service. Run "
+           "`flowscout footprint` again while the traces are still in the backend." if b.get("legacy_footprints") else "")
         + "</p>",
     ]
     body = []
