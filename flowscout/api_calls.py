@@ -25,6 +25,10 @@ from .risk import domain_allowed
 from .telemetry_paths import as_pattern_list, is_telemetry_export
 
 RECORDED_RESOURCE_TYPES = ("xhr", "fetch")
+# Responses of these content types are assets, not API calls, even when the app fetches them with fetch()/XHR
+# (the OpenTelemetry demo fetches every product image that way): left out of what a step is said to have called.
+# Config `api_ignore_content_types` replaces the list ([] = record everything the browser calls xhr/fetch).
+DEFAULT_IGNORED_CONTENT_TYPES = ("image/", "font/", "audio/", "video/")
 MAX_ENTRIES_PER_STEP = 50
 # Raw (pre-dedup) requests kept per step -- a polling page can fire
 # thousands; past this they're only counted as dropped.
@@ -141,8 +145,10 @@ class ApiCallRecorder:
 
     def __init__(self, allowed_domains: list[str], graphql_paths: list[str] | None = None,
                  max_entries: int = MAX_ENTRIES_PER_STEP, clock=time.monotonic,
-                 telemetry_paths: list[str] | None = None):
+                 telemetry_paths: list[str] | None = None, ignored_content_types=None):
         self.allowed_domains = list(allowed_domains or [])
+        self.ignored_content_types = tuple(
+            str(t).lower() for t in (DEFAULT_IGNORED_CONTENT_TYPES if ignored_content_types is None else ignored_content_types))
         self.telemetry_paths = as_pattern_list(telemetry_paths)
         self.graphql_paths = as_pattern_list(graphql_paths)
         self.max_entries = max_entries
@@ -195,12 +201,25 @@ class ApiCallRecorder:
     def on_response(self, response) -> None:
         try:
             record = self._by_request.get(response.request)
+            if record is not None and self._is_asset(response):
+                self._records.remove(record)           # an asset fetched by script: not an API call
+                del self._by_request[response.request]
+                return
             if record is not None:
                 record["status"] = response.status
                 if not record["repeat"]:
                     self._last_activity = self._clock()
         except Exception:
             pass
+
+    def _is_asset(self, response) -> bool:
+        if not self.ignored_content_types:
+            return False
+        try:
+            ctype = (response.headers.get("content-type") or "").strip().lower()
+        except Exception:
+            return False
+        return bool(ctype) and ctype.startswith(self.ignored_content_types)
 
     def on_failed(self, request) -> None:
         try:

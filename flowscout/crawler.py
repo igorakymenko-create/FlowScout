@@ -594,7 +594,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 # (its result is then discarded): otherwise a request that
                 # fires a moment after the click would go out untagged.
                 recorder = (ApiCallRecorder(config.get("allowed_domains", []), config.get("graphql_paths"),
-                                           telemetry_paths=config.get("telemetry_paths"))
+                                           telemetry_paths=config.get("telemetry_paths"),
+                                           ignored_content_types=config.get("api_ignore_content_types"))
                             if (record_api_calls or otel_propagation or step_log is not None) and observe else None)
                 if otel_propagation and observe and not run.run_id:
                     run.run_id = new_run_id()

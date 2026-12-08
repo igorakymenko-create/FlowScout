@@ -142,6 +142,9 @@ verify quickly — it doesn't replace knowing what to point it at.
   tagged and never listed as an API call (the path must have no prefix or one
   naming otlp/otel/telemetry, so `POST /api/v1/logs` stays a normal call);
   `"telemetry_paths"` (fnmatch patterns) names any other such endpoint.
+  Assets the page fetches with `fetch()`/XHR (images, fonts, audio, video: by the
+  response's content type) are not listed as API calls either;
+  `"api_ignore_content_types"` (a list of content-type prefixes, `[]` = list everything) replaces that default.
 - **Optionally reads what each step touched in the backend**
   (`"otel_backend": {"kind": "jaeger"|"tempo", "url": ...}`) — after the crawl,
   the trace ids of each step are looked up in Jaeger v2 or Tempo and reduced to
