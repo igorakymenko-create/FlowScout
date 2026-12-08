@@ -30,7 +30,7 @@ def flow(fid, group, steps):
 def run(label, flows, flags=None, condition="", **over):
     d = {"format": "flowscout-rerun/1", "label": label, "_path": f"{label}.json",
          "reference": {"run": "ref", "run_id": "r1", "structure_sha256": "abc"},
-         "blast": {"path": "b.json", "sha256": "bb", "component": "service:cart", "negatives": 2},
+         "blast": {"path": "b.json", "sha256": "bb", "component": "service:payment", "negatives": 2},
          "params": {"wait_ms": 1000, "include_mutating": False, "flowscout": {"commit": "c0", "dirty": False}},
          "reference_notes": {"flags": {"active": [], "unevaluated": [], "all_off": True}},
          "flags_at_run": flags, "condition": condition, "run_status": "complete", "flows": flows}
@@ -385,3 +385,15 @@ def test_the_cli_exit_codes(tmp_path, capsys):
     with pytest.raises(SystemExit) as e:
         cli.cmd_verify(argparse.Namespace(control=[fault], fault=fault, out=out, fail_on=[]))     # a fault given as a control
     assert e.value.code == 2
+
+
+def test_the_component_the_fault_was_made_on_is_not_evidence_of_itself():
+    # a stopped service's spans vanish: that is the fault, not its effect (else every touched flow is `confirmed`)
+    on_cart = {"path": "b.json", "sha256": "bb", "component": "service:cart", "negatives": 2}
+    def go(control, fault):
+        ctl = [run("control", [flow(1, "touched", [step(0, services=control)])], OFF, blast=on_cart) for _ in range(2)]
+        return V.verify(ctl, run("fault", [flow(1, "touched", [step(0, services=fault)])], ON, blast=on_cart))["flows"][0]
+    assert go(("frontend", "cart"), ("frontend",))["fact"] == "unchanged"
+    assert go(("frontend",), ("frontend", "cart"))["fact"] == "unchanged"                 # nor is its appearance
+    g = go(("frontend", "cart", "email"), ("frontend",))
+    assert [e["signal"] for e in g["evidence"]] == ["component service:email"]

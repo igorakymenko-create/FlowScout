@@ -146,9 +146,11 @@ def _stable(values: list):
     return (values[0], True) if all(v == values[0] for v in values) else (None, False)
 
 
-def compare_step(index: int, controls: list[dict], fault: dict, persona: str) -> dict:
+def compare_step(index: int, controls: list[dict], fault: dict, persona: str, intervention: str | None = None) -> dict:
     """Signals of one step that RAN in every control and ran or failed in the fault. Returns
-    {"changes": [...], "set_aside": [...], "unobserved": "reason" or ""}."""
+    {"changes": [...], "set_aside": [...], "unobserved": "reason" or ""}. `intervention` is the component the fault
+    was made on: its own presence or absence in a footprint is the fault itself (stop a service and its spans vanish),
+    not an effect of it, so it is not a signal (a service that is up but fails still shows in the error spans)."""
     changes, set_aside = [], []
 
     def scalar(name, get):
@@ -179,6 +181,8 @@ def compare_step(index: int, controls: list[dict], fault: dict, persona: str) ->
     seen = [footprint_components(c["observation"]["backend_footprint"]) if c["observation"].get("backend_footprint") else set()
             for c in controls]
     fseen = footprint_components(fault["observation"]["backend_footprint"]) if fault["observation"].get("backend_footprint") else set()
+    seen = [s - {intervention} for s in seen]
+    fseen = fseen - {intervention}
     always, ever = set.intersection(*seen), set().union(*seen)
     for c in sorted(ever - always):
         set_aside.append({"step": index, "signal": f"component {c}", "controls": [c in s for s in seen]})
@@ -193,7 +197,7 @@ def compare_step(index: int, controls: list[dict], fault: dict, persona: str) ->
     return {"changes": changes, "set_aside": set_aside, "unobserved": ""}
 
 
-def compare_flow(controls: list[dict], fault: dict) -> dict:
+def compare_flow(controls: list[dict], fault: dict, intervention: str | None = None) -> dict:
     """The fact of one flow: changed / unchanged / undetermined, with evidence. `controls` and `fault` are the
     flow's records of each run. The comparison stops at the first step that differs: what follows is a
     cascade of it, not a separate effect."""
@@ -222,7 +226,7 @@ def compare_flow(controls: list[dict], fault: dict) -> dict:
         if fstep["status"] not in ("ran", rerun_mod.FAILED):
             problems.append(f"step {i + 1}: {fstep['status']} in the fault run")
             break
-        r = compare_step(i, csteps, fstep, persona)
+        r = compare_step(i, csteps, fstep, persona, intervention)
         out["set_aside"] += r["set_aside"]
         if r["unobserved"]:
             out["unobserved"].append({"step": i, "why": r["unobserved"]})
@@ -260,7 +264,7 @@ def verify(controls: list[dict], fault: dict) -> dict:
             match = [x for x in c["flows"] if x["flow_id"] == ff["flow_id"]]
             records.append(match[0])
         # the controls' steps lists have the plan's length, the same in every run (the replay set is checked equal)
-        res = compare_flow(records, ff)
+        res = compare_flow(records, ff, fault["blast"].get("component"))
         group = ff.get("group")
         prediction = {"touched": "touched", "unknown": "unknown", "negative": "negative"}[group]
         verdict = "unknown" if res["fact"] == "undetermined" else _TABLE[(prediction, res["fact"])]
