@@ -445,3 +445,277 @@ def test_the_command_refuses_a_blast_file_of_another_run_and_a_bad_wait(live, tm
         main(["rerun", "--run", str(ref), "--blast", str(path), "--out", str(tmp_path / "o"), "--label", "fault",
               "--wait-ms", "-3"])
     assert exc.value.code == 2 and "api_wait_ms" in capsys.readouterr().err
+
+
+# ------------------------------------------------------ Stage 5b part 3: the footprint read pass
+
+from pathlib import Path  # noqa: E402
+
+from flowscout import otel  # noqa: E402
+
+_FIX = Path(__file__).parent / "fixtures" / "otel"
+_SPANS = otel.parse_spans((_FIX / "jaeger_v3_trace.json").read_text(encoding="utf-8"))
+TRACE = _SPANS[0]["trace_id"]
+BLOCK = {"kind": "jaeger", "url": "http://backend.test", "quiet_s": 1, "poll_s": 1, "max_wait_s": 30}
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+        assert self.now < 1000, "runaway polling"
+
+
+class Traced(Fake):
+    """Step A carries a trace id the backend knows, B has none, C carries one the backend never saw."""
+    def __call__(self, transitions, cfg, credentials, scratch):
+        self.calls.append({"labels": [t.action_label for t in transitions]})
+        ids = {"A": [TRACE], "B": [], "C": ["c" * 32]}
+        return [obs(t.action_label, trace_ids=ids.get(t.action_label, []), api_calls=[{"method": "GET", "path": "/x", "status": 200, "count": 1}])
+                for t in transitions]
+
+
+def traced_doc(tmp_path, block=BLOCK, footprint=None):
+    run = make_run([step("A"), step("B"), step("C")], otel_backend=block) if block else make_run([step("A"), step("B"), step("C")])
+    path, bl = blast_for(run, tmp_path, touched=[1])
+    return rerun.rerun(run, "ref", bl, path, "control", False, 100, Traced(), footprint=footprint)
+
+
+def fetcher(log, known=(TRACE,)):
+    def fetch(tid):
+        log.append(tid)
+        return _SPANS if tid in known else None
+    return fetch
+
+
+def read(doc, block=BLOCK, log=None, **kw):
+    log = [] if log is None else log
+    clock = Clock()
+    return rerun.read_footprints_into(doc, block, fetch=fetcher(log), clock=clock, sleep=clock.sleep, **kw)
+
+
+def fp(doc, label):
+    return next(s for s in doc["flows"][0]["steps"] if s["label"] == label)["observation"]["backend_footprint"]
+
+
+def test_a_rerun_without_a_footprint_pass_says_so_and_keeps_the_backend_it_was_configured_with(tmp_path):
+    doc = traced_doc(tmp_path)
+    assert doc["otel_status"] == "not run" and doc["otel_backend"] == BLOCK
+    assert fp(doc, "A") is None
+    assert traced_doc(tmp_path, block=None)["otel_backend"] is None
+
+
+def test_the_footprint_pass_ends_the_rerun_and_is_given_the_finished_document(tmp_path):
+    seen = []
+    doc = traced_doc(tmp_path, footprint=lambda d: seen.append((len(d["flows"]), d["finished_at"] != "")))
+    assert seen == [(1, True)] and doc["otel_status"] == "not run", "the pass writes the status itself"
+
+
+def test_every_traced_step_gets_the_footprint_of_its_own_traces(tmp_path):
+    doc = traced_doc(tmp_path)
+    status = read(doc)
+    assert doc["otel_status"] == status and status.startswith("incomplete")
+    a = fp(doc, "A")
+    assert a["status"] == "complete" and a["services"] and a["traces_found"] == 1
+    assert fp(doc, "B") is None, "no trace id: nothing to read, and nothing is claimed"
+    assert fp(doc, "C")["status"] == "not_found" and fp(doc, "C")["traces_found"] == 0
+
+
+def test_a_step_that_did_not_run_has_no_footprint_and_is_not_asked_about(tmp_path):
+    run = make_run([step("A"), step("Add to cart", Risk.MUTATING)], otel_backend=BLOCK)
+    path, bl = blast_for(run, tmp_path, touched=[1])
+    doc = rerun.rerun(run, "ref", bl, path, "control", False, 100, Traced())
+    log = []
+    read(doc, log=log)
+    assert set(log) == {TRACE} and doc["flows"][0]["steps"][1]["observation"] is None
+
+
+def test_reading_again_does_not_fetch_a_complete_step_and_never_replaces_better_with_worse(tmp_path):
+    doc = traced_doc(tmp_path)
+    read(doc)
+    first = json.dumps(fp(doc, "A"), sort_keys=True)
+    log = []
+    read(doc, log=log)
+    assert TRACE not in log and json.dumps(fp(doc, "A"), sort_keys=True) == first
+    clock = Clock()
+    status = rerun.read_footprints_into(doc, BLOCK, fetch=lambda t: None, clock=clock, sleep=clock.sleep)
+    assert json.dumps(fp(doc, "A"), sort_keys=True) == first, status
+
+
+def test_an_unreachable_backend_is_a_status_not_a_crash_and_leaves_the_steps_alone(tmp_path):
+    doc = traced_doc(tmp_path)
+
+    def down(tid):
+        raise otel.OtelBackendError("backend refused the connection")
+    clock = Clock()
+    status = rerun.read_footprints_into(doc, BLOCK, fetch=down, clock=clock, sleep=clock.sleep)
+    assert status.startswith("unavailable: backend refused") and doc["otel_status"] == status
+    assert fp(doc, "A") is None
+
+
+def test_no_backend_in_the_config_is_skipped_and_a_bad_one_is_unavailable_not_a_traceback(tmp_path):
+    doc = traced_doc(tmp_path, block=None)
+    assert rerun.read_footprints_into(doc, None).startswith("skipped: the reference run's config has no otel_backend")
+    assert rerun.read_footprints_into(doc, {"kind": "zipkin", "url": "http://x"}).startswith("unavailable: otel_backend")
+    assert doc["otel_status"].startswith("unavailable")
+
+
+def test_a_bug_in_the_reader_is_an_error_status(tmp_path, monkeypatch):
+    doc = traced_doc(tmp_path)
+    monkeypatch.setattr(otel, "read_footprints", lambda *a, **k: 1 / 0)
+    assert rerun.read_footprints_into(doc, BLOCK) == "error: ZeroDivisionError"
+
+
+def test_a_footprint_in_the_rerun_changes_nothing_a_verdict_could_be_blamed_on(tmp_path):
+    """Reading footprints writes only `backend_footprint` and `otel_status`."""
+    doc = traced_doc(tmp_path)
+    before = json.loads(json.dumps(doc))
+    read(doc)
+    for f in doc["flows"]:
+        for s in f["steps"]:
+            s["observation"]["backend_footprint"] = None
+    doc["otel_status"] = before["otel_status"]
+    assert doc == before
+
+
+def _write(tmp_path, doc, name="r"):
+    d = tmp_path / name
+    d.mkdir()
+    (d / "rerun.json").write_text(json.dumps(doc), encoding="utf-8")
+    return d / "rerun.json"
+
+
+def _patch_backend(monkeypatch, log=None, known=(TRACE,)):
+    def fetch_trace(cfg, tid, **kw):
+        (log if log is not None else []).append(tid)
+        return _SPANS if tid in known else None
+    monkeypatch.setattr(otel, "fetch_trace", fetch_trace)
+
+
+def test_the_footprint_command_reads_a_saved_rerun_in_place(tmp_path, monkeypatch, capsys):
+    path = _write(tmp_path, traced_doc(tmp_path))
+    _patch_backend(monkeypatch)
+    main(["footprint", "--rerun", str(path)])
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["flows"][0]["steps"][0]["observation"]["backend_footprint"]["status"] == "complete"
+    assert saved["otel_status"].startswith("incomplete") and "footprint: incomplete" in capsys.readouterr().err
+
+
+def test_the_footprint_command_can_write_somewhere_else_and_leaves_the_original(tmp_path, monkeypatch):
+    path = _write(tmp_path, traced_doc(tmp_path))
+    original = path.read_text(encoding="utf-8")
+    _patch_backend(monkeypatch)
+    main(["footprint", "--rerun", str(path), "--out", str(tmp_path / "elsewhere")])
+    assert path.read_text(encoding="utf-8") == original and (tmp_path / "elsewhere" / "rerun.json").exists()
+
+
+def test_the_footprint_command_url_override_is_for_that_read_only(tmp_path, monkeypatch):
+    path = _write(tmp_path, traced_doc(tmp_path))
+    urls = []
+    monkeypatch.setattr(otel, "fetch_trace", lambda cfg, tid, **kw: (urls.append(cfg.url), _SPANS)[1])
+    main(["footprint", "--rerun", str(path), "--url", "http://other.test", "--wait", "5"])
+    assert set(urls) == {"http://other.test"}
+    assert json.loads(path.read_text(encoding="utf-8"))["otel_backend"] == BLOCK
+
+
+def test_a_failed_late_read_keeps_the_good_status_and_the_good_footprints(tmp_path, monkeypatch):
+    path = _write(tmp_path, traced_doc(tmp_path))
+    _patch_backend(monkeypatch)
+    main(["footprint", "--rerun", str(path)])
+    good = json.loads(path.read_text(encoding="utf-8"))
+
+    def down(cfg, tid, **kw):
+        raise otel.OtelBackendError("down")
+    monkeypatch.setattr(otel, "fetch_trace", down)
+    with pytest.raises(SystemExit) as exc:
+        main(["footprint", "--rerun", str(path)])
+    assert exc.value.code == 1
+    now = json.loads(path.read_text(encoding="utf-8"))
+    assert now["otel_status"] == good["otel_status"] and now["flows"] == good["flows"]
+
+
+@pytest.mark.parametrize("args, message", [
+    (["--run", "x", "--rerun", "y"], "two different inputs"),
+    ([], "give --run"),
+])
+def test_the_footprint_command_wants_exactly_one_input(args, message, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["footprint", *args])
+    assert exc.value.code == 2 and message in capsys.readouterr().err
+
+
+def test_the_footprint_command_refuses_a_file_that_is_not_a_rerun_or_has_no_backend(tmp_path, capsys):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"format": "flowscout-blast/1"}), encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        main(["footprint", "--rerun", str(bad)])
+    assert exc.value.code == 2 and "not a flowscout-rerun/1 file" in capsys.readouterr().err
+    path = _write(tmp_path, traced_doc(tmp_path, block=None), "nb")
+    with pytest.raises(SystemExit) as exc:
+        main(["footprint", "--rerun", str(path), "--url", "http://x"])
+    assert exc.value.code == 2 and "no otel_backend" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exc:
+        main(["footprint", "--rerun", str(tmp_path / "missing.json")])
+    assert exc.value.code == 2
+
+
+def _ref_with_backend(live, tmp_path):
+    url, run = live
+    cart, ping, about = _ids(run)
+    data = json.loads(json.dumps(run.to_json()))
+    data["config"]["otel_backend"] = dict(BLOCK)
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "flows.json").write_text(json.dumps(data), encoding="utf-8")
+    path, _ = blast_for(RunResult.from_json(data), tmp_path, touched=[ping])
+    return ref, path
+
+
+def test_the_command_ends_with_the_footprint_read_and_prints_its_status(live, tmp_path, monkeypatch, capsys):
+    ref, path = _ref_with_backend(live, tmp_path)
+    asked = []
+    monkeypatch.setattr(otel, "fetch_trace", lambda cfg, tid, **kw: (asked.append(tid), _SPANS)[1])
+    main(["rerun", "--run", str(ref), "--blast", str(path), "--out", str(tmp_path / "o"), "--label", "control", "--wait-ms", "3000"])
+    out = json.loads((tmp_path / "o" / "rerun.json").read_text(encoding="utf-8"))
+    steps = [s for f in out["flows"] for s in f["steps"] if s["status"] == "ran"]
+    assert steps and all(s["observation"]["backend_footprint"]["status"] == "complete" for s in steps)
+    assert len(set(asked)) == len(steps) and out["otel_status"].startswith("ok:")
+    assert "rerun: footprint: ok:" in capsys.readouterr().err
+
+
+def test_no_footprint_skips_the_read_and_says_how_to_do_it_later(live, tmp_path, monkeypatch, capsys):
+    ref, path = _ref_with_backend(live, tmp_path)
+    monkeypatch.setattr(otel, "fetch_trace", lambda *a, **k: pytest.fail("the backend must not be asked"))
+    main(["rerun", "--run", str(ref), "--blast", str(path), "--out", str(tmp_path / "o"), "--label", "control",
+          "--wait-ms", "3000", "--no-footprint"])
+    out = json.loads((tmp_path / "o" / "rerun.json").read_text(encoding="utf-8"))
+    assert out["otel_status"].startswith("skipped: --no-footprint") and "footprint --rerun" in out["otel_status"]
+    assert out["otel_backend"] == BLOCK
+
+
+def test_an_unreachable_backend_still_leaves_the_recorded_replay_and_a_non_zero_exit(live, tmp_path, monkeypatch, capsys):
+    ref, path = _ref_with_backend(live, tmp_path)
+
+    def down(cfg, tid, **kw):
+        raise otel.OtelBackendError("connection refused")
+    monkeypatch.setattr(otel, "fetch_trace", down)
+    with pytest.raises(SystemExit) as exc:
+        main(["rerun", "--run", str(ref), "--blast", str(path), "--out", str(tmp_path / "o"), "--label", "control", "--wait-ms", "3000"])
+    assert exc.value.code == 1
+    out = json.loads((tmp_path / "o" / "rerun.json").read_text(encoding="utf-8"))
+    assert out["otel_status"].startswith("unavailable") and any(s["status"] == "ran" for f in out["flows"] for s in f["steps"])
+
+
+def test_the_footprint_url_and_wait_of_the_rerun_command_are_for_that_read_only(live, tmp_path, monkeypatch):
+    ref, path = _ref_with_backend(live, tmp_path)
+    seen = []
+    monkeypatch.setattr(otel, "fetch_trace", lambda cfg, tid, **kw: (seen.append((cfg.url, cfg.max_wait_s)), _SPANS)[1])
+    main(["rerun", "--run", str(ref), "--blast", str(path), "--out", str(tmp_path / "o"), "--label", "control", "--wait-ms", "3000",
+          "--footprint-url", "http://other.test", "--footprint-wait", "7"])
+    assert seen and set(seen) == {("http://other.test", 7.0)}
+    assert json.loads((tmp_path / "o" / "rerun.json").read_text(encoding="utf-8"))["otel_backend"] == BLOCK

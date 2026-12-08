@@ -348,7 +348,7 @@ def test_the_footprint_command_finishes_a_saved_run_and_leaves_complete_steps_al
     class Args:
         pass
     args = Args()
-    args.run, args.out, args.url, args.wait = str(tmp_path), None, None, None
+    args.run, args.out, args.url, args.wait, args.rerun = str(tmp_path), None, None, None, None
     cli.cmd_footprint(args)
     saved = json.loads((tmp_path / "flows.json").read_text(encoding="utf-8"))
     assert saved["otel_status"].startswith("ok:")
@@ -413,7 +413,7 @@ def test_a_mistyped_url_on_a_rerun_keeps_the_good_status_the_stored_url_and_exit
     (tmp_path / "flows.json").write_text(json.dumps(run.to_json()), encoding="utf-8")
 
     class Args:
-        run, out, url, wait = str(tmp_path), None, "http://127.0.0.1:1", None
+        run, out, url, wait, rerun = str(tmp_path), None, "http://127.0.0.1:1", None, None
     with pytest.raises(SystemExit) as exit_info:
         cli.cmd_footprint(Args)
     assert exit_info.value.code == 1

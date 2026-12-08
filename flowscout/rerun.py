@@ -6,6 +6,9 @@ What is written, `rerun.json` (`flowscout-rerun/1`):
   - a header that lets `verify` refuse to compare things that are not comparable: the reference
     run (path, run id, a hash of its STRUCTURE), the blast file (a hash of its bytes), the
     parameters, the label (control or fault), the FlowScout commit, the times;
+  - the backend the reference run was configured with (`otel_backend`, no secret: the NAME of the environment
+    variable) and `otel_status`: the footprint read pass at the end of a rerun, like a crawl's, fills each
+    step's `observation.backend_footprint`; `flowscout footprint --rerun` can repeat it later;
   - per flow, per step: what the step was in the reference, whether it ran, failed, was not reached,
     or was withheld and why, and (for steps that ran) the observation: API calls, trace ids, answer
     status, the state it left behind and its validation signals.
@@ -25,7 +28,10 @@ import subprocess
 import time
 from pathlib import Path
 
+from types import SimpleNamespace
+
 from . import blast as blast_mod
+from . import otel
 from .models import Risk, RunResult
 
 FORMAT = "flowscout-rerun/1"
@@ -199,14 +205,60 @@ def flowscout_commit() -> dict:
         return {"commit": "", "dirty": None}
 
 
+class _StepView:
+    """A rerun step seen the way `otel.read_footprints` reads a crawl step: its trace ids, its API calls and a
+    `backend_footprint` that is read from and written to the step's observation."""
+
+    def __init__(self, step: dict, persona: str):
+        self._obs = step["observation"]
+        self.trace_ids = self._obs.get("trace_ids") or []
+        self.api_calls = self._obs.get("api_calls")
+        self.from_fp = step.get("reference_from_fp")
+        self.action_norm_signature = step.get("signature")
+        self.persona = persona
+
+    @property
+    def backend_footprint(self):
+        return self._obs.get("backend_footprint")
+
+    @backend_footprint.setter
+    def backend_footprint(self, value):
+        self._obs["backend_footprint"] = value
+
+
+def _views(doc: dict):
+    flows = [SimpleNamespace(persona=f.get("persona", ""), transitions=[
+        _StepView(s, f.get("persona", "")) for s in f["steps"]
+        if s.get("observation") and s["observation"].get("trace_ids")]) for f in doc["flows"]]
+    return SimpleNamespace(flows=flows)
+
+
+def read_footprints_into(doc: dict, block, **kw) -> str:
+    """Ask the trace backend what each traced step of the rerun touched and write it into the steps. Never
+    raises: a missing config, an unreachable backend or a bug ends as an `otel_status`. Safe to repeat (a step
+    already complete is not read again, a worse reading never replaces a better one). `kw` is for tests."""
+    if not block:
+        status = "skipped: the reference run's config has no otel_backend"
+    else:
+        try:
+            status = otel.read_footprints(_views(doc), otel.backend_from_config(block), **kw)
+        except otel.OtelBackendError as exc:
+            status = f"unavailable: {exc}"
+        except Exception as exc:
+            status = f"error: {type(exc).__name__}"
+    doc["otel_status"] = status
+    return status
+
+
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, include_mutating: bool, wait_ms: int,
-          runner, progress=lambda text: None) -> dict:
+          runner, progress=lambda text: None, footprint=None) -> dict:
     """Replay the set and return the `rerun.json` document. `runner(transitions, cfg, credentials, scratch)`
-    returns the step log; the real one drives a browser, a test passes its own."""
+    returns the step log; the real one drives a browser, a test passes its own. `footprint(doc)`, if given, is the
+    footprint read pass that ends the rerun (it writes `otel_status`)."""
     from .crawler import BrowserClosed
     if label not in LABELS:
         raise RerunError(f"--label must be one of {', '.join(LABELS)}")
@@ -224,6 +276,7 @@ def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, incl
         "blast": {"path": str(blast_path), "sha256": sha256_file(blast_path), "component": blast_doc["set"].get("component"),
                   "negatives": blast_doc["set"].get("negatives")},
         "params": {"wait_ms": wait_ms, "include_mutating": include_mutating, "flowscout": flowscout_commit()},
+        "otel_backend": run.config.get("otel_backend") or None, "otel_status": "not run",
         "started_at": _now(), "finished_at": "", "run_status": "complete", "notes": [], "flows": [],
     }
     if run.config.get("record_api_calls") is False:
@@ -267,4 +320,7 @@ def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, incl
             plan["finished_at"] = _now()
         doc["flows"].append(plan)
     doc["finished_at"] = _now()
+    if footprint is not None:
+        progress("reading the backend footprint ...")
+        footprint(doc)
     return doc

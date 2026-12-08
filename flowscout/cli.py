@@ -125,6 +125,11 @@ def cmd_footprint(args) -> None:
     """Read (or finish reading) the backend footprint of an existing crawl:
     for when traces reached the backend after the crawl ended, or the backend
     was down at the time. A step already complete is left alone."""
+    if args.rerun:
+        return _footprint_of_rerun(args)
+    if not args.run:
+        print("[flowscout] footprint: give --run DIR (a crawl) or --rerun FILE (a rerun.json)", file=sys.stderr)
+        sys.exit(2)
     out = Path(args.out or args.run)
     run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
     block = dict(run.config.get("otel_backend") or {})
@@ -145,6 +150,41 @@ def cmd_footprint(args) -> None:
         run.otel_status = previous_status          # keep the good status; per-step data was only ever improved
     gap, changes = _load_siblings(Path(args.run))
     _write_outputs(run, out, gap, changes)
+    if failed:
+        sys.exit(1)
+
+
+def _footprint_of_rerun(args) -> None:
+    """The same reading for a rerun.json: a step already complete is left alone, a worse reading never
+    replaces a better one, so it is safe to repeat. The backend is the one stored in the rerun's header."""
+    if args.run:
+        print("[flowscout] footprint: --run and --rerun are two different inputs; give one", file=sys.stderr)
+        sys.exit(2)
+    path = Path(args.rerun)
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if doc.get("format") != rerun.FORMAT or not isinstance(doc.get("flows"), list):
+            raise ValueError(f"not a {rerun.FORMAT} file")
+    except (OSError, ValueError) as exc:
+        print(f"[flowscout] footprint: cannot read {path}: {exc}", file=sys.stderr)
+        sys.exit(2)
+    block = dict(doc.get("otel_backend") or {})
+    if not block:                 # checked BEFORE the overrides, as for a crawl
+        print("[flowscout] footprint: this rerun has no otel_backend (the reference run's config had none)", file=sys.stderr)
+        sys.exit(2)
+    if args.url:
+        block["url"] = args.url
+    if args.wait is not None:
+        block["max_wait_s"] = args.wait
+    previous = doc.get("otel_status", "not run")
+    status = rerun.read_footprints_into(doc, block)        # the override is not written back into the header
+    print(f"[flowscout] footprint: {status}", file=sys.stderr)
+    failed = status.startswith(("unavailable", "error"))
+    if failed and previous != "not run":
+        doc["otel_status"] = previous
+    out = Path(args.out) if args.out else path.parent
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "rerun.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
     if failed:
         sys.exit(1)
 
@@ -248,11 +288,24 @@ def cmd_rerun(args) -> None:
         print(f"[flowscout] rerun: {exc}", file=sys.stderr)
         sys.exit(2)
     from playwright.sync_api import sync_playwright
+
+    def footprint_pass(doc: dict) -> None:
+        if args.no_footprint:
+            doc["otel_status"] = "skipped: --no-footprint (read it later with `flowscout footprint --rerun`)"
+            return
+        block = dict(doc.get("otel_backend") or {})
+        if block and args.footprint_url:
+            block["url"] = args.footprint_url
+        if block and args.footprint_wait is not None:
+            block["max_wait_s"] = args.footprint_wait
+        rerun.read_footprints_into(doc, block)
+
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         try:
             doc = rerun.rerun(run, args.run, blast_doc, args.blast, args.label, args.include_mutating, wait_ms,
-                              rerun.real_runner(browser), progress=lambda t: print(f"[flowscout] rerun: {t}", file=sys.stderr))
+                              rerun.real_runner(browser), progress=lambda t: print(f"[flowscout] rerun: {t}", file=sys.stderr),
+                              footprint=footprint_pass)
         except rerun.RerunError as exc:
             print(f"[flowscout] rerun: {exc}", file=sys.stderr)
             sys.exit(2)
@@ -269,9 +322,12 @@ def cmd_rerun(args) -> None:
           + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) + f" -> {out / 'rerun.json'}", file=sys.stderr)
     for note in doc["notes"]:
         print(f"[flowscout] rerun: note: {note}", file=sys.stderr)
+    print(f"[flowscout] rerun: footprint: {doc['otel_status']}", file=sys.stderr)
     if doc["run_status"] != "complete":
         print(f"[flowscout] rerun: {doc['run_status']}", file=sys.stderr)
         sys.exit(3)
+    if doc["otel_status"].startswith(("unavailable", "error")):
+        sys.exit(1)             # the replay is recorded; the footprint can be read later: `flowscout footprint --rerun`
 
 
 def cmd_confirm(args) -> None:
@@ -340,7 +396,9 @@ def main(argv=None):
     p_footprint = sub.add_parser(
         "footprint", help="read the backend footprint (services, databases, queues) of an existing crawl "
                           "from the configured trace backend; safe to repeat")
-    p_footprint.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
+    p_footprint.add_argument("--run", help="directory of a previous crawl (contains flows.json)")
+    p_footprint.add_argument("--rerun", help="a rerun.json instead of a crawl: reads the footprint of its steps "
+                                              "(with --out: written there; default: the same directory)")
     p_footprint.add_argument("--out", help="output directory (default: overwrite --run in place)")
     p_footprint.add_argument("--url", help="override the backend URL from the run's config")
     p_footprint.add_argument("--wait", type=float, help="seconds to wait for traces to settle (default 60)")
@@ -390,6 +448,11 @@ def main(argv=None):
     p_rerun.add_argument("--wait-ms", type=int, default=rerun.DEFAULT_WAIT_MS,
                          help=f"ceiling of the wait after each step for the requests it started (default {rerun.DEFAULT_WAIT_MS}; "
                               "ends as soon as nothing is pending)")
+    p_rerun.add_argument("--no-footprint", action="store_true",
+                         help="do not read the backend footprint at the end (read it later with `flowscout footprint --rerun`)")
+    p_rerun.add_argument("--footprint-url", help="override the trace backend URL from the reference run's config, for this read only")
+    p_rerun.add_argument("--footprint-wait", type=float,
+                         help="seconds to wait for the traces to settle (default: the config's max_wait_s, else 60)")
     p_rerun.set_defaults(func=cmd_rerun)
 
     p_confirm = sub.add_parser(
