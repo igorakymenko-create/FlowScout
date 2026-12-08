@@ -202,6 +202,14 @@ def structure_hash(run) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _in_order(ids) -> list:
+    """Flow ids in their natural order (numbers as numbers), whatever order they came in."""
+    try:
+        return sorted(ids)
+    except TypeError:
+        return sorted(ids, key=str)
+
+
 def flow_set(run, component: str, negatives: int = DEFAULT_NEGATIVES, seed: int = 0) -> dict:
     """The flows an experiment on `component` replays: every flow that touches it, every flow whose
     reading cannot say (unknown), and a seeded sample of `negatives` flows read completely as not
@@ -215,9 +223,9 @@ def flow_set(run, component: str, negatives: int = DEFAULT_NEGATIVES, seed: int 
         raise BlastError(f"no component {component!r} in this run's footprints (known: {names}"
                          + (" ..." if len(universe) > 12 else "") + ")")
     touched, untouched, unknown, _, _ = _classify(component, flows, flow_steps)
-    pool = sorted(untouched, key=str)
+    pool = _in_order(untouched)
     chosen = random.Random(seed).sample(pool, min(negatives, len(pool)))
-    chosen.sort(key=str)
+    chosen = _in_order(chosen)
     out = {
         "component": component, "touched": touched, "unknown": unknown,
         "negatives": {"requested": negatives, "seed": seed, "available": len(pool), "flows": chosen},
