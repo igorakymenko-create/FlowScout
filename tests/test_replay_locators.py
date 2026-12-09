@@ -144,3 +144,69 @@ def test_generated_tests_use_the_same_lookups(page):
     assert expr == 'page.locator("select[name=\\"currency_code\\"]").nth(0)' and fragile      # two on the page
     expr, fragile = _locator_expr(_find(metas, text="Open menu"))
     assert expr == 'page.locator("button[aria-label=\\"Open menu\\"]").first' and not fragile
+
+
+# ------------------------------------------------------------- long labels (found on an FAQ accordion, Dec 2026)
+LONG_QUESTIONS = {
+    61: "How does the timer handle single-leg or single-arm exercises?",
+    70: "What does the Premium subscription (FLEX, POWER, TOTAL plans) include?",
+    103: 'What are the "Support AM.FIT" and "Thank the author" buttons on the completion screen and pricing page?',
+}
+
+
+def _accordion(items):
+    return "".join(f'<button type="button" class="w-full" onclick="document.title=this.innerText.slice(0,12)">{t}</button>'
+                   for t in items)
+
+
+def test_a_label_longer_than_sixty_characters_is_found_again_on_replay(page):
+    assert [len(t) for t in LONG_QUESTIONS.values()] == [61, 70, 103]
+    extra = _accordion(LONG_QUESTIONS.values())
+    for n, text in LONG_QUESTIONS.items():
+        meta = _find(_discover(_open(page, extra)), tag="button", textSourceValue=text)
+        assert len(meta["text"]) == 60 and text.startswith(meta["text"])      # the label is still cut for reports
+        pg = _open(page, extra)                                               # a fresh load, as a replay is
+        assert pg.get_by_text(meta["text"], exact=True).count() == 0          # why the old lookup could never work
+        assert build_locator(pg, meta).count() == 1
+        perform_action(pg, meta, {})
+        assert pg.title() == text[:12]
+
+
+def test_a_short_label_keeps_the_label_alone_and_the_value_is_empty(page):
+    metas = _discover(_open(page, _accordion(["Short question?"])))
+    meta = _find(metas, text="Short question?")
+    assert meta["textSourceValue"] == ""
+    pg = _open(page, _accordion(["Short question?"]))
+    assert build_locator(pg, meta).count() == 1
+
+
+def test_a_label_of_exactly_sixty_characters_is_not_treated_as_cut(page):
+    sixty = "x" * 59 + "?"
+    assert len(sixty) == 60
+    meta = _find(_discover(_open(page, _accordion([sixty]))), text=sixty)
+    assert meta["textSourceValue"] == ""
+
+
+def test_a_div_that_acts_as_a_button_with_a_long_label_is_found_again(page):
+    text = "Show me everything about how the premium subscription plans differ from the free one"
+    extra = f'<div onclick="document.title=\'opened\'" style="cursor:pointer">{text}</div>'
+    meta = _find(_discover(_open(page, extra)), textSourceValue=text)
+    pg = _open(page, extra)
+    perform_action(pg, meta, {})
+    assert pg.title() == "opened"
+
+
+def test_a_step_recorded_before_the_full_text_was_kept_is_replayed_as_before(page):
+    meta = {"tag": "button", "dataTest": "", "id": "", "href": "", "text": "Open menu item", "textSource": "text",
+            "textSourceValue": ""}
+    pg = _open(page, _accordion(["Open menu item"]))
+    assert build_locator(pg, meta).count() == 1
+
+
+def test_generated_test_code_looks_for_the_full_text_too():
+    from flowscout.playwright_codegen import _locator_expr
+    long = LONG_QUESTIONS[70]
+    expr, fragile = _locator_expr({"tag": "button", "text": long[:60], "textSource": "text", "textSourceValue": long})
+    assert json.dumps(long) in expr and fragile
+    old, _ = _locator_expr({"tag": "button", "text": "Short", "textSource": "text", "textSourceValue": ""})
+    assert '"Short"' in old
