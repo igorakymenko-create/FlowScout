@@ -7489,3 +7489,16 @@ So the default window is **700 ms** (1.5 times the largest delay seen), `limits.
 *So the part to relax is `descendants`* (the review's question, answered by the data: the number of interactive elements, the URL and the title were not what kept changing). What that gives up: a page that only adds or removes non-interactive elements is no longer waited for; that is a limit of the method, stated here and pinned by a test, not a finding about any site. Not done by retuning the window or the ceiling: the churn lasts about 1.4 s, and a ceiling long enough for it plus a window would make every step slower still.
 
 *Version 2 (next; one change: the signature loses `descendants`; window, ceiling and everything else as in version 1).* Expectations, written before the runs: (1) saucedemo identical again (59 flows, 19 states); (2) `amfit` 30 / 50: steps ending at the ceiling close to 0 and three runs identical to each other; (3) and (4) as before, now actually run. If version 2 fails again it is recorded as failed, with the part that kept changing.
+
+**Results of version 2 of the wait (signature: URL, title, number of interactive elements; window 700 ms, ceiling 1500 ms; build 6add470; live sites, 2026-12-09, `--no-state`).**
+
+| expectation | result |
+|---|---|
+| 1. saucedemo identical | **met**: 59 flows, 19 states, the same sequences and end fingerprints as the old build; 0 errors; 262 steps, 0 ended at the ceiling |
+| 2. `amfit` 30 / 50: steps at the ceiling close to 0, three runs identical | **met**: 179 steps, **0 at the ceiling**, in each of three runs; the three runs identical to each other (50 flows, 31 states, 24 pages, 0 errors, same sequences and end fingerprints) |
+
+Against the old build's run of the same day (50 flows, 31 states, 25 pages): the same 50 action sequences except 4 that differ on both sides, and 4 of the sequences common to both end on a different state. These are the intended change, listed: after `Open "Start Workout" > Open "Pricing" > Click "UA"` or `Click "RU"` the old build read the page the language switch had left (`/ua`, `/ru`: present only in the old run) and the new one reads the page it lands on; the new runs have one page the old run did not (a `login?next=` page reached from a checkout URL, read after the redirect). Both baselines would have to be re-taken from the new build (see expectation 5), `amfit`'s in any case; saucedemo's is unchanged.
+
+*Cost:* saucedemo 171 s old, 364 s new (+113 %); `amfit` 30 / 50 177 s old, 276 to 282 s new (+57 %). The price of a 700 ms window on a step that has nothing to wait for.
+
+Expectation 3 (60 / 120 and 150 / 300, two runs of the new build each, same page sets and flow identities) and 4 (no wizard-type errors) are being run now; the results follow below.
