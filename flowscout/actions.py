@@ -2068,7 +2068,7 @@ DEFAULT_STABLE_QUIET_MS = 700     # see stable_quiet_ms_from and ROADMAP "Waitin
 
 def stable_quiet_ms_from(config: dict) -> int:
     """`limits.stable_quiet_ms`: how long the page must stay unchanged (URL, title, number of interactive
-    elements, number of elements) after a step before the step is read. It is a part of the SAME wait as
+    elements) after a step before the step is read. It is a part of the SAME wait as
     the API calls and under the SAME ceiling (`limits.api_wait_ms`), so it cannot be longer than that
     ceiling: a window that can never fit would end every step at the ceiling. 0 turns the check off.
 
@@ -2092,14 +2092,13 @@ def stable_quiet_ms_from(config: dict) -> int:
     return value
 
 
-SIGNATURE_PARTS = ("url", "title", "interactive", "descendants")
+SIGNATURE_PARTS = ("url", "title", "interactive")
 
-# The page's signature: no text, so a clock or a rotating quote does not keep it changing.
+# The page's signature: no text, and no count of all elements (amfit moves that one by 1 for 1.4 s after every
+# load, see ROADMAP): a clock, a rotating quote or a small animation does not keep it changing.
 _PAGE_SIGNATURE_JS = """() => {
-    const body = document.body;
     return [location.href, document.title,
-            document.querySelectorAll('a[href],button,input,select,textarea,[role],[onclick],[tabindex]').length,
-            body ? body.getElementsByTagName('*').length : 0];
+            document.querySelectorAll('a[href],button,input,select,textarea,[role],[onclick],[tabindex]').length];
 }"""
 
 

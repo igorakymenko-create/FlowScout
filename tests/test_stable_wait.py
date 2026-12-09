@@ -115,10 +115,21 @@ def test_a_text_ticker_does_not_keep_the_page_unstable(browser):
     assert elapsed < 1.2
 
 
-def test_a_page_that_keeps_growing_ends_at_the_ceiling_and_says_which_part(browser):
-    pg = _page_with(browser, "setInterval(() => { document.getElementById('out').appendChild(document.createElement('i')); }, 60);")
+def test_elements_that_come_and_go_without_being_interactive_do_not_keep_the_page_unstable(browser):
+    """What amfit does for 1.4 s after every load (+1, +1, -1 elements in body, nothing interactive): version 1
+    counted all elements, 29 % of the steps ended at the ceiling. A limit of the method on record: a page that
+    only changes non-interactive elements is not waited for."""
+    pg = _page_with(browser, "let n = 0; const o = document.getElementById('out'); setInterval(() => { "
+                             "if (n++ % 3 == 2) o.lastChild && o.lastChild.remove(); else o.appendChild(document.createElement('i')); }, 350);")
+    elapsed, settle = _step(pg, 400, ceiling=1500)
+    assert settle == {"quiet_ms": 400, "steps": 1}
+    assert elapsed < 1.2
+
+
+def test_a_page_that_keeps_getting_new_controls_ends_at_the_ceiling_and_says_which_part(browser):
+    pg = _page_with(browser, "setInterval(() => { const b = document.createElement('button'); b.textContent = 'x'; document.getElementById('out').appendChild(b); }, 60);")
     elapsed, settle = _step(pg, 400, ceiling=1200)
-    assert settle["unsettled"] == 1 and settle["parts"] == {"descendants": 1}
+    assert settle["unsettled"] == 1 and settle["parts"] == {"interactive": 1}
     assert 1.15 <= elapsed < 1.9
 
 
@@ -134,18 +145,12 @@ def test_a_url_that_keeps_changing_is_named(browser):
     assert settle["parts"] == {"url": 1}
 
 
-def test_interactive_elements_that_keep_appearing_are_named(browser):
-    pg = _page_with(browser, "setInterval(() => { const b = document.createElement('button'); b.textContent = 'x'; document.getElementById('out').appendChild(b); }, 60);")
-    _, settle = _step(pg, 400, ceiling=1000)
-    assert set(settle["parts"]) == {"interactive", "descendants"}
-
-
 def test_it_is_one_wait_under_one_ceiling(browser):
     """With calls pending AND a page that never settles the step still ends at the ceiling, not at twice it."""
     class Never:
         def settled(self, _):
             return False
-    pg = _page_with(browser, "setInterval(() => { document.getElementById('out').appendChild(document.createElement('i')); }, 60);")
+    pg = _page_with(browser, "setInterval(() => { const b = document.createElement('button'); document.getElementById('out').appendChild(b); }, 60);")
     t = time.monotonic()
     _wait_for_api_calls(pg, Never(), max_wait_ms=1000, stable_ms=400, also_pending=lambda: 1)
     assert time.monotonic() - t < 1.4
@@ -171,7 +176,7 @@ def test_a_page_that_cannot_be_read_counts_as_changing():
             time.sleep(ms / 1000)
     settle: dict = {}
     _wait_for_api_calls(Broken(), None, max_wait_ms=300, stable_ms=100, settle=settle)
-    assert settle["unsettled"] == 1 and settle["parts"] == {p: 1 for p in ("url", "title", "interactive", "descendants")}
+    assert settle["unsettled"] == 1 and settle["parts"] == {p: 1 for p in ("url", "title", "interactive")}
 
 
 # --- configuration, summary -------------------------------------------------------------------------------
@@ -198,9 +203,9 @@ def test_note_settle_counts_and_roundtrips_through_the_run_file():
     s: dict = {}
     note_settle(s, 700, None)
     note_settle(s, 700, ("url",))
-    note_settle(s, 700, ("url", "descendants"))
+    note_settle(s, 700, ("url", "title"))
     note_settle(None, 700, ("url",))                                   # no summary asked for: nothing happens
-    assert s == {"quiet_ms": 700, "steps": 3, "unsettled": 2, "parts": {"url": 2, "descendants": 1}}
+    assert s == {"quiet_ms": 700, "steps": 3, "unsettled": 2, "parts": {"url": 2, "title": 1}}
     run = RunResult(project="p", start_url="http://x", config={})
     run.settle = s
     assert RunResult.from_json(json.loads(json.dumps(run.to_json()))).settle == s
@@ -213,6 +218,6 @@ def test_the_report_says_how_many_steps_did_not_settle_and_which_part():
     assert _settle_note(run) == ""                                      # wait off: nothing to say
     run.settle = {"quiet_ms": 700, "steps": 40}
     assert "every one settled" in _settle_note(run) and "40 steps" in _settle_note(run)
-    run.settle = {"quiet_ms": 700, "steps": 40, "unsettled": 3, "parts": {"descendants": 3, "url": 1}}
+    run.settle = {"quiet_ms": 700, "steps": 40, "unsettled": 3, "parts": {"interactive": 3, "url": 1}}
     note = _settle_note(run)
-    assert "3 of 40 steps" in note and "descendants 3, url 1" in note
+    assert "3 of 40 steps" in note and "interactive 3, url 1" in note
