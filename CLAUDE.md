@@ -1,0 +1,18 @@
+# Working on FlowScout: rules for any agent or contributor
+
+These come from the review of this project; each one exists because it was broken once.
+
+## Runs
+- **Check runs use `--no-state`.** Any `crawl` / `handoff` on a real project config (not a test fixture) that is not a deliberate baseline (re)take must be run with `--no-state`; otherwise it is compared with and recorded into `projects/<slug>/state.json` and moves the real baseline. A rule kept only in someone's memory was broken twice.
+- Re-taking a baseline is not "run once more": the state is cumulative. Keep a byte-for-byte copy of `state.json` before touching one. Never delete a state that holds confirmed TCMS links or approvals without saying so.
+- A run on a live site changes with the site: say what was measured, on which commit, and whether the site was healthy (a slow or unreachable demo is not a result).
+
+## Process
+- **Design first, in writing, then code.** For anything non-trivial: send the design (with what the operator will see) and wait for the reviewer's answer before implementing. Write expectations BEFORE an acceptance run, results after.
+- **Tests are not decoration:** after writing tests, mutate the new branches and check the tests fail; red tests never get committed (`git config core.hooksPath .githooks`: the pre-commit hook runs the whole suite for anything but `.md` files).
+- Report outcomes as they are: a failed step, a skipped step, your own mistake, goes into the answer and into `ROADMAP.md`, not around it.
+
+## Git
+- **Merge with a merge commit only** (no squash, no rebase): `ROADMAP.md` cites commits by hash. The agent never merges a PR and pushes only when the user says so.
+- Branch from `main`, not from an unmerged branch.
+- After a merge: baselines are re-taken from `main`, and `ROADMAP.md` gets the line "baselines rebased at merge commit X".

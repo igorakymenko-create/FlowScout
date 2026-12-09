@@ -236,6 +236,27 @@ Open `runs/demo/report.html` when it finishes — every flow the crawler
 actually found, each one matched against those 10 test cases and
 marked covered, partially covered, or a gap.
 
+## Baseline and check runs (`--no-state`)
+
+Every `crawl` / `handoff` is compared with the previous runs of the same
+project and then **recorded into** `projects/<project>/state.json`: that
+file is the baseline for change detection (and holds confirmed TCMS links
+and approvals). A run you only use to *look* (trying FlowScout on a real
+configuration, a trial run in CI, checking a fix) must not move it:
+
+```bash
+flowscout crawl --config configs/my-app.json --out runs/check --no-state
+```
+
+`--no-state` compares nothing with the baseline and records nothing into
+it. Without it, a trial run on a real config changes the baseline for good.
+
+Two related behaviours: a run whose start page never loaded is reported as
+NOT COMPARED, is not recorded, and exits with code 3 (like an interrupted
+run); and when the baseline was made by another FlowScout build, change
+detection says so, because some of the differences may then come from the
+crawler and not from the application.
+
 ## Quickstart
 
 Write a run config (see `configs/saucedemo.json` for a working
