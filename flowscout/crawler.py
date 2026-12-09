@@ -36,7 +36,7 @@ from .api_calls import ApiCallRecorder
 from . import otel
 from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
 from .trace_propagation import TraceInjector, new_run_id, step_key
-from .actions import (api_wait_ms_from, discover_candidates, perform_action, current_domain, describe_action,
+from .actions import (api_wait_ms_from, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
                       _wait_for_render)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
@@ -550,6 +550,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     # enough, and there was no way to raise it short of patching code.
     action_timeout_ms = config.get("limits", {}).get("action_timeout_ms", 8000)
     api_wait_ms = api_wait_ms_from(config)
+    stable_quiet_ms = stable_quiet_ms_from(config)
     try:
         try:
             page.goto(config["start_url"], wait_until="load")
@@ -607,7 +608,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                             if otel_propagation and observe else None)
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
-                                             api_recorder=recorder, trace_injector=injector)
+                                             api_recorder=recorder, trace_injector=injector,
+                                             stable_quiet_ms=stable_quiet_ms, settle=run.settle if stable_quiet_ms else None)
                 finally:
                     if injector is not None:
                         _report_propagation_issues(run, injector)
@@ -1417,6 +1419,7 @@ def crawl(config: dict) -> RunResult:
     _choice_sampling_options(config)       # a bad setting stops the run before any browser starts
     cluster_options(config)
     api_wait_ms_from(config)
+    stable_quiet_ms_from(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 

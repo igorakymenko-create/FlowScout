@@ -351,6 +351,11 @@ class RunResult:
     # Which FlowScout build took this run (build_info.describe()): `state rebase` records it into the baseline,
     # so a run is never taken for the build that happens to run the command. {} = a run saved before it was kept.
     built_by: dict = field(default_factory=dict)
+    # How the wait for the page to stop changing after a step went (actions.note_settle): {"quiet_ms", "steps",
+    # "unsettled" (steps that ended at the ceiling with the page still changing), "parts" (which part of the
+    # page signature was still changing: url / title / interactive / descendants)}. {} = the wait was off.
+    # A description of the run's conditions, not of the site: nothing in identity reads it.
+    settle: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return {
@@ -366,6 +371,7 @@ class RunResult:
             **({"production_heat": self.production_heat} if self.production_heat else {}),
             **({"blast": self.blast} if self.blast else {}),
             **({"built_by": self.built_by} if self.built_by else {}),
+            **({"settle": self.settle} if self.settle else {}),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
@@ -388,6 +394,7 @@ class RunResult:
         run.production_heat = d.get("production_heat")
         run.blast = d.get("blast")
         run.built_by = d.get("built_by") or {}
+        run.settle = d.get("settle") or {}
         run.skipped_candidates = d.get("skipped_candidates", [])
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --
