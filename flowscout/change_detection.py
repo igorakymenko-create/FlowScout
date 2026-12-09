@@ -119,7 +119,8 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
             ))
 
     return ChangeReport(project=run.project, baseline=baseline, environment_mismatch=env_mismatch, events=events,
-                        builder_note=None if baseline else _builder_note(prior, project_state_module))
+                        builder_note=None if baseline else _builder_note(prior, project_state_module),
+                        awaiting_resolution=len(prior.orphans))
 
 
 def _builder_note(prior, project_state_module) -> str | None:

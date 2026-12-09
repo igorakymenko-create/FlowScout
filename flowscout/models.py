@@ -667,6 +667,9 @@ class ChangeReport:
     # Why this run was NOT compared with the baseline at all: it never reached the application (the start page could
     # not be loaded), so "everything went missing" would be a statement about the run, not the application.
     not_compared: Optional[str] = None
+    # Confirmations / approvals a `state rebase` could not find again and that wait for the operator's decision
+    # (`flowscout state orphans`). Not "missing" flows: they are not compared at all until settled.
+    awaiting_resolution: int = 0
 
     @classmethod
     def from_json(cls, data: dict) -> "ChangeReport":
@@ -674,7 +677,8 @@ class ChangeReport:
         return cls(project=data["project"], baseline=data["baseline"],
                    environment_mismatch=data.get("environment_mismatch"),
                    events=[ChangeEvent(**e) for e in data.get("events", [])],
-                   builder_note=data.get("builder_note"), not_compared=data.get("not_compared"))
+                   builder_note=data.get("builder_note"), not_compared=data.get("not_compared"),
+                   awaiting_resolution=int(data.get("awaiting_resolution") or 0))
 
     def summary(self) -> dict:
         return {
@@ -698,6 +702,7 @@ class ChangeReport:
             "environment_mismatch": self.environment_mismatch,
             "builder_note": self.builder_note,
             "not_compared": self.not_compared,
+            "awaiting_resolution": self.awaiting_resolution,
             "events": [asdict(e) for e in self.events],
             "summary": self.summary(),
         }

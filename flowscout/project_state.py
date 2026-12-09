@@ -62,6 +62,9 @@ class FlowRecord:
     # Set only on an orphan (see ProjectState.orphans): which run made it one, and when.
     orphaned_by: Optional[str] = None
     orphaned_at: Optional[str] = None
+    # Only on an orphan: the flows of the run it was rebased onto that it may now belong to, as
+    # {"identity", "source", "detail"}; suggestions made at rebase time, never applied by themselves.
+    candidates: list = field(default_factory=list)
 
 
 def scope_of(config: dict) -> dict:
