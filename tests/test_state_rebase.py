@@ -12,7 +12,7 @@ from flowscout.models import RunResult
 
 
 def as_built_by(monkeypatch, version="1.0", commit="aaa1111", dirty=False):
-    monkeypatch.setattr(build_info, "describe", lambda: {"version": version, "commit": commit, "dirty": dirty})
+    monkeypatch.setattr(build_info, "describe", lambda browser_version="": {"version": version, "commit": commit, "dirty": dirty})
 
 
 # ------------------------------------------------------------------ the build is kept in flows.json (first commit)
@@ -44,7 +44,7 @@ def test_record_run_takes_the_build_from_the_run_not_from_the_process(monkeypatc
     run = SimpleNamespace(project="p", config={}, start_url="http://x.test/", states={}, flows=[],
                           built_by={"version": "1.0", "commit": "old1111", "dirty": False})
     project_state.record_run(run, "r1")
-    assert project_state.load("p").built_by["commit"] == "old1111"
+    assert project_state.load("p").last_built_by["commit"] == "old1111"
 
 
 # --------------------------------------------------------------- what the state keeps (scope, structure, orphans)
@@ -322,7 +322,7 @@ def test_apply_copies_the_old_file_byte_for_byte_and_writes_the_new_baseline(pro
     kept = after.flows[ident(new, 0)]
     assert (kept.tcms_id, kept.approved_for_codegen, kept.confirmed_at) == ("TC-1", True, state.flows[ident(base, 0)].confirmed_at)
     assert kept.last_seen_run == "check" and after.start_url == "http://x.test/"
-    assert after.built_by["commit"] == "new0000" and after.scope["limits"]["max_flows"] == 5
+    assert after.baseline_built_by["commit"] == after.last_built_by["commit"] == "new0000" and after.scope["limits"]["max_flows"] == 5
     orphan = after.orphans[ident(base, 3)]
     assert orphan.tcms_id == "TC-4" and orphan.orphaned_by == "check" and orphan.orphaned_at
     assert ident(base, 2) not in after.flows and ident(base, 2) not in after.orphans        # C: seen only, dropped

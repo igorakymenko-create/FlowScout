@@ -23,8 +23,12 @@ def make_run(flow_ids=(1, 2), states=("s",), project="p"):
     return SimpleNamespace(project=project, config={}, start_url="http://x.test/", states={name: SimpleNamespace(url_pattern="/") for name in states}, flows=flows)
 
 
-def as_built_by(monkeypatch, version="1.0", commit="aaa1111", dirty=False):
-    monkeypatch.setattr(build_info, "describe", lambda: {"version": version, "commit": commit, "dirty": dirty})
+def as_built_by(monkeypatch, version="1.0", commit="aaa1111", dirty=False, **extra):
+    """What this FlowScout says about itself. Without `code_hash` (the default here) it is an older-style record,
+    compared by version and commit, which is what these tests were written about; tests/test_build_hash.py covers
+    the hash."""
+    monkeypatch.setattr(build_info, "describe", lambda browser_version="": {"version": version, "commit": commit,
+                                                                           "dirty": dirty, **extra})
 
 
 # ------------------------------------------------------------------------------------------- who made the baseline
@@ -64,9 +68,9 @@ def test_a_baseline_from_before_the_builder_was_recorded_is_said_to_be_older(mon
     project_state.record_run(make_run(), "r1")
     path = project_state.state_path("p")
     data = json.loads(path.read_text(encoding="utf-8"))
-    del data["built_by"]                                          # a state file written by a FlowScout that did not record it
+    del data["last_built_by"], data["baseline_built_by"]          # a state file written by a FlowScout that did not record it
     path.write_text(json.dumps(data), encoding="utf-8")
-    assert project_state.load("p").built_by == {}
+    assert project_state.load("p").last_built_by == {}
     note = change_detection.detect_changes(make_run()).builder_note
     assert "an unknown, older FlowScout" in note
 
@@ -80,7 +84,9 @@ def test_a_first_run_has_no_baseline_to_be_from_another_flowscout(monkeypatch):
 def test_the_builder_is_recorded_with_the_state_and_survives_a_reload(monkeypatch):
     as_built_by(monkeypatch, version="2.0", commit="ccc3333")
     project_state.record_run(make_run(), "r1")
-    assert project_state.load("p").built_by == {"version": "2.0", "commit": "ccc3333", "dirty": False}
+    loaded = project_state.load("p")
+    assert loaded.last_built_by == {"version": "2.0", "commit": "ccc3333", "dirty": False}
+    assert loaded.baseline_built_by == loaded.last_built_by
 
 
 # ----------------------------------------------------------------------------------- a run that never reached the app
