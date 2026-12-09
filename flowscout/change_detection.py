@@ -43,6 +43,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
+from . import build_info
 from . import project_state as project_state_module
 from .identity import content_hash, flow_identity
 from .models import ChangeEvent, ChangeReport, FlowStatus, GapAnalysis, RunResult
@@ -64,6 +65,12 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
     not before; recording project state still has to happen after both."""
     prior = project_state_module.load(run.project, project_state_module.variant_of(run.config))
     baseline = len(prior.flows) == 0
+    if not run.states:
+        # The run never reached the application (the start page did not load): comparing it would report every flow
+        # of the baseline as "missing", which says something about the run, not about the application.
+        return ChangeReport(project=run.project, baseline=baseline, not_compared=(
+            "this run never reached the application (no page was discovered; the start page could not be loaded, "
+            "see the checkpoints), so it was not compared with the baseline and the project state was not changed"))
 
     env_mismatch = None
     if prior.start_url and _domain(prior.start_url) != _domain(run.start_url):
@@ -111,4 +118,18 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
                 identity=ident, kind="missing", tcms_id=prior_rec.tcms_id, summary=prior_rec.last_seen_summary,
             ))
 
-    return ChangeReport(project=run.project, baseline=baseline, environment_mismatch=env_mismatch, events=events)
+    return ChangeReport(project=run.project, baseline=baseline, environment_mismatch=env_mismatch, events=events,
+                        builder_note=None if baseline else _builder_note(prior, project_state_module))
+
+
+def _builder_note(prior, project_state_module) -> str | None:
+    """Said when the baseline was taken by another FlowScout than this run: the crawler's own behaviour changes
+    between versions (what counts as a form, a captcha, a flow), so "changed" and "missing" can be its doing."""
+    now = build_info.describe()
+    if not build_info.differs(prior.built_by, now):
+        return None
+    path = project_state_module.state_path(prior.project, prior.variant)
+    return (f"the baseline was made by FlowScout {build_info.label(prior.built_by)} and this run by "
+            f"{build_info.label(now)}: the crawler itself may have changed between them, so some of the differences "
+            f"below can come from FlowScout, not from the application. To compare like with like, take the baseline "
+            f"again: remove {path} (this also removes any confirmed TCMS links and approvals kept in it) and crawl once.")

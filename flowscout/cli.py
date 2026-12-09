@@ -12,7 +12,7 @@ from .dotenv import load_dotenv
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from . import run_notes
 from . import verify as verify_mod
-from .models import ChangeEvent, ChangeReport, GapAnalysis, RunResult
+from .models import ChangeReport, GapAnalysis, RunResult
 from .report import render_html
 from .tcms import load_tcms_csv
 
@@ -70,6 +70,8 @@ def _finish_run(run: RunResult, args) -> None:
     changes = None if stopped else detect_changes(run, gap)
     if stopped:
         print("[flowscout] change detection and project state skipped: the run did not finish", file=sys.stderr)
+    elif changes.not_compared:
+        print(f"[flowscout] change detection: NOT COMPARED: {changes.not_compared}", file=sys.stderr)
     elif changes.baseline:
         print("[flowscout] change detection: baseline run, nothing to compare against yet", file=sys.stderr)
     else:
@@ -78,9 +80,11 @@ def _finish_run(run: RunResult, args) -> None:
               f"test case), {cs['changed']} changed ({cs['changed_confirmed']} confirmed), "
               f"{cs['missing']} missing ({cs['missing_confirmed']} confirmed)"
               + (f" -- {changes.environment_mismatch}" if changes.environment_mismatch else ""), file=sys.stderr)
+    if changes is not None and changes.builder_note:
+        print(f"[flowscout] change detection: NOTE: {changes.builder_note}", file=sys.stderr)
 
     out_dir = Path(args.out)
-    if not stopped:
+    if not stopped and not changes.not_compared:
         state = project_state.record_run(run, run_id=out_dir.name)
         print(f"[flowscout] project state: {len(state.flows)} known flow identities "
               f"({project_state.state_path(run.project, project_state.variant_of(run.config))})", file=sys.stderr)
@@ -115,11 +119,7 @@ def cmd_gap(args) -> None:
     existing = Path(args.run) / "change_report.json"
     if existing.exists():
         data = json.loads(existing.read_text(encoding="utf-8"))
-        changes = ChangeReport(
-            project=data["project"], baseline=data["baseline"],
-            environment_mismatch=data.get("environment_mismatch"),
-            events=[ChangeEvent(**e) for e in data.get("events", [])],
-        )
+        changes = ChangeReport.from_json(data)
     _write_outputs(run, Path(args.out or args.run), gap, changes)
 
 
@@ -201,9 +201,7 @@ def _load_siblings(run_dir: Path):
     change_path = run_dir / "change_report.json"
     if change_path.exists():
         data = json.loads(change_path.read_text(encoding="utf-8"))
-        changes = ChangeReport(project=data["project"], baseline=data["baseline"],
-                               environment_mismatch=data.get("environment_mismatch"),
-                               events=[ChangeEvent(**e) for e in data.get("events", [])])
+        changes = ChangeReport.from_json(data)
     return gap, changes
 
 
