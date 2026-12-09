@@ -252,6 +252,20 @@ def cmd_heat(args) -> None:
     _write_outputs(run, Path(args.out or args.run), gap, changes)
 
 
+def cmd_map(args) -> None:
+    """One HTML page: UI steps -> services -> databases and queues from the footprints, with heat, blast and verify
+    layers. Reads files only: no browser, no network."""
+    from . import flow_map
+    try:
+        runs = [(str(d), flow_map.load_run(d)) for d in args.run]
+        data = flow_map.write(args.out, runs, verifies=args.verify or [], heat_file=args.heat)
+    except (flow_map.MapError, heat.HeatFileError, OSError, ValueError) as exc:
+        print(f"[flowscout] map: {exc}", file=sys.stderr)
+        sys.exit(2)
+    print(f"[flowscout] map: {len(data['steps'])} step(s), {len(data['components'])} component(s), "
+          f"{len(data['client'])} client telemetry service(s) -> {args.out}", file=sys.stderr)
+
+
 def cmd_blast(args) -> None:
     """Which flows touch each service, database and queue the footprints
     name (an upper estimate; what a flow really needs is shown by a run with
@@ -555,6 +569,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_heat.add_argument("--min-count", type=int, default=heat.DEFAULT_MIN_COUNT,
                         help="list production routes the crawl did not find only from this count (default 1)")
     p_heat.set_defaults(func=cmd_heat)
+
+    p_map = sub.add_parser(
+        "map", help="draw the footprints of one or more runs as one HTML page: UI steps -> services -> databases and "
+                    "queues, with production heat, blast radius and verify layers")
+    p_map.add_argument("--run", action="append", required=True,
+                       help="a crawl or handoff directory (flows.json); repeat it to draw several on one map")
+    p_map.add_argument("--heat", help="traffic file (as for `flowscout heat`), matched in memory against runs that "
+                                      "have no production heat yet; the run's own heat is used otherwise")
+    p_map.add_argument("--verify", action="append", help="a verify.json; repeat it; the layer is shown when the component is clicked")
+    p_map.add_argument("--out", required=True, help="output HTML file")
+    p_map.set_defaults(func=cmd_map)
 
     p_blast = sub.add_parser(
         "blast", help="which flows touch each service/database/queue (from the footprints in flows.json; an "
