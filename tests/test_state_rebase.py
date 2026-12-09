@@ -544,3 +544,29 @@ def test_the_console_and_the_report_say_what_was_restored(projects, tmp_path, ca
     assert "restored from orphans: 1" in capsys.readouterr().err
     html = report_mod._change_report_html(ChangeReport(project="p", baseline=False, restored_from_orphans=2))
     assert "Restored from orphans: 2" in html
+
+
+def test_the_plan_counts_add_up_when_several_flows_share_one_identity(projects):
+    """Flows and identities are told apart in the header and the categories sum to the identities of the run."""
+    run = real_run([("/a", "Open A"), ("/b", "Open B"), ("/b", "Open B"), ("/c", "Open C")])
+    old = real_run([("/a", "Open A"), ("/z", "Open Z")])
+    project_state.record_run(old, "old")
+    state = project_state.load(old.project, project_state.variant_of(old.config))
+    plan = state_rebase.make_plan(state, run, "dir/r1")
+    assert len(plan.observations) == 4 and len(plan.added) == 2          # /b once, not twice
+    text = plan.render() if hasattr(plan, "render") else str(plan)
+    assert "4 unique flows = 3 identities" in text
+    assert "= 3 identities in the new baseline" in text
+    assert len(plan.kept) + len(plan.added) == 3
+
+
+def test_the_total_line_counts_restored_orphans(projects):
+    run = real_run([("/a", "Open A"), ("/b", "Open B")])
+    old = real_run([("/a", "Open A"), ("/b", "Open B")])
+    project_state.record_run(old, "old")
+    state = project_state.load(old.project, project_state.variant_of(old.config))
+    rec = state.flows.pop(ident(old, 1))
+    state.orphans[rec.identity] = rec
+    plan = state_rebase.make_plan(state, run, "dir/r1")
+    assert len(plan.kept) == 1 and len(plan.restored) == 1
+    assert "= 2 identities in the new baseline" in str(plan.render() if hasattr(plan, "render") else plan)
