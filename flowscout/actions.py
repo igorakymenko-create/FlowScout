@@ -145,6 +145,14 @@ _DISCOVER_JS = r"""
         return first.replace(/\s+/g, ' ').trim().slice(0, 60);
     }
 
+    // The same first block, NOT cut at 60 characters, but only when the label above WAS cut (otherwise ''): what
+    // replay must look for. get_by_text(label, exact=True) can never match an element whose text is longer than
+    // the label (found on an FAQ accordion: questions of 61, 70 and 103 characters failed on every replay).
+    function fullFirstBlockText(raw) {
+        const first = ((raw || '').split(/\n+/)[0] || '').replace(/\s+/g, ' ').trim();
+        return first.length > 60 ? first.slice(0, 300) : '';
+    }
+
     // Full, untruncated diagnostic text for a validation-error message --
     // deliberately NOT firstBlockText() above, which is locator-safe-short
     // (60 chars, first line only) by design for BUTTON/LINK LABELS, not
@@ -311,7 +319,7 @@ _DISCOVER_JS = r"""
             // need their own lookup (see build_locator), which must use
             // the untruncated value the page actually carries.
             textSource: pickedText[0],
-            textSourceValue: pickedText[0] === 'text' ? '' : String(pickedText[1]).slice(0, 300),
+            textSourceValue: pickedText[0] === 'text' ? fullFirstBlockText(pickedText[1]) : String(pickedText[1]).slice(0, 300),
             type: (n.getAttribute('type') || '').toLowerCase(),
             inForm: !!closestFormLike(n),
             occluded: occluded,
@@ -405,6 +413,8 @@ _DISCOVER_JS = r"""
             // card's own text commonly spans a heading + description,
             // which is exactly the shape that broke replay.
             text: firstBlockText(el.innerText || el.getAttribute('aria-label')
+                   || (el.querySelector('img[alt]') || {}).alt || el.getAttribute('title') || ''),
+            textSourceValue: fullFirstBlockText(el.innerText || el.getAttribute('aria-label')
                    || (el.querySelector('img[alt]') || {}).alt || el.getAttribute('title') || ''),
             type: (el.getAttribute('type') || '').toLowerCase(),
             inForm: !!closestFormLike(el),
@@ -1430,7 +1440,9 @@ def build_locator(page, el_meta: dict):
         return scope.locator(f'{tag}[aria-label={_css_string(value)}]').first
     if source == "title":
         return scope.locator(f'{tag}[title={_css_string(value)}]').first
-    return scope.get_by_text(el_meta["text"], exact=True).first
+    # `value` is the full text when the recorded label was cut at 60 characters (an exact match on the cut label
+    # finds nothing), else the label itself; a run recorded before that was kept has only the label.
+    return scope.get_by_text(value, exact=True).first
 
 
 def _css_string(value: str) -> str:

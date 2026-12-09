@@ -73,8 +73,7 @@ def _locator_expr(el_meta: dict) -> tuple[str, bool]:
     if source in ("aria-label", "title"):
         selector = f"{tag}[{source}={json.dumps(value)}]"
         return f"page.locator({json.dumps(selector)}).first", False
-    text = el_meta.get("text", "")
-    return f"page.get_by_text({json.dumps(text)}, exact=True).first", True
+    return f"page.get_by_text({json.dumps(value)}, exact=True).first", True      # the full text when the label was cut
 
 
 def _url_pattern_to_regex(pattern: str) -> str:
