@@ -2063,8 +2063,70 @@ def api_wait_ms_from(config: dict) -> int:
     return value
 
 
+DEFAULT_STABLE_QUIET_MS = 700     # see stable_quiet_ms_from and ROADMAP "Waiting for the page to stop changing"
+
+
+def stable_quiet_ms_from(config: dict) -> int:
+    """`limits.stable_quiet_ms`: how long the page must stay unchanged (URL, title, number of interactive
+    elements) after a step before the step is read. It is a part of the SAME wait as
+    the API calls and under the SAME ceiling (`limits.api_wait_ms`), so it cannot be longer than that
+    ceiling: a window that can never fit would end every step at the ceiling. 0 turns the check off.
+
+    It has to be longer than the slowest start of a client-side route change (measured on the live site,
+    see ROADMAP): the window only catches a change that begins INSIDE it. A change that begins later is
+    not caught by this method at all."""
+    ceiling = api_wait_ms_from(config)
+    limits = config.get("limits") or {}
+    if "stable_quiet_ms" not in limits:
+        # Not set: the default, cut to a ceiling set lower than it (a config that turned the wait off, or
+        # kept it short, from before this setting existed, must keep running as it was configured).
+        return min(DEFAULT_STABLE_QUIET_MS, ceiling)
+    value = limits["stable_quiet_ms"]
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_API_WAIT_MS:
+        raise ValueError(f"limits.stable_quiet_ms must be a whole number of milliseconds from 0 to {MAX_API_WAIT_MS}, "
+                         f"got {value!r}")
+    if value > ceiling:
+        raise ValueError(f"limits.stable_quiet_ms ({value}) is longer than the ceiling of the wait after a step, "
+                         f"limits.api_wait_ms ({ceiling}): the page could never be seen as stable. Raise the "
+                         "ceiling or shorten the window; 0 turns the check off.")
+    return value
+
+
+SIGNATURE_PARTS = ("url", "title", "interactive")
+
+# The page's signature: no text, and no count of all elements (amfit moves that one by 1 for 1.4 s after every
+# load, see ROADMAP): a clock, a rotating quote or a small animation does not keep it changing.
+_PAGE_SIGNATURE_JS = """() => {
+    return [location.href, document.title,
+            document.querySelectorAll('a[href],button,input,select,textarea,[role],[onclick],[tabindex]').length];
+}"""
+
+
+def _page_signature(page):
+    """The signature, or None while the page cannot be read (a navigation is replacing the document):
+    the caller treats that as a change."""
+    try:
+        return tuple(page.evaluate(_PAGE_SIGNATURE_JS))
+    except Exception:
+        return None
+
+
+def note_settle(settle: dict | None, quiet_ms: int, unsettled_parts: tuple | None) -> None:
+    """Count one step into the run's `settle` summary: `unsettled_parts` is None when the page was stable (or the
+    wait ended for another reason), else the parts of the signature still changing at the ceiling."""
+    if settle is None:
+        return
+    settle["quiet_ms"] = quiet_ms
+    settle["steps"] = settle.get("steps", 0) + 1
+    if unsettled_parts is not None:
+        settle["unsettled"] = settle.get("unsettled", 0) + 1
+        parts = settle.setdefault("parts", {})
+        for part in unsettled_parts:
+            parts[part] = parts.get(part, 0) + 1
+
+
 def _wait_for_api_calls(page, recorder, max_wait_ms: int = DEFAULT_API_WAIT_MS, poll_ms: int = 50,
-                        quiet_ms: int = 300, also_pending=None) -> None:
+                        quiet_ms: int = 300, also_pending=None, stable_ms: int = 0, settle: dict | None = None) -> None:
     """After _settle (which only waits for CSS animations, not the
     network): wait until this action's own tracked XHR/fetch requests are
     all answered AND have been quiet for quiet_ms, up to max_wait_ms (a
@@ -2077,19 +2139,44 @@ def _wait_for_api_calls(page, recorder, max_wait_ms: int = DEFAULT_API_WAIT_MS, 
 
     `also_pending` (a callable returning how many tagged requests may still redirect, see
     _capture_trace_context) is part of the SAME wait under the SAME ceiling: the redirect
-    watch is not a second wait after this one, or the step could take twice max_wait_ms."""
-    if recorder is None and also_pending is None:
+    watch is not a second wait after this one, or the step could take twice max_wait_ms.
+
+    `stable_ms` (limits.stable_quiet_ms) is a third condition of the same loop: the page's signature
+    (_PAGE_SIGNATURE_JS) has not changed for that long. A client-side route change, a language switch or a
+    redirect that has not started yet is not "pending" for any of the other two, and `load` has already
+    fired for it. At the ceiling, the parts of the signature that changed within the last window are
+    counted into `settle` (note_settle). 0 = not checked."""
+    if recorder is None and also_pending is None and not stable_ms:
         return
-    deadline = time.monotonic() + max_wait_ms / 1000
+    start = time.monotonic()
+    deadline = start + max_wait_ms / 1000
+    last_sig = _page_signature(page) if stable_ms else None
+    changed_at = [start] * len(SIGNATURE_PARTS)        # when each part last differed from the sample before
+    stable_now = not stable_ms
     while time.monotonic() < deadline:
+        now = time.monotonic()
+        if stable_ms:
+            sig = _page_signature(page)
+            for i in range(len(SIGNATURE_PARTS)):
+                if sig is None or last_sig is None or sig[i] != last_sig[i]:
+                    changed_at[i] = now
+            last_sig = sig
+            stable_now = sig is not None and now - max(changed_at) >= stable_ms / 1000
         calls_settled = recorder is None or recorder.settled(quiet_ms / 1000)
         hops_settled = also_pending is None or not _safe_count(also_pending)
-        if calls_settled and hops_settled:
-            return
+        if calls_settled and hops_settled and stable_now:
+            break
         try:
             page.wait_for_timeout(poll_ms)
         except Exception:
             return
+    if stable_ms:
+        if stable_now:
+            note_settle(settle, stable_ms, None)
+        else:
+            now = time.monotonic()
+            recent = tuple(part for part, at in zip(SIGNATURE_PARTS, changed_at) if now - at < stable_ms / 1000)
+            note_settle(settle, stable_ms, recent or ("unreadable",))
 
 
 def _safe_count(fn) -> int:
@@ -2104,7 +2191,8 @@ def _api_fields(recorder) -> tuple[list | None, bool]:
 
 
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
-                   api_recorder=None, trace_injector=None, api_wait_ms: int = DEFAULT_API_WAIT_MS) -> ActionOutcome:
+                   api_recorder=None, trace_injector=None, api_wait_ms: int = DEFAULT_API_WAIT_MS,
+                   stable_quiet_ms: int = 0, settle: dict | None = None) -> ActionOutcome:
     """Returns an ActionOutcome(fill_summary, choice_state,
     response_status, dialog_message, opened_new_page, api_calls,
     api_calls_truncated). `api_recorder` (api_calls.ApiCallRecorder or
@@ -2112,6 +2200,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     recorded into it (a fourth listener, see _capture_api_calls) and the
     action waits, bounded, for its own unanswered ones to finish.
     `api_wait_ms`: the ceiling of that wait (limits.api_wait_ms, see api_wait_ms_from).
+    `stable_quiet_ms` (limits.stable_quiet_ms, see stable_quiet_ms_from; 0 = off here, the crawl passes
+    its configured value) and `settle` (the run's summary dict) belong to the same wait.
     `trace_injector` (trace_propagation.TraceInjector or None): when given,
     same-domain requests this action causes carry a W3C trace context
     (see _capture_trace_context); the outcome then carries the trace ids.
@@ -2155,7 +2245,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             page.goto(el_meta["href"], wait_until="load", timeout=timeout_ms)
             _settle(page)
             _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
-                                also_pending=getattr(trace_remove, "pending", None))
+                                also_pending=getattr(trace_remove, "pending", None),
+                                stable_ms=stable_quiet_ms, settle=settle)
         finally:
             api_remove()
             trace_remove()
@@ -2196,7 +2287,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
                 pass
             _settle(page)
             _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
-                                also_pending=getattr(trace_remove, "pending", None))
+                                also_pending=getattr(trace_remove, "pending", None),
+                                stable_ms=stable_quiet_ms, settle=settle)
         finally:
             api_remove()
             trace_remove()
@@ -2229,7 +2321,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             pass
         _settle(page)
         _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
-                                also_pending=getattr(trace_remove, "pending", None))
+                                also_pending=getattr(trace_remove, "pending", None),
+                                stable_ms=stable_quiet_ms, settle=settle)
     finally:
         api_remove()
         trace_remove()

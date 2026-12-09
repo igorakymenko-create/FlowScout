@@ -1078,6 +1078,23 @@ def _run_status_banner(run: RunResult) -> str:
     )
 
 
+def _settle_note(run: RunResult) -> str:
+    """One line on the wait for the page to stop changing (limits.stable_quiet_ms): how many executed steps
+    (replays of a path included) ended at the ceiling with the page still changing, and which part of its
+    signature was still changing. Empty when the wait was off. A site where this is not 0 reads its steps
+    at the ceiling, slowly, and the parts say which one to relax."""
+    st = run.settle
+    if not st or not st.get("steps"):
+        return ""
+    unsettled = st.get("unsettled", 0)
+    if not unsettled:
+        return (f'<p class="subhead">Waited for the page to stop changing after each of {st["steps"]} steps '
+                f'(window {st["quiet_ms"]} ms): every one settled.</p>')
+    parts = ", ".join(f"{_esc(k)} {n}" for k, n in sorted(st.get("parts", {}).items(), key=lambda kv: -kv[1]))
+    return (f'<p class="subhead"><b>{unsettled} of {st["steps"]} steps</b> ended at the ceiling with the page still '
+            f'changing (window {st["quiet_ms"]} ms); still changing: {parts}.</p>')
+
+
 def _unstable_pages_note(run: RunResult) -> str:
     """A page counted as several states that differ only in links of one
     shape is, in practice, a page whose content changes between loads
@@ -1708,6 +1725,7 @@ a {{ color: var(--accent); }}
   <h2>Flows</h2>
   <p class="subhead">Every root-to-leaf path the crawler walked, in discovery order. <b style="color:var(--sem-safe)">Unique</b> flows introduce a new sequence of action types; <b style="color:var(--sem-mutating)">duplicates</b> repeat a known sequence — via an identical normalized action sequence, an identical resulting application state reached by a different path (exact, verified — see the note below each card), or high text similarity between different-ending flows (embeddings, lower confidence, worth a second look); <b style="color:var(--sem-destructive)">blocked</b> flows dead-ended because the risk policy withheld the only remaining actions, or an error occurred.</p>
   <p class="subhead">Dedup beyond exact-sequence match: {_esc(run.semantic_dedup_status)}</p>
+  {_settle_note(run)}
   {resume_all_html}
   {flows_html}
   {api_endpoints_html}
