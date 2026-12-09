@@ -15,11 +15,12 @@ def isolated(tmp_path, monkeypatch):
     for mod in (change_detection, project_state):
         monkeypatch.setattr(mod, "flow_identity", lambda flow, states: f"id-{flow.id}")
         monkeypatch.setattr(mod, "content_hash", lambda flow: f"hash-{flow.id}")
+    monkeypatch.setattr(project_state, "mutating_signature_set", lambda flow: frozenset())
 
 
 def make_run(flow_ids=(1, 2), states=("s",), project="p"):
-    flows = [SimpleNamespace(id=i, status=FlowStatus.UNIQUE, transitions=[SimpleNamespace(action_label=f"step {i}")]) for i in flow_ids]
-    return SimpleNamespace(project=project, config={}, start_url="http://x.test/", states=list(states), flows=flows)
+    flows = [SimpleNamespace(id=i, status=FlowStatus.UNIQUE, persona="default", end_state_fp="s", transitions=[SimpleNamespace(action_label=f"step {i}")]) for i in flow_ids]
+    return SimpleNamespace(project=project, config={}, start_url="http://x.test/", states={name: SimpleNamespace(url_pattern="/") for name in states}, flows=flows)
 
 
 def as_built_by(monkeypatch, version="1.0", commit="aaa1111", dirty=False):

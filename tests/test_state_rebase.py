@@ -45,3 +45,53 @@ def test_record_run_takes_the_build_from_the_run_not_from_the_process(monkeypatc
                           built_by={"version": "1.0", "commit": "old1111", "dirty": False})
     project_state.record_run(run, "r1")
     assert project_state.load("p").built_by["commit"] == "old1111"
+
+
+# --------------------------------------------------------------- what the state keeps (scope, structure, orphans)
+@pytest.fixture
+def projects(tmp_path, monkeypatch):
+    monkeypatch.setattr(project_state, "PROJECTS_DIR", tmp_path / "projects")
+    return tmp_path / "projects"
+
+
+def test_scope_names_what_a_run_could_see():
+    cfg = {"personas": [{"name": "user"}, {"name": "admin"}], "limits": {"max_depth": 4, "max_flows": 120},
+           "seed_urls": ["http://x/a", "http://x/b"], "sitemap_url": "http://x/sitemap.xml"}
+    assert project_state.scope_of(cfg) == {"personas": ["admin", "user"],
+                                           "limits": {"max_depth": 4, "max_breadth_per_state": 8, "max_states": 30, "max_flows": 120},
+                                           "seeds": 3}
+    assert project_state.scope_of({})["personas"] == ["default"] and project_state.scope_of({})["seeds"] == 0
+
+
+def flow(i, persona="default", end="s", mutations=(), status=None, label=None):
+    from flowscout.models import FlowStatus
+    transitions = [SimpleNamespace(action_label=label or f"step {i}", action_norm_signature=f"sig{i}",
+                                   risk=None, is_choice=False)]
+    return SimpleNamespace(id=i, status=status or FlowStatus.UNIQUE, persona=persona, end_state_fp=end,
+                           transitions=transitions)
+
+
+def test_the_state_keeps_what_an_identity_is_made_of_and_the_scope(projects, monkeypatch):
+    monkeypatch.setattr(project_state, "flow_identity", lambda f, s: f"id-{f.id}")
+    run = SimpleNamespace(project="p", start_url="http://x/", built_by={},
+                          config={"limits": {"max_flows": 7}, "personas": [{"name": "admin"}]},
+                          states={"s": SimpleNamespace(url_pattern="/orders/*")}, flows=[flow(1, persona="admin")])
+    project_state.record_run(run, "r1")
+    state = project_state.load("p")
+    rec = state.flows["id-1"]
+    assert (rec.persona, rec.end_url_pattern, rec.mutations) == ("admin", "/orders/*", [])
+    assert state.scope["personas"] == ["admin"] and state.scope["limits"]["max_flows"] == 7
+
+
+def test_orphans_survive_save_and_load_and_a_file_without_them_loads(projects):
+    state = project_state.ProjectState(project="p")
+    state.orphans["old"] = project_state.FlowRecord(identity="old", tcms_id="TC-1", orphaned_by="r9")
+    project_state.save(state)
+    again = project_state.load("p")
+    assert again.orphans["old"].tcms_id == "TC-1" and again.orphans["old"].orphaned_by == "r9"
+    path = project_state.state_path("p")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["orphans"], data["scope"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    old = project_state.load("p")
+    assert old.orphans == {} and old.scope == {}
