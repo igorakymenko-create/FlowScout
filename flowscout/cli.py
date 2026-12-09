@@ -88,6 +88,9 @@ def _finish_run(run: RunResult, args) -> None:
     if changes is not None and changes.builder_note:
         print(f"[flowscout] change detection: NOTE: {changes.builder_note}", file=sys.stderr)
 
+    if changes is not None and changes.restored_from_orphans:
+        print(f"[flowscout] change detection: restored from orphans: {changes.restored_from_orphans} "
+              "(the same flow identity is back, with its confirmation)", file=sys.stderr)
     if changes is not None and changes.awaiting_resolution:
         print(f"[flowscout] change detection: {changes.awaiting_resolution} confirmations await resolution "
               "(a rebase could not find their flows again): flowscout state orphans --project "

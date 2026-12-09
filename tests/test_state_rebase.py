@@ -509,3 +509,38 @@ def test_a_gap_analysis_that_fails_leaves_the_other_candidate_sources(monkeypatc
     monkeypatch.setattr(gap_analysis, "analyze_gaps", boom)
     matches, note = state_rebase.tcms_matches_for(real_run([A]), [object()], 0.7)
     assert matches == {} and "no embeddings key" in note and "structure and text" in note
+
+
+# -------------------------------------------------------- an orphan found again by an ordinary crawl is restored
+def test_an_ordinary_run_restores_an_orphan_with_its_confirmation_and_does_not_call_it_new(projects):
+    from flowscout import change_detection
+    state, old, new = orphaned_state(projects, tcms_id="TC-7", approved=True)
+    back = real_run([A, B])                                       # the original B again: the orphan's own identity
+    assert ident(back, 1) == old
+    report = change_detection.detect_changes(back)
+    assert report.restored_from_orphans == 1 and report.awaiting_resolution == 0
+    assert all(e.identity != old for e in report.events)           # not "new"
+    project_state.record_run(back, "r2")
+    after = project_state.load("p")
+    assert after.orphans == {} and after.flows[old].tcms_id == "TC-7" and after.flows[old].approved_for_codegen
+    assert after.flows[old].orphaned_by is None and after.flows[old].candidates == []
+
+
+def test_orphans_that_did_not_come_back_keep_waiting_and_the_counts_say_so(projects):
+    from flowscout import change_detection
+    state, old, new = orphaned_state(projects, tcms_id="TC-7")
+    report = change_detection.detect_changes(real_run([A, ("/b2", "open b")]))
+    assert report.restored_from_orphans == 0 and report.awaiting_resolution == 1
+    again = ChangeReportRoundTrip(change_detection.detect_changes(real_run([A, B])))
+    assert again.restored_from_orphans == 1
+
+
+def test_the_console_and_the_report_say_what_was_restored(projects, tmp_path, capsys, monkeypatch):
+    from flowscout import report as report_mod
+    from flowscout.models import ChangeReport
+    state, old, new = orphaned_state(projects, tcms_id="TC-7")
+    monkeypatch.setattr(cli, "_write_outputs", lambda *a, **k: None)
+    cli._finish_run(real_run([A, B]), argparse.Namespace(out=str(tmp_path / "o"), tcms=None, gap_threshold=0.5, no_state=False))
+    assert "restored from orphans: 1" in capsys.readouterr().err
+    html = report_mod._change_report_html(ChangeReport(project="p", baseline=False, restored_from_orphans=2))
+    assert "Restored from orphans: 2" in html

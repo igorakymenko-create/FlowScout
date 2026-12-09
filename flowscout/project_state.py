@@ -231,6 +231,12 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
     state.built_by = getattr(run, "built_by", None) or build_info.describe()
     state.scope = scope_of(run.config)
     for o in observations(run):
+        orphan = state.orphans.pop(o.identity, None)
+        if orphan is not None and o.identity not in state.flows:
+            # The same identity is back: an exact match, not a guess. It returns with its confirmation.
+            orphan.orphaned_by = orphan.orphaned_at = None
+            orphan.candidates = []
+            state.flows[o.identity] = orphan
         state.record_seen(o.identity, run_id, o.content_hash, o.summary, o.persona, o.end_url_pattern, o.mutations)
     save(state)
     return state

@@ -670,6 +670,8 @@ class ChangeReport:
     # Confirmations / approvals a `state rebase` could not find again and that wait for the operator's decision
     # (`flowscout state orphans`). Not "missing" flows: they are not compared at all until settled.
     awaiting_resolution: int = 0
+    # Orphaned confirmations whose identity this run found again: restored, with their confirmation, not "new".
+    restored_from_orphans: int = 0
 
     @classmethod
     def from_json(cls, data: dict) -> "ChangeReport":
@@ -678,7 +680,8 @@ class ChangeReport:
                    environment_mismatch=data.get("environment_mismatch"),
                    events=[ChangeEvent(**e) for e in data.get("events", [])],
                    builder_note=data.get("builder_note"), not_compared=data.get("not_compared"),
-                   awaiting_resolution=int(data.get("awaiting_resolution") or 0))
+                   awaiting_resolution=int(data.get("awaiting_resolution") or 0),
+                   restored_from_orphans=int(data.get("restored_from_orphans") or 0))
 
     def summary(self) -> dict:
         return {
@@ -703,6 +706,7 @@ class ChangeReport:
             "builder_note": self.builder_note,
             "not_compared": self.not_compared,
             "awaiting_resolution": self.awaiting_resolution,
+            "restored_from_orphans": self.restored_from_orphans,
             "events": [asdict(e) for e in self.events],
             "summary": self.summary(),
         }

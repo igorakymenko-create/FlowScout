@@ -355,6 +355,8 @@ def _change_report_html(changes: ChangeReport | None) -> str:
                 if changes.environment_mismatch else "")
     env_html += (f'<p class="flow-reason" style="color:var(--sem-destructive)">Note: {_esc(changes.builder_note)}</p>'
                  if changes.builder_note else "")
+    env_html += (f'<p class="flow-reason">Restored from orphans: {changes.restored_from_orphans} (the same flow '
+                 'identity is back, with its confirmation).</p>' if changes.restored_from_orphans else "")
     env_html += (f'<p class="flow-reason">{changes.awaiting_resolution} confirmations await resolution: a baseline rebase '
                  'could not find their flows again (<code>flowscout state orphans</code>).</p>'
                  if changes.awaiting_resolution else "")
