@@ -106,7 +106,9 @@ def test_the_cli_neither_compares_nor_remembers_a_run_that_never_reached_the_app
     as_built_by(monkeypatch, version="9.9", commit="ddd4444")      # a later FlowScout: its build must not replace the baseline's
     run = RunResult(project="p", start_url="http://x.test/", config={})
     monkeypatch.setattr(cli, "_write_outputs", lambda *a, **k: None)
-    cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5))
+    with pytest.raises(SystemExit) as stop:
+        cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5))
+    assert stop.value.code == 3
     assert project_state.state_path("p").read_text(encoding="utf-8") == before
 
 
@@ -185,6 +187,47 @@ def test_the_console_says_when_the_baseline_is_from_another_flowscout(monkeypatc
 
 def test_the_console_says_when_the_run_was_not_compared(monkeypatch, tmp_path, capsys):
     as_built_by(monkeypatch)
-    _finish(monkeypatch, tmp_path, RunResult(project="p", start_url="http://x.test/", config={}))
+    with pytest.raises(SystemExit) as stop:
+        _finish(monkeypatch, tmp_path, RunResult(project="p", start_url="http://x.test/", config={}))
     err = capsys.readouterr().err
+    assert stop.value.code == 3                              # the same code as an interrupted run: CI must see it
     assert "change detection: NOT COMPARED: this run never reached the application" in err and "baseline run" not in err
+    assert "RUN DID NOT REACH THE APPLICATION" in err
+
+
+def with_summary(run):
+    run.run_status = "complete"
+    run.summary = lambda: dict(states_discovered=1, flows_total=0, flows_unique=0, flows_duplicate=0,
+                               flows_blocked=0, checkpoints=0, skipped_candidates=0)
+    return run
+
+
+def test_a_complete_run_that_reached_the_app_still_exits_normally(monkeypatch, tmp_path):
+    as_built_by(monkeypatch)
+    run = with_summary(make_run((1, 2)))
+    _finish(monkeypatch, tmp_path, run)                      # no SystemExit
+    assert project_state.state_path("p").exists()
+
+
+def test_no_state_compares_nothing_and_records_nothing(monkeypatch, tmp_path, capsys):
+    import argparse
+    from flowscout import cli
+    as_built_by(monkeypatch)
+    project_state.record_run(make_run((1, 2)), "r1")
+    path = project_state.state_path("p")
+    before = path.read_bytes()
+    as_built_by(monkeypatch, version="9.9", commit="ddd4444")
+    monkeypatch.setattr(cli, "_write_outputs", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "detect_changes", lambda *a, **k: pytest.fail("compared although --no-state"))
+    cli._finish_run(with_summary(make_run((7, 8, 9))), argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5,
+                                                            no_state=True))
+    assert path.read_bytes() == before
+    assert "--no-state" in capsys.readouterr().err
+
+
+def test_no_state_is_a_flag_of_crawl_and_handoff():
+    from flowscout import cli
+    for command in ("crawl", "handoff"):
+        args = cli.build_parser().parse_args([command, "--config", "c.json", "--out", "o", "--no-state"])
+        assert args.no_state is True
+        assert cli.build_parser().parse_args([command, "--config", "c.json", "--out", "o"]).no_state is False

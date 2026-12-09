@@ -67,9 +67,13 @@ def _finish_run(run: RunResult, args) -> None:
     # An interrupted run is neither compared with earlier ones nor remembered:
     # the next complete run would otherwise be measured against a fraction.
     stopped = run.run_status != "complete"
-    changes = None if stopped else detect_changes(run, gap)
+    no_state = bool(getattr(args, "no_state", False))
+    changes = None if stopped or no_state else detect_changes(run, gap)
     if stopped:
         print("[flowscout] change detection and project state skipped: the run did not finish", file=sys.stderr)
+    elif no_state:
+        print("[flowscout] change detection and project state skipped: --no-state (a check run: nothing is compared "
+              "with the baseline and nothing is recorded into it)", file=sys.stderr)
     elif changes.not_compared:
         print(f"[flowscout] change detection: NOT COMPARED: {changes.not_compared}", file=sys.stderr)
     elif changes.baseline:
@@ -84,7 +88,7 @@ def _finish_run(run: RunResult, args) -> None:
         print(f"[flowscout] change detection: NOTE: {changes.builder_note}", file=sys.stderr)
 
     out_dir = Path(args.out)
-    if not stopped and not changes.not_compared:
+    if changes is not None and not changes.not_compared:
         state = project_state.record_run(run, run_id=out_dir.name)
         print(f"[flowscout] project state: {len(state.flows)} known flow identities "
               f"({project_state.state_path(run.project, project_state.variant_of(run.config))})", file=sys.stderr)
@@ -92,6 +96,10 @@ def _finish_run(run: RunResult, args) -> None:
     _write_outputs(run, out_dir, gap, changes)
     if stopped:
         sys.exit(3)         # reports were written; a CI job still has to see that the run was cut short
+    if changes is not None and changes.not_compared:
+        # The start page never loaded: the run did not take place, whatever the empty report looks like.
+        print("[flowscout] RUN DID NOT REACH THE APPLICATION -- exit code 3", file=sys.stderr)
+        sys.exit(3)
 
 
 def cmd_crawl(args) -> None:
@@ -415,9 +423,7 @@ def cmd_serve(args) -> None:
     uvicorn.run("flowscout.web.app:app", host=args.host, port=args.port, reload=False)
 
 
-def main(argv=None):
-    load_dotenv(".env.local", ".env")  # e.g. GEMINI_API_KEY -- see .env.example
-
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="flowscout")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -426,6 +432,9 @@ def main(argv=None):
     p_crawl.add_argument("--out", required=True, help="output directory for flows.json / report.html")
     p_crawl.add_argument("--tcms", help="optional TCMS CSV export to run gap analysis against")
     p_crawl.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
+    p_crawl.add_argument("--no-state", action="store_true",
+                        help="a check run: do not compare with the project baseline and do not record into it "
+                             "(use it for every run on a real config that is not meant to move the baseline)")
     p_crawl.set_defaults(func=cmd_crawl)
 
     p_handoff = sub.add_parser(
@@ -434,6 +443,9 @@ def main(argv=None):
     p_handoff.add_argument("--out", required=True, help="output directory for flows.json / report.html")
     p_handoff.add_argument("--tcms", help="optional TCMS CSV export to run gap analysis against")
     p_handoff.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
+    p_handoff.add_argument("--no-state", action="store_true",
+                        help="a check run: do not compare with the project baseline and do not record into it "
+                             "(use it for every run on a real config that is not meant to move the baseline)")
     p_handoff.set_defaults(func=cmd_handoff)
 
     p_gap = sub.add_parser("gap", help="run gap analysis against an existing crawl (no re-crawl)")
@@ -557,7 +569,12 @@ def main(argv=None):
     p_serve.add_argument("--port", type=int, default=8787)
     p_serve.set_defaults(func=cmd_serve)
 
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    load_dotenv(".env.local", ".env")  # e.g. GEMINI_API_KEY -- see .env.example
+    args = build_parser().parse_args(argv)
     args.func(args)
 
 
