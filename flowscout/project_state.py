@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import build_info
-from .identity import content_hash, flow_identity
+from .identity import content_hash, flow_identity, mutating_signature_set
 from .models import FlowStatus, RunResult
 
 PROJECTS_DIR = Path("projects")
@@ -53,6 +53,57 @@ class FlowRecord:
     # is inspectable on its own, without cross-referencing a run's
     # flows.json just to remember what this identity even is.
     last_seen_summary: str = ""
+    # What the identity is made of (identity.flow_identity hashes these, so the hash alone cannot be read back):
+    # kept so `state rebase` can suggest which flow of a new run an orphaned confirmation now belongs to. Empty in
+    # a record written before they were kept.
+    persona: str = ""
+    end_url_pattern: str = ""
+    mutations: list = field(default_factory=list)
+    # Set only on an orphan (see ProjectState.orphans): which run made it one, and when.
+    orphaned_by: Optional[str] = None
+    orphaned_at: Optional[str] = None
+    # Only on an orphan: the flows of the run it was rebased onto that it may now belong to, as
+    # {"identity", "source", "detail"}; suggestions made at rebase time, never applied by themselves.
+    candidates: list = field(default_factory=list)
+
+
+def scope_of(config: dict) -> dict:
+    """How wide a run looked, in the terms that decide which flows it CAN find: the personas, the budgets and the
+    seed URLs. Two runs of one project that differ here differ in what they could see, not in what exists
+    ("not seen" is not "gone"): `state rebase` compares them before it lets one replace the other."""
+    limits = config.get("limits") or {}
+    return {
+        "personas": sorted({str(p.get("name", "")) for p in config.get("personas") or []} or {"default"}),
+        "limits": {k: limits.get(k, d) for k, d in (("max_depth", 6), ("max_breadth_per_state", 8),
+                                                     ("max_states", 30), ("max_flows", 50))},
+        "seeds": len(config.get("seed_urls") or []) + (1 if config.get("sitemap_url") else 0),
+    }
+
+
+@dataclass
+class Observation:
+    """One unique flow of a run, in the terms the project state keeps."""
+    identity: str
+    content_hash: str
+    summary: str
+    persona: str
+    end_url_pattern: str
+    mutations: list
+
+
+def observations(run) -> list[Observation]:
+    """Every unique flow of a run. Duplicate and blocked flows are not recorded: they do not represent something
+    an operator would link to a test case or approve for codegen."""
+    out = []
+    for flow in run.flows:
+        if flow.status != FlowStatus.UNIQUE:
+            continue
+        end = run.states.get(flow.end_state_fp)
+        out.append(Observation(
+            identity=flow_identity(flow, run.states), content_hash=content_hash(flow),
+            summary=" > ".join(t.action_label for t in flow.transitions)[:200], persona=flow.persona,
+            end_url_pattern=end.url_pattern if end else "unknown", mutations=sorted(mutating_signature_set(flow))))
+    return out
 
 
 @dataclass
@@ -75,9 +126,16 @@ class ProjectState:
     # the next run was taken by another one (the crawler may have changed, not the application). Empty in a file
     # written before this was recorded.
     built_by: dict = field(default_factory=dict)
+    # scope_of() of the run that LAST wrote this state. {} in a file written before it was kept.
+    scope: dict = field(default_factory=dict)
     flows: dict[str, FlowRecord] = field(default_factory=dict)
+    # Confirmations / approvals whose flow identity a `state rebase` did not find again. Marked, never deleted
+    # silently: the operator resolves each (state resolve). They are NOT "missing" for change detection and never
+    # match a TCMS case on their own.
+    orphans: dict[str, FlowRecord] = field(default_factory=dict)
 
-    def record_seen(self, identity: str, run_id: str, content_hash: str, summary: str) -> FlowRecord:
+    def record_seen(self, identity: str, run_id: str, content_hash: str, summary: str,
+                    persona: str = "", end_url_pattern: str = "", mutations=()) -> FlowRecord:
         rec = self.flows.get(identity)
         if rec is None:
             rec = FlowRecord(identity=identity)
@@ -86,6 +144,8 @@ class ProjectState:
         rec.last_seen_content_hash = content_hash
         rec.last_seen_summary = summary
         rec.last_seen_at = _now()
+        if persona or end_url_pattern or mutations:
+            rec.persona, rec.end_url_pattern, rec.mutations = persona, end_url_pattern, list(mutations)
         return rec
 
     def confirm_tcms_link(self, identity: str, tcms_id: str) -> FlowRecord:
@@ -153,8 +213,10 @@ def load(project: str, variant: str = "") -> ProjectState:
         return ProjectState(project=project, variant=variant)
     data = json.loads(path.read_text(encoding="utf-8"))
     flows = {k: FlowRecord(**v) for k, v in data.get("flows", {}).items()}
+    orphans = {k: FlowRecord(**v) for k, v in data.get("orphans", {}).items()}
     return ProjectState(project=data.get("project", project), start_url=data.get("start_url", ""),
-                         variant=data.get("variant", variant), built_by=data.get("built_by") or {}, flows=flows)
+                         variant=data.get("variant", variant), built_by=data.get("built_by") or {},
+                         scope=data.get("scope") or {}, flows=flows, orphans=orphans)
 
 
 def record_run(run: RunResult, run_id: str) -> ProjectState:
@@ -166,14 +228,16 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
     state = load(run.project, variant_of(run.config))
     if not state.start_url:
         state.start_url = run.start_url
-    state.built_by = build_info.describe()
-    for flow in run.flows:
-        if flow.status != FlowStatus.UNIQUE:
-            continue
-        identity = flow_identity(flow, run.states)
-        chash = content_hash(flow)
-        summary = " > ".join(t.action_label for t in flow.transitions)[:200]
-        state.record_seen(identity, run_id, chash, summary)
+    state.built_by = getattr(run, "built_by", None) or build_info.describe()
+    state.scope = scope_of(run.config)
+    for o in observations(run):
+        orphan = state.orphans.pop(o.identity, None)
+        if orphan is not None and o.identity not in state.flows:
+            # The same identity is back: an exact match, not a guess. It returns with its confirmation.
+            orphan.orphaned_by = orphan.orphaned_at = None
+            orphan.candidates = []
+            state.flows[o.identity] = orphan
+        state.record_seen(o.identity, run_id, o.content_hash, o.summary, o.persona, o.end_url_pattern, o.mutations)
     save(state)
     return state
 
@@ -186,6 +250,8 @@ def save(state: ProjectState) -> None:
         "start_url": state.start_url,
         "variant": state.variant,
         "built_by": state.built_by,
+        "scope": state.scope,
         "flows": {k: asdict(v) for k, v in state.flows.items()},
+        **({"orphans": {k: asdict(v) for k, v in state.orphans.items()}} if state.orphans else {}),
     }
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")

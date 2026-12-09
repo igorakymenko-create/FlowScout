@@ -348,6 +348,9 @@ class RunResult:
     # footprints name -- an upper estimate ("touched", never "depends").
     # None = not computed. Context only, like production_heat.
     blast: Optional[dict] = None
+    # Which FlowScout build took this run (build_info.describe()): `state rebase` records it into the baseline,
+    # so a run is never taken for the build that happens to run the command. {} = a run saved before it was kept.
+    built_by: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return {
@@ -362,6 +365,7 @@ class RunResult:
             **({"run_status": self.run_status} if self.run_status != "complete" else {}),
             **({"production_heat": self.production_heat} if self.production_heat else {}),
             **({"blast": self.blast} if self.blast else {}),
+            **({"built_by": self.built_by} if self.built_by else {}),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
@@ -383,6 +387,7 @@ class RunResult:
         run.run_status = d.get("run_status", "complete")
         run.production_heat = d.get("production_heat")
         run.blast = d.get("blast")
+        run.built_by = d.get("built_by") or {}
         run.skipped_candidates = d.get("skipped_candidates", [])
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --
@@ -662,6 +667,11 @@ class ChangeReport:
     # Why this run was NOT compared with the baseline at all: it never reached the application (the start page could
     # not be loaded), so "everything went missing" would be a statement about the run, not the application.
     not_compared: Optional[str] = None
+    # Confirmations / approvals a `state rebase` could not find again and that wait for the operator's decision
+    # (`flowscout state orphans`). Not "missing" flows: they are not compared at all until settled.
+    awaiting_resolution: int = 0
+    # Orphaned confirmations whose identity this run found again: restored, with their confirmation, not "new".
+    restored_from_orphans: int = 0
 
     @classmethod
     def from_json(cls, data: dict) -> "ChangeReport":
@@ -669,7 +679,9 @@ class ChangeReport:
         return cls(project=data["project"], baseline=data["baseline"],
                    environment_mismatch=data.get("environment_mismatch"),
                    events=[ChangeEvent(**e) for e in data.get("events", [])],
-                   builder_note=data.get("builder_note"), not_compared=data.get("not_compared"))
+                   builder_note=data.get("builder_note"), not_compared=data.get("not_compared"),
+                   awaiting_resolution=int(data.get("awaiting_resolution") or 0),
+                   restored_from_orphans=int(data.get("restored_from_orphans") or 0))
 
     def summary(self) -> dict:
         return {
@@ -693,6 +705,8 @@ class ChangeReport:
             "environment_mismatch": self.environment_mismatch,
             "builder_note": self.builder_note,
             "not_compared": self.not_compared,
+            "awaiting_resolution": self.awaiting_resolution,
+            "restored_from_orphans": self.restored_from_orphans,
             "events": [asdict(e) for e in self.events],
             "summary": self.summary(),
         }

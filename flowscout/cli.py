@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import blast, codegen, heat, project_state, rerun
+from . import blast, build_info, codegen, heat, project_state, rerun, state_rebase
 from .change_detection import detect_changes
 from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
@@ -51,6 +51,7 @@ def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
 
 
 def _finish_run(run: RunResult, args) -> None:
+    run.built_by = build_info.describe()
     s = run.summary()
     print(f"[flowscout] done: {s['states_discovered']} states, {s['flows_total']} flows "
           f"({s['flows_unique']} unique / {s['flows_duplicate']} duplicate / {s['flows_blocked']} blocked), "
@@ -86,6 +87,15 @@ def _finish_run(run: RunResult, args) -> None:
               + (f" -- {changes.environment_mismatch}" if changes.environment_mismatch else ""), file=sys.stderr)
     if changes is not None and changes.builder_note:
         print(f"[flowscout] change detection: NOTE: {changes.builder_note}", file=sys.stderr)
+
+    if changes is not None and changes.restored_from_orphans:
+        print(f"[flowscout] change detection: restored from orphans: {changes.restored_from_orphans} "
+              "(the same flow identity is back, with its confirmation)", file=sys.stderr)
+    if changes is not None and changes.awaiting_resolution:
+        print(f"[flowscout] change detection: {changes.awaiting_resolution} confirmations await resolution "
+              "(a rebase could not find their flows again): flowscout state orphans --project "
+              f"{run.project}" + (f" --variant {project_state.variant_of(run.config)}"
+                                  if project_state.variant_of(run.config) else ""), file=sys.stderr)
 
     out_dir = Path(args.out)
     if changes is not None and not changes.not_compared:
@@ -402,6 +412,62 @@ def cmd_confirm(args) -> None:
     project_state.save(state)
 
 
+def cmd_state_rebase(args) -> None:
+    flows_path = Path(args.from_run) / "flows.json"
+    if not flows_path.exists():
+        print(f"[flowscout] {flows_path} not found: --from-run takes the directory of a finished crawl", file=sys.stderr)
+        sys.exit(2)
+    run = RunResult.from_json(json.loads(flows_path.read_text(encoding="utf-8")))
+    variant = project_state.variant_of(run.config)
+    state = project_state.load(run.project, variant)
+    exists = project_state.state_path(run.project, variant).exists()
+    matches, note = {}, ""
+    if args.tcms:
+        matches, note = state_rebase.tcms_matches_for(run, load_tcms_csv(args.tcms), args.gap_threshold)
+    plan = state_rebase.make_plan(
+        state, run, args.from_run, state_exists=exists, tcms_matches=matches, tcms_note=note,
+        allow_other_start_url=args.allow_other_start_url, allow_other_personas=args.allow_other_personas,
+        allow_unknown_build=args.allow_unknown_build)
+    print(plan.render(), file=sys.stderr)
+    if plan.refused:
+        sys.exit(2)
+    if not args.apply:
+        print("[flowscout] nothing written: this is the plan; add --apply to make it the baseline", file=sys.stderr)
+        return
+    backup = state_rebase.apply_plan(plan, state)
+    path = project_state.state_path(run.project, variant)
+    print(f"[flowscout] baseline written: {path}" + (f" (the old file, byte for byte: {backup})" if backup else ""),
+          file=sys.stderr)
+    if plan.orphaned:
+        print(f"[flowscout] {len(plan.orphaned)} confirmations await your decision: flowscout state orphans "
+              f"--project {run.project}" + (f" --variant {variant}" if variant else ""), file=sys.stderr)
+
+
+def cmd_state_orphans(args) -> None:
+    state = project_state.load(args.project, (args.variant or "").strip())
+    if not state.orphans:
+        print("[flowscout] no orphaned confirmations", file=sys.stderr)
+        return
+    for rec in state.orphans.values():
+        print(f"{state_rebase._orphan_line(rec)}" + chr(10) + f"    orphaned by run {rec.orphaned_by} at {rec.orphaned_at}", file=sys.stderr)
+        for c in rec.candidates or []:
+            print(f"    candidate {c['identity']}: {c['detail']} [{c['source']}]", file=sys.stderr)
+        if not rec.candidates:
+            print("    candidates: none", file=sys.stderr)
+    print("[flowscout] settle one with: flowscout state resolve --project P --identity OLD (--to NEW | --drop)", file=sys.stderr)
+
+
+def cmd_state_resolve(args) -> None:
+    state = project_state.load(args.project, (args.variant or "").strip())
+    try:
+        msg = state_rebase.resolve(state, args.identity, to=args.to, drop=args.drop)
+    except ValueError as exc:
+        print(f"[flowscout] {exc}", file=sys.stderr)
+        sys.exit(2)
+    project_state.save(state)
+    print(f"[flowscout] {msg}", file=sys.stderr)
+
+
 def cmd_codegen(args) -> None:
     flows_path = Path(args.run) / "flows.json"
     run = RunResult.from_json(json.loads(flows_path.read_text(encoding="utf-8")))
@@ -540,6 +606,31 @@ def build_parser() -> argparse.ArgumentParser:
                           help="comma-separated verdicts that make the exit code 1 (e.g. unexpected,discovered); "
                                "by default a finished comparison exits 0, a refusal to compare exits 2")
     p_verify.set_defaults(func=cmd_verify)
+
+    p_state = sub.add_parser("state", help="the project baseline: re-take it from a chosen run, settle orphaned confirmations")
+    state_sub = p_state.add_subparsers(dest="state_command", required=True)
+    p_rebase = state_sub.add_parser(
+        "rebase", help="make a finished run the new baseline, keeping TCMS links and approvals (plan only unless --apply)")
+    p_rebase.add_argument("--from-run", required=True,
+                          help="directory of the crawl to take the baseline from (take it with --no-state, read its report first)")
+    p_rebase.add_argument("--apply", action="store_true", help="write the baseline (the old file is copied byte for byte first)")
+    p_rebase.add_argument("--tcms", help="TCMS CSV: lets gap analysis suggest where an orphaned TCMS link now belongs")
+    p_rebase.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
+    p_rebase.add_argument("--allow-other-start-url", action="store_true")
+    p_rebase.add_argument("--allow-other-personas", action="store_true")
+    p_rebase.add_argument("--allow-unknown-build", action="store_true")
+    p_rebase.set_defaults(func=cmd_state_rebase)
+    p_orph = state_sub.add_parser("orphans", help="list the confirmations a rebase could not find again, with candidates")
+    p_orph.add_argument("--project", required=True)
+    p_orph.add_argument("--variant", default="")
+    p_orph.set_defaults(func=cmd_state_orphans)
+    p_res = state_sub.add_parser("resolve", help="move an orphan onto a flow of the baseline, or drop it")
+    p_res.add_argument("--project", required=True)
+    p_res.add_argument("--variant", default="")
+    p_res.add_argument("--identity", required=True, help="the orphan's identity")
+    p_res.add_argument("--to", help="identity of the baseline flow it now belongs to")
+    p_res.add_argument("--drop", action="store_true", help="delete it (what is lost is printed)")
+    p_res.set_defaults(func=cmd_state_resolve)
 
     p_confirm = sub.add_parser(
         "confirm", help="record an operator decision against a flow identity (survives re-crawls)")

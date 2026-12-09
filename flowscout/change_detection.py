@@ -97,9 +97,14 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
         summary = " > ".join(t.action_label for t in f.transitions)[:200]
         current[ident] = (chash, f.id, summary)
 
+    # An identity that was an orphan and is found again is the same flow, not a new one: record_run() gives it back
+    # its confirmation, and the report says so instead of listing it as "new".
+    restored = [i for i in current if i in prior.orphans and i not in prior.flows]
     events: list[ChangeEvent] = []
     for ident, (chash, flow_id, summary) in current.items():
         prior_rec = prior.flows.get(ident)
+        if ident in restored:
+            continue
         if prior_rec is None:
             events.append(ChangeEvent(
                 identity=ident, kind="new", flow_id=flow_id, summary=summary,
@@ -119,7 +124,9 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
             ))
 
     return ChangeReport(project=run.project, baseline=baseline, environment_mismatch=env_mismatch, events=events,
-                        builder_note=None if baseline else _builder_note(prior, project_state_module))
+                        builder_note=None if baseline else _builder_note(prior, project_state_module),
+                        awaiting_resolution=len(prior.orphans) - len(restored),
+                        restored_from_orphans=len(restored))
 
 
 def _builder_note(prior, project_state_module) -> str | None:

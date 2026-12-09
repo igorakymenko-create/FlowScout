@@ -257,6 +257,30 @@ run); and when the baseline was made by another FlowScout build, change
 detection says so, because some of the differences may then come from the
 crawler and not from the application.
 
+### Re-taking a baseline without losing your confirmations
+
+After a crawler fix (or a big application change) the old baseline compares
+badly. Deleting `state.json` also deletes your confirmed TCMS links and
+approvals; `state rebase` does not:
+
+```bash
+flowscout crawl --config configs/my-app.json --out runs/check --no-state   # 1. a check run, baseline untouched
+# 2. read runs/check/report.html: is it a normal run? (a slow or unreachable server is not)
+flowscout state rebase --from-run runs/check                               # 3. the PLAN: nothing is written
+flowscout state rebase --from-run runs/check --apply                       # 4. make it the baseline
+```
+
+The plan says what is kept, what is dropped (with examples) and what is
+**orphaned**: a confirmation or approval whose flow this run did not find
+again. Orphans are never deleted silently. `flowscout state orphans --project P`
+lists them with suggested flows (from gap analysis if you pass `--tcms`, from
+the same end page and actions, or from similar text); settle each with
+`flowscout state resolve --project P --identity OLD --to NEW` or `--drop`.
+`--apply` first copies the old file byte for byte (`state.json.before-rebase-...`).
+A run that did not finish, found no page, belongs to another project or
+start URL, or used other personas than the baseline is refused (flags override
+the last two); narrower limits are shown as the first line of the plan.
+
 ## Quickstart
 
 Write a run config (see `configs/saucedemo.json` for a working
