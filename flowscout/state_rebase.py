@@ -74,7 +74,9 @@ class RebasePlan:
             lines += [f"  - {r}" for r in self.refusals]
             return "\n".join(lines)
         lines += self.scope_lines
-        lines.append(f"baseline: {len(self.observations)} flows from {self.run_dir} (built by "
+        n_ids = len({o.identity for o in self.observations})
+        lines.append(f"baseline: {len(self.observations)} unique flows = {n_ids} identities (several flows can share "
+                     f"one) from {self.run_dir} (built by "
                      f"{_build_text(self.built_by)}, complete, {self.n_states} states)")
         lines += [f"  note: {n}" for n in self.notes]
         decided = lambda recs: sum(1 for r in recs if r.tcms_id or r.approved_for_codegen)  # noqa: E731
@@ -84,6 +86,8 @@ class RebasePlan:
         if self.restored:
             lines.append(f"  restored:            {len(self.restored)} earlier orphans found again in this run")
         lines.append(f"  new in the baseline: {len(self.added)} identities")
+        total = len(self.kept) + len(self.restored) + len(self.added)
+        lines.append(f"  = {total} identities in the new baseline (kept + restored + new; every identity of the run)")
         lines.append(f"  dropped (seen only): {len(self.dropped)} identities, no operator decision on them")
         for r in self.dropped[:EXAMPLES]:
             lines.append(f"      {r.identity}  {r.last_seen_summary or '(no summary)'}")
@@ -140,7 +144,8 @@ def make_plan(state: ProjectState, run, run_dir: str, *, state_exists: bool = Tr
             plan.dropped.append(rec)
     for identity, rec in state.orphans.items():
         (plan.restored if identity in new_by_id else plan.still_orphans).append(rec)
-    plan.added = [o for o in observations if o.identity not in state.flows and o.identity not in state.orphans]
+    plan.added = list({o.identity: o for o in observations
+                       if o.identity not in state.flows and o.identity not in state.orphans}.values())
     if tcms_note:
         plan.notes.append(tcms_note)
     _compare_scope(plan, state, allow_other_personas)
