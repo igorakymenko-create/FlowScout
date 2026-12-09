@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from . import build_info
 from .identity import content_hash, flow_identity
 from .models import FlowStatus, RunResult
 
@@ -70,6 +71,10 @@ class ProjectState:
     # state_path()/variant_of() for why this has to be part of the key
     # rather than folded into the project name by hand.
     variant: str = ""
+    # Which FlowScout (version, commit) took the run that LAST wrote this state: what change detection says when
+    # the next run was taken by another one (the crawler may have changed, not the application). Empty in a file
+    # written before this was recorded.
+    built_by: dict = field(default_factory=dict)
     flows: dict[str, FlowRecord] = field(default_factory=dict)
 
     def record_seen(self, identity: str, run_id: str, content_hash: str, summary: str) -> FlowRecord:
@@ -149,7 +154,7 @@ def load(project: str, variant: str = "") -> ProjectState:
     data = json.loads(path.read_text(encoding="utf-8"))
     flows = {k: FlowRecord(**v) for k, v in data.get("flows", {}).items()}
     return ProjectState(project=data.get("project", project), start_url=data.get("start_url", ""),
-                         variant=data.get("variant", variant), flows=flows)
+                         variant=data.get("variant", variant), built_by=data.get("built_by") or {}, flows=flows)
 
 
 def record_run(run: RunResult, run_id: str) -> ProjectState:
@@ -161,6 +166,7 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
     state = load(run.project, variant_of(run.config))
     if not state.start_url:
         state.start_url = run.start_url
+    state.built_by = build_info.describe()
     for flow in run.flows:
         if flow.status != FlowStatus.UNIQUE:
             continue
@@ -179,6 +185,7 @@ def save(state: ProjectState) -> None:
         "project": state.project,
         "start_url": state.start_url,
         "variant": state.variant,
+        "built_by": state.built_by,
         "flows": {k: asdict(v) for k, v in state.flows.items()},
     }
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")

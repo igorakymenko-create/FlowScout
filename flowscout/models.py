@@ -656,6 +656,20 @@ class ChangeReport:
     baseline: bool                          # True: no prior state existed, nothing to compare against
     environment_mismatch: Optional[str] = None
     events: list[ChangeEvent] = field(default_factory=list)
+    # The baseline was taken by another FlowScout than this run (or by one that did not record which): some of the
+    # differences can come from the crawler, not the application. A fact, with both builds named.
+    builder_note: Optional[str] = None
+    # Why this run was NOT compared with the baseline at all: it never reached the application (the start page could
+    # not be loaded), so "everything went missing" would be a statement about the run, not the application.
+    not_compared: Optional[str] = None
+
+    @classmethod
+    def from_json(cls, data: dict) -> "ChangeReport":
+        """Read a saved change_report.json (older files lack the two notes)."""
+        return cls(project=data["project"], baseline=data["baseline"],
+                   environment_mismatch=data.get("environment_mismatch"),
+                   events=[ChangeEvent(**e) for e in data.get("events", [])],
+                   builder_note=data.get("builder_note"), not_compared=data.get("not_compared"))
 
     def summary(self) -> dict:
         return {
@@ -677,6 +691,8 @@ class ChangeReport:
             "project": self.project,
             "baseline": self.baseline,
             "environment_mismatch": self.environment_mismatch,
+            "builder_note": self.builder_note,
+            "not_compared": self.not_compared,
             "events": [asdict(e) for e in self.events],
             "summary": self.summary(),
         }

@@ -26,13 +26,13 @@ import hashlib
 import copy
 import json
 import re
-import subprocess
 import time
 from pathlib import Path
 
 from types import SimpleNamespace
 
 from . import blast as blast_mod
+from . import build_info
 from . import otel
 from . import run_notes
 from .models import Risk, RunResult
@@ -336,15 +336,7 @@ def real_runner(browser):
 
 def flowscout_commit() -> dict:
     """The commit this FlowScout is, and whether it has uncommitted changes ("" / None when it is not a checkout)."""
-    here = Path(__file__).resolve().parent.parent
-    try:
-        commit = subprocess.run(["git", "-C", str(here), "rev-parse", "--short", "HEAD"], capture_output=True,
-                                text=True, timeout=10).stdout.strip()
-        dirty = bool(subprocess.run(["git", "-C", str(here), "status", "--porcelain", "--", "flowscout"],
-                                    capture_output=True, text=True, timeout=10).stdout.strip())
-        return {"commit": commit, "dirty": dirty if commit else None}
-    except (OSError, subprocess.SubprocessError):
-        return {"commit": "", "dirty": None}
+    return build_info.git_commit()
 
 
 class _StepView:

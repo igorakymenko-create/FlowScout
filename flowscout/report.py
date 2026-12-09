@@ -341,6 +341,10 @@ def _change_report_html(changes: ChangeReport | None) -> str:
     The operator decides; this states the fact plainly."""
     if changes is None:
         return ""
+    if changes.not_compared:
+        return f"""
+  <h2>Change detection</h2>
+  <p class="flow-reason" style="color:var(--sem-destructive)">Not compared: {_esc(changes.not_compared)}.</p>"""
     if changes.baseline:
         return """
   <h2>Change detection</h2>
@@ -349,6 +353,8 @@ def _change_report_html(changes: ChangeReport | None) -> str:
     s = changes.summary()
     env_html = (f'<p class="flow-reason" style="color:var(--sem-destructive)">{_esc(changes.environment_mismatch)}</p>'
                 if changes.environment_mismatch else "")
+    env_html += (f'<p class="flow-reason" style="color:var(--sem-destructive)">Note: {_esc(changes.builder_note)}</p>'
+                 if changes.builder_note else "")
 
     def _event_row(e, note: str = "") -> str:
         badge = f' <span class="risk-chip risk-mutating">{_esc(e.tcms_id)}</span>' if e.tcms_id else ""
