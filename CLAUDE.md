@@ -10,6 +10,7 @@ These come from the review of this project; each one exists because it was broke
 ## Process
 - **Design first, in writing, then code.** For anything non-trivial: send the design (with what the operator will see) and wait for the reviewer's answer before implementing. Write expectations BEFORE an acceptance run, results after.
 - **Tests are not decoration:** after writing tests, mutate the new branches and check the tests fail; red tests never get committed (`git config core.hooksPath .githooks`: the pre-commit hook runs the whole suite for anything but `.md` files).
+- **Check a crawler change on runs that end by themselves AND on the standard config**, changing one thing at a time (see ROADMAP.md, "How a change of the crawler is checked"): under a flow cap any change that spends the budget differently changes which pages fit; a run that hits its cap is not evidence about coverage.
 - Report outcomes as they are: a failed step, a skipped step, your own mistake, goes into the answer and into `ROADMAP.md`, not around it.
 
 ## Git
