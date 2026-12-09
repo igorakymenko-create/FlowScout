@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import blast, codegen, heat, project_state, rerun
+from . import blast, build_info, codegen, heat, project_state, rerun
 from .change_detection import detect_changes
 from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
@@ -51,6 +51,7 @@ def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
 
 
 def _finish_run(run: RunResult, args) -> None:
+    run.built_by = build_info.describe()
     s = run.summary()
     print(f"[flowscout] done: {s['states_discovered']} states, {s['flows_total']} flows "
           f"({s['flows_unique']} unique / {s['flows_duplicate']} duplicate / {s['flows_blocked']} blocked), "

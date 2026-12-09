@@ -166,7 +166,7 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
     state = load(run.project, variant_of(run.config))
     if not state.start_url:
         state.start_url = run.start_url
-    state.built_by = build_info.describe()
+    state.built_by = getattr(run, "built_by", None) or build_info.describe()
     for flow in run.flows:
         if flow.status != FlowStatus.UNIQUE:
             continue

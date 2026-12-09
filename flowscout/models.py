@@ -348,6 +348,9 @@ class RunResult:
     # footprints name -- an upper estimate ("touched", never "depends").
     # None = not computed. Context only, like production_heat.
     blast: Optional[dict] = None
+    # Which FlowScout build took this run (build_info.describe()): `state rebase` records it into the baseline,
+    # so a run is never taken for the build that happens to run the command. {} = a run saved before it was kept.
+    built_by: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return {
@@ -362,6 +365,7 @@ class RunResult:
             **({"run_status": self.run_status} if self.run_status != "complete" else {}),
             **({"production_heat": self.production_heat} if self.production_heat else {}),
             **({"blast": self.blast} if self.blast else {}),
+            **({"built_by": self.built_by} if self.built_by else {}),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
@@ -383,6 +387,7 @@ class RunResult:
         run.run_status = d.get("run_status", "complete")
         run.production_heat = d.get("production_heat")
         run.blast = d.get("blast")
+        run.built_by = d.get("built_by") or {}
         run.skipped_candidates = d.get("skipped_candidates", [])
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --
