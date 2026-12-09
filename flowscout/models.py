@@ -351,6 +351,9 @@ class RunResult:
     # Which FlowScout build took this run (build_info.describe()): `state rebase` records it into the baseline,
     # so a run is never taken for the build that happens to run the command. {} = a run saved before it was kept.
     built_by: dict = field(default_factory=dict)
+    # What the browser of this run said about itself (`browser.version`), set by the place that launched it and
+    # read into `built_by`: it is not known later. "" = not recorded.
+    browser_version: str = ""
     # How the wait for the page to stop changing after a step went (actions.note_settle): {"quiet_ms", "steps",
     # "unsettled" (steps that ended at the ceiling with the page still changing), "parts" (which part of the
     # page signature was still changing: url / title / interactive)}. {} = the wait was off.
@@ -371,6 +374,7 @@ class RunResult:
             **({"production_heat": self.production_heat} if self.production_heat else {}),
             **({"blast": self.blast} if self.blast else {}),
             **({"built_by": self.built_by} if self.built_by else {}),
+            **({"browser_version": self.browser_version} if self.browser_version else {}),
             **({"settle": self.settle} if self.settle else {}),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
             "flows": [asdict(f) for f in self.flows],
@@ -395,6 +399,7 @@ class RunResult:
         run.blast = d.get("blast")
         run.built_by = d.get("built_by") or {}
         run.settle = d.get("settle") or {}
+        run.browser_version = d.get("browser_version") or ""
         run.skipped_candidates = d.get("skipped_candidates", [])
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --
@@ -671,6 +676,9 @@ class ChangeReport:
     # The baseline was taken by another FlowScout than this run (or by one that did not record which): some of the
     # differences can come from the crawler, not the application. A fact, with both builds named.
     builder_note: Optional[str] = None
+    # An information line, not a warning: the BASELINE was taken by a FlowScout whose code differs from the one that
+    # ran now. Apart from `builder_note`, which compares with the previous recorded run.
+    baseline_build_note: Optional[str] = None
     # Why this run was NOT compared with the baseline at all: it never reached the application (the start page could
     # not be loaded), so "everything went missing" would be a statement about the run, not the application.
     not_compared: Optional[str] = None
@@ -686,7 +694,8 @@ class ChangeReport:
         return cls(project=data["project"], baseline=data["baseline"],
                    environment_mismatch=data.get("environment_mismatch"),
                    events=[ChangeEvent(**e) for e in data.get("events", [])],
-                   builder_note=data.get("builder_note"), not_compared=data.get("not_compared"),
+                   builder_note=data.get("builder_note"), baseline_build_note=data.get("baseline_build_note"),
+                   not_compared=data.get("not_compared"),
                    awaiting_resolution=int(data.get("awaiting_resolution") or 0),
                    restored_from_orphans=int(data.get("restored_from_orphans") or 0))
 
@@ -711,6 +720,7 @@ class ChangeReport:
             "baseline": self.baseline,
             "environment_mismatch": self.environment_mismatch,
             "builder_note": self.builder_note,
+            "baseline_build_note": self.baseline_build_note,
             "not_compared": self.not_compared,
             "awaiting_resolution": self.awaiting_resolution,
             "restored_from_orphans": self.restored_from_orphans,

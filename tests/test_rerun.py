@@ -210,12 +210,13 @@ def test_one_flow_crashing_does_not_lose_the_others(tmp_path):
 def test_the_header_names_what_was_compared_against_and_how(tmp_path):
     run = make_run([step("A")])
     path, doc = blast_for(run, tmp_path, touched=[1])
-    out = rerun.rerun(run, "ref-dir", doc, path, "fault", True, 4000, Fake("ok"))
+    out = rerun.rerun(run, "ref-dir", doc, path, "fault", True, 4000, Fake("ok"), browser_version="136.0.7103.25")
     assert out["format"] == "flowscout-rerun/1" and out["label"] == "fault"
     assert out["reference"] == {"run": "ref-dir", "run_id": "ref1", "structure_sha256": blast.structure_hash(run)}
     assert out["blast"]["sha256"] == rerun.sha256_file(path) and out["blast"]["component"] == "service:payment"
     assert out["params"]["wait_ms"] == 4000 and out["params"]["include_mutating"] is True
-    assert set(out["params"]["flowscout"]) == {"commit", "dirty"}
+    assert set(out["params"]["flowscout"]) == {"version", "commit", "dirty", "code_hash", "playwright_version", "browser_version"}
+    assert out["params"]["flowscout"]["browser_version"] == "136.0.7103.25"      # what the browser that ran it said
     assert out["started_at"] <= out["finished_at"] and out["run_status"] == "complete"
 
 

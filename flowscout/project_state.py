@@ -122,10 +122,14 @@ class ProjectState:
     # state_path()/variant_of() for why this has to be part of the key
     # rather than folded into the project name by hand.
     variant: str = ""
-    # Which FlowScout (version, commit) took the run that LAST wrote this state: what change detection says when
-    # the next run was taken by another one (the crawler may have changed, not the application). Empty in a file
-    # written before this was recorded.
-    built_by: dict = field(default_factory=dict)
+    # Which FlowScout (build_info.describe(): version, commit, hash of the code, browser stack) took the run that
+    # LAST wrote this state: what change detection says when the next run was taken by another one (the crawler
+    # may have changed, not the application). Empty in a file written before this was recorded.
+    last_built_by: dict = field(default_factory=dict)
+    # Which FlowScout took the BASELINE: set by `state rebase`, or by the first run of a new project, and never
+    # changed by an ordinary run. What the operator chose with `state rebase`; change detection names it when it
+    # differs from the running code. A file with only the old `built_by` reads it as both (an older record).
+    baseline_built_by: dict = field(default_factory=dict)
     # scope_of() of the run that LAST wrote this state. {} in a file written before it was kept.
     scope: dict = field(default_factory=dict)
     flows: dict[str, FlowRecord] = field(default_factory=dict)
@@ -215,7 +219,9 @@ def load(project: str, variant: str = "") -> ProjectState:
     flows = {k: FlowRecord(**v) for k, v in data.get("flows", {}).items()}
     orphans = {k: FlowRecord(**v) for k, v in data.get("orphans", {}).items()}
     return ProjectState(project=data.get("project", project), start_url=data.get("start_url", ""),
-                         variant=data.get("variant", variant), built_by=data.get("built_by") or {},
+                         variant=data.get("variant", variant),
+                         last_built_by=data.get("last_built_by") or data.get("built_by") or {},
+                         baseline_built_by=data.get("baseline_built_by") or data.get("built_by") or {},
                          scope=data.get("scope") or {}, flows=flows, orphans=orphans)
 
 
@@ -228,7 +234,10 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
     state = load(run.project, variant_of(run.config))
     if not state.start_url:
         state.start_url = run.start_url
-    state.built_by = getattr(run, "built_by", None) or build_info.describe()
+    now = getattr(run, "built_by", None) or build_info.describe(browser_version=getattr(run, "browser_version", ""))
+    if not state.baseline_built_by and not state.flows and not state.orphans:
+        state.baseline_built_by = now          # the first run of a new project is its baseline; never touched again
+    state.last_built_by = now
     state.scope = scope_of(run.config)
     for o in observations(run):
         orphan = state.orphans.pop(o.identity, None)
@@ -249,7 +258,8 @@ def save(state: ProjectState) -> None:
         "project": state.project,
         "start_url": state.start_url,
         "variant": state.variant,
-        "built_by": state.built_by,
+        "baseline_built_by": state.baseline_built_by,
+        "last_built_by": state.last_built_by,
         "scope": state.scope,
         "flows": {k: asdict(v) for k, v in state.flows.items()},
         **({"orphans": {k: asdict(v) for k, v in state.orphans.items()}} if state.orphans else {}),

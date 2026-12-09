@@ -1487,6 +1487,7 @@ def crawl(config: dict) -> RunResult:
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
+        run.browser_version = browser.version          # recorded with the build: the stack is not known later
         root_fp: str | None = None
         # Discovered once (by the first persona), reused by every later
         # one -- same reasoning as root_fp: a direct-nav transition
@@ -2479,6 +2480,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
+        run.browser_version = browser.version
         try:
             for i, step in enumerate(steps):
                 where = f"handoff step {i + 1}/{len(steps)}"

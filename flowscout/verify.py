@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from . import build_info
 from . import rerun as rerun_mod
 from .api_calls import is_asset_path
 from .blast import classify_step, footprint_components
@@ -71,6 +72,29 @@ def load(path) -> dict:
     return doc
 
 
+def _check_same_build(everyone: list[dict], warnings: list[str]) -> None:
+    """The runs of one experiment must be taken by the same CODE (its hash: a commit of the docs is not another
+    code) and the same browser stack. A run that predates the hash is compared by commit, strictly, as before."""
+    first = everyone[0]["params"]["flowscout"]
+    for doc in everyone[1:]:
+        other = doc["params"]["flowscout"]
+        cmp = build_info.compare(first, other)
+        where = f"{Path(everyone[0]['_path']).parent.name or everyone[0]['_path']} and {Path(doc['_path']).parent.name or doc['_path']}"
+        if cmp.by_commit and (first.get("commit") or "") != (other.get("commit") or ""):
+            raise VerifyError(f"the runs differ in FlowScout commit ({where}: {first.get('commit') or '?'} / "
+                              f"{other.get('commit') or '?'}); one of them predates the hash of the code, so the "
+                              "commit is all there is to compare")
+        if cmp.code:
+            raise VerifyError(f"the runs differ in FlowScout code ({where}: {build_info.label(first)} / "
+                              f"{build_info.label(other)})")
+        if cmp.browser:
+            raise VerifyError(f"the runs differ in the browser ({where}: {build_info.browser_label(first)} / "
+                              f"{build_info.browser_label(other)})")
+        if (first.get("commit") or "") != (other.get("commit") or "") and not cmp.by_commit:
+            warnings.append(f"{where} were taken on different commits ({first.get('commit') or '?'} / "
+                            f"{other.get('commit') or '?'}) with the same code: accepted")
+
+
 def _active(flags) -> list[str]:
     return [f"{a['flag']}={a['variant']}" for a in (flags or {}).get("active", [])]
 
@@ -89,13 +113,13 @@ def check_comparable(controls: list[dict], fault: dict) -> list[str]:
                       ("blast file", lambda d: d["blast"]["sha256"]),
                       ("wait_ms", lambda d: d["params"]["wait_ms"]),
                       ("include_mutating", lambda d: d["params"]["include_mutating"]),
-                      ("FlowScout commit", lambda d: d["params"]["flowscout"]["commit"]),
                       ("replay set", lambda d: [(f["flow_id"], f.get("group")) for f in d["flows"]])):
         values = [get(d) for d in everyone]
         if any(v != values[0] for v in values):
             raise VerifyError(f"the runs differ in {what}: " + "; ".join(
                 f"{Path(d['_path']).parent.name or d['_path']}={str(v)[:16]}" for d, v in zip(everyone, values)))
-    if any(d["params"]["flowscout"].get("dirty") for d in everyone):
+    _check_same_build(everyone, warnings)
+    if any(d["params"]["flowscout"].get("dirty") and not d["params"]["flowscout"].get("code_hash") for d in everyone):
         warnings.append("a run was taken with uncommitted changes in FlowScout: the commit does not say what ran")
     notes = fault.get("reference_notes")
     if not notes or "flags" not in notes:

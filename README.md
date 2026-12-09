@@ -177,7 +177,9 @@ verify quickly — it doesn't replace knowing what to point it at.
   `degraded` or `backend_only` (e.g. the order is placed but the confirmation
   never sent: invisible to UI testing, visible in the footprint). Two controls
   are needed to tell the system's own variance from an effect; runs of
-  different FlowScout commits, or a reference taken while a fault flag was on
+  different FlowScout code (a hash of its source files: a commit that only
+  touches the docs does not count) or different Playwright / browser versions,
+  or a reference taken while a fault flag was on
   (`flowscout flags --flagd-file F --run DIR` records that), are refused.
   **Limits:** an asynchronous consumer that starts a new trace (a Kafka
   consumer) is outside the footprint, so a fault there is never predicted; the
@@ -253,9 +255,16 @@ it. Without it, a trial run on a real config changes the baseline for good.
 
 Two related behaviours: a run whose start page never loaded is reported as
 NOT COMPARED, is not recorded, and exits with code 3 (like an interrupted
-run); and when the baseline was made by another FlowScout build, change
+run); and when the previous recorded run was made by another FlowScout, change
 detection says so, because some of the differences may then come from the
-crawler and not from the application.
+crawler and not from the application. "Another" means different CODE (a hash
+of the package's source files, `code_hash`, recorded next to the commit): a
+commit that only touches `ROADMAP.md` or `README.md` raises nothing. A
+different Playwright or browser version is reported on its own ("the browser
+differs"). The baseline's own build is kept apart (`baseline_built_by`, set by
+`state rebase` or by a project's first run) and named in a separate
+information line when it differs. A record written before the hash is
+compared by commit and says so.
 
 ### Re-taking a baseline without losing your confirmations
 

@@ -65,6 +65,7 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
     not before; recording project state still has to happen after both."""
     prior = project_state_module.load(run.project, project_state_module.variant_of(run.config))
     baseline = len(prior.flows) == 0
+    now_build = getattr(run, "built_by", None) or build_info.describe(browser_version=getattr(run, "browser_version", ""))
     if not run.states:
         # The run never reached the application (the start page did not load): comparing it would report every flow
         # of the baseline as "missing", which says something about the run, not about the application.
@@ -124,19 +125,42 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
             ))
 
     return ChangeReport(project=run.project, baseline=baseline, environment_mismatch=env_mismatch, events=events,
-                        builder_note=None if baseline else _builder_note(prior, project_state_module),
+                        builder_note=None if baseline else _builder_note(prior, project_state_module, now_build),
+                        baseline_build_note=None if baseline else _baseline_build_note(prior, now_build),
                         awaiting_resolution=len(prior.orphans) - len(restored),
                         restored_from_orphans=len(restored))
 
 
-def _builder_note(prior, project_state_module) -> str | None:
-    """Said when the baseline was taken by another FlowScout than this run: the crawler's own behaviour changes
-    between versions (what counts as a form, a captcha, a flow), so "changed" and "missing" can be its doing."""
-    now = build_info.describe()
-    if not build_info.differs(prior.built_by, now):
+def _builder_note(prior, project_state_module, now: dict) -> str | None:
+    """Said when the PREVIOUS recorded run was taken by another FlowScout than this run: the crawler's own behaviour
+    changes between versions (what counts as a form, a captcha, a flow), so "changed" and "missing" can be its doing.
+    "Another" is decided by the hash of the code (a commit that touches only the docs is not another), and the
+    browser stack is a difference of its own. A record from before the hash is compared by commit, and says so."""
+    last = prior.last_built_by
+    cmp = build_info.compare(last, now)
+    if not cmp.any:
         return None
     path = project_state_module.state_path(prior.project, prior.variant)
-    return (f"the baseline was made by FlowScout {build_info.label(prior.built_by)} and this run by "
-            f"{build_info.label(now)}: the crawler itself may have changed between them, so some of the differences "
-            f"below can come from FlowScout, not from the application. To compare like with like, take the baseline "
-            f"again: remove {path} (this also removes any confirmed TCMS links and approvals kept in it) and crawl once.")
+    parts = []
+    if cmp.code:
+        how = " (an older record, compared by commit)" if cmp.by_commit else ""
+        parts.append(f"the previous recorded run was made by FlowScout {build_info.label(last)} and this run by "
+                     f"{build_info.label(now)}{how}: the crawler itself may have changed between them, so some of "
+                     f"the differences below can come from FlowScout, not from the application. To compare like "
+                     f"with like, take the baseline again: remove {path} (this also removes any confirmed TCMS "
+                     f"links and approvals kept in it) and crawl once.")
+    if cmp.browser:
+        parts.append(f"the browser differs ({build_info.browser_label(last)} before, {build_info.browser_label(now)} "
+                     f"now): some of the differences below can come from the browser, not from the application or "
+                     f"the crawler.")
+    return " ".join(parts)
+
+
+def _baseline_build_note(prior, now: dict) -> str | None:
+    """Information, not a warning: the baseline itself was taken by a FlowScout whose code is not the one running."""
+    base = prior.baseline_built_by
+    cmp = build_info.compare(base, now)
+    if not cmp.code:
+        return None
+    how = " (an older record, compared by commit)" if cmp.by_commit else ""
+    return f"the baseline was taken by FlowScout {build_info.label(base)}; this run by {build_info.label(now)}{how}."

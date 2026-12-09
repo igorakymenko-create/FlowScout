@@ -334,9 +334,9 @@ def real_runner(browser):
     return run
 
 
-def flowscout_commit() -> dict:
-    """The commit this FlowScout is, and whether it has uncommitted changes ("" / None when it is not a checkout)."""
-    return build_info.git_commit()
+def flowscout_build(browser_version: str = "") -> dict:
+    """Which FlowScout and which browser took this rerun (build_info.describe()): `verify` compares them."""
+    return build_info.describe(browser_version=browser_version)
 
 
 class _StepView:
@@ -442,7 +442,8 @@ def _replay_handoffs(doc, run, handoff, deferred, cfg, creds, handoff_runner, st
 
 
 def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, include_mutating: bool, wait_ms: int,
-          runner, progress=lambda text: None, footprint=None, handoff_runner=None, flags_at_run=None, condition="") -> dict:
+          runner, progress=lambda text: None, footprint=None, handoff_runner=None, flags_at_run=None, condition="",
+          browser_version: str = "") -> dict:
     """Replay the set and return the `rerun.json` document. `runner(transitions, cfg, credentials, scratch)`
     returns the step log; the real one drives a browser, a test passes its own. `footprint(doc)`, if given, is the
     footprint read pass that ends the rerun (it writes `otel_status`). `handoff_runner(cfg, steps, recorded, upto,
@@ -465,7 +466,7 @@ def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, incl
         "reference": {"run": str(run_dir), "run_id": run.run_id or "", "structure_sha256": blast_mod.structure_hash(run)},
         "blast": {"path": str(blast_path), "sha256": sha256_file(blast_path), "component": blast_doc["set"].get("component"),
                   "negatives": blast_doc["set"].get("negatives")},
-        "params": {"wait_ms": wait_ms, "include_mutating": include_mutating, "flowscout": flowscout_commit()},
+        "params": {"wait_ms": wait_ms, "include_mutating": include_mutating, "flowscout": flowscout_build(browser_version)},
         "reference_notes": run_notes.read(run_dir),
         "flags_at_run": flags_at_run, "condition": condition or "",
         "otel_backend": run.config.get("otel_backend") or None, "otel_status": "not run",

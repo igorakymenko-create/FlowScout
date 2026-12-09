@@ -51,7 +51,7 @@ def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
 
 
 def _finish_run(run: RunResult, args) -> None:
-    run.built_by = build_info.describe()
+    run.built_by = build_info.describe(browser_version=getattr(run, "browser_version", ""))
     s = run.summary()
     print(f"[flowscout] done: {s['states_discovered']} states, {s['flows_total']} flows "
           f"({s['flows_unique']} unique / {s['flows_duplicate']} duplicate / {s['flows_blocked']} blocked), "
@@ -87,6 +87,8 @@ def _finish_run(run: RunResult, args) -> None:
               + (f" -- {changes.environment_mismatch}" if changes.environment_mismatch else ""), file=sys.stderr)
     if changes is not None and changes.builder_note:
         print(f"[flowscout] change detection: NOTE: {changes.builder_note}", file=sys.stderr)
+    if changes is not None and changes.baseline_build_note:
+        print(f"[flowscout] change detection: info: {changes.baseline_build_note}", file=sys.stderr)
 
     if changes is not None and changes.restored_from_orphans:
         print(f"[flowscout] change detection: restored from orphans: {changes.restored_from_orphans} "
@@ -329,7 +331,7 @@ def cmd_rerun(args) -> None:
         browser = pw.chromium.launch(headless=True)
         try:
             doc = rerun.rerun(run, args.run, blast_doc, args.blast, args.label, args.include_mutating, wait_ms,
-                              rerun.real_runner(browser), progress=lambda t: print(f"[flowscout] rerun: {t}", file=sys.stderr),
+                              rerun.real_runner(browser), browser_version=browser.version, progress=lambda t: print(f"[flowscout] rerun: {t}", file=sys.stderr),
                               footprint=footprint_pass, handoff_runner=rerun.real_handoff_runner(browser),
                               flags_at_run=flags_at_run, condition=args.condition)
         except rerun.RerunError as exc:
