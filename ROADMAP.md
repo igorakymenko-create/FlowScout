@@ -7680,3 +7680,28 @@ Brief: the operator could not tell why one book was `rank 1` and two other produ
 ### Queue (from the flow map v4, 2026-12-10)
 - **Own call the file does not have** (needs a decision): among a step's own calls prefer one the file has, so the direct product URL gets the product count. Not done: it also means a step whose real action is missing from the file would show another call's count.
 - **18, 19** above.
+
+
+### Flow map v4: the C7 test failed (operator, 2026-12-10)
+The operator was asked three questions about the v4 map, without help. All three failed.
+1. "What does the number on a route mean?" Not understood: "<= 1075 in production" reads as nothing, the single-count routes use another form for the same idea, three routes show the same 1985. The per-step numbers inside a route were understood; "rank" adds nothing to them.
+2. "Which action is the most frequent?" Found, but "prod 1985" was read as anything but "production", and three steps with one number read as three hot actions.
+3. "What breaks when `payment` fails?" Not found without help: the verify result is a small badge and a bold line, `payment` itself is white, clicking it paints a step red.
+**And the data was wrong, found while answering the next brief.** `map` gives every step of a flow that flow's verdict (`_verify_layers`), so the direct URL `/cart` was painted `confirmed / broken` although only Place Order broke (`evidence[].step` says so). Part of "a step looks broken" came from this, not from the drawing. No test had a flow of two steps with one broken. Also found: `_panel` reads only the first `verify.json` of a component.
+
+### Flow map v5: answers in words, failures visible; design approved (2026-12-10)
+- **Key findings** on top, generated, no sentence that says more than the data: the most frequent action AMONG THE STEPS ON THIS MAP (named by its call and the steps that make it: the tool does not know a call is "opening a product page"); the components every step with backend data touches, which were tested and what happened, and "only a fault test shows what breaks without them" (not "the whole shop breaks": `image-provider` is in the set); one sentence per fault test; the number of steps without backend data. Each says what is missing when its data is.
+- **Fault type**: `rerun --label fault --fault-kind stopped|errors|latency|other`, carried with the fault run's start time into `verify.json`. Never derived from old runs: a flag ending in `Failure` is no rule (`recommendationCacheFailure` is a cache failure) and `--condition` is free text. Old runs say "fault type not recorded"; `paymentFailure` is run again.
+- **Routes carry no number.** Actions in order with "called N times in M min" or "loads page data only". Order, stated on the page: routes a fault test affected (broken, degraded, quiet failure), then routes that change something, then the rest alphabetically. **"Changes something" is a workaround, not a definition**: a step whose chosen own call is POST/PUT/PATCH/DELETE AND is in the traffic file. A mutating call the file does not have still changes something; the file was taken from the `frontend` service only, and the condition is there to keep `flagd`'s POSTs out.
+- **Own call**: among a step's own calls one the traffic file has is preferred; if none is, "no production data for its own action". **Limit**: `flagd`'s POSTs count as "own" under the mutating rule; the preference only hides it on this data. The direct URL `/cart` has no other own call and says "no production data".
+- **Colour means consequence**: red broken, orange degraded, amber backend only, no colour (words only) silent / no change and unknown, green consistent (only with a component or a route selected). The blue fill stays for the production count, so consequence is a stripe, an outline and a word. The colour of a step comes from the step the evidence is on, never from the flow's verdict.
+- **Fault marker** on a tested component (type and date), in every selection state. Unrelated lines are hidden, not dimmed. Several `verify.json` of one component are merged.
+- "No `prod`, no `rank`" means the whole words: "production" and "product-catalog" stay.
+
+### Flow map v5: expectations written BEFORE the fault runs (2026-12-10)
+Reference: `retake/ref` (crawl) and `retake/refh` (scenario Add To Cart -> Place Order), not re-taken. Each series: `flags` all off, control, fault, restore, control; a series whose second control does not run clean is taken again.
+1. **`paymentFailure` (errors), `refh`**: Place Order broken (`POST /api/checkout` 422); Add To Cart consistent; the direct URL `/cart` NOT painted.
+2. **`email` stopped, `refh`**: the order goes through; Place Order "backend only" on the single signal "server error spans 0 -> 1"; Add To Cart consistent.
+3. **`product-catalog` stopped, `refh`** (2 flows, both touched): the direct product URL and Add To Cart broken (no product, no button). Place Order broken or degraded: the cart's items are completed from the catalogue, so `GET /api/cart` should fail; I do not know whether the checkout form still submits.
+4. **`product-catalog` stopped, `ref`** (8 touched, 5 unknown; no negative exists): every flow that clicks a product (19, 23, 30, 35, 36) broken, because the product list is empty and there is nothing to click. Flows through the cart page (6, 7, 9, 11) changed (degraded or broken). Flows that send no request (1, 2, 20, 21): I expect no change in their calls, but the start page's state differs without products, so they may count as changed; this is open.
+5. After the restore of `product-catalog` the demo may come up slowly (it hit its 20 MiB limit before).
