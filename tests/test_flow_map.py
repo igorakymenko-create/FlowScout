@@ -768,17 +768,17 @@ def test_one_fault_tried_on_two_runs_is_one_experiment_and_two_kinds_are_two(tmp
     stopped = verify_file(tmp_path, "service:cart", [same(3, "silent")], run="d1", kind="stopped", name="3")
     data = flow_map.build([("one", a, "d1"), ("two", b, "d2")], verifies=[two, stopped])
     assert [x["kind"] for x in data["experiments"]] == ["errors", "stopped"]
-    assert "⚡ fault test: returned errors, 2026-12-11 (+1)" in flow_map.render(data)
+    assert "> fault test: returned errors</tspan>" in flow_map.render(data) and ">2026-12-11 (+1)</tspan>" in flow_map.render(data)
 
 
 def test_the_tested_component_carries_a_marker_with_the_kind_and_date(tmp_path):
     for kind, words in (("stopped", "stopped"), ("errors", "returned errors"), ("", "type not recorded")):
         v = verify_file(tmp_path, "service:cart", [broke(1)], kind=kind, name=kind or "none")
         html = flow_map.render(build(verifies=[v]))
-        assert f'<g class="fault" data-fault="service:cart">' in html and f"⚡ fault test: {words}, 2026-12-10</text>" in html
+        assert f'<g class="fault" data-fault="service:cart">' in html and f"> fault test: {words}</tspan>" in html and ">2026-12-10</tspan>" in html
     old = verify_file(tmp_path, "service:cart", [broke(1)], kind="", date="", name="old")
     html = flow_map.render(build(verifies=[old]))
-    assert "⚡ fault test: type not recorded, date not recorded" in html and "broken in a test (type not recorded)" in html
+    assert "⚡ fault test: type not recorded, date not recorded" in html and ">date not recorded</tspan>" in html and "broken in a test (type not recorded)" in html
     assert "data-fault=" not in flow_map.render(build()) and flow_map.FAULT_NOTE in html.replace("&#x27;", "'")
 
 
@@ -1118,3 +1118,37 @@ def test_a_route_found_in_two_runs_takes_the_worst_of_them(tmp_path):
     data = flow_map.build([("a", routes_run(), "d1"), ("b", routes_run(), "d2")], verifies=[one, two])
     home = next(r for r in data["routes"] if r["text"].startswith("Home"))
     assert [(e["state"], e["position"]) for e in home["effects"]] == [("broken", 2)] and home["quiet"] == []
+
+
+def test_in_the_browser_component_blocks_do_not_touch_and_a_fault_label_stays_inside_its_block(page, tmp_path):
+    out = tmp_path / "m.html"
+    flows = [broke(1)]
+    flow_map.write(out, [("r", split_run(), "dirA")], verifies=[
+        verify_file(tmp_path, "service:search", flows), verify_file(tmp_path, "service:ad", flows, kind="", date=""),
+        verify_file(tmp_path, "service:ad", flows, name="2"), verify_file(tmp_path, "db:postgresql@pg:5432", flows)])
+    run = fixture_run()
+    other = tmp_path / "o.html"
+    flow_map.write(other, [("r", run, "dirA")], verifies=[verify_file(tmp_path, "service:cart", flows, name="c"),
+                                                          verify_file(tmp_path, "service:payment", flows, name="p")])
+    pg = page[0].context.browser.new_page()
+    for path in (out, other):
+        pg.goto(path.as_uri())
+        box = "e => { const b = e.getBBox(); return [b.x, b.y, b.x + b.width, b.y + b.height] }"
+        for column in ("service", "db", "queue"):
+            rects = sorted(pg.eval_on_selector_all(f".comp.{column} rect", f"els => els.map({box})"), key=lambda r: r[1])
+            assert all(b[1] - a[3] >= flow_map.GAP for a, b in zip(rects, rects[1:])), (column, rects)
+        for mark in pg.query_selector_all(".fault"):
+            r, t = mark.query_selector("rect").evaluate(box), mark.query_selector("text").evaluate(box)
+            assert r[0] <= t[0] and t[2] <= r[2] and r[1] <= t[1] and t[3] <= r[3] + 1, (r, t)
+            comp = pg.query_selector(f'.comp[data-comp="{mark.get_attribute("data-fault")}"] rect')
+            if comp:                                      # a box: the outline is its own edge, so the line is inside the block
+                assert comp.evaluate(box) == r
+        rows = sorted(pg.eval_on_selector_all(".entry-n", f"els => els.map({box})"), key=lambda r: r[1])
+        marks = pg.eval_on_selector_all(".fault rect", f"els => els.map({box})")
+        heads = pg.eval_on_selector_all("text.crit-h", f"els => els.map({box})")
+        for m in marks:                                                  # an outline holds one row's name and no other's
+            if m[0] < flow_map.ENTRY_X or not rows:
+                continue
+            near = [r for r in rows + heads if r[0] < m[2] and r[2] > m[0] and r[1] < m[3] + 2 and r[3] > m[1] - 2]
+            assert len(near) <= 1, (m, near)
+    pg.close()

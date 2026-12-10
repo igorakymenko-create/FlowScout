@@ -427,11 +427,20 @@ def test_the_component_the_fault_was_made_on_is_not_evidence_of_itself():
 
 
 # ------------------------------------------------------------------------------------- impact
-@pytest.mark.parametrize("signal,impact", [
-    ("step status", "broken"), ("response_status", "broken"), ("state", "broken"), ("validation_errors", "broken"),
-    ("api call GET /api/data", "degraded"), ("component service:email", "backend_only"), ("server error spans", "backend_only")])
-def test_what_each_signal_stands_for(signal, impact):
-    assert V.impact_of(signal) == impact
+@pytest.mark.parametrize("signal,control,fault,impact", [
+    ("step status", "ran", "failed", "broken"), ("response_status", "ok", "http 500", "broken"),
+    ("state", "a", "b", "degraded"),                                       # only the page is different
+    ("validation_errors", "", "alert:Not enough stock", "broken"),         # the page refused the action
+    ("validation_errors", "alert:Order placed", "", "degraded"), ("validation_errors", "alert:a", "alert:b", "degraded"),
+    ("api call POST /api/checkout", "ok", "http 422", "broken"), ("api call DELETE /api/cart", "ok", "failed", "broken"),
+    ("api call PUT /api/x", "ok", "pending", "broken"), ("api call PATCH /api/x", "ok", "absent", "broken"),
+    ("api call POST /api/cart", "ok", "aborted", "degraded"),              # the browser cancelled it
+    ("api call POST /api/cart", "http 422", "http 500", "degraded"),       # it did not work before the fault either
+    ("api call POST /api/cart", "absent", "ok", "degraded"),
+    ("api call GET /api/data", "ok", "http 500", "degraded"), ("api call GET /api/data", "ok", "absent", "degraded"),
+    ("component service:email", "touched", "not touched", "backend_only"), ("server error spans", 0, 1, "backend_only")])
+def test_what_each_difference_stands_for(signal, control, fault, impact):
+    assert V.impact_of(signal, control, fault) == impact
 
 
 def test_a_signal_without_an_impact_is_loud():
@@ -440,9 +449,11 @@ def test_a_signal_without_an_impact_is_loud():
 
 
 def test_the_three_impacts_of_the_acceptance_runs():
-    # paymentFailure: the order answers 422 and the page's alert is gone
-    broken = pair("touched", [step(0)], [step(0, calls=[call(status=422)], state="s2")])["flows"][0]
-    assert broken["impact"] == "broken"                 # a changed state is the worst thing seen, the failed call alone would be degraded
+    # paymentFailure: the order answers 422 (the call that places it) and the page is different
+    paid = lambda **kw: step(0, calls=[{**call(), "method": "POST", "path": "/api/checkout", **kw}])           # noqa: E731
+    broken = pair("touched", [paid()], [step(0, calls=[{**call(status=422), "method": "POST", "path": "/api/checkout"}], state="s2")])["flows"][0]
+    assert broken["impact"] == "broken"
+    assert pair("touched", [step(0)], [step(0, state="s2")])["flows"][0]["impact"] == "degraded"             # the page alone
     # ad stopped: a call that never answers
     degraded = pair("touched", [step(0)], [step(0, calls=[call(status=None, pending=True)])])["flows"][0]
     assert degraded["impact"] == "degraded" and degraded["verdict"] == "confirmed"

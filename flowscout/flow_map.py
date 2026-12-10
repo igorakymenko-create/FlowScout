@@ -114,6 +114,7 @@ LAYER_NOTES = (
 )
 
 ROW, ROW_TALL, LINE = 30, 58, 15
+GAP, MARK = 20, 32                        # between component boxes; the two lines of a fault test inside one
 STEP_X, STEP_W = 34, 470                  # the 34 px on the left are for the route numbers
 ENTRY_X, SVC_X, SVC_W = 650, 650, 210
 STORE_X, STORE_W = 900, 230
@@ -788,20 +789,22 @@ def _layout(data: dict) -> dict:
         rows.append({"kind": "head", "text": head, "y": cy})
         cy += 16
         for cid in [c for c in ids if c.startswith("service:")] + [c for c in ids if not c.startswith("service:")]:
+            marked = cid in tested and cid.startswith("service:")
+            cy += 6 if marked else 0                       # room for the outline of a tested row
             rows.append({"kind": "row" if cid.startswith("service:") else "ref", "comp": cid, "y": cy})
             crit_y[cid] = cy - 4
-            cy += 17 + (LINE if cid in tested and cid.startswith("service:") else 0)
+            cy += 17 + (MARK + 4 if marked else 0)
         cy += 6
     crit_h = (cy - 52) if rows else 0
     svc_y0 = 52 + crit_h + 24 if rows else 70
     svc_y, sy = {}, svc_y0
     for c in services:
         svc_y[c["id"]] = sy
-        sy += ROW + (LINE if c["id"] in tested else 0)
+        sy += _comp_height(c, c["id"] in tested) + GAP
     store_y, ty = {}, 80
     for c in stores:
         store_y[c["id"]] = ty
-        ty += ROW + 20 + (LINE if c["id"] in tested else 0)
+        ty += _comp_height(c, c["id"] in tested) + GAP
     bottom = max(height_steps, sy + 20, ty + 20)
     return {"pos": pos, "heat_pos": heat_pos, "centre": centre, "pages_y": pages_y, "svc_y": svc_y, "store_y": store_y,
             "crit_rows": rows, "crit_h": crit_h, "crit_y": crit_y, "height": bottom + 30, "services": services, "stores": stores}
@@ -965,25 +968,33 @@ def _fault_label(data, comp: str) -> list[str]:
     return [f'⚡ fault test: {x["mark"]}, {", ".join(x["dates"])}' for x in data["experiments"] if x["component"] == comp]
 
 
+def _fault_lines(data, comp: str) -> tuple[str, str]:
+    """The same in two lines, for the block: the first experiment's kind and date, and how many more there are."""
+    found = [x for x in data["experiments"] if x["component"] == comp]
+    more = f" (+{len(found) - 1})" if len(found) > 1 else ""
+    return f' fault test: {found[0]["mark"]}', ", ".join(found[0]["dates"]) + more
+
+
 def _fault_markers(data, lay) -> list[str]:
     """The tested components, marked in a layer of their own: no selection dims it. A mark and an outline, not a colour."""
     out = []
     comps = {c["id"]: c for c in data["components"]}
     for cid in sorted({x["component"] for x in data["experiments"]} & set(comps)):
-        lines = _fault_label(data, cid)
+        kind, date = _fault_lines(data, cid)
         if cid in lay["svc_y"] or cid in lay["store_y"]:
             x, y, w = (SVC_X, lay["svc_y"][cid], SVC_W) if cid in lay["svc_y"] else (STORE_X, lay["store_y"][cid], STORE_W)
-            top = _comp_height(comps[cid])
-            box = (x - 3, y - 2, w + 6, top + LINE + 2)
-            tx, ty = x + 8, y + top + 9
+            h = _comp_height(comps[cid], True)
+            box = (x, y, w, h)                                      # the outline IS the block's own edge
+            tx, ty = x + 8, y + h - 19
         else:
             row = next((r for r in lay["crit_rows"] if r.get("comp") == cid and r["kind"] == "row"), None)
             if row is None:
                 continue
-            box = (ENTRY_X + 4, row["y"] - 12, SVC_W - 8, 17 + LINE - 1)
-            tx, ty = ENTRY_X + 12, row["y"] + 13
+            box = (ENTRY_X + 4, row["y"] - 14, SVC_W - 8, 19 + MARK)
+            tx, ty = ENTRY_X + 10, row["y"] + 16
         out.append(f'<g class="fault" data-fault="{_esc(cid)}"><rect x="{box[0]}" y="{box[1]}" width="{box[2]}" height="{box[3]}" rx="5"/>'
-                   f'<text x="{tx}" y="{ty}">{_esc(lines[0] + (f" (+{len(lines) - 1})" if len(lines) > 1 else ""))}</text></g>')
+                   f'<text x="{tx}" y="{ty}"><tspan class="bolt">⚡</tspan><tspan>{_esc(kind)}</tspan>'
+                   f'<tspan x="{tx + 18}" dy="12">{_esc(date)}</tspan></text></g>')
     return out
 
 
@@ -1018,8 +1029,8 @@ def _critical_block(data, lay) -> str:
     return "".join(parts)
 
 
-def _comp_height(c) -> int:
-    return ROW - 2 + (10 if c["kind"] == "queue" or c["critical"] else 0)
+def _comp_height(c, tested: bool = False) -> int:
+    return ROW - 2 + (10 if c["kind"] == "queue" or c["critical"] else 0) + (MARK if tested else 0)
 
 
 def _comp_node(data, c, x, y, w) -> str:
@@ -1034,7 +1045,7 @@ def _comp_node(data, c, x, y, w) -> str:
           (["critical: in the footprint of every observed step"] if c["critical"] else []) + \
           [f"touched by {len(c['steps'])} step(s)"] + blast_lines + _fault_label(data, c["id"])
     queue, crit = c["kind"] == "queue", c["critical"]
-    h = _comp_height(c)
+    h = _comp_height(c, any(x["component"] == c["id"] for x in data["experiments"]))
     out = [f'<g class="comp {c["kind"]}{" crit" if crit else ""}" data-comp="{_esc(c["id"])}"><rect x="{x}" y="{y}" width="{w}" height="{h}" rx="4"/>'
            f'<text x="{x + 8}" y="{y + 16}">{_esc(name)}</text>']
     if crit:
@@ -1149,13 +1160,13 @@ def _legend(has_heat: bool, has_crit: bool = False, has_tests: bool = False) -> 
     tests = ""
     if has_tests:
         tests = ('<div class="legend-tests">In a fault test (stripe and outline): '
-                 '<span class="lg"><i class="sw s-broken"></i> red: broke</span>'
-                 '<span class="lg"><i class="sw s-degraded"></i> orange: degraded</span>'
+                 '<span class="lg"><i class="sw s-broken"></i> red: broke — the action was not carried out</span>'
+                 '<span class="lg"><i class="sw s-degraded"></i> orange: degraded — carried out, but something is different</span>'
                  '<span class="lg"><i class="sw s-backend_only"></i> amber: quiet failure — the page looks fine, '
                  'the backend did not do its job</span>'
                  '<span class="lg"><i class="sw s-consistent"></i> green: consistent, not expected to change and did not (when selected)</span>'
                  '<span class="lg">no colour: no change, or could not be judged</span>'
-                 '<span class="lg">⚡ dashed outline: the component the fault was made on</span></div>')
+                 '<span class="lg">⚡ thick black outline: the component the fault was made on</span></div>')
     return '<div class="legend">' + " ".join(items) + tests + "</div>"
 
 
@@ -1201,7 +1212,7 @@ text.same{fill:#586174;font-size:10px;font-style:italic}text.cons{font-weight:70
 .step.f-backend_only rect.box{stroke:#c9a400;stroke-width:3}.step.f-backend_only rect.stripe{fill:#e6bd00}.step.f-backend_only text.cons{fill:#6f5a00}
 .step.f-consistent rect.box{stroke:#2e7d32;stroke-width:3}.step.f-consistent rect.stripe{fill:#2e7d32}.step.f-consistent text.cons{fill:#1b5e20}
 .s-broken{background:#b3261e}.s-degraded{background:#e8710a}.s-backend_only{background:#e6bd00}.s-consistent{background:#2e7d32}
-.fault{pointer-events:none}.fault rect{fill:none;stroke:#111;stroke-width:1.6;stroke-dasharray:6 3}.fault text{font-size:10px;font-weight:700;fill:#111}
+.fault{pointer-events:none}.fault rect{fill:none;stroke:#111;stroke-width:3.5}.fault text{font-size:10px;font-weight:700;fill:#111}.fault tspan.bolt{font-size:17px}
 </style>"""
 
 _SCRIPT = """<script>
