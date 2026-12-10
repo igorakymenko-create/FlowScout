@@ -257,13 +257,22 @@ def cmd_map(args) -> None:
     layers. Reads files only: no browser, no network."""
     from . import flow_map
     try:
-        runs = [(str(d), flow_map.load_run(d)) for d in args.run]
-        data = flow_map.write(args.out, runs, verifies=args.verify or [], heat_file=args.heat)
+        runs, labels = [], set()
+        for spec in args.run:
+            path, _, label = spec.partition("=")
+            run = flow_map.load_run(path)
+            label = label.strip() or flow_map.default_label(run)
+            base, n = label, 2
+            while label in labels:                    # two runs of one kind: told apart by a number, never by a path
+                label, n = f"{base} {n}", n + 1
+            labels.add(label)
+            runs.append((label, run, path))
+        data = flow_map.write(args.out, runs, verifies=args.verify or [], heat_file=args.heat, name=args.name or "")
     except (flow_map.MapError, heat.HeatFileError, OSError, ValueError) as exc:
         print(f"[flowscout] map: {exc}", file=sys.stderr)
         sys.exit(2)
     print(f"[flowscout] map: {len(data['steps'])} step(s), {len(data['components'])} component(s), "
-          f"{len(data['client'])} client telemetry service(s) -> {args.out}", file=sys.stderr)
+          f"no backend data for {data['no_backend_data']} step(s) -> {args.out}", file=sys.stderr)
 
 
 def cmd_blast(args) -> None:
@@ -573,8 +582,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_map = sub.add_parser(
         "map", help="draw the footprints of one or more runs as one HTML page: UI steps -> services -> databases and "
                     "queues, with production heat, blast radius and verify layers")
-    p_map.add_argument("--run", action="append", required=True,
-                       help="a crawl or handoff directory (flows.json); repeat it to draw several on one map")
+    p_map.add_argument("--run", action="append", required=True, metavar="DIR[=LABEL]",
+                       help="a crawl or handoff directory (flows.json); repeat it to draw several on one map. LABEL "
+                            "is the name shown instead of the path (default: 'autonomous crawl' / 'scenario: ...')")
+    p_map.add_argument("--name", help="the application's name for the page title (default: what the page titles share, "
+                                      "else the host of the start URL)")
     p_map.add_argument("--heat", help="traffic file (as for `flowscout heat`), matched in memory against runs that "
                                       "have no production heat yet; the run's own heat is used otherwise")
     p_map.add_argument("--verify", action="append", help="a verify.json; repeat it; the layer is shown when the component is clicked")
