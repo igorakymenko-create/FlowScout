@@ -577,3 +577,23 @@ def test_two_steps_are_enough_to_make_a_call_shared_and_one_is_not(tmp_path):
     _, ph = analyze(tmp_path, run)
     assert flow_row(ph, 1)["shared_by"] == 2 and flow_row(ph, 1)["confidence"] == "shared"
     assert flow_row(ph, 3)["shared_by"] == 1 and flow_row(ph, 3)["confidence"] != "shared"
+
+
+def test_a_shared_call_is_listed_once_with_the_steps_that_make_it(tmp_path):
+    _, ph = analyze(tmp_path, shared_cart_run())
+    [entry] = [e for e in ph["shared_calls"] if e["call"] == "GET /api/cart"]
+    assert entry["shared_by"] == 4 and entry["count"] is not None and entry["route"]
+    assert {"View cart", "Cart again"} <= set(entry["steps"]) and {1, 2} <= set(entry["flows"])
+    assert len([e for e in ph["shared_calls"] if e["call"] == "GET /api/cart"]) == 1
+    assert all(e["call"] != "POST /api/checkout" for e in ph["shared_calls"])            # a step's own call is not listed here
+
+
+def test_shared_calls_are_listed_by_count_highest_first(tmp_path):
+    run = make_run()
+    run.flows[0].transitions = [step("Recs", "recs", [call("GET", "/api/recommendations")])]
+    run.flows[1].transitions = [step("Recs again", "recs-again", [call("GET", "/api/recommendations")])]
+    run.flows[2].transitions = [step("Add", "add", [call("POST", "/api/cart")]), step("Add again", "add-again", [call("POST", "/api/cart")])]
+    for extra in run.flows[3:]:
+        extra.transitions = []
+    _, ph = analyze(tmp_path, run)
+    assert [(e["call"], e["count"]) for e in ph["shared_calls"]] == [("POST /api/cart", 200), ("GET /api/recommendations", 50)]

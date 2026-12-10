@@ -487,6 +487,17 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
     unseen_all = sorted((r for r in kept if (r.method, r.route, r.concrete) not in seen and r.count >= min_count),
                         key=lambda r: (-r.count, r.route))
 
+    # A call several steps make (confidence "shared"), listed ONCE with the steps that make it: "used by N steps".
+    shared: dict[str, dict] = {}
+    for row in step_rows:
+        if row["confidence"] == "shared":
+            e = shared.setdefault(row["call"], {"call": row["call"], "count": row["count"], "route": row["route"],
+                                                "shared_by": row["shared_by"], "steps": set(), "flows": set()})
+            e["steps"].add(row["label"])
+            e["flows"].update(row["flows"])
+    shared_calls = [{**e, "steps": sorted(e["steps"])[:MAX_STEPS_LISTED], "flows": sorted(e["flows"])}
+                    for e in sorted(shared.values(), key=lambda e: (-e["count"], e["call"]))]
+
     calls_map: dict[str, dict] = {}
     for method, path in sorted(set(all_calls)):
         m = matcher.match(method, path)
@@ -507,6 +518,7 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
         "flows": flow_rows,
         "steps": ranked_steps[:MAX_STEPS_LISTED],
         "steps_total": len(ranked_steps),
+        "shared_calls": shared_calls,
         "unseen": [{"method": r.method, "route": r.route, "count": r.count, **({"concrete": True} if r.concrete else {})}
                    for r in unseen_all[:MAX_UNSEEN_LISTED]],
         "unseen_total": len(unseen_all),
