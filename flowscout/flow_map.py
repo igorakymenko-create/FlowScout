@@ -39,6 +39,7 @@ from __future__ import annotations
 import html
 import json
 import re
+from datetime import timezone
 from pathlib import Path
 
 from . import blast as blast_mod
@@ -63,6 +64,8 @@ STATUS_TEXT = {
     "not_found": "trace not found in the backend",
     "not_run": "step did not run",
 }
+LEGEND_ROUTES = ("route numbers are a ceiling from its steps, not how often the route was taken; "
+                 "real route frequency needs session data (not available)")
 NO_DATA_LINES = ("this click sent no request to the backend;", "the page was shown from the app's cache or without new data")
 NO_DATA_LONG = " ".join(NO_DATA_LINES)
 LAYER_NOTES = (
@@ -70,15 +73,22 @@ LAYER_NOTES = (
     "passed through, not who called whom. Lines from a service to a database or queue come from that service's own "
     "spans; footprints read before this existed show step-to-store lines (dotted).",
     "Service-to-service calls are not drawn (they need the parent span of each call).",
-    "Heat is the rank of the production traffic behind a step's own call, only for observed steps. A call many steps "
-    "make is the page's traffic and is shown once as 'used by N steps'. A step without a step-specific match carries "
-    "no heat; that is not 'unused'.",
+    "Heat is the production count of a step's own call, only for observed steps. A step's own call is one that changes "
+    "something (POST, PUT, PATCH, DELETE) or reads one object (its route has a parameter). Every other read (a header "
+    "cart, recommendations, a list) is the page's work and gives no step a number; no number is not 'unused'.",
+    "A step's number counts ALL calls of that route, from every step and every visitor: steps that make the same call "
+    "carry the same number, which is not any one step's share.",
+    "The rule for a step's own call can be wrong: a read with a parameter that every page makes (/api/users/{id}, "
+    "/{locale}/menu) is taken for the step's own. A GraphQL operation counts as a step's own only when one step makes it, "
+    "and its number is of the whole GraphQL route, all operations together.",
+    "How often users took a route is not known: that needs session data (not available), a traffic file counts calls.",
     "Consumers of a queue (e.g. Kafka `accounting`, `fraud-detection`) run in separate traces and are not in the "
     "footprint: a fault of a consumer cannot show here.",
     "'Used by every page' means the footprint of every observed step contains the component. It is a candidate for a "
     "single point of failure, not a proof: only a fault experiment shows what breaks.",
-    "A route's heat is an upper bound (the lowest count among its steps that carry production heat); a step with no "
-    "match does not lower it, so the real traffic of the route can be lower, never higher.",
+    "A route's number is a ceiling: the lowest count among its steps that carry one. A step with no number does not "
+    "lower it, so the route was taken at most that often, possibly far less. Routes with only one distinct call are "
+    "not ranked.",
     "Browser telemetry (the page's own tracing SDK) exists in the data and is not a backend component: it is not drawn.",
     "A grey step has no complete footprint: its lack of lines proves nothing about what the backend did.",
 )
@@ -193,11 +203,12 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
     order: list[tuple] = []
     pages: list[str] = []
     shared_calls: dict[str, dict] = {}
+    calls_map: dict[str, dict] = {}               # "METHOD path" -> the route of the traffic file it matches
     blast_per_run, heat_per_run = {}, {}
     raw_routes: list[dict] = []                    # one per flow (crawler) / per scenario (all its flows)
     blocked_flows = 0
     for label, run, _ in runs:
-        if heat_data is not None and not run.production_heat:
+        if heat_data is not None:                  # a file given for this map wins over what the run stored
             run.production_heat = heat_mod.analyze(run, heat_data)
         heat_per_run[label] = run.production_heat or None
         try:
@@ -206,11 +217,11 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
             blast_per_run[label] = None
         index = _heat_rows(run)
         ph = run.production_heat or {}
+        calls_map.update(ph.get("calls") or {})
         for e in ph.get("shared_calls") or []:
-            cur = shared_calls.setdefault(e["call"], {"call": e["call"], "count": e["count"], "shared_by": e["shared_by"],
-                                                      "steps": set(), "route": e.get("route", "")})
-            cur["steps"] |= set(e.get("steps", []))
-        shared_flows = {(label, fid): e["call"] for e in ph.get("shared_calls") or [] for fid in e.get("flows", [])}
+            of = e.get("of") or e["call"]
+            shared_calls.setdefault(of, {"call": of, "count": e["count"], "shared_by": e["shared_by"], "steps": set(),
+                                         "route": e.get("route", "")})["steps"] |= set(e.get("steps", []))
         is_scenario = bool((run.config or {}).get("handoff"))
         scenario = {"keys": [], "flows": []}
         blocked_flows += sum(1 for f in run.flows if f.status.value == "blocked")
@@ -232,7 +243,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                     order.append(key)
                     steps[key] = {"page": page, "label": _short(t.action_label), "full_label": t.action_label,
                                   "components": set(), "pairs": None, "split": None, "calls": set(), "status": status,
-                                  "flows": {}, "heat": None, "shared": None, "choice": _choice_key(t, page)}
+                                  "flows": {}, "heat": None, "page_calls": [], "choice": _choice_key(t, page)}
                 st = steps[key]
                 if _STATUS_RANK[status] > _STATUS_RANK[st["status"]]:
                     st["status"] = status
@@ -255,8 +266,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                 row = index.get((t.action_label, flow.id))
                 if row is not None and st["heat"] is None:
                     st["heat"] = {k: row.get(k) for k in ("call", "count", "confidence", "route", "shared_by")}
-                if (label, flow.id) in shared_flows and st["shared"] is None:
-                    st["shared"] = shared_flows[(label, flow.id)]
+                    st["heat"]["of"] = row.get("of") or row.get("call")      # what the count counts
             if is_scenario:                          # the flows of a handoff scenario are one journey, in order
                 scenario["keys"] += keys
                 scenario["flows"].append(flow.id)
@@ -270,17 +280,37 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
         steps[key]["id"] = f"s{n}"
     step_list = [steps[k] for k in ordered]
 
-    # one rule for "shared" as heat.py has: a call that two or more steps make
+    # Calls are counted over the steps of the whole map, all runs together, by the route they match: two ids of one
+    # object are one call.
+    def identity(call: str) -> str:
+        method, _, rest = call.partition(" ")
+        hit = calls_map.get(f"{method} {rest.split(' ')[0]}")
+        return f"{method} {hit['route']}" if hit else call
+
     users: dict[str, int] = {}
     for st in step_list:
-        for c in st["calls"]:
+        for c in {identity(c) for c in st["calls"]}:
             users[c] = users.get(c, 0) + 1
     for st in step_list:
         if st["status"] != "observed":               # a step that was not observed never carries heat
-            st["heat"] = st["shared"] = None
+            st["heat"] = None
             continue
         if st["heat"] is not None and st["heat"].get("confidence") not in ("high", "medium"):
-            st["heat"] = None                        # shared / low / none: no step-specific match
+            st["heat"] = None                        # shared / page / low / none: no step-specific match
+        if st["status"] == "observed" and not st["heat"]:
+            for c in sorted(st["calls"]):
+                method, _, rest = c.partition(" ")
+                hit = calls_map.get(f"{method} {rest.split(' ')[0]}")
+                of = identity(c)
+                if of not in shared_calls:                    # not listed by the heat section itself
+                    if not hit or (heat_mod.is_own(method, hit["route"]) and not (" " in rest and users[of] > 1)):
+                        continue
+                    shared_calls[of] = {"call": of, "count": hit["count"], "shared_by": users[of], "steps": set(),
+                                        "route": hit["route"]}
+                st["page_calls"].append(of)
+                shared_calls[of]["steps"].add(st["label"])
+    for of, e in shared_calls.items():
+        e["shared_by"] = users.get(of) or e["shared_by"]
     counts = sorted({s["heat"]["count"] for s in step_list if s["heat"] and s["heat"].get("count") is not None}, reverse=True)
     for st in step_list:
         if st["heat"]:
@@ -319,6 +349,8 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
         "shared_calls": sorted(({**e, "steps": sorted(e["steps"])} for e in shared_calls.values()),
                                key=lambda e: (-e["count"], e["call"])),
         "call_users": users,
+        "same_count": {of: sum(1 for s in step_list if s["heat"] and s["heat"]["of"] == of)
+                       for of in sorted({s["heat"]["of"] for s in step_list if s["heat"]})},
         "ranks": len(counts),
         "blast": {label: _blast_summary(b) for label, b in blast_per_run.items()},
     }
@@ -392,11 +424,16 @@ def _routes(raw, steps, step_list, start_url: str, verify_layers, blocked: int):
         crawler = "crawler" in m["kinds"]
         scen = sorted(lab for lab, k in m["origins"].items() if k == "scenario")
         origin = ("found by the crawler" + ("; also from " + "; ".join(scen) if scen else "")) if crawler else "from " + "; ".join(scen)
-        hot = [(by_id[sid]["heat"]["count"], by_id[sid]["label"]) for sid in dict.fromkeys(ids) if by_id[sid]["heat"]]
-        heat = None
+        hot = [(by_id[sid]["heat"]["count"], by_id[sid]["label"], by_id[sid]["heat"]["of"])
+               for sid in dict.fromkeys(ids) if by_id[sid]["heat"]]
+        heat, heat_text = None, "no production data"
         if hot:
-            low, top = min(hot, key=lambda x: x[0]), max(hot, key=lambda x: x[0])
-            heat = {"bound": low[0], "via": low[1], "hottest": top[0], "hottest_via": top[1]}
+            low = min(hot, key=lambda x: x[0])
+            calls = len({of for _, _, of in hot})           # two opens of a product are ONE count, not two bounds
+            heat = {"bound": low[0], "via": low[1], "call": low[2], "calls": calls, "ranked": calls >= 2}
+            heat_text = (f"≤ {low[0]} in production · bounded by {low[1]}: all calls of {low[2]}" if calls >= 2 else
+                         f"only one action here has production data: all calls of {low[2]}, {low[0]}; "
+                         "the route itself was taken at most that often")
         verdicts = []
         for layer in verify_layers:
             if not layer["matched"]:
@@ -408,14 +445,23 @@ def _routes(raw, steps, step_list, start_url: str, verify_layers, blocked: int):
         ends_also = [{"after": len(a), "label": _human(by_id[a[-1]]["full_label"])} for a in seqs if is_prefix(a, ids)]
         comps_on = sorted(set().union(*(by_id[sid]["components"] for sid in ids)))
         routes.append({"text": text, "kind": "crawler" if crawler else "scenario", "origin": origin, "steps": list(ids), "flows": m["flows"],
-                       "heat": heat, "verify": sorted(verdicts, key=lambda v: v["component"]), "ends_also": ends_also,
+                       "heat": heat, "heat_text": heat_text, "verify": sorted(verdicts, key=lambda v: v["component"]), "ends_also": ends_also,
                        "lit": {"steps": sorted(set(ids)), "comps": comps_on}})
-    routes.sort(key=lambda r: (r["heat"] is None, -(r["heat"]["bound"] if r["heat"] else 0), r["text"]))
+    routes.sort(key=lambda r: (_route_group(r), -r["heat"]["bound"] if _route_group(r) == 0 else 0, r["text"]))
     for n, r in enumerate(routes):
         r["id"] = f"r{n}"
     counts = {"total": len(routes), "crawler": sum(1 for r in routes if r["kind"] == "crawler"),
               "scenario": sum(1 for r in routes if r["kind"] == "scenario"), "folded": len(folded), "blocked_flows": blocked}
     return routes, counts
+
+
+ROUTE_GROUPS = ("two or more production counts: highest ceiling first", "one production count only: not ranked",
+                "no production data")
+
+
+def _route_group(route) -> int:
+    heat = route["heat"]
+    return 2 if not heat else 0 if heat["ranked"] else 1
 
 
 def _groups(step_list) -> list[dict]:
@@ -431,7 +477,9 @@ def _groups(step_list) -> list[dict]:
 def _heat_summary(ph):
     if not ph:
         return None
-    return {"source": ph.get("source", ""), "period": ph.get("period") or {}, "sampled": ph.get("sampled")}
+    return {"source": ph.get("source", ""), "period": ph.get("period") or {}, "sampled": ph.get("sampled"),
+            "traffic": ph.get("traffic", ""), "excluded": len(ph.get("excluded_windows") or []),
+            "old_rule": ph.get("rule") != heat_mod.RULE}
 
 
 def _blast_summary(b):
@@ -510,13 +558,13 @@ def _panel(data: dict, comp: str) -> dict:
         s = steps[sid]
         h = s["heat"] or {}
         rows.append({"id": sid, "label": s["label"], "page": s["page"], "status": s["status"], "flows": {k: v for k, v in s["flows"].items()},
-                     "count": h.get("count"), "rank": h.get("rank"), "call": h.get("call", ""),
+                     "count": h.get("count"), "rank": h.get("rank"), "call": h.get("of", ""),
+                     "same": data["same_count"].get(h.get("of"), 0),
                      "verdict": (verify["steps"].get(sid) or {}).get("verdict") if verify else None,
                      "impact": (verify["steps"].get(sid) or {}).get("impact") if verify else None})
-        for call in s["calls"]:
-            e = next((x for x in data["shared_calls"] if x["call"] == call), None)
-            if e is not None:
-                shared[call] = e
+        for e in data["shared_calls"]:
+            if e["call"] in s["page_calls"] or e["call"] in s["calls"] or s["label"] in e["steps"]:
+                shared[e["call"]] = e
     rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, r["status"] != "observed", r["label"]))
     via: dict[str, int] = {}
     for s in data["steps"]:
@@ -682,7 +730,7 @@ def render(data: dict, title: str = "") -> str:
         out.append(f'<text class="page" data-page="1" x="{STEP_X}" y="{py + 14}">{_esc(page)}</text>')
     group_of = {m: g for g in data["groups"] for m in g["members"]}
     for s in data["steps"]:
-        out.append(_step_node(s, lay, ranks, has_heat, group_of))
+        out.append(_step_node(s, lay, ranks, has_heat, group_of, data["same_count"]))
     out.append("</g>")
     out.append('<g id="components">')
     if lay["crit_rows"]:
@@ -703,7 +751,7 @@ def render(data: dict, title: str = "") -> str:
     return "\n".join(out)
 
 
-def _step_node(s, lay, ranks, has_heat, group_of) -> str:
+def _step_node(s, lay, ranks, has_heat, group_of, same_count) -> str:
     y = lay["pos"][s["id"]]
     h = _row_height(s)
     cls = "step" + ("" if s["status"] == "observed" else " grey" + (" nodata" if s["status"] in ("no_requests", "unrecorded") else ""))
@@ -713,9 +761,13 @@ def _step_node(s, lay, ranks, has_heat, group_of) -> str:
     if s["status"] != "observed":
         tip.append(STATUS_TEXT[s["status"]] + ((" — " + NO_DATA_LONG) if s["status"] == "no_requests" else ""))
     elif heat:
-        tip.append(f'production: {heat["call"]}, count {heat["count"]}, rank {heat["rank"]}')
-    elif s["shared"]:
-        tip.append(f'no step-specific production match; its call {s["shared"]} is shared by several steps')
+        tip.append(f'production: {heat["count"]} calls of {heat["of"]} in the period')
+        tip.append(f'rank {heat["rank"]} (1 = the most called among steps with production data)')
+        if same_count.get(heat["of"], 0) > 1:
+            tip.append(f'the same count on {same_count[heat["of"]]} steps: the total of that call, not this step\'s share')
+    elif s["page_calls"]:
+        tip.append("no number: its calls are reads of the page, not of one object, so not this step's own: "
+                   + ", ".join(s["page_calls"]))
     elif has_heat:
         tip.append("no production match")
     g = group_of.get(s["id"])
@@ -726,8 +778,8 @@ def _step_node(s, lay, ranks, has_heat, group_of) -> str:
         right = STATUS_TEXT[s["status"]] if s["status"] != "no_requests" else "no data"
     elif heat:
         right = f'prod {heat["count"]} · rank {heat["rank"]}'
-    elif s["shared"]:
-        right = "shared call, no step match"
+    elif s["page_calls"]:
+        right = "page calls only, no number"
     elif has_heat:
         right = "no production match"
     parts = [f'<g class="{cls}" data-step="{s["id"]}" data-y="{y}" data-h="{h}">',
@@ -748,8 +800,8 @@ def _critical_block(data, lay) -> str:
     x, shares = ENTRY_X, data["shares"]
     parts = [f'<g class="crit" id="critical"><rect x="{x}" y="52" width="{SVC_W}" height="{lay["crit_h"]}" rx="4"/>',
              f'<text class="crit-t" x="{x + 8}" y="68">used by every page</text>',
-             f'<text class="note" x="{x + 8}" y="81">a failure here affects the</text>',
-             f'<text class="note" x="{x + 8}" y="94">whole interface</text>']
+             f'<text class="note" x="{x + 8}" y="81">touched by every observed step:</text>',
+             f'<text class="note" x="{x + 8}" y="94">possible single points of failure</text>']
     for r in lay["crit_rows"]:
         if r["kind"] == "head":
             parts.append(f'<text class="crit-h" x="{x + 8}" y="{r["y"]}">{_esc(r["text"])}</text>')
@@ -797,18 +849,25 @@ def _comp_node(data, c, x, y, w) -> str:
 
 
 def _routes_html(data) -> str:
-    rows = []
+    rows, group = [], None
+    has_heat = any(r["heat"] for r in data["routes"])
     for r in data["routes"]:
         h = r["heat"]
-        heat = (f'<span class="rh">≤ {h["bound"]} in production</span> <span class="hint">(bounded by {_esc(h["via"])})</span>' if h
-                else '<span class="hint">no production match</span>')
+        if has_heat and _route_group(r) != group:
+            group = _route_group(r)
+            rows.append(f'<h3 class="rg">{_esc(ROUTE_GROUPS[group])}</h3>')
+        if h and h["ranked"]:
+            heat = (f'<span class="rh">≤ {h["bound"]} in production</span> '
+                    f'<span class="hint">· bounded by {_esc(h["via"])}: all calls of {_esc(h["call"])}</span>')
+        else:
+            heat = f'<span class="hint">{_esc(r["heat_text"])}</span>'
         verdicts = "".join(f'<span class="rv v-{_esc(v["verdict"])}">{_esc(v["component"].split(":", 1)[-1])}: {_esc(v["verdict"])}'
                            f'{" / " + _esc(v["impact"]) if v["impact"] else ""}</span> ' for v in r["verify"])
         ends = "".join(f'<div class="hint">also ends here: after step {e["after"]} ({_esc(e["label"])})</div>' for e in r["ends_also"])
         rows.append(f'<div class="route" data-route="{r["id"]}"><div class="rt">{_esc(r["text"])}</div>'
                     f'<div class="hint">{_esc(r["origin"])}</div><div>{heat} {verdicts}</div>{ends}</div>')
     body = "".join(rows) or '<p class="hint">no route</p>'
-    return f'<div id="routes"><h2>Routes ({len(data["routes"])}), hottest first</h2>{body}</div>'
+    return f'<div id="routes"><h2>Routes ({len(data["routes"])})</h2>{body}</div>'
 
 
 def _data_json(data, lay) -> str:
@@ -819,13 +878,32 @@ def _data_json(data, lay) -> str:
         "rows": {s["id"]: _row_height(s) for s in data["steps"]},
         "groups": [{"label": g["label"], "members": [{"id": m, "label": by_id[m]["label"]} for m in g["members"]]} for g in data["groups"]],
         "comp_to_group": {m: g["label"] for g in data["groups"] for m in g["members"]},
-        "routes": {r["id"]: {"text": r["text"], "origin": r["origin"], "steps": r["steps"], "lit": r["lit"], "heat": r["heat"],
+        "routes": {r["id"]: {"text": r["text"], "origin": r["origin"], "steps": r["steps"], "lit": r["lit"], "heat_text": r["heat_text"],
                              "verify": r["verify"], "ends_also": r["ends_also"],
                              "rsteps": [{"label": by_id[sid]["label"], "count": (by_id[sid]["heat"] or {}).get("count"),
-                                         "rank": (by_id[sid]["heat"] or {}).get("rank"), "status": by_id[sid]["status"]} for sid in r["steps"]]}
+                                         "rank": (by_id[sid]["heat"] or {}).get("rank"), "call": (by_id[sid]["heat"] or {}).get("of"), "status": by_id[sid]["status"]} for sid in r["steps"]]}
                    for r in data["routes"]},
     }
     return json.dumps(slim, sort_keys=True).replace("</", "<\\/")
+
+
+def _numbers_line(heat) -> str:
+    """Whose requests the production numbers are, from the header of the heat file."""
+    if not heat:
+        return "production numbers: none (no heat file)"
+    start, end = (heat_mod.parse_time(heat["period"].get(k)) for k in ("from", "to"))
+    if start and end:
+        start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+        same_day = start.date() == end.date()
+        when = (f'{round((end - start).total_seconds() / 60)} min ({start:%Y-%m-%d %H:%M}–'
+                f'{end:%H:%M}' if same_day else f'period {start:%Y-%m-%d %H:%M} – {end:%Y-%m-%d %H:%M}') + " UTC" + (")" if same_day else "")
+    else:
+        when = "period not stated"
+    sampled = {True: "yes", False: "no"}.get(heat["sampled"], "unknown")
+    return (f'production numbers: {heat["traffic"] or "the heat file does not say whose traffic"}, {when}, sampled: {sampled}'
+            f' · source: {heat["source"] or "not stated"}'
+            + (f' · {heat["excluded"]} window(s) excluded from the count' if heat["excluded"] else "")
+            + (" · read by an earlier rule: give the heat file again (--heat)" if heat["old_rule"] else ""))
 
 
 def _header(data) -> str:
@@ -852,7 +930,9 @@ def _header(data) -> str:
     return (f'<h1>{_esc(data["app"])}</h1><div class="start">{_esc(data["start_url"])}</div>'
             f'<div class="routesline"><b>routes: {rc["total"]} ({rc["crawler"]} found by the crawler, {rc["scenario"]} from scenarios)</b>'
             + (f' <span class="hint">· {_esc("; ".join(extra))}</span>' if extra else "") + "</div>"
-            f'<div class="coverage"><b>no backend data for {nb} of {n_steps} steps</b> '
+            + "".join(f'<div class="numbers">{_esc(line)}</div>'
+                      for line in dict.fromkeys(_numbers_line(r["heat"]) for r in runs))
+            + f'<div class="coverage"><b>no backend data for {nb} of {n_steps} steps</b> '
             f'(grey: the step made no backend request, was not traced or its trace was not read; the reason is on each step)</div>'
             f'<details class="runs"><summary>run details ({len(runs)} run{"s" if len(runs) != 1 else ""})</summary>'
             '<table class="hdr"><tr><th>run</th><th>flows</th><th>started</th><th>build</th><th>footprint</th><th>heat</th></tr>'
@@ -870,7 +950,8 @@ def _legend(has_heat: bool, ranks: int, has_crit: bool = False) -> str:
         items.append('<span class="lg"><i class="sw crit-sw"></i> critical: used by every page</span>')
     if has_heat:
         items.append('<span class="lg"><i class="sw heat-sw"></i> darker blue = hotter in production (rank, see the number)</span>')
-    return '<div class="legend">' + " ".join(items) + "</div>"
+    return ('<div class="legend">' + " ".join(items)
+            + (f'<div class="routes-legend">{_esc(LEGEND_ROUTES)}</div>' if has_heat else "") + "</div>")
 
 
 def _verify_panel(data) -> str:
@@ -888,6 +969,7 @@ _STYLE = """<style>
 body{font:13px/1.4 system-ui,sans-serif;margin:16px;color:#1d2330;background:#fff}
 h1{font-size:28px;margin:0}h2{font-size:14px;margin:14px 0 6px}.start{color:#586174;margin:2px 0 6px;font-size:13px}
 .routesline{margin:4px 0}
+.numbers{margin:4px 0;font-weight:600}.routes-legend{font-size:12px;margin-top:3px}h3.rg{font-size:11px;color:#586174;margin:8px 0 4px;text-transform:uppercase}
 .coverage{margin:4px 0 8px;padding:5px 8px;background:#fff6e0;border:1px solid #e6c36b;display:inline-block}
 details.runs{margin:4px 0 8px}details.runs summary{cursor:pointer;color:#586174;font-size:12px}
 table.hdr{border-collapse:collapse;margin:4px 0 8px}table.hdr td,table.hdr th{border:1px solid #cfd5df;padding:3px 8px;text-align:left;font-size:12px}
@@ -945,7 +1027,7 @@ function dimTo(lit,comp){
 function stepsTable(p){
   var h='<table><tr><th>step</th><th>prod</th><th>verify</th></tr>';
   p.rows.forEach(function(r){
-    var prod=r.count==null?'<span class="hint">'+(r.status==='observed'?'no step match':'no data')+'</span>':r.count+' · rank '+r.rank;
+    var prod=r.count==null?'<span class="hint">'+(r.status==='observed'?'no number':'no data')+'</span>':r.count+' · rank '+r.rank+'<br><span class="hint">all calls of '+esc(r.call)+(r.same>1?' (same on '+r.same+' steps)':'')+'</span>';
     var v=r.verdict?esc(r.verdict)+(r.impact?' / '+esc(r.impact):''):'';
     h+='<tr><td>'+esc(r.label)+'<br><span class="hint">'+esc(r.page)+'</span></td><td>'+prod+'</td><td>'+v+'</td></tr>'});
   return h+'</table>';
@@ -954,25 +1036,24 @@ function panelHtml(comp){
   var p=D.panel[comp],h='<h2>'+esc(comp)+'</h2>';
   var short=function(c){return esc(c.split(':').slice(1).join(':'))};
   if(p.critical){
-    h+='<div class="crit-line"><b>affects all '+p.observed+' observed steps</b> — a single point of failure candidate'+(p.no_data?' <span class="hint">('+p.no_data+' more steps have no data)</span>':'')+'</div>';
+    h+='<div class="crit-line"><b>touched by all '+p.observed+' observed steps</b> — a single point of failure candidate ('+(p.verify?'tested, below':'not tested')+')'+(p.no_data?' <span class="hint">('+p.no_data+' more steps have no data)</span>':'')+'</div>';
     if(p.tier==='entry'||p.tier==='business')h+='<p class="hint">'+(p.tier==='entry'?'entry: every request passes through it':'business: every page needs it, through the page\\'s own calls')+(p.share?(p.share[0]===0&&p.share[2]?' (no named request; the page\\'s own requests, such as assets, in '+p.share[2]+' of '+p.share[3]+' steps)':' ('+p.share[0]+' of '+p.share[1]+' named requests)'):'')+'</p>';
     if(p.verify){h+='<p><b>Broken in a test run:</b> '+Object.keys(p.verify.summary).filter(function(k){return p.verify.summary[k]}).map(function(k){return esc(k)+' '+p.verify.summary[k]}).join(', ')+'</p>'}
-    else h+='<p><b>not tested</b> — a fault experiment here would confirm the whole-interface impact.</p>';
+    else h+='<p><b>not tested</b> — only a fault experiment shows what breaks.</p>';
     if(p.uses.length)h+='<p>uses: '+p.uses.map(short).join(', ')+'</p>';
     if(p.used_by.length)h+='<p>used by: '+p.used_by.map(short).join(', ')+'</p>';
     if(p.via.length)h+='<p>reached through: '+p.via.map(function(v){return esc(v.call)+' ('+(v.steps===1?'1 step':v.steps+' steps')+')'}).join(', ')+'</p>';
     return h+'<details><summary>show all '+p.rows.length+' steps</summary>'+stepsTable(p)+'</details>';
   }
   if(p.verify){h+='<p><b>Broken in a test run:</b> '+Object.keys(p.verify.summary).filter(function(k){return p.verify.summary[k]}).map(function(k){return esc(k)+' '+p.verify.summary[k]}).join(', ')+'</p>'}
-  if(p.shared.length){h+='<div class="sh"><b>Calls shared by several steps</b> (the page\\'s traffic, not one step\\'s):<br>'+p.shared.map(function(s){return esc(s.call)+' — used by '+s.used_by+' steps, count '+s.count}).join('<br>')+'</div>'}
+  if(p.shared.length){h+='<div class="sh"><b>Calls of the page</b> (not one step\\'s own, no step number):<br>'+p.shared.map(function(s){return esc(s.call)+' — used by '+s.used_by+' steps, count '+s.count}).join('<br>')+'</div>'}
   return h+stepsTable(p);
 }
 function routeHtml(r){
   var h='<h2>Route</h2><p><b>'+esc(r.text)+'</b></p><p class="hint">'+esc(r.origin)+'</p>';
-  if(r.heat)h+='<p>production: <b>≤ '+r.heat.bound+'</b> (bounded by '+esc(r.heat.via)+')'+(r.heat.hottest!==r.heat.bound?'; its hottest step is '+esc(r.heat.hottest_via)+', '+r.heat.hottest:'')+'</p>';
-  else h+='<p class="hint">no production match for any step of this route</p>';
+  h+='<p>'+esc(r.heat_text)+'</p>';
   r.verify.forEach(function(v){h+='<p><b>'+esc(v.component)+' broken:</b> '+esc(v.verdict)+(v.impact?' / '+esc(v.impact):'')+'</p>'});
-  h+='<ol>'+r.rsteps.map(function(s){return '<li>'+esc(s.label)+(s.count!=null?' <span class="hint">prod '+s.count+' · rank '+s.rank+'</span>':(s.status!=='observed'?' <span class="hint">no data</span>':''))+'</li>'}).join('')+'</ol>';
+  h+='<ol>'+r.rsteps.map(function(s){return '<li>'+esc(s.label)+(s.count!=null?' <span class="hint">'+s.count+' calls of '+esc(s.call)+' · rank '+s.rank+'</span>':(s.status!=='observed'?' <span class="hint">no data</span>':''))+'</li>'}).join('')+'</ol>';
   if(r.ends_also.length)h+='<p class="hint">Also ends here: '+r.ends_also.map(function(e){return 'after step '+e.after+' ('+esc(e.label)+')'}).join('; ')+'</p>';
   return h;
 }

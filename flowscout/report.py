@@ -893,6 +893,7 @@ _HEAT_CONFIDENCE = {
     "high": "high", "medium": "medium &mdash; see note", "low": "low &mdash; page only, not ranked",
     "none": "no match",
     "shared": "shared &mdash; used by several steps, not attributed to one, not ranked",
+    "page": "page read &mdash; not of one object, not attributed to the step, not ranked",
 }
 
 

@@ -89,7 +89,7 @@ def test_components_every_observed_step_touches_are_critical_and_drawn_without_l
     data = build()
     assert data["critical"] == {"entry": [], "business": [], "every": ["service:flagd", "service:frontend"]}     # no by_call: one group
     html = flow_map.render(data)
-    assert "used by every page" in html and "a failure here affects the" in html
+    assert "used by every page" in html and "touched by every observed step" in html and "affects" not in html.split("<svg")[1].split("</svg>")[0]
     assert not re.search(r'<path class="edge[^"]*" data-a="s\d+" data-b="service:(frontend|flagd)"', html)
 
 
@@ -136,7 +136,7 @@ def test_a_call_several_steps_make_is_not_attributed_to_any_one_step_and_is_list
     assert [e["call"] for e in data["shared_calls"]] == ["GET /api/recommendations"]
     assert data["shared_calls"][0]["count"] == 152 and data["shared_calls"][0]["shared_by"] == 3
     html = flow_map.render(data)
-    assert "prod 152" not in html and "shared call, no step match" in html
+    assert "prod 152" not in html and "page calls only, no number" in html
     assert len(re.findall(r'"call": "GET /api/recommendations"', flow_map._data_json(data, flow_map._layout(data)))) >= 1
 
 
@@ -489,7 +489,7 @@ def test_in_the_browser_a_critical_component_dims_every_other_component_and_its_
     pg.click('.entry-n[data-comp="service:flagd"]')
     assert "service:cart" in dimmed(pg, ".comp") and "db:redis@v:6379" in dimmed(pg, ".comp")
     text = pg.inner_text("#panel")
-    assert text.splitlines()[1].startswith("affects all 5 observed steps") and "not tested" in text
+    assert text.splitlines()[1].startswith("touched by all 5 observed steps") and "not tested" in text
     assert "show all 6 steps" in text                                      # the sixth is the partial one: it touches it too
     pg.click('.entry-n[data-comp="service:flagd"]')
 
@@ -652,7 +652,7 @@ def test_the_heat_of_a_route_is_an_upper_bound_the_lowest_count_of_its_trusted_s
         {"label": 'Open "Go to Shopping Cart"', "flows": [3], "call": "GET /c", "count": 5, "confidence": "shared", "route": "/c", "shared_by": 3}]}
     data = flow_map.build([("r", run, "d")])
     long = next(r for r in data["routes"] if r["text"].startswith("Home"))
-    assert long["heat"] == {"bound": 40, "via": 'Click "Place Order"', "hottest": 900, "hottest_via": 'Open "Cart icon"'}   # not 900, and the shared 5 is no bound
+    assert long["heat"] == {"bound": 40, "via": 'Click "Place Order"', "call": "POST /checkout", "calls": 2, "ranked": True}   # not 900, and the shared 5 is no bound
     html = flow_map.render(data)
     assert "≤ 40 in production" in html and "bounded by Click &quot;Place Order&quot;" in html
     assert [r["heat"] is not None for r in data["routes"]] == [True, True]
@@ -663,7 +663,8 @@ def test_routes_with_different_heat_come_hottest_first():
     run = routes_run()
     run.production_heat = {"source": "t", "period": {}, "sampled": False, "shared_calls": [], "steps": [
         {"label": 'Open URL directly: "/cart"', "flows": [4], "call": "GET /cart", "count": 7, "confidence": "high", "route": "/cart", "shared_by": 1},
-        {"label": 'Click "Place Order"', "flows": [3], "call": "POST /checkout", "count": 40, "confidence": "high", "route": "/checkout", "shared_by": 1}]}
+        {"label": 'Open "Cart icon"', "flows": [3], "call": "GET /a", "count": 900, "confidence": "high", "route": "/a", "shared_by": 1},
+        {"label": 'Click "Place Order"', "flows": [3, 4], "call": "POST /checkout", "count": 40, "confidence": "high", "route": "/checkout", "shared_by": 1}]}
     data = flow_map.build([("r", run, "d")])
     assert [(r["text"].split(" → ")[0], r["heat"]["bound"]) for r in data["routes"]] == [("Home", 40), ("/cart", 7)]
 
@@ -736,7 +737,7 @@ def test_in_the_browser_selecting_a_route_numbers_its_steps_and_dims_the_rest(ro
     pg.click(f'.route[data-route="{long_id}"]')
     assert pg.eval_on_selector_all(".num", "els => els.map(e => e.textContent)") == ["1", "2", "3"]
     assert pg.eval_on_selector_all(".num", "els => els.map(e => +e.getAttribute('x'))") == [flow_map.STEP_X - 6] * 3     # in the gutter left of the boxes
-    assert "Home → Cart icon → Go to Shopping Cart → Place Order" in pg.inner_text("#panel") and "≤ 40" in pg.inner_text("#panel")
+    assert "Home → Cart icon → Go to Shopping Cart → Place Order" in pg.inner_text("#panel") and "all calls of POST /checkout, 40" in pg.inner_text("#panel")
     assert "Also ends here" in pg.inner_text("#panel")
     lit_steps = pg.eval_on_selector_all(".step:not(.dim)", "els => els.length")
     assert lit_steps == 3 and pg.eval_on_selector_all(".step.dim", "els => els.length") == 1            # the direct URL step is not on it
@@ -766,3 +767,130 @@ def test_in_the_browser_the_script_raises_no_error_on_any_component_or_route(pag
         pg.click(sel)
     pg.close()
     assert errors == []
+
+
+# ------------------------------------------------------------------------------- whose number it is (the heat file)
+FILE_ROUTES = [{"method": "GET", "route": "/api/products/[productId]", "count": 1985},
+               {"method": "GET", "route": "/api/cart", "count": 4100},
+               {"method": "POST", "route": "/api/cart", "count": 1075},
+               {"method": "POST", "route": "/api/checkout", "count": 180}]
+COMET, SOLAR, ECLIPSE = 'Open "The Comet Book"', 'Open "Solar System Color Imager"', 'Open "Eclipsmart"'
+
+
+def shop_run():
+    """The demo in small: three product opens (one id stays raw, two are folded), a header cart read by every step,
+    add to cart, place order, and a step that only reads the cart."""
+    f = lambda extra=("catalog",): with_pairs(fp(COMMON + ["cart", *extra], instances=[]), [])        # noqa: E731
+    call = lambda m, path: {"method": m, "path": path, "status": 200, "count": 1}                    # noqa: E731
+    cart = call("GET", "/api/cart")
+    comet = lambda: step(COMET, f(), [call("GET", "/api/products/HQTGWGPNH4"), cart], sig="comet")    # noqa: E731
+    solar = step(SOLAR, f(), [call("GET", "/api/products/{id}"), cart], sig="solar")
+    eclipse = step(ECLIPSE, f(), [call("GET", "/api/products/{id}"), cart], sig="eclipse")
+    add = step('Click "Add To Cart"', f(), [call("POST", "/api/cart"), cart], sig="add")
+    order = step('Click "Place Order"', f(()), [call("POST", "/api/checkout"), cart], sig="order")
+    look = step('Open "Cart icon"', f(), [cart], sig="icon")
+    return make_run([eclipse, comet()], [solar, add, order], [look])
+
+
+def heat_file(tmp_path, **header):
+    doc = {"format": "flowscout-heat/1", "source": "tempo test (shop)", "query": "q", "sampled": False,
+           "traffic": "demo load generator", "period": {"from": "2026-12-10T03:20:31Z", "to": "2026-12-10T03:53:00Z"},
+           "routes": FILE_ROUTES, **header}
+    path = tmp_path / "heat.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def shop(tmp_path, run=None, **header):
+    return flow_map.build([("r", run or shop_run(), "d")], heat_file=heat_file(tmp_path, **header))
+
+
+def test_three_product_opens_carry_the_same_count_of_the_same_call(tmp_path):
+    data = shop(tmp_path)
+    s = by_label(data)
+    assert {(s[n]["heat"]["of"], s[n]["heat"]["count"], s[n]["heat"]["rank"]) for n in (COMET, SOLAR, ECLIPSE)} == {
+        ("GET /api/products/[productId]", 1985, 1)}
+    assert data["same_count"]["GET /api/products/[productId]"] == 3
+    html = flow_map.render(data)
+    assert html.count("prod 1985 · rank 1") == 3
+    assert "1985 calls of GET /api/products/[productId] in the period" in html
+    assert "rank 1 (1 = the most called among steps with production data)" in html
+    assert "the same count on 3 steps: the total of that call, not this step" in html
+
+
+def test_a_step_that_only_reads_the_page_has_no_number_and_the_call_is_counted_once_per_step(tmp_path):
+    data = shop(tmp_path)
+    s = by_label(data)
+    assert s['Open "Cart icon"']["heat"] is None and s['Open "Cart icon"']["page_calls"] == ["GET /api/cart"]
+    [entry] = [e for e in data["shared_calls"] if e["call"] == "GET /api/cart"]
+    assert entry["shared_by"] == 6 and entry["count"] == 4100
+    html = flow_map.render(data)
+    assert "page calls only, no number" in html and "prod 4100" not in html
+
+
+def test_a_route_with_one_distinct_call_is_not_ranked_whatever_its_count(tmp_path):
+    data = shop(tmp_path)
+    buy, opens, look = data["routes"]                                   # ranked first, whatever the counts
+    assert (buy["heat"]["bound"], buy["heat"]["calls"], buy["heat"]["ranked"]) == (180, 3, True)
+    assert (opens["heat"]["bound"], opens["heat"]["calls"], opens["heat"]["ranked"]) == (1985, 1, False)   # two opens, ONE count
+    assert look["heat"] is None
+    assert opens["heat_text"] == ("only one action here has production data: all calls of GET /api/products/[productId], 1985; "
+                                  "the route itself was taken at most that often")
+    assert buy["heat_text"] == '≤ 180 in production · bounded by Click "Place Order": all calls of POST /api/checkout'
+    html = flow_map.render(data)
+    assert "≤ 1985" not in html
+    assert html.index(flow_map.ROUTE_GROUPS[0]) < html.index(flow_map.ROUTE_GROUPS[1]) < html.index(flow_map.ROUTE_GROUPS[2])
+    assert flow_map.LEGEND_ROUTES in html
+
+
+def test_the_header_says_whose_traffic_the_numbers_are_from_the_heat_file(tmp_path):
+    head = lambda h: h.split('<details class="runs">')[0]                                          # noqa: E731
+    html = head(flow_map.render(shop(tmp_path)))
+    assert "production numbers: demo load generator, 32 min (2026-12-10 03:20–03:53 UTC), sampled: no · source: tempo test (shop)" in html
+    assert "excluded" not in html and "earlier rule" not in html
+    other = head(flow_map.render(shop(tmp_path, traffic="", sampled=True, period={"from": "2026-01-01T23:00:00Z", "to": "2026-01-02T01:00:00Z"},
+                                      excluded_windows=[{"from": "2026-01-01T23:10:00Z", "to": "2026-01-01T23:20:00Z"}])))
+    assert ("the heat file does not say whose traffic, period 2026-01-01 23:00 – 2026-01-02 01:00 UTC, sampled: yes" in other
+            and "1 window(s) excluded from the count" in other and "load generator" not in other)
+    bare = fixture_run()
+    bare.production_heat = None
+    assert "production numbers: none (no heat file)" in flow_map.render(build(bare))
+
+
+def test_a_heat_file_given_to_the_map_wins_over_what_the_run_stored_and_an_old_section_is_said(tmp_path):
+    run = shop_run()
+    run.production_heat = {"source": "old", "period": {}, "sampled": False, "shared_calls": [], "steps": []}
+    assert "read by an earlier rule" in flow_map.render(flow_map.build([("r", run, "d")]))
+    data = shop(tmp_path, run=run)
+    assert by_label(data)[COMET]["heat"]["count"] == 1985 and data["runs"][0]["heat"]["source"] == "tempo test (shop)"
+
+
+def test_the_map_with_a_heat_file_gives_the_same_bytes(tmp_path):
+    assert flow_map.render(shop(tmp_path)).encode() == flow_map.render(shop(tmp_path)).encode()
+
+
+def test_in_the_browser_the_panel_says_what_a_number_counts(page, tmp_path):
+    out = tmp_path / "shop.html"
+    flow_map.write(out, [("r", shop_run(), "d")], heat_file=heat_file(tmp_path))
+    pg = page[0].context.browser.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(out.as_uri())
+    pg.click('.comp[data-comp="service:catalog"]')
+    text = pg.inner_text("#panel")
+    assert "all calls of GET /api/products/[productId] (same on 3 steps)" in text
+    assert "Calls of the page" in text and "used by 6 steps, count 4100" in text
+    pg.click('.route[data-route="r1"]')
+    assert "only one action here has production data" in pg.inner_text("#panel")
+    assert "1985 calls of GET /api/products/[productId] · rank 1" in pg.inner_text("#panel")
+    assert not errors
+    pg.close()
+
+
+def test_graphql_operations_of_one_route_are_one_count_on_the_map_too(tmp_path):
+    gql = lambda op: {"method": "POST", "path": "/graphql", "operation": op, "status": 200, "count": 1}          # noqa: E731
+    f = lambda: with_pairs(fp(COMMON, instances=[]), [])                                                         # noqa: E731
+    run = make_run([step("Open menu", f(), [gql("menu")], sig="menu")], [step("Open news", f(), [gql("news")], sig="news")])
+    data = shop(tmp_path, run=run, routes=[{"method": "POST", "route": "/graphql", "count": 900}])
+    assert all(s["heat"] is None and s["page_calls"] == ["POST /graphql"] for s in data["steps"])
+    assert [(e["call"], e["shared_by"]) for e in data["shared_calls"]] == [("POST /graphql", 2)]

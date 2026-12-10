@@ -419,15 +419,15 @@ def test_a_tie_between_routes_is_medium_and_names_both(tmp_path):
 
 
 def test_a_route_without_a_method_is_medium(tmp_path):
-    run = single_step_run(call("GET", "/api/a"))
+    run = single_step_run(call("POST", "/api/a"))
     _, ph = analyze(tmp_path, run, [{"method": "", "route": "/api/a", "count": 9}, {"method": "GET", "route": "/api/z", "count": 1}])
     row = flow_row(ph, 1)
     assert row["confidence"] == "medium" and "no method" in row["note"]
 
 
 def test_a_flow_exactly_at_the_hot_threshold_is_hot(tmp_path):
-    run = single_step_run(call("GET", "/api/a"))
-    routes = [{"method": "GET", "route": "/api/a", "count": 20}, {"method": "GET", "route": "/api/b", "count": 10},
+    run = single_step_run(call("POST", "/api/a"))
+    routes = [{"method": "POST", "route": "/api/a", "count": 20}, {"method": "GET", "route": "/api/b", "count": 10},
               {"method": "GET", "route": "/api/c", "count": 30}]
     _, ph = analyze(tmp_path, run, routes, hot_quantile=0.5)
     assert ph["settings"]["hot_threshold"] == 20 and flow_row(ph, 1)["hot"] is True
@@ -514,8 +514,8 @@ def test_a_route_row_and_a_path_row_for_one_call_are_added_and_medium_with_the_w
 
 
 def test_a_more_specific_path_beats_a_template_that_also_fits(tmp_path):
-    run = single_step_run(call("GET", "/api/q/x"))
-    routes = [{"method": "GET", "route": "/api/{a}/x", "count": 3}, path_row("GET", "/api/q/x", 99)]
+    run = single_step_run(call("POST", "/api/q/x"))
+    routes = [{"method": "POST", "route": "/api/{a}/x", "count": 3}, path_row("POST", "/api/q/x", 99)]
     _, ph = analyze(tmp_path, run, routes)
     row = flow_row(ph, 1)
     assert row["count"] == 99 and row["confidence"] == "medium"         # three literal segments against two
@@ -592,8 +592,79 @@ def test_shared_calls_are_listed_by_count_highest_first(tmp_path):
     run = make_run()
     run.flows[0].transitions = [step("Recs", "recs", [call("GET", "/api/recommendations")])]
     run.flows[1].transitions = [step("Recs again", "recs-again", [call("GET", "/api/recommendations")])]
-    run.flows[2].transitions = [step("Add", "add", [call("POST", "/api/cart")]), step("Add again", "add-again", [call("POST", "/api/cart")])]
+    run.flows[2].transitions = [step("Cart", "cart", [call("GET", "/api/cart")]), step("Cart again", "cart-again", [call("GET", "/api/cart")])]
     for extra in run.flows[3:]:
         extra.transitions = []
     _, ph = analyze(tmp_path, run)
-    assert [(e["call"], e["count"]) for e in ph["shared_calls"]] == [("POST /api/cart", 200), ("GET /api/recommendations", 50)]
+    assert [(e["call"], e["count"]) for e in ph["shared_calls"]] == [("GET /api/cart", 600), ("GET /api/recommendations", 50)]
+
+
+# ------------------------------------------------------------ whose call it is
+
+PRODUCTS = [{"method": "GET", "route": "/api/products/[productId]", "count": 1985},
+            {"method": "GET", "route": "/api/products", "count": 1355},
+            {"method": "GET", "route": "/api/recommendations", "count": 3520},
+            {"method": "POST", "route": "/api/cart", "count": 1075},
+            {"method": "POST", "route": "/graphql", "count": 900}]
+
+
+def product_run(*steps_):
+    run = make_run()
+    run.flows = [Flow(id=n, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[s])
+                 for n, s in enumerate(steps_, 1)]
+    return run
+
+
+def test_three_product_opens_are_treated_alike_whatever_their_ids_look_like(tmp_path):
+    """The demo's three: one id has one digit and stays raw, two are folded to {id} by the crawler."""
+    recs = call("GET", "/api/recommendations")
+    run = product_run(step("Comet", "comet", [call("GET", "/api/products/HQTGWGPNH4"), recs]),
+                      step("Solar", "solar", [call("GET", "/api/products/{id}"), recs]),
+                      step("Eclipse", "eclipse", [call("GET", "/api/products/{id}"), recs]))
+    _, ph = analyze(tmp_path, run, PRODUCTS)
+    rows = [flow_row(ph, n) for n in (1, 2, 3)]
+    assert {(r["of"], r["count"], r["confidence"], r["shared_by"], r["rank"]) for r in rows} == {
+        ("GET /api/products/[productId]", 1985, "high", 3, 1)}
+    assert all("not this step's share" in r["note"] for r in rows)
+    assert [e["of"] for e in ph["shared_calls"]] == []                        # the recommendations are not the chosen call
+    assert len(ph["steps"]) == 3
+
+
+def test_a_read_of_no_one_object_is_the_pages_even_when_one_step_makes_it(tmp_path):
+    run = product_run(step("List", "list", [call("GET", "/api/products")]), step("Add", "add", [call("POST", "/api/cart")]))
+    _, ph = analyze(tmp_path, run, PRODUCTS)
+    row = flow_row(ph, 1)
+    assert (row["confidence"], row["rank"], row["count"], row["hot"]) == ("page", None, 1355, False)
+    assert [s["label"] for s in ph["steps"]] == ["Add"] and "page read" in render_html(_with_heat(run, ph))
+
+
+def _with_heat(run, ph):
+    run.production_heat = ph
+    return run
+
+
+def test_an_own_call_is_chosen_over_a_page_read_that_fewer_steps_make(tmp_path):
+    recs = call("GET", "/api/recommendations")
+    run = product_run(step("A", "a", [call("GET", "/api/products/{id}"), call("GET", "/api/products")]),
+                      step("B", "b", [call("GET", "/api/products/{id}"), recs]), step("C", "c", [recs]))
+    _, ph = analyze(tmp_path, run, PRODUCTS)
+    assert flow_row(ph, 1)["of"] == "GET /api/products/[productId]"
+
+
+def test_a_graphql_operation_is_a_steps_own_only_when_one_step_makes_it(tmp_path):
+    gql = lambda op: {**call("POST", "/graphql"), "operation": op}                          # noqa: E731
+    run = product_run(step("A", "a", [gql("menu")]), step("B", "b", [gql("menu")]))
+    _, ph = analyze(tmp_path, run, PRODUCTS)
+    assert [flow_row(ph, n)["confidence"] for n in (1, 2)] == ["shared", "shared"] and ph["steps"] == []
+    _, ph = analyze(tmp_path, product_run(step("A", "a", [gql("pay")])), PRODUCTS)
+    assert flow_row(ph, 1)["confidence"] == "high"
+
+
+def test_the_traffic_description_of_the_header_is_carried_over(tmp_path):
+    p = tmp_path / "t.json"
+    p.write_text(json.dumps({"traffic": "a load generator", "routes": PRODUCTS}), encoding="utf-8")
+    ph = heat.analyze(product_run(step("Add", "add", [call("POST", "/api/cart")])), heat.load_heat_file(p))
+    assert ph["traffic"] == "a load generator" and ph["rule"] == "own-call"
+    csv = tmp_path / "t.csv"
+    csv.write_text("# traffic: real users\nmethod,route,count\nGET,/a,1\n", encoding="utf-8")
+    assert heat.load_heat_file(csv).traffic == "real users"
