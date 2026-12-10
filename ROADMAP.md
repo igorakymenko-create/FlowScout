@@ -7640,3 +7640,16 @@ Brief of the operator and the reviewer after v2: the "entry layer" had swallowed
 - **Fault experiment on `product-catalog` (and its database)**: the critical components of the demo, the map says "not tested" for each. Expectation to write before: every page that loads the product list breaks; Place Order, which does not, may stay `consistent`.
 - **Service -> service edges** (already in the queue): `recommendation` -> `product-catalog` is why the catalogue is "every page" here; needs the parent span of each call.
 - **Page names for routes**: a route through a direct URL names the path (`/product/OLJCESPC7Z`); the page titles are the same for every product ("Otel Demo - Product"), so a human name needs the product's own name from the page (crawler side).
+
+### Flow map v4: what a number counts; expectations written BEFORE the run on `retake/` (2026-12-10, code at 9720bf6)
+
+**Correction of the v2 entry (item 4 of "what went wrong").** "The window excludes my crawl/handoff runs" is FALSE. The scratch script that made `heat.json` only WRITES `excluded_windows` into the header; it queries the whole period (03:20:31Z - 03:53:00Z) and sums every sample. The counts include FlowScout's own crawls and handoff (window 03:24 - 03:44) and the time `checkout` was being repaired. Their share cannot be separated from the file, and the file cannot be made again (no new demo run; the backend does not keep the data long). Found while preparing the design of v4, not by a check. The header of `heat.json` is edited BY HAND, a temporary measure: the false `excluded_windows` removed, `"traffic": "demo load generator + FlowScout runs (not excluded)"` added; the original is kept beside it as `heat.json.orig`. Counts unchanged. The cause is a traffic file made by a script outside the repository and its tests (plan item 18).
+
+**Design, approved.** A step's own call is a mutating one or a read of one object (its route has a parameter); calls are counted by the file's route; routes with one distinct count are listed apart, not ranked.
+
+**Expected on `retake/`:**
+1. The three product opens (and the direct URL of a product) show `prod 1985 · rank 1`; the tooltip says the same count on 4 steps.
+2. Both Add To Cart steps `1075 · rank 2`; Place Order `180 · rank 3`. Steps that only read the header cart, recommendations and the like: "page calls only, no number"; the three no-request steps stay grey.
+3. Ranked routes: `Home -> Eclipsmart -> Add To Cart` "<= 1075" on top, then the checkout route "<= 180". `Home -> Eclipsmart -> The Comet Book` is no longer ranked: it goes to "one production count only", with the other routes that have a product open and nothing else.
+4. Header: "demo load generator + FlowScout runs (not excluded), 32 min (2026-12-10 03:20-03:53 UTC), sampled: no" (the brief says 33 min; the period is 32 min 29 s).
+5. `payment`: "confirmed / broken", unchanged. Same input gives the same bytes; no request but the file itself.
