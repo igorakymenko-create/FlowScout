@@ -66,6 +66,7 @@ RECOGNISED_ATTRIBUTES = frozenset({SERVICE_NAME, SDK_LANGUAGE, *(n for names in 
 
 _UUID_ANYWHERE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _ERROR_CODES = {2, "2", "STATUS_CODE_ERROR"}
+MAX_PAIRS = 300                        # service -> database / queue pairs kept per footprint
 MAX_LISTED = 100                       # services / systems / destinations kept per footprint
 
 
@@ -185,6 +186,19 @@ def parse_spans(body: str) -> list[dict] | None:
     return spans or None
 
 
+def _span_unit(span: dict, instances: list[str]) -> str:
+    """The unit a span's database / queue is in a blast radius: `db:SYSTEM@ADDRESS` (the address as the footprint
+    lists it, port-joined), the coarse `db:SYSTEM` when the span has no address, `queue:SYSTEM:DESTINATION`."""
+    if span["db_system"]:
+        system, address = span["db_system"], span["db_address"]
+        if not address:
+            return f"db:{system}"
+        unit = f"{system}@{address}"
+        joined = next((i for i in instances if i.startswith(unit + ":")), None)    # "redis@h" joins the single "redis@h:PORT"
+        return f"db:{unit if unit in instances or joined is None else joined}"
+    return f'queue:{span["messaging_system"]}:{span["messaging_destination"] or "?"}'
+
+
 def reduce_footprint(spans: list[dict]) -> dict:
     """The footprint of one step from the spans of ALL its traces (the step's
     own id and the app's: a browser-instrumented app puts its own sampled
@@ -203,12 +217,16 @@ def reduce_footprint(spans: list[dict]) -> dict:
                  if ":" in i.split("@", 1)[1] or len([j for j in instances if j.startswith(i + ":")]) != 1]
     unaddressed = sorted({s["db_system"] for s in spans if s["db_system"] and not s["db_address"]})
     messaging = sorted({(s["messaging_system"], s["messaging_destination"]) for s in spans if s["messaging_system"]})
+    # Which service's span touched which database / queue. A span with `db.system` or `messaging.*` belongs to ITS
+    # OWN service, so no parent span is needed. The unit names are the ones `blast.footprint_components` uses.
+    pairs = sorted({(s["service"], _span_unit(s, instances)) for s in spans if s["db_system"] or s["messaging_system"]})
     return {
         "services": services[:MAX_LISTED],
         "db_systems": databases[:MAX_LISTED],
         "db_instances": instances[:MAX_LISTED],
         "db_unaddressed": unaddressed[:MAX_LISTED],
         "messaging": [{"system": system, "destination": destination} for system, destination in messaging][:MAX_LISTED],
+        "service_calls": [list(p) for p in pairs][:MAX_PAIRS],
         "span_count": len(spans),
         "error_spans": sum(1 for s in spans if s["error"]),
         "client_services": sorted({s["service"] for s in client_spans})[:MAX_LISTED],
@@ -568,7 +586,7 @@ def call_key(call: dict) -> str:
     return " ".join(x for x in (call.get("method", ""), call.get("path", ""), call.get("operation") or "") if x)
 
 
-_PIECE_KEYS = ("services", "db_systems", "db_instances", "db_unaddressed", "messaging", "span_count", "error_spans")
+_PIECE_KEYS = ("services", "db_systems", "db_instances", "db_unaddressed", "messaging", "service_calls", "span_count", "error_spans")
 
 
 def _piece(spans: list[dict], ids: list[str], found: int) -> dict:

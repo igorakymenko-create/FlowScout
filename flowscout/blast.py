@@ -58,6 +58,15 @@ def footprint_components(fp: dict) -> set[str]:
     return out
 
 
+def footprint_pairs(fp: dict) -> set[tuple[str, str]] | None:
+    """(service unit, database / queue unit) pairs one footprint names, e.g. ("service:cart", "db:redis@h:6379"):
+    which service's span touched the unit. None when the footprint predates the pairs (unknown, not "none")."""
+    pairs = fp.get("service_calls")
+    if pairs is None:
+        return None
+    return {(f"service:{service}", unit) for service, unit in pairs}
+
+
 def _touches(seen: set, component: str) -> bool:
     """A coarse database unit (no address) is touched by any instance of that
     system too: a flow whose spans carried an address still used the database."""
