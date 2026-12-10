@@ -7705,3 +7705,21 @@ Reference: `retake/ref` (crawl) and `retake/refh` (scenario Add To Cart -> Place
 3. **`product-catalog` stopped, `refh`** (2 flows, both touched): the direct product URL and Add To Cart broken (no product, no button). Place Order broken or degraded: the cart's items are completed from the catalogue, so `GET /api/cart` should fail; I do not know whether the checkout form still submits.
 4. **`product-catalog` stopped, `ref`** (8 touched, 5 unknown; no negative exists): every flow that clicks a product (19, 23, 30, 35, 36) broken, because the product list is empty and there is nothing to click. Flows through the cart page (6, 7, 9, 11) changed (degraded or broken). Flows that send no request (1, 2, 20, 21): I expect no change in their calls, but the start page's state differs without products, so they may count as changed; this is open.
 5. After the restore of `product-catalog` the demo may come up slowly (it hit its 20 MiB limit before).
+
+### Flow map v5: results (2026-12-10, branch `flow-map`, code at 5ca4846; operator's test not yet taken)
+Built as designed. 1113 tests green; the mutants of the new branches are all killed (5 survived the first pass and got tests). Fault series on the demo with the same code, `load-generator` off, flags restored and checked after the run, demo stopped.
+
+**Against the expectations.**
+1. `paymentFailure` (errors): **met**. Place Order broke; Add To Cart consistent; the direct URL `/cart` not painted.
+2. `email` stopped: **met**. The order goes through; "quiet failure: backend only" on "server error spans 0 -> 1".
+3. `product-catalog` stopped, `refh`: **partly**. Add To Cart broke. The direct product URL came out "degraded", not "broken" (its calls hang or answer 500; the page's state was not counted as changed). Place Order was not reached, so flow 2 is "could not be judged" (expected broken or degraded).
+4. `product-catalog` stopped, `ref`: **series NOT accepted** (below). In all four attempts the same 13 verdicts: the 8 touched flows confirmed broken, the 5 unplaced ones discovered broken. Flows 1, 2, 20, 21 (no request) count as "broke" only because the page behind the click differs without products (the open point of the expectation).
+5. After each restore the demo came up healthy. At the first start of the day `product-catalog` and `checkout` were unhealthy until restarted.
+
+**Why the `ref` series is not accepted.** A control had a failed step in every attempt: 4 attempts, 8 controls, 5 failures, every one flow 30 step 2 (`The Comet Book`: the recommendation to click is random, the known flake of the app). The fault run does not reach that step. Kept as `retake/v5/catalog_ref*`. Two pages were built: with the accepted series only, and with this one added, for comparison.
+
+**Found, not fixed.**
+- `verify` calls a step "broken" when the page's state differs: opening the cart icon on a page whose product list is empty "broke", although the click works. The map relays it; an operator may read it as "the button is broken".
+- With the accepted series only, the claim "every page needs `product-catalog`" rests on two flows, and the product clicks of the crawl are not coloured.
+
+**B12, Stage 4 rule change on `retake/`.** `ref`: ranked steps 2 -> 6 (flows 19, 23, 36 product opens and 35 Add To Cart from "shared" to ranked); blast weights: 1985 -> 3060 on `frontend`, `frontend-proxy`, `product-catalog`, `postgresql`, `image-provider`, `recommendation`, `ad`; none -> 1075 on `cart`, `redis`, `currency`, `flagd`, `quote`, `shipping`. `refh`: ranked steps 2 -> 3, weights unchanged.
