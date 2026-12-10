@@ -243,7 +243,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                     order.append(key)
                     steps[key] = {"page": page, "label": _short(t.action_label), "full_label": t.action_label,
                                   "components": set(), "pairs": None, "split": None, "calls": set(), "status": status,
-                                  "flows": {}, "heat": None, "page_calls": [], "choice": _choice_key(t, page)}
+                                  "flows": {}, "heat": None, "page_calls": [], "own_unmatched": [], "choice": _choice_key(t, page)}
                 st = steps[key]
                 if _STATUS_RANK[status] > _STATUS_RANK[st["status"]]:
                     st["status"] = status
@@ -302,6 +302,8 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                 method, _, rest = c.partition(" ")
                 hit = calls_map.get(f"{method} {rest.split(' ')[0]}")
                 of = identity(c)
+                if calls_map and not hit and heat_mod.is_own(method, rest.split(" ")[0]):
+                    st["own_unmatched"].append(of)            # its own call, which the traffic file does not have
                 if of not in shared_calls:                    # not listed by the heat section itself
                     if not hit or (heat_mod.is_own(method, hit["route"]) and not (" " in rest and users[of] > 1)):
                         continue
@@ -765,6 +767,8 @@ def _step_node(s, lay, ranks, has_heat, group_of, same_count) -> str:
         tip.append(f'rank {heat["rank"]} (1 = the most called among steps with production data)')
         if same_count.get(heat["of"], 0) > 1:
             tip.append(f'the same count on {same_count[heat["of"]]} steps: the total of that call, not this step\'s share')
+    elif s["own_unmatched"]:
+        tip.append("no number: the traffic file has no route for its own call " + ", ".join(s["own_unmatched"]))
     elif s["page_calls"]:
         tip.append("no number: its calls are reads of the page, not of one object, so not this step's own: "
                    + ", ".join(s["page_calls"]))
@@ -778,7 +782,7 @@ def _step_node(s, lay, ranks, has_heat, group_of, same_count) -> str:
         right = STATUS_TEXT[s["status"]] if s["status"] != "no_requests" else "no data"
     elif heat:
         right = f'prod {heat["count"]} · rank {heat["rank"]}'
-    elif s["page_calls"]:
+    elif s["page_calls"] and not s["own_unmatched"]:
         right = "page calls only, no number"
     elif has_heat:
         right = "no production match"

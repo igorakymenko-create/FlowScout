@@ -894,3 +894,19 @@ def test_graphql_operations_of_one_route_are_one_count_on_the_map_too(tmp_path):
     data = shop(tmp_path, run=run, routes=[{"method": "POST", "route": "/graphql", "count": 900}])
     assert all(s["heat"] is None and s["page_calls"] == ["POST /graphql"] for s in data["steps"])
     assert [(e["call"], e["shared_by"]) for e in data["shared_calls"]] == [("POST /graphql", 2)]
+
+
+def test_a_step_whose_own_call_the_file_lacks_is_not_called_a_page_only_step(tmp_path):
+    """Found on the demo: a direct product URL also POSTs to a flag service the file has no route for."""
+    call = lambda m, path: {"method": m, "path": path, "status": 200, "count": 1}                    # noqa: E731
+    f = lambda: with_pairs(fp(COMMON, instances=[]), [])                                             # noqa: E731
+    run = make_run([step("Open a product", f(), [call("POST", "/flags/Resolve"), call("GET", "/api/cart")], sig="p")],
+                   [step("Open cart", f(), [call("GET", "/api/cart")], sig="c")])
+    data = shop(tmp_path, run=run)
+    s = by_label(data)
+    assert s["Open a product"]["own_unmatched"] == ["POST /flags/Resolve"] and s["Open cart"]["own_unmatched"] == []
+    html = flow_map.render(data)
+    assert "no number: the traffic file has no route for its own call POST /flags/Resolve" in html
+    assert html.count(">page calls only, no number<") == 1 and html.count(">no production match<") == 1
+    [entry] = [e for e in data["shared_calls"] if e["call"] == "GET /api/cart"]
+    assert entry["shared_by"] == 2 and set(entry["steps"]) == {"Open a product", "Open cart"}
