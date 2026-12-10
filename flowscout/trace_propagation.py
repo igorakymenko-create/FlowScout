@@ -5,8 +5,15 @@ trace backend can later be asked "what did this step do" (Stage 3).
 
 Opt-in (`"otel_propagation": true`), never needs an OTel package -- these
 are two HTTP headers -- and only ever runs for the FINAL step of a replay,
-like api_calls.py, so every Transition gets exactly one trace and the
-backend isn't flooded by replays of already-seen prefixes.
+like api_calls.py, so the backend isn't flooded by replays of already-seen
+prefixes.
+
+Every request FlowScout tags gets its OWN trace id (a new one per request,
+not one per step), and the injector remembers which request carried which
+(`by_request`): that is what lets the footprint of a step be split by the
+API call that caused it (a step's footprint is the union of its traces, as
+before). An id the app itself sent (a browser OTel SDK) is kept and
+remembered the same way.
 
 What it guarantees, and what it cannot:
 - Only same-domain (allowed_domains) document / xhr / fetch requests are
@@ -162,17 +169,18 @@ class TraceInjector:
     """One per recorded step. `handle` is the context-level route handler;
     `on_request` watches for redirects of requests we tagged."""
 
-    def __init__(self, allowed_domains: list[str], run_id: str, step: str, trace_id: str | None = None,
+    def __init__(self, allowed_domains: list[str], run_id: str, step: str,
                  fetch_timeout_ms: int | None = None, telemetry_paths: list[str] | None = None):
         self.allowed_domains = list(allowed_domains or [])
         self.telemetry_paths = as_pattern_list(telemetry_paths)
-        self._own_sent = False      # set once a request carrying OUR id was really sent
+        self.own_ids: list[str] = []         # the ids FlowScout generated, in order (one per request it tagged)
+        self._own_sent: list[str] = []       # those a request really carried to the server
+        self.by_request: dict = {}           # request object -> the trace id that request carries
         # route.fetch defaults to 30 s; the browser's own navigation would be
         # held to the action timeout, so the crawler passes that here.
         self.fetch_timeout_ms = fetch_timeout_ms
         self.run_id = run_id
         self.step = step
-        self.trace_id = trace_id or new_trace_id()
         self.trace_ids: list[str] = []
         self.sources: set[str] = set()
         self.redirect_leak_hosts: list[str] = []
@@ -187,13 +195,13 @@ class TraceInjector:
             if not self._eligible(request):
                 route.continue_()
                 return
-            headers = self._tagged_headers(dict(request.headers))
+            headers = self._tagged_headers(dict(request.headers), request)
             if request.resource_type == "document":
                 self._handle_document(route, request, headers, sent)
             else:
                 self._injected.add(request)
                 route.continue_(headers=headers)
-                self._own_sent = self._own_sent or self._carries_own(headers)
+                self._note_sent(headers)
         except Exception:
             # Never fall back to a plain continue once the document request
             # has already been sent by us: that would send a POST twice.
@@ -208,19 +216,24 @@ class TraceInjector:
                 # an app exporting its own telemetry is not traffic to decorate
                 and not is_telemetry_export(request.method, request.url, self.telemetry_paths))
 
-    def _tagged_headers(self, headers: dict) -> dict:
+    def _tagged_headers(self, headers: dict, request=None) -> dict:
         existing = parse_traceparent(headers.get("traceparent"))
+        own = False
         if existing and existing["sampled"]:
             trace_id, source = existing["trace_id"], "app-sampled"     # keep the app's own
         else:
-            trace_id = self.trace_id
+            trace_id, own = new_trace_id(), True                       # one trace per REQUEST, so a call can be told apart
+            self.own_ids.append(trace_id)
             headers["traceparent"] = format_traceparent(trace_id, new_span_id(), sampled=True)
             headers.pop("tracestate", None)       # it belongs to the traceparent it came with, which is gone
             source = "app-unsampled-replaced" if existing else "injected"
         self.sources.add(source)
-        # The cap never pushes out FlowScout's own id: the app's ids can
-        # fill the list first, and ours is the one a reader looks for.
-        if trace_id not in self.trace_ids and (len(self.trace_ids) < MAX_TRACE_IDS or trace_id == self.trace_id):
+        if request is not None:
+            self.by_request[request] = trace_id
+        # The cap never pushes out the FIRST id FlowScout generated: the app's ids can fill the list first, and
+        # ours is the one a reader looks for. Past the cap the later ids are not read from the backend.
+        first_own = own and not any(i in self.own_ids[:-1] for i in self.trace_ids)
+        if trace_id not in self.trace_ids and (len(self.trace_ids) < MAX_TRACE_IDS or first_own):
             self.trace_ids.append(trace_id)
         ours = f"flowscout.run_id={self.run_id},flowscout.step={self.step}"
         existing_baggage = (headers.get("baggage") or "").strip()
@@ -246,11 +259,11 @@ class TraceInjector:
             # failed rather than sent a second time.
             if (request.method or "GET").upper() in ("GET", "HEAD"):
                 route.continue_(headers=headers)
-                self._own_sent = self._own_sent or self._carries_own(headers)
+                self._note_sent(headers)
             else:
                 self._resolve_after_send(route, request)
             return
-        self._own_sent = self._own_sent or self._carries_own(headers)
+        self._note_sent(headers)
         try:
             route.fulfill(response=response)
         except Exception as exc:
@@ -276,9 +289,11 @@ class TraceInjector:
         except Exception:
             pass                                    # already handled, or the page is gone
 
-    def _carries_own(self, headers: dict) -> bool:
+    def _note_sent(self, headers: dict) -> None:
+        """A request carrying an id FlowScout generated really went to the server."""
         parsed = parse_traceparent(headers.get("traceparent"))
-        return bool(parsed and parsed["trace_id"] == self.trace_id)
+        if parsed and parsed["trace_id"] in self.own_ids and parsed["trace_id"] not in self._own_sent:
+            self._own_sent.append(parsed["trace_id"])
 
     @staticmethod
     def _fallback(route) -> None:
@@ -340,10 +355,11 @@ class TraceInjector:
     # -- result ----------------------------------------------------------
     @property
     def own_trace_id(self) -> str:
-        """The trace id FlowScout generated, if any request actually carried
-        it ("" when every tagged request already had the app's own sampled
-        context): lets a report tell our trace from the app's."""
-        return self.trace_id if self._own_sent and self.trace_id in self.trace_ids else ""
+        """The FIRST trace id FlowScout generated that a request actually carried ("" when every tagged request
+        already had the app's own sampled context): lets a report tell our trace from the app's. A step with
+        several tagged requests has several ids of its own; the others are in `trace_ids` and, per call, in
+        `api_calls[].trace_ids`."""
+        return next((i for i in self._own_sent if i in self.trace_ids), "")
 
     def note(self) -> str:
         """How the trace context was supplied for this step, comma-joined:

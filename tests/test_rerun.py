@@ -371,8 +371,9 @@ def test_a_real_rerun_records_every_step_and_does_not_touch_a_mutating_one(live,
     flow = next(f for f in out["flows"] if f["flow_id"] == ping)
     first, second = flow["steps"]
     assert [s["status"] for s in flow["steps"]] == [rerun.RAN, rerun.RAN]
-    assert first["observation"]["api_calls"] == [{"method": "GET", "path": "/api/about-load", "status": 200, "count": 1}]
-    assert second["observation"]["api_calls"] == [{"method": "POST", "path": "/api/ping", "status": 200, "count": 1}]
+    no_ids = lambda calls: [{k: v for k, v in c.items() if k != "trace_ids"} for c in calls]    # noqa: E731  (new random ids every run)
+    assert no_ids(first["observation"]["api_calls"]) == [{"method": "GET", "path": "/api/about-load", "status": 200, "count": 1}]
+    assert no_ids(second["observation"]["api_calls"]) == [{"method": "POST", "path": "/api/ping", "status": 200, "count": 1}]
     assert first["observation"]["trace_ids"] and set(first["observation"]["trace_ids"]).isdisjoint(second["observation"]["trace_ids"])
     ref = next(f for f in run.flows if f.id == ping)
     assert [s["observation"]["state_fp"] for s in flow["steps"]] == [t.to_fp for t in ref.transitions], \
@@ -678,7 +679,9 @@ def test_the_command_ends_with_the_footprint_read_and_prints_its_status(live, tm
     out = json.loads((tmp_path / "o" / "rerun.json").read_text(encoding="utf-8"))
     steps = [s for f in out["flows"] for s in f["steps"] if s["status"] == "ran"]
     assert steps and all(s["observation"]["backend_footprint"]["status"] == "complete" for s in steps)
-    assert len(set(asked)) == len(steps) and out["otel_status"].startswith("ok:")
+    # one trace per REQUEST now (a step with a page load and a call has two): every trace of the steps is asked, once
+    assert sorted(set(asked)) == sorted({i for s in steps for i in s["observation"]["trace_ids"]})
+    assert len(set(asked)) >= len(steps) and out["otel_status"].startswith("ok:")
     assert "rerun: footprint: ok:" in capsys.readouterr().err
 
 
@@ -985,7 +988,8 @@ def test_a_real_handoff_replay_continues_the_session_of_the_earlier_step(shop, t
     flow = out["flows"][0]
     assert [s["status"] for s in flow["steps"]] == [rerun.RAN, rerun.RAN]
     order = flow["steps"][1]["observation"]
-    assert order["api_calls"] == [{"method": "POST", "path": "/api/order", "status": 200, "count": 1}], \
+    assert [{k: v for k, v in c.items() if k != "trace_ids"} for c in order["api_calls"]] == \
+        [{"method": "POST", "path": "/api/order", "status": 200, "count": 1}], \
         "the order was accepted: the session with the cart in it was the one used"
     assert order["trace_ids"] and [h["step"] for h in out["handoff"]["steps"]] == [1, 2]
     posts = [p for p, _, _ in _Shop.log]

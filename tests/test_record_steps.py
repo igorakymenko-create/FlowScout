@@ -79,14 +79,21 @@ def _replay(app_url, run, flow, step_log, propagate=True):
             browser.close()
 
 
+def _calls(calls):
+    """The calls without the trace ids: those are new random ids in every replay."""
+    return [{k: v for k, v in c.items() if k != "trace_ids"} for c in calls]
+
+
 def test_every_step_is_observed_with_its_own_calls_and_trace(app_url, crawled):
     run, flow = crawled
     log = []
     result = _replay(app_url, run, flow, log)
     assert result is not None and [o.label for o in log] == [t.action_label for t in flow.transitions]
     first, second = log
-    assert first.api_calls == [{"method": "GET", "path": "/api/about-load", "status": 200, "count": 1}]
-    assert second.api_calls == [{"method": "POST", "path": "/api/ping", "status": 200, "count": 1}]
+    assert _calls(first.api_calls) == [{"method": "GET", "path": "/api/about-load", "status": 200, "count": 1}]
+    assert _calls(second.api_calls) == [{"method": "POST", "path": "/api/ping", "status": 200, "count": 1}]
+    assert [len(c["trace_ids"]) for c in first.api_calls + second.api_calls] == [1, 1]      # the call names its trace
+    assert set(first.api_calls[0]["trace_ids"]) <= set(first.trace_ids)
     assert first.trace_ids and second.trace_ids and set(first.trace_ids).isdisjoint(second.trace_ids), \
         "one trace per step, not one for the whole path"
     assert all(o.error == "" for o in log)
@@ -97,7 +104,7 @@ def test_the_last_log_entry_is_what_the_plain_replay_reports_for_the_final_step(
     log = []
     with_log = _replay(app_url, run, flow, log)
     plain = _replay(app_url, run, flow, None)
-    assert log[-1].api_calls == with_log.api_calls == plain.api_calls
+    assert _calls(log[-1].api_calls) == _calls(with_log.api_calls) == _calls(plain.api_calls)
     assert with_log.fp == plain.fp and with_log.url_pattern == plain.url_pattern
     assert len(with_log.candidates) == len(plain.candidates)
 

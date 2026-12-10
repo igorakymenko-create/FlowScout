@@ -259,3 +259,18 @@ def test_the_report_puts_flowscouts_own_id_first_and_observations_carry_it(runs)
                              injected_trace_id="x"))()
     _record_observations(holder, res)
     assert holder.injected_trace_id == "x"
+
+
+def test_a_call_names_the_trace_the_server_saw_for_that_very_path(runs):
+    """The id on an api_calls entry is the traceparent the server received on THAT request: per call, not per step."""
+    on, on_log, *_ = runs
+    seen = {}
+    for srv, _, path, tp, _ in on_log:
+        if srv == "app" and tp:
+            seen.setdefault(path, set()).add(tp.split("-")[1])
+    named = [(c["path"], i) for t in _transitions(on) for c in (t.api_calls or []) for i in c.get("trace_ids", [])]
+    assert {p for p, _ in named} >= {"/api/first", "/api/second"}
+    assert all(i in seen.get(p, set()) for p, i in named)
+    first = next(t for t in _transitions(on) if any(c["path"] == "/api/first" for c in t.api_calls or []))
+    ids = {c["path"]: c["trace_ids"] for c in first.api_calls}
+    assert ids["/api/first"] != ids["/api/second"] and set(ids["/api/first"] + ids["/api/second"]) <= set(first.trace_ids)

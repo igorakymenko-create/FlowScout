@@ -69,16 +69,17 @@ def test_run_id_and_step_key_are_opaque():
 
 def test_xhr_on_an_allowed_domain_is_continued_with_headers_and_a_fresh_span_each_time():
     inj = _injector()
-    spans = set()
+    spans, traces = set(), set()
     for path in ("/api/a", "/api/b"):
         route = FakeRoute(FakeRequest(f"https://app.test{path}", "xhr", headers={"accept": "*/*"}))
         inj.handle(route)
         kind, headers = route.calls[0]
         assert kind == "continue" and W3C.match(headers["traceparent"]) and headers["accept"] == "*/*"
-        assert headers["traceparent"].split("-")[1] == inj.trace_id           # one trace per step...
+        traces.add(headers["traceparent"].split("-")[1])                      # a trace of its own per request...
         spans.add(headers["traceparent"].split("-")[2])
-    assert len(spans) == 2                                                   # ...a new span per request
-    assert inj.trace_ids == [inj.trace_id] and inj.note() == "injected"
+    assert len(spans) == 2 and len(traces) == 2                              # ...and a new span per request
+    assert inj.trace_ids == sorted(traces, key=inj.trace_ids.index) and inj.own_ids == inj.trace_ids
+    assert inj.note() == "injected"
 
 
 def test_baggage_is_opaque_and_merges_with_the_apps_own():
@@ -147,11 +148,11 @@ def test_an_unsampled_or_malformed_traceparent_is_replaced_by_ours():
     unsampled = FakeRoute(FakeRequest("https://app.test/a", headers={"traceparent": "00-" + "c" * 32 + "-" + "d" * 16 + "-00"}))
     inj.handle(unsampled)
     sent = unsampled.calls[0][1]["traceparent"]
-    assert sent.split("-")[1] == inj.trace_id and sent.endswith("-01")
-    assert inj.trace_ids == [inj.trace_id] and inj.note() == "app-unsampled-replaced"
+    assert sent.split("-")[1] == inj.trace_ids[0] != "c" * 32 and sent.endswith("-01")
+    assert inj.trace_ids == inj.own_ids and len(inj.trace_ids) == 1 and inj.note() == "app-unsampled-replaced"
     malformed = FakeRoute(FakeRequest("https://app.test/b", headers={"traceparent": "nope"}))
     inj.handle(malformed)
-    assert malformed.calls[0][1]["traceparent"].split("-")[1] == inj.trace_id
+    assert malformed.calls[0][1]["traceparent"].split("-")[1] == inj.own_ids[-1]
 
 
 def test_a_tracestate_goes_when_its_traceparent_is_replaced_and_stays_when_the_app_context_is_kept():
@@ -266,7 +267,7 @@ def test_a_trailing_field_traceparent_from_the_app_is_replaced_not_kept():
     route = FakeRoute(FakeRequest("https://app.test/a",
                                   headers={"traceparent": "00-" + "c" * 32 + "-" + "d" * 16 + "-01-garbage"}))
     inj.handle(route)
-    assert route.calls[0][1]["traceparent"].split("-")[1] == inj.trace_id and inj.note() == "injected"
+    assert route.calls[0][1]["traceparent"].split("-")[1] == inj.own_ids[0] and inj.note() == "injected"
 
 
 # ---- a route is always ended, also when fulfil fails (a run with a backend down hits this often) ----
@@ -308,7 +309,7 @@ def test_a_failed_fetch_of_a_post_is_aborted_even_if_abort_itself_raises():
 def test_a_failed_fulfill_still_counts_our_trace_as_sent():
     inj = _injector()
     inj.handle(FakeRoute(FakeRequest("https://app.test/page", "document", "GET"), fulfill_error=RuntimeError("closing")))
-    assert inj.own_trace_id == inj.trace_id             # the server saw the request: the footprint still belongs to this step
+    assert inj.own_trace_id == inj.own_ids[0]           # the server saw the request: the footprint still belongs to this step
 
 
 def test_an_unexpected_error_after_our_own_send_still_ends_the_route_by_its_method():
@@ -317,7 +318,7 @@ def test_an_unexpected_error_after_our_own_send_still_ends_the_route_by_its_meth
 
         def boom(headers):
             raise RuntimeError("unexpected")
-        inj._carries_own = boom
+        inj._note_sent = boom
         route = FakeRoute(FakeRequest("https://app.test/x", "document", method))
         inj.handle(route)
         assert [c[0] for c in route.calls] == ["fetch", expected]
