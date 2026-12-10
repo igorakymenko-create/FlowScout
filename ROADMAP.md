@@ -7653,3 +7653,30 @@ Brief of the operator and the reviewer after v2: the "entry layer" had swallowed
 3. Ranked routes: `Home -> Eclipsmart -> Add To Cart` "<= 1075" on top, then the checkout route "<= 180". `Home -> Eclipsmart -> The Comet Book` is no longer ranked: it goes to "one production count only", with the other routes that have a product open and nothing else.
 4. Header: "demo load generator + FlowScout runs (not excluded), 32 min (2026-12-10 03:20-03:53 UTC), sampled: no" (the brief says 33 min; the period is 32 min 29 s).
 5. `payment`: "confirmed / broken", unchanged. Same input gives the same bytes; no request but the file itself.
+
+### Flow map v4: what a number counts, results (2026-12-10, branch `flow-map`, code at dadf45c)
+
+Brief: the operator could not tell why one book was `rank 1` and two other product opens were "shared call, no step match", nor what a route's "<= 1985" meant. Cause (A1): the crawler folds a path segment into `{id}` only with 3 or more digits; `HQTGWGPNH4` has one, so its call stayed raw and looked like a call only one step makes. No new demo run: `retake/` with the hand-edited header (see the expectations).
+
+**Built.** Stage 4 counts a call by the route of the traffic file it matches; only a step's OWN call (mutating, or a read of a route with a parameter) gives it a number, and steps with the same own call carry the same total. This changes `heat`, the report and the weights of `blast` too, not only the map: a list read made by one step, ranked before, is now "page read" and not ranked. Routes with one distinct count are listed apart, not ranked. The page says whose traffic the numbers are (new optional header field `traffic`), what a number counts (tooltip, panel, route list, legend), "touched by" instead of "affects". A heat file given to `map` now wins over a section stored in the run; a stored section made by the earlier rule is said to be one.
+
+**Against the expectations.**
+- 1: **not met as written.** The three clicked product opens show `prod 1985 · rank 1`; the direct URL of a product does NOT (3 steps, not 4): it also makes `POST /flagservice/flagd.evaluation.v1.Service/EventStream`, a feature-flag check over POST, which the rule takes for its own call and prefers to the product read; the heat file has no route for it. The step says "no production match". The same happens to the direct URL `/cart` (expected "page calls only").
+- Found by that: the first build labelled such a step "page calls only, no number", which is false (it has an own call, the file lacks it). Fixed (dadf45c), test and 3 mutants.
+- 2, 3, 4, 5: met. Top ranked route `Home -> Eclipsmart -> Add To Cart` "<= 1075", then checkout "<= 180" (`payment: confirmed / broken`); the three routes that end in a product open are not ranked. Header as expected. Two builds with different hash seeds give one md5 (7ece757c...); no request but the file itself.
+
+**The most frequent step-level action** is opening a product page: 1985 calls of `GET /api/products/[productId]` in 32 min (all product views, load generator and FlowScout runs together).
+
+**Checks.** 1094 tests green; 50 mutants of the map and heat branches, all killed (one survived at first: the counting by route on the map side shows only with GraphQL; test added). Four older heat tests used a parameterless read as a step's own call; they test other things and now use a POST or a page read.
+
+**Limits (also on the page where an operator needs them).**
+- Route frequency is not known and cannot be derived from a traffic file: it needs session data (plan item 17).
+- The own-call rule is wrong for a read with a parameter that every page makes (`/api/users/{id}`, `/{locale}/...`), and for page work done over POST (feature-flag checks, GraphQL, analytics beacons). GraphQL is held back (own only when one step makes it); the others are not: on a file that has their routes, every page's step would carry their count.
+- A file without route templates counts ids the crawler did not fold as different calls.
+- The counts of this heat file include FlowScout's own runs.
+
+**Plan (reviewer).** 18: a trace-backend reader in the repository with tests (run windows really excluded, one request counted once, a traffic description), next after the map and before 16 (component heat). 19: the "3 or more digits" id heuristic records one endpoint as several, in `api_calls` and in `verify`'s comparison too.
+
+### Queue (from the flow map v4, 2026-12-10)
+- **Own call the file does not have** (needs a decision): among a step's own calls prefer one the file has, so the direct product URL gets the product count. Not done: it also means a step whose real action is missing from the file would show another call's count.
+- **18, 19** above.
