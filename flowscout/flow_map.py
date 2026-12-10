@@ -400,7 +400,8 @@ def _panel(data: dict, comp: str) -> dict:
                 shared[call] = e
     rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, r["status"] != "observed", r["label"]))
     return {"component": comp, "entry": next(c for c in data["components"] if c["id"] == comp)["entry"], "rows": rows,
-            "shared": [{"call": e["call"], "count": e["count"], "used_by": e["shared_by"]} for e in shared.values()],
+            "shared": [{"call": e["call"], "count": e["count"], "used_by": e["shared_by"]}
+                       for e in sorted(shared.values(), key=lambda e: (-e["count"], e["call"]))],   # a set's order differs per process
             "verify": ({"summary": verify["summary"], "run": verify["run"]} if verify else None)}
 
 

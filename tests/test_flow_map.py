@@ -335,6 +335,33 @@ def test_the_bytes_do_not_depend_on_the_hash_seed(tmp_path):
     assert outs[0] == outs[1] == outs[2]
 
 
+def test_a_panel_with_several_shared_calls_gives_the_same_bytes_in_every_process(tmp_path):
+    """Found on the real demo data: a panel lists the calls of a step, which are a set; with ONE shared call per panel
+    (the fixture above) the order cannot differ, with several it did, from one process to the next."""
+    import os, pathlib, subprocess, sys
+    run = fixture_run()
+    extra = [("GET /api/currency", 300), ("GET /api/data", 80), ("GET /api/shipping", 40)]
+    for flow in run.flows[2:5]:                                    # Open A, B, C
+        for c, _ in extra:
+            flow.transitions[0].api_calls.append({"method": c.split()[0], "path": c.split()[1], "status": 200, "count": 1})
+    for c, n in extra:
+        run.production_heat["shared_calls"].append({"call": c, "count": n, "route": c.split()[1], "shared_by": 3,
+                                                    "steps": ["Open A", "Open B", "Open C"], "flows": [3, 4, 5]})
+    d = tmp_path / "run"
+    d.mkdir()
+    (d / "flows.json").write_text(json.dumps(run.to_json()), encoding="utf-8")
+    root = pathlib.Path(__file__).resolve().parents[1]
+    outs = set()
+    for seed in ("1", "2", "3", "4", "5", "6"):
+        out = tmp_path / f"s{seed}.html"
+        subprocess.run([sys.executable, "-m", "flowscout.cli", "map", "--run", str(d), "--out", str(out)], check=True, cwd=root,
+                       env={**os.environ, "PYTHONHASHSEED": seed}, capture_output=True)
+        outs.add(out.read_bytes())
+    assert len(outs) == 1
+    panel = flow_map._panel({**build(run)}, "service:recommendation")
+    counts = [s["count"] for s in panel["shared"]]
+    assert len(counts) == 4 and counts == sorted(counts, reverse=True)       # by count, the busiest first
+
 def test_nothing_is_fetched_no_request_data_query_value_or_local_path_is_on_the_page(tmp_path):
     run = fixture_run()
     t = run.flows[0].transitions[0]
