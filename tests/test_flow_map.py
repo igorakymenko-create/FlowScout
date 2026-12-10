@@ -10,7 +10,7 @@ from flowscout.cli import main
 from tests.test_blast import fp, make_run, step
 
 KAFKA = [{"system": "kafka", "destination": "orders"}]
-COMMON = ["frontend", "flagd"]                                       # in every step with a footprint: the entry layer
+COMMON = ["frontend", "flagd"]                                       # in every step with a footprint: "used by every page"
 
 
 def with_pairs(footprint, pairs):
@@ -85,17 +85,19 @@ def test_browser_telemetry_is_not_drawn_at_all_and_the_page_says_so():
     assert "frontend-web" not in html and "Browser telemetry" in html
 
 
-def test_components_every_step_with_a_footprint_touches_are_the_entry_layer_without_lines():
+def test_components_every_observed_step_touches_are_critical_and_drawn_without_lines_from_the_steps():
     data = build()
-    assert data["entry"] == ["service:flagd", "service:frontend"]
+    assert data["critical"] == {"entry": [], "business": [], "every": ["service:flagd", "service:frontend"]}     # no by_call: one group
     html = flow_map.render(data)
-    assert "touched by every observed step" in html
+    assert "used by every page" in html and "a failure here affects the" in html
     assert not re.search(r'<path class="edge[^"]*" data-a="s\d+" data-b="service:(frontend|flagd)"', html)
 
 
-def test_a_run_with_fewer_than_five_steps_with_a_footprint_has_no_entry_layer():
+def test_a_run_with_fewer_than_five_observed_steps_has_no_critical_block():
     run = make_run([step("Open cart", with_pairs(fp(COMMON + ["cart"], instances=[]), []), [{"method": "GET", "path": "/c", "status": 200, "count": 1}])])
-    assert flow_map.build([("r", run, "d")])["entry"] == []
+    data = flow_map.build([("r", run, "d")])
+    assert data["critical"] == {"entry": [], "business": [], "every": []}
+    assert "used by every page" not in flow_map.render(data)
 
 
 # ------------------------------------------------------------------------------- pairs
@@ -175,7 +177,9 @@ def test_each_kind_of_grey_is_said_in_words_on_the_step():
     assert [s[n]["status"] for n in ("Open shop", "Click about", "Click login", "Click legacy")] == ["partial", "no_requests", "untraced", "unrecorded"]
     html = flow_map.render(data)
     assert "partial: a request had not finished" in html
-    assert "no data — the page may have been loaded earlier (prefetch / cache)" in html
+    assert "this click sent no request to the backend;" in html
+    assert "the page was shown from the app&#x27;s cache or without new data" in html
+    assert "prefetch" not in html.lower()                                  # the A1 probe found none: the page must not name it
     assert "requests made, not traced" in html and "calls not recorded" in html
 
 
@@ -273,10 +277,10 @@ def test_the_panel_of_a_component_lists_the_hottest_step_first_with_count_rank_a
 def test_a_panel_is_sorted_by_heat_then_the_steps_without_a_match(tmp_path):
     run = fixture_run()
     data = build(run)
-    rows = data["panel"]["service:flagd"]["rows"]                        # the entry layer: every step with a footprint
+    rows = data["panel"]["service:flagd"]["rows"]                        # a critical component: every step with a footprint
     labels = [r["label"] for r in rows]
     assert labels[:2] == ["Open cart", "Place order"] and set(labels[2:]) == {"Open A", "Open B", "Open C", "Open shop"}
-    assert data["panel"]["service:flagd"]["entry"] is True
+    assert data["panel"]["service:flagd"]["critical"] is True
 
 
 def test_the_calls_shared_with_other_steps_are_listed_once_on_top_of_the_panel():
@@ -480,11 +484,13 @@ def test_in_the_browser_the_payment_panel_lists_place_order_with_count_rank_and_
     pg.click('.comp[data-comp="service:payment"]')
 
 
-def test_in_the_browser_an_entry_layer_component_dims_every_other_component(page):
+def test_in_the_browser_a_critical_component_dims_every_other_component_and_its_panel_says_what_it_is(page):
     pg, _ = page
     pg.click('.entry-n[data-comp="service:flagd"]')
     assert "service:cart" in dimmed(pg, ".comp") and "db:redis@v:6379" in dimmed(pg, ".comp")
-    assert "Entry layer" in pg.inner_text("#panel")
+    text = pg.inner_text("#panel")
+    assert text.splitlines()[1].startswith("affects all 5 observed steps") and "not tested" in text
+    assert "show all 6 steps" in text                                      # the sixth is the partial one: it touches it too
     pg.click('.entry-n[data-comp="service:flagd"]')
 
 
@@ -497,3 +503,266 @@ def test_in_the_browser_the_sort_button_reorders_the_steps_by_heat_and_back(page
     assert y(order) < y(cart)                                              # the heat order: Place order (40) before Open cart (30)
     pg.click("#sortheat")
     assert y(cart) < y(order)
+
+
+# =============================================================================== version 3: critical components and routes
+def piece(services, db=False):
+    return fp(services, dbs=["postgresql"] if db else [], instances=["postgresql@pg:5432"] if db else [])
+
+
+def split_run(project="split-project"):
+    """6 observed steps, three named calls each (A, B, C). frontend-proxy and frontend are on every piece (18 of 18);
+    gateway on A and B (12 of 18: exactly two thirds); search on A and on B in five steps (11 of 18); product-catalog
+    and its database on A only (6 of 18). Every one of them is in every step."""
+    flows = []
+    for n in range(6):
+        a = ["frontend-proxy", "frontend", "product-catalog", "gateway", "search"]
+        b = ["frontend-proxy", "frontend", "gateway"] + (["search"] if n < 5 else [])
+        c = ["frontend-proxy", "frontend"]
+        footprint = with_pairs(fp(sorted(set(a + b + c + ["image-provider"])), dbs=["postgresql"], instances=["postgresql@pg:5432"]),
+                               [("product-catalog", "db:postgresql@pg:5432")])
+        footprint["by_call"] = {"calls": {"GET /api/a": piece(a, True), "GET /api/b": piece(b), "GET /api/c": piece(c)},
+                                "unattributed": piece(["image-provider"])}        # the page's own asset requests
+        calls = [{"method": "GET", "path": p, "status": 200, "count": 1} for p in ("/api/a", "/api/b", "/api/c")]
+        flows.append([step(f"Step {n}", footprint, calls, sig=f"step-{n}")])
+    run = make_run(*flows)
+    run.project = project
+    return run
+
+
+def test_with_by_call_the_every_page_components_split_at_two_thirds_of_the_named_requests():
+    data = flow_map.build([("r", split_run(), "d")])
+    assert data["critical"]["entry"] == ["service:frontend", "service:frontend-proxy", "service:gateway"]
+    assert data["critical"]["business"] == ["db:postgresql@pg:5432", "service:image-provider", "service:product-catalog", "service:search"]
+    assert data["critical"]["every"] == []
+    assert data["shares"]["service:gateway"] == [12, 18, 0, 6]           # exactly two thirds of the named requests: entry
+    assert data["shares"]["service:search"] == [11, 18, 0, 6]            # just below: business
+    assert data["shares"]["service:frontend-proxy"] == [18, 18, 0, 6] and data["shares"]["service:product-catalog"] == [6, 18, 0, 6]
+    assert data["shares"]["service:image-provider"] == [0, 18, 6, 6]     # no named request, the page's own requests in every step
+
+
+def test_a_partial_step_does_not_take_a_component_out_of_the_every_page_set():
+    run = split_run()
+    partial = run.flows[0].transitions[0]
+    partial.backend_footprint = with_pairs(fp(["frontend"], status="partial", instances=[], found=1, total=2), [])        # lacks everything else
+    partial.backend_footprint["by_call"] = {"calls": {"GET /api/a": piece(["frontend"])}, "unattributed": piece([])}
+    data = flow_map.build([("r", run, "d")])
+    assert [s for s in data["steps"] if s["label"] == "Step 0"][0]["status"] == "partial"
+    assert data["observed_steps"] == 5 and "service:gateway" in data["critical"]["entry"] and "service:product-catalog" in data["critical"]["business"]
+
+
+def test_a_database_with_a_high_share_is_still_business_only_a_service_can_be_entry():
+    run = split_run()
+    for flow in run.flows:                                               # the database on every named request
+        for call, p in flow.transitions[0].backend_footprint["by_call"]["calls"].items():
+            p["db_systems"], p["db_instances"] = ["postgresql"], ["postgresql@pg:5432"]
+    data = flow_map.build([("r", run, "d")])
+    assert data["shares"]["db:postgresql@pg:5432"] == [18, 18, 0, 6]
+    assert "db:postgresql@pg:5432" in data["critical"]["business"]
+
+
+def test_a_critical_component_is_drawn_once_and_the_database_is_marked_in_its_column():
+    html = flow_map.render(flow_map.build([("r", split_run(), "d")]))
+    assert html.count('data-comp="db:postgresql@pg:5432"') == 1          # the box, in the databases column
+    assert re.search(r'<g class="comp db crit" data-comp="db:postgresql@pg:5432">', html)
+    assert html.count('data-ref="db:postgresql@pg:5432"') == 1           # the block names it, without a second box
+    assert "critical: every page needs it" in html
+    assert ">page assets</text>" in html and ">0/18</text>" not in html          # image-provider: reached by the page's own requests, not "0 of 18"
+    assert html.count('data-comp="service:product-catalog"') == 1        # a critical service: the block row, no box in the column
+    assert "entry: every request passes through" in html and "business: every page needs it" in html
+    assert not re.search(r'<path class="edge[^"]*" data-a="s\d+" data-b="service:(frontend|product-catalog|gateway)"', html)
+
+
+def test_the_line_to_a_database_starts_at_the_row_of_its_critical_service():
+    html = flow_map.render(flow_map.build([("r", split_run(), "d")]))
+    edge = re.search(r'data-a="service:product-catalog" data-b="db:postgresql@pg:5432" d="M(\d+),(\d+(?:\.\d+)?) ', html)
+    row = re.search(r'data-comp="service:product-catalog" x="\d+" y="(\d+)"', html)
+    assert edge and row and int(edge.group(1)) == flow_map.SVC_X + flow_map.SVC_W and float(edge.group(2)) == int(row.group(1)) - 4
+
+
+def test_selecting_follows_the_pairs_wherever_the_service_is_drawn():
+    data = flow_map.build([("r", split_run(), "d")])
+    lit = data["lit"]["db:postgresql@pg:5432"]                           # postgres -> product-catalog, in the critical block
+    assert "service:product-catalog" in lit["comps"] and len(lit["steps"]) == 6
+    assert "db:postgresql@pg:5432" in data["lit"]["service:product-catalog"]["comps"]
+    assert data["lit"]["service:frontend"]["comps"] == ["service:frontend"]          # no store: nothing else lights
+    other = build()                                                      # redis -> cart, a service in the column
+    assert "service:cart" in other["lit"]["db:redis@v:6379"]["comps"] and "db:redis@v:6379" in other["lit"]["service:cart"]["comps"]
+
+
+def test_the_panel_of_a_critical_component_has_the_facts_a_person_acts_on():
+    data = flow_map.build([("r", split_run(), "d")])
+    p = data["panel"]["service:product-catalog"]
+    assert p["critical"] and p["tier"] == "business" and p["observed"] == 6 and p["no_data"] == 0 and p["share"] == [6, 18, 0, 6]
+    assert p["uses"] == ["db:postgresql@pg:5432"] and p["verify"] is None
+    assert p["via"] == [{"call": "GET /api/a", "steps": 6}] and len(p["rows"]) == 6
+    q = data["panel"]["db:postgresql@pg:5432"]
+    assert q["used_by"] == ["service:product-catalog"] and q["critical"]
+    assert data["panel"]["service:frontend"]["tier"] == "entry"
+
+
+# ------------------------------------------------------------------------------- routes
+def routes_run():
+    """flow 1: Cart icon -> Go to Shopping Cart; 2: Cart icon (a beginning of both); 3: Cart icon -> Go to Shopping Cart -> Place Order;
+    4: /cart (a direct URL) -> Place Order. 1 and 2 end inside 3, so two routes are listed."""
+    f = lambda: with_pairs(fp(COMMON + ["cart"], dbs=["redis"], instances=["redis@v:6379"]), [("cart", "db:redis@v:6379")])   # noqa: E731
+    call = [{"method": "GET", "path": "/api/cart", "status": 200, "count": 1}]
+    icon, cart, order = ('Open "Cart icon"', "icon"), ('Open "Go to Shopping Cart"', "cart"), ('Click "Place Order"', "order")
+    direct = step('Open URL directly: "/cart"', f(), call, sig="direct")
+    direct.from_fp = "elsewhere"                                         # not a known state: the entry is a direct URL
+    run = make_run([step(*icon[:1], f(), call, sig=icon[1]), step(cart[0], f(), call, sig=cart[1])],
+                   [step(icon[0], f(), call, sig=icon[1])],
+                   [step(icon[0], f(), call, sig=icon[1]), step(cart[0], f(), call, sig=cart[1]), step(order[0], f(), call, sig=order[1])],
+                   [direct, step(order[0], f(), call, sig=order[1])])
+    return run
+
+
+def test_a_route_is_its_steps_in_words_and_a_beginning_of_a_longer_route_is_folded_into_it():
+    data = flow_map.build([("autonomous crawl", routes_run(), "d")])
+    assert [r["text"] for r in data["routes"]] == ["/cart → Place Order", "Home → Cart icon → Go to Shopping Cart → Place Order"]
+    long = data["routes"][1]
+    assert long["ends_also"] == [{"after": 1, "label": "Cart icon"}, {"after": 2, "label": "Go to Shopping Cart"}]
+    assert data["route_counts"] == {"total": 2, "crawler": 2, "scenario": 0, "folded": 2, "blocked_flows": 0}
+    assert long["origin"] == "found by the crawler" and len(long["steps"]) == 3
+
+
+def test_the_flows_of_a_handoff_scenario_are_one_route_in_order():
+    run = make_run([step("Click \"Add To Cart\"", fp(COMMON, instances=[]), [{"method": "POST", "path": "/api/cart", "status": 200, "count": 1}], sig="add")],
+                   [step("Click \"Place Order\"", fp(COMMON, instances=[]), [{"method": "POST", "path": "/api/checkout", "status": 200, "count": 1}], sig="order")])
+    run.config["handoff"] = {"steps": [{"action": "Add To Cart"}, {"action": "Place Order"}]}
+    data = flow_map.build([("scenario: Add To Cart → Place Order", run, "d")])
+    assert len(data["routes"]) == 1 and data["routes"][0]["kind"] == "scenario"
+    assert data["routes"][0]["text"] == "Home → Add To Cart → Place Order" and data["routes"][0]["flows"] == {"scenario: Add To Cart → Place Order": [1, 2]}
+    assert data["routes"][0]["origin"] == "from scenario: Add To Cart → Place Order"
+    assert data["route_counts"]["scenario"] == 1 and data["route_counts"]["crawler"] == 0
+    assert "routes: 1 (0 found by the crawler, 1 from scenarios)" in flow_map.render(data)
+
+
+def test_the_same_sequence_found_in_two_runs_is_one_route_and_says_where_it_came_from():
+    a, b = routes_run(), routes_run()
+    data = flow_map.build([("run one", a, "d1"), ("run two", b, "d2")])
+    assert len(data["routes"]) == 2 and set(data["routes"][1]["flows"]) == {"run one", "run two"}
+
+
+def test_the_heat_of_a_route_is_an_upper_bound_the_lowest_count_of_its_trusted_steps():
+    run = routes_run()
+    run.production_heat = {"source": "t", "period": {}, "sampled": False, "shared_calls": [], "steps": [
+        {"label": 'Open "Cart icon"', "flows": [3], "call": "GET /a", "count": 900, "confidence": "medium", "route": "/a", "shared_by": 1},
+        {"label": 'Click "Place Order"', "flows": [3, 4], "call": "POST /checkout", "count": 40, "confidence": "high", "route": "/checkout", "shared_by": 1},
+        {"label": 'Open "Go to Shopping Cart"', "flows": [3], "call": "GET /c", "count": 5, "confidence": "shared", "route": "/c", "shared_by": 3}]}
+    data = flow_map.build([("r", run, "d")])
+    long = next(r for r in data["routes"] if r["text"].startswith("Home"))
+    assert long["heat"] == {"bound": 40, "via": 'Click "Place Order"', "hottest": 900, "hottest_via": 'Open "Cart icon"'}   # not 900, and the shared 5 is no bound
+    html = flow_map.render(data)
+    assert "≤ 40 in production" in html and "bounded by Click &quot;Place Order&quot;" in html
+    assert [r["heat"] is not None for r in data["routes"]] == [True, True]
+    assert data["routes"][0]["heat"]["bound"] >= data["routes"][1]["heat"]["bound"]        # hottest first
+
+
+def test_routes_with_different_heat_come_hottest_first():
+    run = routes_run()
+    run.production_heat = {"source": "t", "period": {}, "sampled": False, "shared_calls": [], "steps": [
+        {"label": 'Open URL directly: "/cart"', "flows": [4], "call": "GET /cart", "count": 7, "confidence": "high", "route": "/cart", "shared_by": 1},
+        {"label": 'Click "Place Order"', "flows": [3], "call": "POST /checkout", "count": 40, "confidence": "high", "route": "/checkout", "shared_by": 1}]}
+    data = flow_map.build([("r", run, "d")])
+    assert [(r["text"].split(" → ")[0], r["heat"]["bound"]) for r in data["routes"]] == [("Home", 40), ("/cart", 7)]
+
+
+def test_a_route_without_a_trusted_step_has_no_heat_and_comes_last():
+    run = routes_run()
+    run.production_heat = {"source": "t", "period": {}, "sampled": False, "shared_calls": [], "steps": [
+        {"label": 'Open URL directly: "/cart"', "flows": [4], "call": "GET /cart", "count": 7, "confidence": "high", "route": "/cart", "shared_by": 1}]}
+    data = flow_map.build([("r", run, "d")])
+    assert [r["heat"] and r["heat"]["bound"] for r in data["routes"]] == [7, None]
+    assert "no production match" in flow_map.render(data)
+
+
+def test_the_verdict_of_a_verify_file_is_on_the_route_that_has_the_step(tmp_path):
+    v = verify_file(tmp_path, "service:cart", [{"flow_id": 3, "verdict": "confirmed", "impact": "broken"}])
+    data = flow_map.build([("r", routes_run(), "dirA")], verifies=[v])
+    long = next(r for r in data["routes"] if r["text"].startswith("Home"))
+    assert long["verify"] == [{"component": "service:cart", "verdict": "confirmed", "impact": "broken"}]
+    assert "cart: confirmed / broken" in flow_map.render(data)
+
+
+def test_the_header_counts_routes_and_the_per_run_table_is_collapsed():
+    html = flow_map.render(flow_map.build([("autonomous crawl", routes_run(), "d")]))
+    assert "routes: 2 (2 found by the crawler, 0 from scenarios)" in html
+    assert re.search(r"<details class=\"runs\"><summary>run details \(1 run\)</summary><table", html)
+    head = html.split('<details class="runs">')[0]
+    assert "<table" not in head and "flows</td>" not in head
+
+
+def test_blocked_crawler_flows_are_counted_and_not_drawn():
+    from flowscout.models import FlowStatus
+    run = routes_run()
+    run.flows[1].status = FlowStatus.BLOCKED
+    data = flow_map.build([("r", run, "d")])
+    assert data["route_counts"]["blocked_flows"] == 1 and "1 crawler flow(s) were blocked and are not drawn" in flow_map.render(data)
+
+
+def test_a_step_names_how_many_routes_it_is_on_instead_of_raw_flow_numbers():
+    data = flow_map.build([("r", routes_run(), "d")])
+    order = next(s for s in data["steps"] if s["label"] == 'Click "Place Order"')
+    assert order["routes"] == 2
+    html = flow_map.render(data)
+    assert "on 2 route(s)" in html and "flows: " not in html
+
+
+# ------------------------------------------------------------------------------- wording and the queue note
+def test_the_blind_spot_note_of_a_queue_is_inside_its_block_so_it_dims_with_it():
+    html = flow_map.render(build())
+    block = re.search(r'<g class="comp queue" data-comp="queue:kafka:orders">.*?</g>', html, re.S)
+    assert block and "consumers in separate traces, not in the footprint" in block.group(0)
+
+
+@pytest.fixture(scope="module")
+def routes_page(page, tmp_path_factory):
+    """A second page in the browser the `page` fixture already opened (two sync Playwright sessions cannot coexist)."""
+    out = tmp_path_factory.mktemp("routes") / "map.html"
+    run = routes_run()
+    run.production_heat = {"source": "t", "period": {}, "sampled": False, "shared_calls": [], "steps": [
+        {"label": 'Click "Place Order"', "flows": [3, 4], "call": "POST /checkout", "count": 40, "confidence": "high", "route": "/checkout", "shared_by": 1}]}
+    flow_map.write(out, [("autonomous crawl", run, "dirA")])
+    pg = page[0].context.browser.new_page()
+    pg.goto(out.as_uri())
+    yield pg
+    pg.close()
+
+
+def test_in_the_browser_selecting_a_route_numbers_its_steps_and_dims_the_rest(routes_page):
+    pg = routes_page
+    long_id = pg.eval_on_selector_all(".route", "els => els.filter(e => e.innerText.startsWith('Home')).map(e => e.getAttribute('data-route'))")[0]
+    pg.click(f'.route[data-route="{long_id}"]')
+    assert pg.eval_on_selector_all(".num", "els => els.map(e => e.textContent)") == ["1", "2", "3"]
+    assert pg.eval_on_selector_all(".num", "els => els.map(e => +e.getAttribute('x'))") == [flow_map.STEP_X - 6] * 3     # in the gutter left of the boxes
+    assert "Home → Cart icon → Go to Shopping Cart → Place Order" in pg.inner_text("#panel") and "≤ 40" in pg.inner_text("#panel")
+    assert "Also ends here" in pg.inner_text("#panel")
+    lit_steps = pg.eval_on_selector_all(".step:not(.dim)", "els => els.length")
+    assert lit_steps == 3 and pg.eval_on_selector_all(".step.dim", "els => els.length") == 1            # the direct URL step is not on it
+    pg.click(f'.route[data-route="{long_id}"]')                                                           # a second click clears it
+    assert pg.eval_on_selector_all(".num", "els => els.length") == 0 and pg.eval_on_selector_all(".dim", "els => els.length") == 0
+
+
+def test_in_the_browser_a_not_lit_queue_dims_together_with_its_note(page):
+    pg, _ = page
+    pg.click('.comp[data-comp="service:cart"]')
+    assert pg.eval_on_selector("text.blind", "e => !!e.closest('.dim')")
+    pg.click('.comp[data-comp="service:cart"]')
+
+
+def test_in_the_browser_the_script_raises_no_error_on_any_component_or_route(page, tmp_path):
+    out = tmp_path / "m.html"
+    flow_map.write(out, [("autonomous crawl", split_run(), "d")])
+    pg = page[0].context.browser.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(out.as_uri())
+    for sel in ('.entry-n[data-comp="service:image-provider"]', '.entry-n[data-comp="service:gateway"]', '.entry-n[data-ref="db:postgresql@pg:5432"]',
+                '.comp[data-comp="db:postgresql@pg:5432"]', '.route'):
+        pg.click(sel)
+        if "image-provider" in sel:
+            assert "no named request" in pg.inner_text("#panel") and "6 of 6 steps" in pg.inner_text("#panel")
+        pg.click(sel)
+    pg.close()
+    assert errors == []
