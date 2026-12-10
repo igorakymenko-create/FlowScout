@@ -892,6 +892,7 @@ def _footprint_conditions_note(run: RunResult) -> str:
 _HEAT_CONFIDENCE = {
     "high": "high", "medium": "medium &mdash; see note", "low": "low &mdash; page only, not ranked",
     "none": "no match",
+    "shared": "shared &mdash; used by several steps, not attributed to one, not ranked",
 }
 
 

@@ -175,13 +175,29 @@ def test_a_mutating_call_beats_a_read_and_a_call_few_steps_share_beats_a_shared_
     assert flow_row(ph, 1)["count"] == 1000 and flow_row(ph, 1)["confidence"] == "high"
 
 
-def test_a_call_shared_by_several_steps_is_medium_and_says_so(tmp_path):
+def shared_cart_run():
     run = make_run()
     run.flows[0].transitions = [step("View cart", "view-cart", [call("GET", "/api/cart")])]
     run.flows[1].transitions = [step("Cart again", "cart-again", [call("GET", "/api/cart")])]
-    _, ph = analyze(tmp_path, run)
+    return run
+
+
+def test_a_call_shared_by_several_steps_is_shared_says_so_and_is_not_attributed(tmp_path):
+    _, ph = analyze(tmp_path, shared_cart_run())
     row = flow_row(ph, 1)
-    assert row["confidence"] == "medium" and "shared: 4 UI steps" in row["note"]  # view-cart, cart-again and the two steps of flow 3
+    assert row["confidence"] == "shared" and "shared: 4 UI steps" in row["note"]  # view-cart, cart-again and the two steps of flow 3
+    assert row["count"] is not None and row["shared_by"] == 4                    # the number stays visible: "used by 4 steps"
+    assert row["rank"] is None and row["hot"] is False                          # but it is not a rank
+
+
+def test_a_shared_call_is_not_in_the_ranked_steps(tmp_path):
+    _, ph = analyze(tmp_path, shared_cart_run())
+    assert all(s["confidence"] != "shared" for s in ph["steps"])
+
+
+def test_a_step_specific_call_still_ranks_next_to_shared_ones(tmp_path):
+    _, ph = analyze(tmp_path)                                     # flow 2 posts to /api/cart: only its own step makes it
+    assert flow_row(ph, 2)["confidence"] in ("high", "medium") and flow_row(ph, 2)["rank"] is not None
 
 
 def test_duplicate_flows_get_no_row_and_ranks_follow_counts(tmp_path):
@@ -549,3 +565,15 @@ def test_parse_time_tolerates_any_fraction_length():
     assert a is not None and a.microsecond == 123456
     assert parse_time("2026-01-01T00:00:00.1Z").microsecond == 100000
     assert parse_time("2026-01-01T00:00:00.5+02:00").microsecond == 500000
+
+
+def test_two_steps_are_enough_to_make_a_call_shared_and_one_is_not(tmp_path):
+    run = make_run()
+    run.flows[0].transitions = [step("View cart", "view-cart", [call("GET", "/api/cart")])]
+    run.flows[1].transitions = [step("Cart again", "cart-again", [call("GET", "/api/cart")])]
+    run.flows[2].transitions = [step("Pay", "pay", [call("POST", "/api/checkout")])]
+    for extra in run.flows[3:]:
+        extra.transitions = []
+    _, ph = analyze(tmp_path, run)
+    assert flow_row(ph, 1)["shared_by"] == 2 and flow_row(ph, 1)["confidence"] == "shared"
+    assert flow_row(ph, 3)["shared_by"] == 1 and flow_row(ph, 3)["confidence"] != "shared"

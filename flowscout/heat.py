@@ -34,6 +34,10 @@ a Next.js server) may give its concrete `path` (url.path) instead. Ids in it
 are folded to a placeholder, and it is matched as a path, not a template, so
 it never ranks above medium confidence.
 
+A call that several UI steps make (`shared_by` >= 2, e.g. the page's own `GET /api/recommendations`) is confidence
+`shared`: the count is kept and shown as "used by N steps" and is NOT ranked, not "hot" and not a weight in
+`blast`, because it is the page's traffic, not the step's. A step whose only call is shared has no step-specific match.
+
 A CSV file is accepted too (columns `method,route,count`, `path` may replace
 `route`): `# key: value` header lines (period_from,
 period_to, source, query, sampled, count_unit, excluded_windows as JSON),
@@ -440,8 +444,10 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
                 confidence = "medium"
                 notes.append("the file gives no method for this route")
             if shared >= 2:
-                confidence = "medium"
-                notes.append(f"shared: {shared} UI steps make this call")
+                # A call many steps make says something about the page, not about this step: its count is shown
+                # ("used by N steps") but never attributed to the step as a rank, and it carries no weight in blast.
+                confidence = "shared"
+                notes.append(f"shared: {shared} UI steps make this call; not attributed to this step")
             return {**base, "call": call, "count": m["count"], "confidence": confidence, "route": m["route"],
                     "shared_by": shared, "note": "; ".join(notes)}
         page = _page_path(run, t)

@@ -136,6 +136,14 @@ def test_weight_counts_each_production_route_once_and_only_trusted_matches():
     assert c["weight"] == 100 and c["weighted_flows"] == 2          # shared route once; the low match carries no weight
 
 
+def test_a_shared_call_carries_no_weight_a_step_specific_one_does():
+    run = make_run([step("A", fp(["frontend", "payment"]), ids=("a",))], [step("B", fp(["frontend", "ad"]), ids=("b",))])
+    row = lambda i, count, conf: {"flow_id": i, "count": count, "confidence": conf, "call": "GET /api/x", "route": f"/api/{i}"}
+    heat_for(run, [row(1, 152, "shared"), row(2, 43, "high")])
+    b = blast.analyze(run)
+    assert comp(b, "service:payment")["weight"] is None and comp(b, "service:ad")["weight"] == 43
+
+
 def test_components_are_ranked_by_weight_unweighted_last():
     run = make_run([step("A", fp(["frontend", "payment"]), ids=("a",))], [step("B", fp(["frontend", "ad"]), ids=("b",))])
     heat_for(run, [{"flow_id": 1, "count": 7, "confidence": "high", "call": "POST /api/pay", "route": "/api/pay"}])
