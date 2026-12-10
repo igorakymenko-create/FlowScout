@@ -378,7 +378,7 @@ class _Matcher:
 
 # ------------------------------------------------------------ the analysis
 
-RULE = "own-call"                              # written into the stored section: older ones attributed differently
+RULE = "own-call-in-file"                              # written into the stored section: older ones attributed differently
 
 def _is_mutating(method: str) -> bool:
     return (method or "").upper() not in SAFE_METHODS
@@ -454,9 +454,9 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
         calls = [(c.get("method", ""), c.get("path", "")) for c in (s["calls"] or []) if c.get("path")]
         base = {"label": t.action_label, "flows": sorted(s["flows"])}
         if calls:
-            # Most specific call: the step's own over the page's, a mutating one over a read, then the one
-            # fewest steps share, then more literal path segments.
-            chosen = sorted(set(calls), key=lambda c: (not own(c), not _is_mutating(c[0]), users[identity(c)],
+            # Most specific call: the step's own over the page's; among its own, one the file has (a number
+            # exists for it); then a mutating one over a read, the one fewest steps share, more literal segments.
+            chosen = sorted(set(calls), key=lambda c: (not own(c), own(c) and lookup(c) is None, not _is_mutating(c[0]), users[identity(c)],
                                                        -sum(not _is_placeholder(x) for x in _segments(c[1])), c))[0]
             m = lookup(chosen)
             call = f"{chosen[0]} {chosen[1]}"

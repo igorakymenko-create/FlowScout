@@ -505,3 +505,12 @@ def test_an_image_that_really_fails_in_the_fault_run_is_still_a_signal():
     fine = {"method": "GET", "path": "/images/products/Kit.jpg", "status": 200, "count": 1}
     f = pair("touched", [step(0, calls=[call(), fine])], [step(0, calls=[call(), gone])])["flows"][0]
     assert f["fact"] == "changed" and any("Kit.jpg" in e["signal"] and e["fault"] == "http 404" for e in f["evidence"])
+
+
+def test_the_verdicts_carry_the_kind_and_time_of_the_fault():
+    ctl = [run("control", [flow(1, "touched", [step(0)])], OFF) for _ in range(2)]
+    flt = run("fault", [flow(1, "touched", [step(0, response=500)])], ON, fault_kind="errors", started_at="2026-12-10T10:00:00Z")
+    inputs = V.verify(ctl, flt)["inputs"]
+    assert inputs["fault_condition"]["kind"] == "errors" and inputs["fault_started_at"] == "2026-12-10T10:00:00Z"
+    old = V.verify(ctl, run("fault", [flow(1, "touched", [step(0, response=500)])], ON))["inputs"]
+    assert old["fault_condition"]["kind"] == "" and old["fault_started_at"] == ""

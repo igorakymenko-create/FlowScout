@@ -9,18 +9,21 @@ needed). Footprints read before those pairs existed fall back to step -> store l
 
 Layers over it, each from data produced elsewhere and only READ here:
 
-  heat    `RunResult.production_heat` (or a heat file matched in memory). Only an OBSERVED step with a step-specific
-          production match carries heat: its count and rank in text and as a fill. A call that several steps make is
-          the page's traffic, not the step's: it is listed once (panel, tooltip) as "used by N steps".
+  heat    `RunResult.production_heat` (or a heat file matched in memory). Only an OBSERVED step whose own call is in
+          the file has a number: "called N times in M min", and a fill. A page read is listed once (panel, tooltip) as
+          "used by N steps".
   blast   per run, which flows touch a component (tooltip).
-  verify  one or more `verify.json`: what really happened to the flows of the component that was broken, shown in the
-          component's panel and as colour on the steps when that component is selected.
+  verify  one or more `verify.json`: a fault experiment. The tested component gets a marker with the kind and date of
+          the fault; a step is coloured by the evidence ON THAT STEP (never by its flow's verdict), and a route says
+          which of its steps broke.
+
+On top, "key findings": a few sentences generated from the above that say no more than the data does.
 
 Routes: a flow is an ordered list of steps; a route is that list in words ("Home → Cart icon → Go to Shopping
 Cart"). Routes of all runs are one set (the same sequence of steps found twice is one route); the flows of a handoff
 scenario are one route (the session passes from one to the next); a route that is the beginning of a longer one is
-folded into it ("also ends here"). A route's heat is an UPPER BOUND: the lowest count among its steps that carry
-trusted heat (a route cannot be hotter than its rarest step).
+folded into it ("also ends here"). A route carries NO number: how often a whole route is taken is not known (a traffic
+file counts calls). Order: routes a fault test affected, then routes that change something, then the rest by name.
 
 Honesty on the page itself: a step is grey for one of three reasons, said in words on the step: "partial" (a request
 had not finished: dashed lines), "no data" (the click sent no request to the backend) and "not traced / not read". An
@@ -64,8 +67,26 @@ STATUS_TEXT = {
     "not_found": "trace not found in the backend",
     "not_run": "step did not run",
 }
-LEGEND_ROUTES = ("route numbers are a ceiling from its steps, not how often the route was taken; "
-                 "real route frequency needs session data (not available)")
+ROUTES_NOTE = "how often a whole route is taken is unknown (needs session data)"
+ORDER_RULE = ("Routes a fault test affected come first (broken, degraded, quiet failure), then routes that change "
+              "something (cart, order), then the rest, alphabetically.")
+FAULT_NOTE = "Fault markers are past experiments with a date, not the live state of the system."
+# a step's state in a fault experiment, worst first
+STATES = ("broken", "degraded", "backend_only", "not_reached", "unknown", "no_change", "consistent")
+CHANGED = STATES[:4]
+STATE_WORD = {
+    "broken": "broke",
+    "degraded": "degraded",
+    "backend_only": "quiet failure: backend only",
+    "not_reached": "not reached after the failure",
+    "unknown": "could not be judged",
+    "no_change": "no change",
+    "consistent": "consistent (not expected to change)",
+}
+KIND_DID = {"stopped": "stopped", "errors": "returned errors", "latency": "slowed down", "other": "faulted",
+            "": "broken in a test (type not recorded)"}
+KIND_MARK = {"stopped": "stopped", "errors": "returned errors", "latency": "slowed down", "other": "other fault",
+             "": "type not recorded"}
 NO_DATA_LINES = ("this click sent no request to the backend;", "the page was shown from the app's cache or without new data")
 NO_DATA_LONG = " ".join(NO_DATA_LINES)
 LAYER_NOTES = (
@@ -73,27 +94,26 @@ LAYER_NOTES = (
     "passed through, not who called whom. Lines from a service to a database or queue come from that service's own "
     "spans; footprints read before this existed show step-to-store lines (dotted).",
     "Service-to-service calls are not drawn (they need the parent span of each call).",
-    "Heat is the production count of a step's own call, only for observed steps. A step's own call is one that changes "
+    "A step's number is the production count of its own call, only for observed steps. A step's own call is one that changes "
     "something (POST, PUT, PATCH, DELETE) or reads one object (its route has a parameter). Every other read (a header "
-    "cart, recommendations, a list) is the page's work and gives no step a number; no number is not 'unused'.",
+    "cart, recommendations, a list) is the page's work and gives no step a number; no number is not 'unused'. Among "
+    "a step's own calls, one the traffic file has is preferred.",
     "A step's number counts ALL calls of that route, from every step and every visitor: steps that make the same call "
     "carry the same number, which is not any one step's share.",
     "The rule for a step's own call can be wrong: a read with a parameter that every page makes (/api/users/{id}, "
     "/{locale}/menu) is taken for the step's own. A GraphQL operation counts as a step's own only when one step makes it, "
     "and its number is of the whole GraphQL route, all operations together.",
     "How often users took a route is not known: that needs session data (not available), a traffic file counts calls.",
+    FAULT_NOTE,
     "Consumers of a queue (e.g. Kafka `accounting`, `fraud-detection`) run in separate traces and are not in the "
     "footprint: a fault of a consumer cannot show here.",
     "'Used by every page' means the footprint of every observed step contains the component. It is a candidate for a "
     "single point of failure, not a proof: only a fault experiment shows what breaks.",
-    "A route's number is a ceiling: the lowest count among its steps that carry one. A step with no number does not "
-    "lower it, so the route was taken at most that often, possibly far less. Routes with only one distinct call are "
-    "not ranked.",
     "Browser telemetry (the page's own tracing SDK) exists in the data and is not a backend component: it is not drawn.",
     "A grey step has no complete footprint: its lack of lines proves nothing about what the backend did.",
 )
 
-ROW, ROW_TALL = 30, 58
+ROW, ROW_TALL, LINE = 30, 58, 15
 STEP_X, STEP_W = 34, 470                  # the 34 px on the left are for the route numbers
 ENTRY_X, SVC_X, SVC_W = 650, 650, 210
 STORE_X, STORE_W = 900, 230
@@ -206,6 +226,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
     calls_map: dict[str, dict] = {}               # "METHOD path" -> the route of the traffic file it matches
     blast_per_run, heat_per_run = {}, {}
     raw_routes: list[dict] = []                    # one per flow (crawler) / per scenario (all its flows)
+    flow_steps: dict[tuple, list] = {}             # (run label, flow id) -> its step keys, in order
     blocked_flows = 0
     for label, run, _ in runs:
         if heat_data is not None:                  # a file given for this map wins over what the run stored
@@ -236,6 +257,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                     pages.append(page)
                 key = (page, t.action_norm_signature)
                 keys.append(key)
+                flow_steps.setdefault((label, flow.id), []).append(key)
                 seen, why = blast_mod.classify_step(t)
                 status = _status(t, seen, why)
                 fp = t.backend_footprint or {}
@@ -243,7 +265,8 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                     order.append(key)
                     steps[key] = {"page": page, "label": _short(t.action_label), "full_label": t.action_label,
                                   "components": set(), "pairs": None, "split": None, "calls": set(), "status": status,
-                                  "flows": {}, "heat": None, "page_calls": [], "own_unmatched": [], "choice": _choice_key(t, page)}
+                                  "flows": {}, "heat": None, "page_calls": [], "own_unmatched": [], "own_action": False,
+                                  "choice": _choice_key(t, page)}
                 st = steps[key]
                 if _STATUS_RANK[status] > _STATUS_RANK[st["status"]]:
                     st["status"] = status
@@ -297,7 +320,11 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
             continue
         if st["heat"] is not None and st["heat"].get("confidence") not in ("high", "medium"):
             st["heat"] = None                        # shared / page / low / none: no step-specific match
-        if st["status"] == "observed" and not st["heat"]:
+        for c in st["calls"]:
+            method, _, rest = c.partition(" ")
+            hit = calls_map.get(f"{method} {rest.split(' ')[0]}")
+            st["own_action"] |= heat_mod.is_own(method, hit["route"] if hit else rest.split(" ")[0])
+        if not st["heat"]:
             for c in sorted(st["calls"]):
                 method, _, rest = c.partition(" ")
                 hit = calls_map.get(f"{method} {rest.split(' ')[0]}")
@@ -316,7 +343,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
     counts = sorted({s["heat"]["count"] for s in step_list if s["heat"] and s["heat"].get("count") is not None}, reverse=True)
     for st in step_list:
         if st["heat"]:
-            st["heat"]["rank"] = counts.index(st["heat"]["count"]) + 1
+            st["heat"]["level"] = counts.index(st["heat"]["count"]) + 1        # for the fill and the order, never shown
 
     comps: dict[str, dict] = {}
     for st in step_list:
@@ -344,6 +371,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                   "otel_status": run.otel_status, "heat": _heat_summary(heat_per_run[label]),
                   "flows": sum(1 for f in run.flows if f.status.value == "unique")} for label, run, _ in runs],
         "pages": pages, "steps": step_list,
+        "flow_steps": {k: [steps[x]["id"] for x in v] for k, v in flow_steps.items()},
         "components": [comps[c] for c in sorted(comps)],
         "pairs": [list(p) for p in pairs_all],
         "critical": {tier: sorted(c for c, x in tiers.items() if x == tier) for tier in ("entry", "business", "every")},
@@ -353,12 +381,21 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
         "call_users": users,
         "same_count": {of: sum(1 for s in step_list if s["heat"] and s["heat"]["of"] == of)
                        for of in sorted({s["heat"]["of"] for s in step_list if s["heat"]})},
-        "ranks": len(counts),
+        "levels": len(counts),
         "blast": {label: _blast_summary(b) for label, b in blast_per_run.items()},
     }
     data["groups"] = _groups(step_list)
-    data["verify"] = _verify_layers(verifies, runs, step_list)
-    data["routes"], data["route_counts"] = _routes(raw_routes, steps, step_list, runs[0][1].start_url, data["verify"], blocked_flows)
+    data["verify"] = _verify_layers(verifies, runs, data["flow_steps"])
+    data["experiments"] = _experiments(data["verify"])
+    has_heat = any(r["heat"] for r in data["runs"])
+    minutes = next((m for m in (_minutes(r["heat"]) for r in data["runs"] if r["heat"]) if m), None)
+    data["when"] = f"in {minutes} min" if minutes else "in the period"
+    for st in step_list:
+        st["number"] = _number_text(st, data["when"], has_heat)
+        st["same_api"] = max(data["same_count"].get(st["heat"]["of"], 0) - 1, 0) if st["heat"] else 0
+        found = [(x["component"], x["states"][st["id"]]) for x in data["experiments"] if st["id"] in x["states"]]
+        st["tests"] = sorted(found, key=lambda f: (STATES.index(f[1]), f[0]))
+    data["routes"], data["route_counts"] = _routes(raw_routes, steps, step_list, runs[0][1].start_url, data, blocked_flows)
     on_routes: dict[str, int] = {}
     for r in data["routes"]:
         for sid in set(r["steps"]):
@@ -368,6 +405,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
     data["no_backend_data"] = sum(1 for s in step_list if not s["components"])
     data["lit"] = {c["id"]: connected(data, c["id"]) for c in data["components"]}
     data["panel"] = {c["id"]: _panel(data, c["id"]) for c in data["components"]}
+    data["findings"] = _findings(data, has_heat)
     return data
 
 
@@ -400,11 +438,10 @@ def _human(label: str) -> str:
     return _short(text, 60)
 
 
-def _routes(raw, steps, step_list, start_url: str, verify_layers, blocked: int):
+def _routes(raw, steps, step_list, start_url: str, data: dict, blocked: int):
     """One set of routes for the reader. A route is an ordered list of steps; the same sequence found in two runs is one
     route; the flows of a handoff scenario are one route; a route that is the beginning of a longer one is not listed
-    but noted on the longer ("also ends here"). Heat is an UPPER BOUND: the lowest count among the steps that carry
-    trusted heat, with the step that bounds it."""
+    but noted on the longer ("also ends here"). A route has no number: only its actions have one."""
     key_id = {k: s["id"] for k, s in steps.items()}
     by_id = {s["id"]: s for s in step_list}
     merged: dict[tuple, dict] = {}
@@ -426,44 +463,45 @@ def _routes(raw, steps, step_list, start_url: str, verify_layers, blocked: int):
         crawler = "crawler" in m["kinds"]
         scen = sorted(lab for lab, k in m["origins"].items() if k == "scenario")
         origin = ("found by the crawler" + ("; also from " + "; ".join(scen) if scen else "")) if crawler else "from " + "; ".join(scen)
-        hot = [(by_id[sid]["heat"]["count"], by_id[sid]["label"], by_id[sid]["heat"]["of"])
-               for sid in dict.fromkeys(ids) if by_id[sid]["heat"]]
-        heat, heat_text = None, "no production data"
-        if hot:
-            low = min(hot, key=lambda x: x[0])
-            calls = len({of for _, _, of in hot})           # two opens of a product are ONE count, not two bounds
-            heat = {"bound": low[0], "via": low[1], "call": low[2], "calls": calls, "ranked": calls >= 2}
-            heat_text = (f"≤ {low[0]} in production · bounded by {low[1]}: all calls of {low[2]}" if calls >= 2 else
-                         f"only one action here has production data: all calls of {low[2]}, {low[0]}; "
-                         "the route itself was taken at most that often")
-        verdicts = []
-        for layer in verify_layers:
-            if not layer["matched"]:
+        effects, quiet, states = [], [], {}
+        for x in data["experiments"]:
+            at: dict[int, str] = {}                       # position on the route -> the worst state seen there
+            for label, fids in m["flows"].items():
+                offset = 0
+                for fid in fids:
+                    for i, state in enumerate(x["flows"].get((label, fid), [])):
+                        pos = offset + i
+                        if pos not in at or STATES.index(state) < STATES.index(at[pos]):
+                            at[pos] = state
+                    offset += len(data["flow_steps"].get((label, fid), []))
+            if not at:
                 continue
-            hits = [layer["steps"][sid] for sid in ids if sid in layer["steps"]]
-            if hits:
-                best = min(hits, key=lambda v: (_VERDICT_RANK.get(v["verdict"], 9), IMPACT_ORDER.index(v["impact"]) if v.get("impact") in IMPACT_ORDER else 9))
-                verdicts.append({"component": layer["component"], "verdict": best["verdict"], "impact": best.get("impact") or ""})
+            for pos, state in at.items():
+                sid = ids[pos]
+                if sid not in states or STATES.index(state) < STATES.index(states[sid][0]):
+                    states[sid] = (state, x["name"])
+            head = f'Fault test: {x["name"]} {x["did"]}'
+            worst = min(at.values(), key=STATES.index)
+            if worst in CHANGED:
+                first = min(p for p, state in at.items() if state == worst)
+                effects.append({"component": x["component"], "state": worst, "position": first + 1,
+                                "text": f'{head} → step {first + 1} ({_human(by_id[ids[first]]["full_label"])}) {STATE_WORD[worst]}'})
+            else:
+                quiet.append(f"{head}: {STATE_WORD[worst]} on this route")
+        effects.sort(key=lambda e: (STATES.index(e["state"]), e["component"]))
+        changes = any(by_id[sid]["heat"] and heat_mod._is_mutating(by_id[sid]["heat"]["of"].split(" ")[0]) for sid in ids)
         ends_also = [{"after": len(a), "label": _human(by_id[a[-1]]["full_label"])} for a in seqs if is_prefix(a, ids)]
         comps_on = sorted(set().union(*(by_id[sid]["components"] for sid in ids)))
         routes.append({"text": text, "kind": "crawler" if crawler else "scenario", "origin": origin, "steps": list(ids), "flows": m["flows"],
-                       "heat": heat, "heat_text": heat_text, "verify": sorted(verdicts, key=lambda v: v["component"]), "ends_also": ends_also,
+                       "actions": [{"label": _human(by_id[sid]["full_label"]), "number": by_id[sid]["number"]} for sid in ids],
+                       "effects": effects, "quiet": quiet, "changes": changes, "states": states, "ends_also": ends_also,
                        "lit": {"steps": sorted(set(ids)), "comps": comps_on}})
-    routes.sort(key=lambda r: (_route_group(r), -r["heat"]["bound"] if _route_group(r) == 0 else 0, r["text"]))
+    routes.sort(key=lambda r: (STATES.index(r["effects"][0]["state"]) if r["effects"] else len(STATES) + (not r["changes"]), r["text"]))
     for n, r in enumerate(routes):
         r["id"] = f"r{n}"
     counts = {"total": len(routes), "crawler": sum(1 for r in routes if r["kind"] == "crawler"),
               "scenario": sum(1 for r in routes if r["kind"] == "scenario"), "folded": len(folded), "blocked_flows": blocked}
     return routes, counts
-
-
-ROUTE_GROUPS = ("two or more production counts: highest ceiling first", "one production count only: not ranked",
-                "no production data")
-
-
-def _route_group(route) -> int:
-    heat = route["heat"]
-    return 2 if not heat else 0 if heat["ranked"] else 1
 
 
 def _groups(step_list) -> list[dict]:
@@ -491,27 +529,137 @@ def _blast_summary(b):
             for c in b["components"]}
 
 
-def _verify_layers(verifies, runs, step_list) -> list[dict]:
+def _minutes(heat) -> int | None:
+    start, end = (heat_mod.parse_time((heat.get("period") or {}).get(k)) for k in ("from", "to"))
+    return round((end - start).total_seconds() / 60) if start and end else None
+
+
+def _number_text(st: dict, when: str, has_heat: bool) -> str:
+    """What a step says where a number would be, in words."""
+    if st["status"] != "observed":
+        return "no data" if st["status"] == "no_requests" else STATUS_TEXT[st["status"]]
+    if st["heat"]:
+        return f'called {st["heat"]["count"]} times {when}'
+    if not has_heat:
+        return ""
+    if st["own_action"]:
+        return "no production data for its own action"
+    return "loads page data only (no own action)" if st["calls"] else "no production data"
+
+
+def _flow_states(result: dict, n: int) -> list[str]:
+    """The state of each of the `n` steps of one flow in a fault experiment, from the evidence ON the step."""
+    fact = result.get("fact")
+    if fact == "unchanged":
+        return ["consistent" if result.get("verdict") == "consistent" else "no_change"] * n
+    evidence = result.get("evidence") or []
+    if fact != "changed" or not evidence:
+        return ["unknown"] * n
+    cascade = set(result.get("cascade_steps") or [])
+    unobserved = {u.get("step") for u in result.get("unobserved") or []}
+    out = []
+    for i in range(n):
+        impacts = [e.get("impact") for e in evidence if e.get("step") == i and e.get("impact") in IMPACT_ORDER]
+        out.append(min(impacts, key=IMPACT_ORDER.index) if impacts else "not_reached" if i in cascade
+                   else "unknown" if i in unobserved else "no_change")
+    return out
+
+
+def _verify_layers(verifies, runs, flow_steps) -> list[dict]:
     out = []
     for path in verifies:
         try:
             v = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise MapError(f"cannot read {Path(path).name}: {exc!r}") from exc
-        ref = ((v.get("inputs") or {}).get("reference") or {}).get("run", "")
+        inputs = v.get("inputs") or {}
+        ref = (inputs.get("reference") or {}).get("run", "")
         label = next((lab for lab, _, src in runs if _same_dir(src, ref)), None)
-        per_step: dict[str, dict] = {}
-        if label is not None:
-            result = {f["flow_id"]: f for f in v.get("flows", [])}
-            for st in step_list:
-                hits = [result[f] for f in st["flows"].get(label, []) if f in result]
-                if hits:
-                    best = min(hits, key=lambda r: (_VERDICT_RANK.get(r["verdict"], 9),
-                                                    IMPACT_ORDER.index(r["impact"]) if r.get("impact") in IMPACT_ORDER else 9))
-                    per_step[st["id"]] = {"verdict": best["verdict"], "impact": best.get("impact") or ""}
-        out.append({"component": v.get("component", ""), "run": label, "summary": (v.get("summary") or {}).get("verdicts", {}),
-                    "steps": per_step, "matched": label is not None})
-    return sorted(out, key=lambda x: x["component"])
+        flows = {}                                       # flow id -> (step ids, state of each, did it change)
+        for f in v.get("flows", []):
+            ids = flow_steps.get((label, f.get("flow_id")))
+            if ids:
+                flows[f["flow_id"]] = (ids, _flow_states(f, len(ids)), f.get("fact") == "changed")
+        kind = (inputs.get("fault_condition") or {}).get("kind", "")
+        out.append({"component": v.get("component", ""), "run": label, "matched": label is not None, "flows": flows,
+                    "kind": kind if kind in KIND_DID else "", "date": str(inputs.get("fault_started_at", ""))[:10]})
+    return sorted(out, key=lambda x: (x["component"], x["kind"], x["date"], x["run"] or ""))
+
+
+def _experiments(layers) -> list[dict]:
+    """One experiment per (component, kind of fault): the same fault tried on several runs is one fact."""
+    merged: dict[tuple, dict] = {}
+    for v in layers:
+        if not v["matched"]:
+            continue
+        x = merged.setdefault((v["component"], v["kind"]), {
+            "component": v["component"], "kind": v["kind"], "name": v["component"].split(":", 1)[-1], "did": KIND_DID[v["kind"]],
+            "mark": KIND_MARK[v["kind"]], "dates": set(), "states": {}, "flows": {}, "replayed": 0, "changed": 0, "unjudged": 0})
+        x["dates"].add(v["date"] or "date not recorded")
+        for fid, (ids, states, changed) in sorted(v["flows"].items()):
+            x["flows"][(v["run"], fid)] = states
+            x["replayed"] += 1
+            x["changed"] += changed
+            x["unjudged"] += all(s == "unknown" for s in states)
+            for sid, state in zip(ids, states):
+                if sid not in x["states"] or STATES.index(state) < STATES.index(x["states"][sid]):
+                    x["states"][sid] = state
+    out = []
+    for key in sorted(merged):
+        x = merged[key]
+        x["dates"] = sorted(x["dates"])
+        out.append(x)
+    return out
+
+
+def _listed(names, most: int = 4) -> str:
+    names = list(dict.fromkeys(names))
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
+def _test_sentence(data: dict, x: dict) -> str:
+    """What one fault experiment showed, in one sentence."""
+    parts = []
+    for state, verb in (("broken", "broke"), ("degraded", "degraded"),
+                        ("backend_only", "failed quietly (the page looks the same, the backend did not do its job)")):
+        names = [_human(s["full_label"]) for s in data["steps"] if x["states"].get(s["id"]) == state]
+        if names:
+            parts.append(f"{_listed(names)} {verb}")
+    said = "; ".join(parts) if parts else "no change seen"
+    tail = f'{x["changed"]} of {x["replayed"]} replayed flows changed' + (f', {x["unjudged"]} could not be judged' if x["unjudged"] else "")
+    return f'Fault test, {", ".join(x["dates"])}: {x["name"]} {x["did"]} → {said} ({tail}).'
+
+
+def _findings(data: dict, has_heat: bool) -> list[str]:
+    """The answers on top of the page. Each sentence says only what the data says, and says what is missing."""
+    out = []
+    numbered = [s for s in data["steps"] if s["heat"]]
+    if not has_heat:
+        out.append("No production numbers were given: which action is the most frequent is unknown.")
+    elif not numbered:
+        out.append("No step on this map has a production number of its own: which action is the most frequent is unknown.")
+    else:
+        top = max(s["heat"]["count"] for s in numbered)
+        for of in sorted({s["heat"]["of"] for s in numbered if s["heat"]["count"] == top}):
+            names = [_human(s["full_label"]) for s in numbered if s["heat"]["of"] == of]
+            out.append(f'Most frequent action among the steps on this map: {of}, called {top} times {data["when"]}, made by '
+                       f'{len(names)} step{"s" if len(names) != 1 else ""}: {_listed(names, 3)}.')
+    critical = sorted(c for tier in data["critical"].values() for c in tier)
+    if critical:
+        tested = {x["component"] for x in data["experiments"]}
+        name = lambda c: c.split(":", 1)[1]                                                    # noqa: E731
+        yes, no = [name(c) for c in critical if c in tested], [name(c) for c in critical if c not in tested]
+        out.append(f'Every step with backend data touches: {", ".join(name(c) for c in critical)}. '
+                   + (f'Fault-tested: {", ".join(yes)} (below). Not tested: {", ".join(no) or "none"}.' if yes
+                      else "None of them was fault-tested.")
+                   + " Only a fault test shows what breaks without them.")
+    out += [_test_sentence(data, x) for x in data["experiments"]] or ["No fault test was run."]
+    out += [f'A fault test of {v["component"].split(":", 1)[-1]} was given, but no run on this map matches it: not shown.'
+            for v in data["verify"] if not v["matched"]]
+    if data["no_backend_data"]:
+        out.append(f'No backend data for {data["no_backend_data"]} of {len(data["steps"])} steps (grey: the step made no backend '
+                   "request, was not traced or its trace was not read; the reason is on each step).")
+    return out
 
 
 def _same_dir(a: str, b: str) -> bool:
@@ -554,20 +702,18 @@ def _panel(data: dict, comp: str) -> dict:
     steps = {s["id"]: s for s in data["steps"]}
     by_id = {c["id"]: c for c in data["components"]}
     lit = connected(data, comp)
-    verify = next((v for v in data["verify"] if v["component"] == comp and v["matched"]), None)
+    tests = [x for x in data["experiments"] if x["component"] == comp]
     rows, shared = [], {}
     for sid in lit["steps"]:
         s = steps[sid]
         h = s["heat"] or {}
         rows.append({"id": sid, "label": s["label"], "page": s["page"], "status": s["status"], "flows": {k: v for k, v in s["flows"].items()},
-                     "count": h.get("count"), "rank": h.get("rank"), "call": h.get("of", ""),
-                     "same": data["same_count"].get(h.get("of"), 0),
-                     "verdict": (verify["steps"].get(sid) or {}).get("verdict") if verify else None,
-                     "impact": (verify["steps"].get(sid) or {}).get("impact") if verify else None})
+                     "count": h.get("count"), "number": s["number"], "call": h.get("of", ""), "same": s["same_api"],
+                     "states": [STATE_WORD[x["states"][sid]] for x in tests if sid in x["states"]]})
         for e in data["shared_calls"]:
             if e["call"] in s["page_calls"] or e["call"] in s["calls"] or s["label"] in e["steps"]:
                 shared[e["call"]] = e
-    rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, r["status"] != "observed", r["label"]))
+    rows.sort(key=lambda r: (r["count"] is None, -(r["count"] or 0), r["status"] != "observed", r["label"]))
     via: dict[str, int] = {}
     for s in data["steps"]:
         for call, in_piece in (s["split"] or {}).items():
@@ -580,7 +726,7 @@ def _panel(data: dict, comp: str) -> dict:
             "via": [{"call": k, "steps": n} for k, n in sorted(via.items(), key=lambda kv: (-kv[1], kv[0]))][:6],
             "shared": [{"call": e["call"], "count": e["count"], "used_by": e["shared_by"]}
                        for e in sorted(shared.values(), key=lambda e: (-e["count"], e["call"]))],   # a set's order differs per process
-            "verify": ({"summary": verify["summary"], "run": verify["run"]} if verify else None)}
+            "tests": [_test_sentence(data, x) for x in tests], "when": data["when"]}
 
 
 # ----------------------------------------------------------------------------------------------------- drawing
@@ -589,7 +735,8 @@ def _esc(x) -> str:
 
 
 def _row_height(step) -> int:
-    return ROW_TALL if step["status"] == "no_requests" else ROW
+    base = ROW_TALL if step["status"] == "no_requests" else ROW
+    return base + LINE * bool(step["same_api"]) + LINE * bool(step["tests"])
 
 
 CRIT_GROUPS = (("entry", "entry: every request passes through"), ("business", "business: every page needs it"),
@@ -613,7 +760,7 @@ def _layout(data: dict) -> dict:
         y += 8
     height_steps = y
     heat_pos, yy = {}, 70
-    for s in sorted(data["steps"], key=lambda s: ((s["heat"] or {}).get("rank") is None, (s["heat"] or {}).get("rank") or 0,
+    for s in sorted(data["steps"], key=lambda s: ((s["heat"] or {}).get("level") is None, (s["heat"] or {}).get("level") or 0,
                                                   s["status"] != "observed", s["label"], s["id"])):
         heat_pos[s["id"]] = yy
         yy += _row_height(s) + 4
@@ -632,6 +779,7 @@ def _layout(data: dict) -> dict:
         return (sum(ys) / len(ys) if ys else 1e9, c["id"])
     services.sort(key=bary)
     stores.sort(key=bary)
+    tested = {x["component"] for x in data["experiments"]}
     rows, crit_y, cy = [], {}, 112
     for tier, head in CRIT_GROUPS:
         ids = data["critical"][tier]
@@ -642,22 +790,28 @@ def _layout(data: dict) -> dict:
         for cid in [c for c in ids if c.startswith("service:")] + [c for c in ids if not c.startswith("service:")]:
             rows.append({"kind": "row" if cid.startswith("service:") else "ref", "comp": cid, "y": cy})
             crit_y[cid] = cy - 4
-            cy += 17
+            cy += 17 + (LINE if cid in tested and cid.startswith("service:") else 0)
         cy += 6
     crit_h = (cy - 52) if rows else 0
     svc_y0 = 52 + crit_h + 24 if rows else 70
-    svc_y = {c["id"]: svc_y0 + i * ROW for i, c in enumerate(services)}
-    store_y = {c["id"]: 80 + i * (ROW + 20) for i, c in enumerate(stores)}
-    bottom = max(height_steps, svc_y0 + len(services) * ROW + 20, 80 + len(stores) * (ROW + 20) + 20)
+    svc_y, sy = {}, svc_y0
+    for c in services:
+        svc_y[c["id"]] = sy
+        sy += ROW + (LINE if c["id"] in tested else 0)
+    store_y, ty = {}, 80
+    for c in stores:
+        store_y[c["id"]] = ty
+        ty += ROW + 20 + (LINE if c["id"] in tested else 0)
+    bottom = max(height_steps, sy + 20, ty + 20)
     return {"pos": pos, "heat_pos": heat_pos, "centre": centre, "pages_y": pages_y, "svc_y": svc_y, "store_y": store_y,
             "crit_rows": rows, "crit_h": crit_h, "crit_y": crit_y, "height": bottom + 30, "services": services, "stores": stores}
 
 
-def _heat_fill(rank, ranks) -> str:
-    """A sequential scale on the RANK (1 = darkest). Light enough that the text stays readable."""
-    if rank is None:
+def _heat_fill(level, levels) -> str:
+    """A sequential scale on the order of the counts (1 = darkest). Light enough that the text stays readable."""
+    if level is None:
         return ""
-    t = 1.0 if ranks <= 1 else (ranks - rank) / (ranks - 1)
+    t = 1.0 if levels <= 1 else (levels - level) / (levels - 1)
     r, g, b = (round(232 - 150 * t), round(240 - 110 * t), round(254 - 40 * t))
     return f"#{r:02x}{g:02x}{b:02x}"
 
@@ -713,13 +867,13 @@ def _edges(data, lay) -> list[str]:
 
 def render(data: dict, title: str = "") -> str:
     lay = _layout(data)
-    ranks = data["ranks"]
+    levels = data["levels"]
     has_heat = any(r["heat"] for r in data["runs"])
     out = ['<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">', f"<title>{_esc(title or data['app'] + ' — flow map')}</title>",
            _STYLE, "</head><body>"]
     out.append(_header(data))
-    out.append(_legend(has_heat, ranks, bool(lay["crit_rows"])))
-    out.append('<div class="bar"><button id="sortheat" type="button">sort steps by heat</button> '
+    out.append(_legend(has_heat, bool(lay["crit_rows"]), bool(data["experiments"])))
+    out.append('<div class="bar"><button id="sortheat" type="button">sort steps by how often called</button> '
                '<span id="sortnote"></span></div>')
     out.append('<div class="wrap"><div class="mapbox">')
     out.append(f'<svg id="map" xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{lay["height"]}" '
@@ -731,8 +885,9 @@ def render(data: dict, title: str = "") -> str:
     for page, py in lay["pages_y"].items():
         out.append(f'<text class="page" data-page="1" x="{STEP_X}" y="{py + 14}">{_esc(page)}</text>')
     group_of = {m: g for g in data["groups"] for m in g["members"]}
+    names = {x["component"]: x["name"] for x in data["experiments"]}
     for s in data["steps"]:
-        out.append(_step_node(s, lay, ranks, has_heat, group_of, data["same_count"]))
+        out.append(_step_node(s, lay, levels, group_of, data["same_count"], names))
     out.append("</g>")
     out.append('<g id="components">')
     if lay["crit_rows"]:
@@ -741,11 +896,12 @@ def render(data: dict, title: str = "") -> str:
         out.append(_comp_node(data, c, SVC_X, lay["svc_y"][c["id"]], SVC_W))
     for c in lay["stores"]:
         out.append(_comp_node(data, c, STORE_X, lay["store_y"][c["id"]], STORE_W))
-    out.append("</g></svg></div>")
+    out.append("</g>")
+    out.append('<g id="faults">' + "".join(_fault_markers(data, lay)) + "</g>")
+    out.append("</svg></div>")
     out.append('<aside id="side">' + _routes_html(data) +
                '<div id="panel"><h2>Component panel</h2><p class="hint">Click a component to see which steps stand behind it, '
-               "how often users take them, and what happened to them when it was broken. Click a route to see its steps in order.</p></div></aside></div>")
-    out.append(_verify_panel(data))
+               "how often they are called, and what happened to them in a fault test. Click a route to see its steps in order.</p></div></aside></div>")
     out.append("<h2>What this map does not show</h2><ul>" + "".join(f"<li>{_esc(n)}</li>" for n in LAYER_NOTES) + "</ul>")
     out.append(f'<script id="data" type="application/json">{_data_json(data, lay)}</script>')
     out.append(_SCRIPT)
@@ -753,18 +909,24 @@ def render(data: dict, title: str = "") -> str:
     return "\n".join(out)
 
 
-def _step_node(s, lay, ranks, has_heat, group_of, same_count) -> str:
+def _cons_text(name: str, state: str, more: int) -> str:
+    return f"⚡ {name} test: {STATE_WORD[state]}" + (f" (+{more} more test{'s' if more > 1 else ''})" if more else "")
+
+
+def _step_node(s, lay, levels, group_of, same_count, names) -> str:
     y = lay["pos"][s["id"]]
     h = _row_height(s)
     cls = "step" + ("" if s["status"] == "observed" else " grey" + (" nodata" if s["status"] in ("no_requests", "unrecorded") else ""))
+    worst = s["tests"][0] if s["tests"] and s["tests"][0][1] in CHANGED else None
+    default_f = f"f-{worst[1]}" if worst else ""
+    cons = _cons_text(names[worst[0]], worst[1], sum(1 for t in s["tests"][1:] if t[1] in CHANGED)) if worst else ""
     heat = s["heat"]
-    fill = _heat_fill(heat["rank"], ranks) if heat else ""
+    fill = _heat_fill(heat["level"], levels) if heat else ""
     tip = [s["label"], f'on {s["routes"]} route(s)' if s["routes"] else "on no listed route"]
     if s["status"] != "observed":
         tip.append(STATUS_TEXT[s["status"]] + ((" — " + NO_DATA_LONG) if s["status"] == "no_requests" else ""))
     elif heat:
-        tip.append(f'production: {heat["count"]} calls of {heat["of"]} in the period')
-        tip.append(f'rank {heat["rank"]} (1 = the most called among steps with production data)')
+        tip.append(f'{heat["count"]} calls of {heat["of"]} in the period of the traffic file, from every step and every caller')
         if same_count.get(heat["of"], 0) > 1:
             tip.append(f'the same count on {same_count[heat["of"]]} steps: the total of that call, not this step\'s share')
     elif s["own_unmatched"]:
@@ -772,30 +934,57 @@ def _step_node(s, lay, ranks, has_heat, group_of, same_count) -> str:
     elif s["page_calls"]:
         tip.append("no number: its calls are reads of the page, not of one object, so not this step's own: "
                    + ", ".join(s["page_calls"]))
-    elif has_heat:
-        tip.append("no production match")
+    for comp, state in s["tests"]:
+        tip.append(f"fault test of {names[comp]}: {STATE_WORD[state]}")
     g = group_of.get(s["id"])
     if g is not None:
         tip.append("one of: " + g["label"])
-    right = ""
-    if s["status"] != "observed":
-        right = STATUS_TEXT[s["status"]] if s["status"] != "no_requests" else "no data"
-    elif heat:
-        right = f'prod {heat["count"]} · rank {heat["rank"]}'
-    elif s["page_calls"] and not s["own_unmatched"]:
-        right = "page calls only, no number"
-    elif has_heat:
-        right = "no production match"
-    parts = [f'<g class="{cls}" data-step="{s["id"]}" data-y="{y}" data-h="{h}">',
-             f'<rect x="{STEP_X}" y="{y}" width="{STEP_W}" height="{h}" rx="4"' + (f' style="fill:{fill}"' if fill else "") + "/>",
-             f'<text class="lbl" x="{STEP_X + 8}" y="{y + 19}">{_esc(("▸ " if g else "") + s["label"])}</text>']
-    if right:
-        parts.append(f'<text class="note{" hot" if heat else ""}" x="{STEP_X + STEP_W - 8}" y="{y + 19}" text-anchor="end">{_esc(right)}</text>')
+    parts = [f'<g class="{cls}{" " + default_f if default_f else ""}" data-step="{s["id"]}" data-y="{y}" data-h="{h}" data-f="{default_f}">',
+             f'<rect class="box" x="{STEP_X}" y="{y}" width="{STEP_W}" height="{h}" rx="4"' + (f' style="fill:{fill}"' if fill else "") + "/>",
+             f'<rect class="stripe" x="{STEP_X}" y="{y}" width="6" height="{h}"/>',
+             f'<text class="lbl" x="{STEP_X + 12}" y="{y + 19}">{_esc(("▸ " if g else "") + s["label"])}</text>']
+    if s["number"]:
+        parts.append(f'<text class="note{" hot" if heat else ""}" x="{STEP_X + STEP_W - 8}" y="{y + 19}" text-anchor="end">{_esc(s["number"])}</text>')
+    low = y + 19
     if s["status"] == "no_requests":
-        parts.append(f'<text class="nodata-l" x="{STEP_X + 8}" y="{y + 36}">{_esc(NO_DATA_LINES[0])}</text>'
-                     f'<text class="nodata-l" x="{STEP_X + 8}" y="{y + 50}">{_esc(NO_DATA_LINES[1])}</text>')
+        parts.append(f'<text class="nodata-l" x="{STEP_X + 12}" y="{y + 36}">{_esc(NO_DATA_LINES[0])}</text>'
+                     f'<text class="nodata-l" x="{STEP_X + 12}" y="{y + 50}">{_esc(NO_DATA_LINES[1])}</text>')
+        low = y + 50
+    if s["same_api"]:
+        low += LINE
+        parts.append(f'<text class="same" x="{STEP_X + STEP_W - 8}" y="{low}" text-anchor="end">same API as {s["same_api"]} other step'
+                     f'{"s" if s["same_api"] > 1 else ""}</text>')
+    if s["tests"]:
+        low += LINE
+        parts.append(f'<text class="cons" x="{STEP_X + 12}" y="{low}" data-default="{_esc(cons)}">{_esc(cons)}</text>')
     parts.append(f'<title>{_esc(chr(10).join(tip))}</title></g>')
     return "".join(parts)
+
+
+def _fault_label(data, comp: str) -> list[str]:
+    return [f'⚡ fault test: {x["mark"]}, {", ".join(x["dates"])}' for x in data["experiments"] if x["component"] == comp]
+
+
+def _fault_markers(data, lay) -> list[str]:
+    """The tested components, marked in a layer of their own: no selection dims it. A mark and an outline, not a colour."""
+    out = []
+    comps = {c["id"]: c for c in data["components"]}
+    for cid in sorted({x["component"] for x in data["experiments"]} & set(comps)):
+        lines = _fault_label(data, cid)
+        if cid in lay["svc_y"] or cid in lay["store_y"]:
+            x, y, w = (SVC_X, lay["svc_y"][cid], SVC_W) if cid in lay["svc_y"] else (STORE_X, lay["store_y"][cid], STORE_W)
+            top = _comp_height(comps[cid])
+            box = (x - 3, y - 2, w + 6, top + LINE + 2)
+            tx, ty = x + 8, y + top + 9
+        else:
+            row = next((r for r in lay["crit_rows"] if r.get("comp") == cid and r["kind"] == "row"), None)
+            if row is None:
+                continue
+            box = (ENTRY_X + 4, row["y"] - 12, SVC_W - 8, 17 + LINE - 1)
+            tx, ty = ENTRY_X + 12, row["y"] + 13
+        out.append(f'<g class="fault" data-fault="{_esc(cid)}"><rect x="{box[0]}" y="{box[1]}" width="{box[2]}" height="{box[3]}" rx="5"/>'
+                   f'<text x="{tx}" y="{ty}">{_esc(lines[0] + (f" (+{len(lines) - 1})" if len(lines) > 1 else ""))}</text></g>')
+    return out
 
 
 def _critical_block(data, lay) -> str:
@@ -829,6 +1018,10 @@ def _critical_block(data, lay) -> str:
     return "".join(parts)
 
 
+def _comp_height(c) -> int:
+    return ROW - 2 + (10 if c["kind"] == "queue" or c["critical"] else 0)
+
+
 def _comp_node(data, c, x, y, w) -> str:
     name = c["id"].split(":", 1)[1]
     blast_lines = []
@@ -839,9 +1032,9 @@ def _comp_node(data, c, x, y, w) -> str:
     users = _services_of_store(data, c["id"]) if c["kind"] != "service" else []
     tip = [c["id"]] + ([f"used by service(s): {', '.join(u.split(':', 1)[1] for u in users)}"] if users else []) + \
           (["critical: in the footprint of every observed step"] if c["critical"] else []) + \
-          [f"touched by {len(c['steps'])} step(s)"] + blast_lines
+          [f"touched by {len(c['steps'])} step(s)"] + blast_lines + _fault_label(data, c["id"])
     queue, crit = c["kind"] == "queue", c["critical"]
-    h = ROW - 2 + (10 if queue or crit else 0)
+    h = _comp_height(c)
     out = [f'<g class="comp {c["kind"]}{" crit" if crit else ""}" data-comp="{_esc(c["id"])}"><rect x="{x}" y="{y}" width="{w}" height="{h}" rx="4"/>'
            f'<text x="{x + 8}" y="{y + 16}">{_esc(name)}</text>']
     if crit:
@@ -852,40 +1045,43 @@ def _comp_node(data, c, x, y, w) -> str:
     return "".join(out)
 
 
+def _action_text(action: dict) -> str:
+    return action["label"] + (f" — {action['number']}" if action["number"] else "")
+
+
 def _routes_html(data) -> str:
-    rows, group = [], None
-    has_heat = any(r["heat"] for r in data["routes"])
+    rows = []
     for r in data["routes"]:
-        h = r["heat"]
-        if has_heat and _route_group(r) != group:
-            group = _route_group(r)
-            rows.append(f'<h3 class="rg">{_esc(ROUTE_GROUPS[group])}</h3>')
-        if h and h["ranked"]:
-            heat = (f'<span class="rh">≤ {h["bound"]} in production</span> '
-                    f'<span class="hint">· bounded by {_esc(h["via"])}: all calls of {_esc(h["call"])}</span>')
-        else:
-            heat = f'<span class="hint">{_esc(r["heat_text"])}</span>'
-        verdicts = "".join(f'<span class="rv v-{_esc(v["verdict"])}">{_esc(v["component"].split(":", 1)[-1])}: {_esc(v["verdict"])}'
-                           f'{" / " + _esc(v["impact"]) if v["impact"] else ""}</span> ' for v in r["verify"])
+        effects = "".join(f'<div class="fx fx-{e["state"]}">{_esc(e["text"])}</div>' for e in r["effects"])
+        quiet = "".join(f'<div class="hint">{_esc(q)}</div>' for q in r["quiet"])
+        actions = "".join(f"<li>{_esc(_action_text(a))}</li>" for a in r["actions"])
         ends = "".join(f'<div class="hint">also ends here: after step {e["after"]} ({_esc(e["label"])})</div>' for e in r["ends_also"])
-        rows.append(f'<div class="route" data-route="{r["id"]}"><div class="rt">{_esc(r["text"])}</div>'
-                    f'<div class="hint">{_esc(r["origin"])}</div><div>{heat} {verdicts}</div>{ends}</div>')
+        rows.append(f'<div class="route" data-route="{r["id"]}"><div class="rt">{_esc(r["text"])}</div>{effects}{quiet}'
+                    f'<ol>{actions}</ol><div class="hint">{_esc(r["origin"])}</div>{ends}</div>')
     body = "".join(rows) or '<p class="hint">no route</p>'
-    return f'<div id="routes"><h2>Routes ({len(data["routes"])})</h2>{body}</div>'
+    return (f'<div id="routes"><h2>Routes ({len(data["routes"])})</h2><p class="hint">{_esc(ORDER_RULE)} '
+            f'Note: {_esc(ROUTES_NOTE)}.</p>{body}</div>')
 
 
 def _data_json(data, lay) -> str:
     by_id = {s["id"]: s for s in data["steps"]}
+    # for each tested component, what each step shows when it is selected
+    faults: dict[str, dict] = {}
+    for x in data["experiments"]:
+        for sid, state in x["states"].items():
+            cur = faults.setdefault(x["component"], {}).get(sid)
+            if cur is None or STATES.index(state) < STATES.index(cur[0]):
+                faults[x["component"]][sid] = [state, _cons_text(x["name"], state, 0)]
     slim = {
-        "lit": data["lit"], "panel": data["panel"], "verify": [{k: v for k, v in layer.items()} for layer in data["verify"]],
+        "lit": data["lit"], "panel": data["panel"], "faults": faults,
         "ypage": lay["pos"], "yheat": lay["heat_pos"], "centre": lay["centre"], "stepx": STEP_X,
         "rows": {s["id"]: _row_height(s) for s in data["steps"]},
         "groups": [{"label": g["label"], "members": [{"id": m, "label": by_id[m]["label"]} for m in g["members"]]} for g in data["groups"]],
         "comp_to_group": {m: g["label"] for g in data["groups"] for m in g["members"]},
-        "routes": {r["id"]: {"text": r["text"], "origin": r["origin"], "steps": r["steps"], "lit": r["lit"], "heat_text": r["heat_text"],
-                             "verify": r["verify"], "ends_also": r["ends_also"],
-                             "rsteps": [{"label": by_id[sid]["label"], "count": (by_id[sid]["heat"] or {}).get("count"),
-                                         "rank": (by_id[sid]["heat"] or {}).get("rank"), "call": (by_id[sid]["heat"] or {}).get("of"), "status": by_id[sid]["status"]} for sid in r["steps"]]}
+        "routes": {r["id"]: {"text": r["text"], "origin": r["origin"], "steps": r["steps"], "lit": r["lit"],
+                             "effects": r["effects"], "quiet": r["quiet"], "ends_also": r["ends_also"],
+                             "states": {sid: [state, _cons_text(name, state, 0)] for sid, (state, name) in r["states"].items()},
+                             "actions": [_action_text(a) for a in r["actions"]]}
                    for r in data["routes"]},
     }
     return json.dumps(slim, sort_keys=True).replace("</", "<\\/")
@@ -923,8 +1119,6 @@ def _header(data) -> str:
         rows.append(f'<tr><td title="project: {_esc(r["project"])}">{_esc(r["label"])}</td><td>{r["flows"]} flows</td>'
                     f'<td>{_esc(r["started_at"] or "")}</td><td>{_esc(build)}</td><td>{_esc(r["otel_status"] or "")}</td>'
                     f'<td>{_esc(heat_txt)}</td></tr>')
-    n_steps = len(data["steps"])
-    nb = data["no_backend_data"]
     rc = data["route_counts"]
     extra = []
     if rc["folded"]:
@@ -932,18 +1126,16 @@ def _header(data) -> str:
     if rc["blocked_flows"]:
         extra.append(f'{rc["blocked_flows"]} crawler flow(s) were blocked and are not drawn')
     return (f'<h1>{_esc(data["app"])}</h1><div class="start">{_esc(data["start_url"])}</div>'
-            f'<div class="routesline"><b>routes: {rc["total"]} ({rc["crawler"]} found by the crawler, {rc["scenario"]} from scenarios)</b>'
+            '<div class="findings"><h2>Key findings</h2><ul>' + "".join(f"<li>{_esc(f)}</li>" for f in data["findings"]) + "</ul></div>"
+            + "".join(f'<div class="numbers">{_esc(line)}</div>' for line in dict.fromkeys(_numbers_line(r["heat"]) for r in runs))
+            + f'<div class="routesline"><b>routes: {rc["total"]} ({rc["crawler"]} found by the crawler, {rc["scenario"]} from scenarios)</b>'
             + (f' <span class="hint">· {_esc("; ".join(extra))}</span>' if extra else "") + "</div>"
-            + "".join(f'<div class="numbers">{_esc(line)}</div>'
-                      for line in dict.fromkeys(_numbers_line(r["heat"]) for r in runs))
-            + f'<div class="coverage"><b>no backend data for {nb} of {n_steps} steps</b> '
-            f'(grey: the step made no backend request, was not traced or its trace was not read; the reason is on each step)</div>'
-            f'<details class="runs"><summary>run details ({len(runs)} run{"s" if len(runs) != 1 else ""})</summary>'
+            + f'<details class="runs"><summary>run details ({len(runs)} run{"s" if len(runs) != 1 else ""})</summary>'
             '<table class="hdr"><tr><th>run</th><th>flows</th><th>started</th><th>build</th><th>footprint</th><th>heat</th></tr>'
             + "".join(rows) + "</table></details>")
 
 
-def _legend(has_heat: bool, ranks: int, has_crit: bool = False) -> str:
+def _legend(has_heat: bool, has_crit: bool = False, has_tests: bool = False) -> str:
     items = ['<span class="lg"><i class="sw step-sw"></i> step observed</span>',
              '<span class="lg"><i class="sw grey-sw"></i> grey: no complete data (reason on the step)</span>',
              '<span class="lg"><i class="sw line-sw"></i> touches (not "calls")</span>',
@@ -953,28 +1145,26 @@ def _legend(has_heat: bool, ranks: int, has_crit: bool = False) -> str:
     if has_crit:
         items.append('<span class="lg"><i class="sw crit-sw"></i> critical: used by every page</span>')
     if has_heat:
-        items.append('<span class="lg"><i class="sw heat-sw"></i> darker blue = hotter in production (rank, see the number)</span>')
-    return ('<div class="legend">' + " ".join(items)
-            + (f'<div class="routes-legend">{_esc(LEGEND_ROUTES)}</div>' if has_heat else "") + "</div>")
-
-
-def _verify_panel(data) -> str:
-    if not data["verify"]:
-        return ""
-    lines = []
-    for v in data["verify"]:
-        where = f'run "{v["run"]}"' if v["matched"] else "no run given matches this verify file: not drawn"
-        verdicts = ", ".join(f"{k} {n}" for k, n in sorted(v["summary"].items()) if n) or "no flow"
-        lines.append(f'<li><b>{_esc(v["component"])}</b> broken: {_esc(verdicts)} ({_esc(where)}). Select that component to see it.</li>')
-    return "<h2>Failure layer (verify)</h2><ul>" + "".join(lines) + "</ul>"
+        items.append('<span class="lg"><i class="sw heat-sw"></i> darker blue = called more often in production</span>')
+    tests = ""
+    if has_tests:
+        tests = ('<div class="legend-tests">In a fault test (stripe and outline): '
+                 '<span class="lg"><i class="sw s-broken"></i> red: broke</span>'
+                 '<span class="lg"><i class="sw s-degraded"></i> orange: degraded</span>'
+                 '<span class="lg"><i class="sw s-backend_only"></i> amber: quiet failure — the page looks fine, '
+                 'the backend did not do its job</span>'
+                 '<span class="lg"><i class="sw s-consistent"></i> green: consistent, not expected to change and did not (when selected)</span>'
+                 '<span class="lg">no colour: no change, or could not be judged</span>'
+                 '<span class="lg">⚡ dashed outline: the component the fault was made on</span></div>')
+    return '<div class="legend">' + " ".join(items) + tests + "</div>"
 
 
 _STYLE = """<style>
 body{font:13px/1.4 system-ui,sans-serif;margin:16px;color:#1d2330;background:#fff}
 h1{font-size:28px;margin:0}h2{font-size:14px;margin:14px 0 6px}.start{color:#586174;margin:2px 0 6px;font-size:13px}
 .routesline{margin:4px 0}
-.numbers{margin:4px 0;font-weight:600}.routes-legend{font-size:12px;margin-top:3px}h3.rg{font-size:11px;color:#586174;margin:8px 0 4px;text-transform:uppercase}
-.coverage{margin:4px 0 8px;padding:5px 8px;background:#fff6e0;border:1px solid #e6c36b;display:inline-block}
+.numbers{margin:4px 0;font-size:12px;color:#586174}.legend-tests{font-size:12px;margin-top:3px}
+.findings{border:1px solid #35507c;border-radius:6px;padding:6px 14px;margin:8px 0;max-width:1100px;font-size:15px}.findings h2{margin:2px 0 4px}.findings ul{margin:0;padding-left:18px}.findings li{margin:3px 0}
 details.runs{margin:4px 0 8px}details.runs summary{cursor:pointer;color:#586174;font-size:12px}
 table.hdr{border-collapse:collapse;margin:4px 0 8px}table.hdr td,table.hdr th{border:1px solid #cfd5df;padding:3px 8px;text-align:left;font-size:12px}
 .legend{margin:6px 0}.lg{margin-right:14px;font-size:12px}.sw{display:inline-block;width:22px;height:10px;vertical-align:middle;margin-right:4px}
@@ -984,11 +1174,12 @@ table.hdr{border-collapse:collapse;margin:4px 0 8px}table.hdr td,table.hdr th{bo
 .bar{margin:4px 0}button{font:12px system-ui}
 .wrap{display:flex;gap:12px;align-items:flex-start}.mapbox{overflow:auto;flex:1 1 auto;border:1px solid #d9dee7;background:#fcfdff}
 #side{flex:0 0 360px;display:flex;flex-direction:column;gap:10px}
-#routes,#panel{border:1px solid #d9dee7;padding:8px 10px;background:#fff;overflow:auto}#routes{max-height:330px}#panel{max-height:520px}
+#routes,#panel{border:1px solid #d9dee7;padding:8px 10px;background:#fff;overflow:auto}#routes{max-height:520px}#panel{max-height:520px}
 #routes h2,#panel h2{margin-top:0}
 .route{padding:5px 6px;margin:0 0 4px;border:1px solid #e3e7ee;border-radius:4px;cursor:pointer;font-size:12px}.route:hover{background:#f4f6fa}
-.route.sel{border-color:#1f4fd8;background:#eef3ff}.rt{font-weight:600}.rh{color:#0d2f73;font-weight:600}
-.rv{font-size:11px;padding:0 4px;border-radius:3px;background:#eee;margin-left:2px}.rv.v-confirmed{background:#f8c9c4}.rv.v-consistent,.rv.v-no_effect{background:#d9efd9}.rv.v-silent{background:#fff3c4}
+.route.sel{border-color:#1f4fd8;background:#eef3ff}.rt{font-weight:600}.route ol{margin:3px 0;padding-left:18px}
+.fx{margin:3px 0;padding:3px 6px;border-left:6px solid;font-weight:600}.fx-broken,.fx-not_reached{border-color:#b3261e;background:#fbe3e1}
+.fx-degraded{border-color:#e8710a;background:#fdeadb}.fx-backend_only{border-color:#c9a400;background:#fcf4cc}
 #panel table{border-collapse:collapse;width:100%;font-size:12px}#panel td,#panel th{border-bottom:1px solid #e3e7ee;padding:3px 4px;text-align:left;vertical-align:top}
 #panel .sh{background:#f4f6fa;padding:4px 6px;margin:4px 0;font-size:12px}#panel .crit-line{background:#fff7ed;border:1px solid #c2410c;padding:5px 7px;margin:4px 0}.hint{color:#586174}
 #panel details{margin:6px 0}#panel summary{cursor:pointer;color:#35507c}
@@ -996,16 +1187,21 @@ svg{display:block}
 text{font-size:12px;fill:#1d2330}text.col{font-weight:600;font-size:14px}text.page{fill:#586174;font-size:11px;font-style:italic}
 text.note{fill:#6a7385;font-size:11px}text.note.hot{fill:#0d2f73;font-weight:600}text.blind{fill:#8a5a00;font-size:10px}text.nodata-l{fill:#7a5a00;font-size:11px;font-style:italic}
 text.num{fill:#1f4fd8;font-weight:700;font-size:12px}
-.step rect{fill:#e8f0fe;stroke:#5b7bd5}.step.grey rect{fill:#ececec;stroke:#aaa}.step.grey text.lbl{fill:#666}.step.nodata rect{fill:#f4f1e8;stroke:#c9b87a;stroke-dasharray:4 3}
+.step rect.box{fill:#e8f0fe;stroke:#5b7bd5}.step rect.stripe{fill:none}.step.grey rect.box{fill:#ececec;stroke:#aaa}.step.grey text.lbl{fill:#666}.step.nodata rect.box{fill:#f4f1e8;stroke:#c9b87a;stroke-dasharray:4 3}
 .comp rect{fill:#fff;stroke:#35507c}.comp.db rect{fill:#f3f8ee;stroke:#5c7f3a}.comp.queue rect{fill:#fff6e6;stroke:#b36b00}.comp,.step,.entry-n{cursor:pointer}
 .comp.crit rect{fill:#fff7ed;stroke:#c2410c;stroke-width:2}text.crit-tag{fill:#9a3412;font-size:10px}
 .crit rect{fill:#fff7ed;stroke:#c2410c;stroke-width:2}text.crit-t{font-weight:600;fill:#9a3412}text.crit-h{fill:#9a3412;font-size:10px;font-weight:600}
 text.entry-n{fill:#1d2330}text.entry-n:hover{text-decoration:underline}text.entry-n.ref{fill:#5c7f3a}
 .edge{fill:none;stroke:#5d6b82;opacity:.5;stroke-width:1.4}.edge.page{stroke:#c3cad6;opacity:.7}.edge.partial{stroke:#999;stroke-dasharray:5 4}.edge.direct{stroke:#8a6d3b;stroke-dasharray:2 3}
 .edge.pair{stroke:#35507c;opacity:.6;stroke-width:1.8}
-.dim{opacity:.12}.edge.sel{opacity:.95;stroke:#1f4fd8}.comp.sel rect{stroke-width:3}
-.v-confirmed rect{fill:#f8c9c4!important;stroke:#b3261e}.v-silent rect{fill:#fff3c4!important;stroke:#a07800}.v-consistent rect,.v-no_effect rect{fill:#d9efd9!important;stroke:#2e7d32}
-.v-unexpected rect,.v-discovered rect{fill:#f2c9f2!important;stroke:#8a1c8a}.v-unknown rect{fill:#e2e2e2!important;stroke:#777}
+.dim{opacity:.12}.edge.dim{display:none}.edge.sel{opacity:.95;stroke:#1f4fd8}.comp.sel rect{stroke-width:3}
+text.same{fill:#586174;font-size:10px;font-style:italic}text.cons{font-weight:700;font-size:11px}
+.step.f-broken rect.box{stroke:#b3261e;stroke-width:3}.step.f-broken rect.stripe{fill:#b3261e}.step.f-broken text.cons{fill:#b3261e}
+.step.f-degraded rect.box{stroke:#e8710a;stroke-width:3}.step.f-degraded rect.stripe{fill:#e8710a}.step.f-degraded text.cons{fill:#a34e00}
+.step.f-backend_only rect.box{stroke:#c9a400;stroke-width:3}.step.f-backend_only rect.stripe{fill:#e6bd00}.step.f-backend_only text.cons{fill:#6f5a00}
+.step.f-consistent rect.box{stroke:#2e7d32;stroke-width:3}.step.f-consistent rect.stripe{fill:#2e7d32}.step.f-consistent text.cons{fill:#1b5e20}
+.s-broken{background:#b3261e}.s-degraded{background:#e8710a}.s-backend_only{background:#e6bd00}.s-consistent{background:#2e7d32}
+.fault{pointer-events:none}.fault rect{fill:none;stroke:#111;stroke-width:1.6;stroke-dasharray:6 3}.fault text{font-size:10px;font-weight:700;fill:#111}
 </style>"""
 
 _SCRIPT = """<script>
@@ -1015,9 +1211,15 @@ var svg=document.getElementById('map'),panel=document.getElementById('panel');
 var HINT='<h2>Component panel</h2><p class="hint">Click a component to see which steps stand behind it. Click a route to see its steps in order.</p>';
 function all(q){return Array.prototype.slice.call(document.querySelectorAll(q))}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+// state: [name, text] of a step in the selected test or route; reset: what the page shows with nothing selected
+function paint(e,state,reset){
+  var cls=e.getAttribute('class').replace(/ ?f-\\S+/g,''),f=reset?e.getAttribute('data-f'):(state?'f-'+state[0]:''),t=e.querySelector('text.cons');
+  e.setAttribute('class',cls+(f?' '+f:''));
+  if(t)t.textContent=reset?t.getAttribute('data-default'):(state?state[1]:'');
+}
 function clear(){
   all('.dim,.sel').forEach(function(e){e.classList.remove('dim','sel')});
-  all('.step').forEach(function(e){e.setAttribute('class',e.getAttribute('class').replace(/ ?v-\\S+/g,''))});
+  all('.step').forEach(function(e){paint(e,null,true)});
   all('.num').forEach(function(e){e.parentNode.removeChild(e)});
   sel=null;selRoute=null;
 }
@@ -1029,35 +1231,34 @@ function dimTo(lit,comp){
     var ok=(lit.steps.indexOf(a)>=0||lit.comps.indexOf(a)>=0)&&lit.comps.indexOf(b)>=0;e.classList.add(ok?'sel':'dim')});
 }
 function stepsTable(p){
-  var h='<table><tr><th>step</th><th>prod</th><th>verify</th></tr>';
+  var h='<table><tr><th>step</th><th>calls in production</th><th>fault test</th></tr>';
   p.rows.forEach(function(r){
-    var prod=r.count==null?'<span class="hint">'+(r.status==='observed'?'no number':'no data')+'</span>':r.count+' · rank '+r.rank+'<br><span class="hint">all calls of '+esc(r.call)+(r.same>1?' (same on '+r.same+' steps)':'')+'</span>';
-    var v=r.verdict?esc(r.verdict)+(r.impact?' / '+esc(r.impact):''):'';
-    h+='<tr><td>'+esc(r.label)+'<br><span class="hint">'+esc(r.page)+'</span></td><td>'+prod+'</td><td>'+v+'</td></tr>'});
+    var n=r.count==null?'<span class="hint">'+esc(r.number)+'</span>':esc(r.number)+'<br><span class="hint">all calls of '+esc(r.call)+(r.same?' (same API as '+r.same+' other steps)':'')+'</span>';
+    h+='<tr><td>'+esc(r.label)+'<br><span class="hint">'+esc(r.page)+'</span></td><td>'+n+'</td><td>'+r.states.map(esc).join('<br>')+'</td></tr>'});
   return h+'</table>';
 }
 function panelHtml(comp){
   var p=D.panel[comp],h='<h2>'+esc(comp)+'</h2>';
   var short=function(c){return esc(c.split(':').slice(1).join(':'))};
+  var tests=p.tests.map(function(s){return '<p><b>'+esc(s)+'</b></p>'}).join('');
   if(p.critical){
-    h+='<div class="crit-line"><b>touched by all '+p.observed+' observed steps</b> — a single point of failure candidate ('+(p.verify?'tested, below':'not tested')+')'+(p.no_data?' <span class="hint">('+p.no_data+' more steps have no data)</span>':'')+'</div>';
+    h+='<div class="crit-line"><b>touched by all '+p.observed+' observed steps</b> — a single point of failure candidate ('+(p.tests.length?'tested, below':'not tested')+')'+(p.no_data?' <span class="hint">('+p.no_data+' more steps have no data)</span>':'')+'</div>';
     if(p.tier==='entry'||p.tier==='business')h+='<p class="hint">'+(p.tier==='entry'?'entry: every request passes through it':'business: every page needs it, through the page\\'s own calls')+(p.share?(p.share[0]===0&&p.share[2]?' (no named request; the page\\'s own requests, such as assets, in '+p.share[2]+' of '+p.share[3]+' steps)':' ('+p.share[0]+' of '+p.share[1]+' named requests)'):'')+'</p>';
-    if(p.verify){h+='<p><b>Broken in a test run:</b> '+Object.keys(p.verify.summary).filter(function(k){return p.verify.summary[k]}).map(function(k){return esc(k)+' '+p.verify.summary[k]}).join(', ')+'</p>'}
-    else h+='<p><b>not tested</b> — only a fault experiment shows what breaks.</p>';
+    h+=tests||'<p><b>not tested</b> — only a fault experiment shows what breaks.</p>';
     if(p.uses.length)h+='<p>uses: '+p.uses.map(short).join(', ')+'</p>';
     if(p.used_by.length)h+='<p>used by: '+p.used_by.map(short).join(', ')+'</p>';
     if(p.via.length)h+='<p>reached through: '+p.via.map(function(v){return esc(v.call)+' ('+(v.steps===1?'1 step':v.steps+' steps')+')'}).join(', ')+'</p>';
     return h+'<details><summary>show all '+p.rows.length+' steps</summary>'+stepsTable(p)+'</details>';
   }
-  if(p.verify){h+='<p><b>Broken in a test run:</b> '+Object.keys(p.verify.summary).filter(function(k){return p.verify.summary[k]}).map(function(k){return esc(k)+' '+p.verify.summary[k]}).join(', ')+'</p>'}
-  if(p.shared.length){h+='<div class="sh"><b>Calls of the page</b> (not one step\\'s own, no step number):<br>'+p.shared.map(function(s){return esc(s.call)+' — used by '+s.used_by+' steps, count '+s.count}).join('<br>')+'</div>'}
+  h+=tests;
+  if(p.shared.length){h+='<div class="sh"><b>Calls of the page</b> (not one step\\'s own, no step number):<br>'+p.shared.map(function(s){return esc(s.call)+' — used by '+s.used_by+' steps, called '+s.count+' times '+p.when}).join('<br>')+'</div>'}
   return h+stepsTable(p);
 }
 function routeHtml(r){
   var h='<h2>Route</h2><p><b>'+esc(r.text)+'</b></p><p class="hint">'+esc(r.origin)+'</p>';
-  h+='<p>'+esc(r.heat_text)+'</p>';
-  r.verify.forEach(function(v){h+='<p><b>'+esc(v.component)+' broken:</b> '+esc(v.verdict)+(v.impact?' / '+esc(v.impact):'')+'</p>'});
-  h+='<ol>'+r.rsteps.map(function(s){return '<li>'+esc(s.label)+(s.count!=null?' <span class="hint">'+s.count+' calls of '+esc(s.call)+' · rank '+s.rank+'</span>':(s.status!=='observed'?' <span class="hint">no data</span>':''))+'</li>'}).join('')+'</ol>';
+  r.effects.forEach(function(e){h+='<div class="fx fx-'+e.state+'">'+esc(e.text)+'</div>'});
+  r.quiet.forEach(function(q){h+='<p class="hint">'+esc(q)+'</p>'});
+  h+='<ol>'+r.actions.map(function(a){return '<li>'+esc(a)+'</li>'}).join('')+'</ol>';
   if(r.ends_also.length)h+='<p class="hint">Also ends here: '+r.ends_also.map(function(e){return 'after step '+e.after+' ('+esc(e.label)+')'}).join('; ')+'</p>';
   return h;
 }
@@ -1066,9 +1267,9 @@ function pick(comp){
   clear();sel=comp;
   var lit=D.lit[comp]||{steps:[],comps:[]};
   dimTo(lit,comp);
-  var v=D.verify.filter(function(x){return x.component===comp&&x.matched})[0];
-  if(v)Object.keys(v.steps).forEach(function(id){var e=document.querySelector('.step[data-step="'+id+'"]');
-    if(e&&lit.steps.indexOf(id)>=0)e.setAttribute('class',e.getAttribute('class')+' v-'+v.steps[id].verdict)});
+  // a selection shows ITS test only: a component never tested colours nothing, or its panel would seem to claim the colour
+  var f=D.faults[comp]||{};
+  all('.step').forEach(function(e){paint(e,f[e.getAttribute('data-step')]||null,false)});
   panel.innerHTML=panelHtml(comp);
 }
 function pickRoute(id){
@@ -1077,6 +1278,7 @@ function pickRoute(id){
   var r=D.routes[id];
   all('.route').forEach(function(e){if(e.getAttribute('data-route')===id)e.classList.add('sel')});
   dimTo(r.lit,null);
+  all('.step').forEach(function(e){paint(e,r.states[e.getAttribute('data-step')]||null,false)});
   var at={};r.steps.forEach(function(sid,i){(at[sid]=at[sid]||[]).push(i+1)});
   Object.keys(at).forEach(function(sid){var g=document.querySelector('.step[data-step="'+sid+'"]');if(!g)return;
     var t=document.createElementNS(NS,'text');t.setAttribute('class','num');t.setAttribute('x',D.stepx-6);t.setAttribute('y',(+g.getAttribute('data-y'))+19);
@@ -1098,7 +1300,7 @@ function place(order){
 }
 var btn=document.getElementById('sortheat'),note=document.getElementById('sortnote');
 btn.addEventListener('click',function(){heatOrder=!heatOrder;place(heatOrder?D.yheat:D.ypage);
-  btn.textContent=heatOrder?'back to pages':'sort steps by heat';note.textContent=heatOrder?'hottest first; steps with no production match follow':''});
+  btn.textContent=heatOrder?'back to pages':'sort steps by how often called';note.textContent=heatOrder?'most called first; steps without a number follow':''});
 })();
 </script>"""
 

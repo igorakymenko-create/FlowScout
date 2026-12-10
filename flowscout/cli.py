@@ -356,7 +356,8 @@ def cmd_rerun(args) -> None:
             doc = rerun.rerun(run, args.run, blast_doc, args.blast, args.label, args.include_mutating, wait_ms,
                               rerun.real_runner(browser), browser_version=browser.version, progress=lambda t: print(f"[flowscout] rerun: {t}", file=sys.stderr),
                               footprint=footprint_pass, handoff_runner=rerun.real_handoff_runner(browser),
-                              flags_at_run=flags_at_run, condition=args.condition)
+                              flags_at_run=flags_at_run, condition=args.condition,
+                              fault_kind=args.fault_kind)
         except rerun.RerunError as exc:
             print(f"[flowscout] rerun: {exc}", file=sys.stderr)
             sys.exit(2)
@@ -631,6 +632,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rerun.add_argument("--condition", default="",
                          help="free text: what was done to the system for this run (e.g. \"docker stop email\"); "
                               "recorded in rerun.json, and tells `verify` that a fault run with no flag was a fault")
+    p_rerun.add_argument("--fault-kind", default="", choices=("", *rerun.FAULT_KINDS),
+                         help="what kind of fault this run was taken under (only with --label fault); `map` names it. "
+                              "Never guessed: without it the map says the type was not recorded")
     p_rerun.set_defaults(func=cmd_rerun)
 
     p_verify = sub.add_parser(

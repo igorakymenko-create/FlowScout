@@ -664,7 +664,22 @@ def test_the_traffic_description_of_the_header_is_carried_over(tmp_path):
     p = tmp_path / "t.json"
     p.write_text(json.dumps({"traffic": "a load generator", "routes": PRODUCTS}), encoding="utf-8")
     ph = heat.analyze(product_run(step("Add", "add", [call("POST", "/api/cart")])), heat.load_heat_file(p))
-    assert ph["traffic"] == "a load generator" and ph["rule"] == "own-call"
+    assert ph["traffic"] == "a load generator" and ph["rule"] == "own-call-in-file"
     csv = tmp_path / "t.csv"
     csv.write_text("# traffic: real users\nmethod,route,count\nGET,/a,1\n", encoding="utf-8")
     assert heat.load_heat_file(csv).traffic == "real users"
+
+
+def test_among_a_steps_own_calls_one_the_file_has_is_preferred(tmp_path):
+    """Found on the demo: a direct product URL also POSTs to a flag service the file has no route for."""
+    run = product_run(step("A", "a", [call("POST", "/flags/Resolve"), call("GET", "/api/products/{id}")]))
+    _, ph = analyze(tmp_path, run, PRODUCTS)
+    assert (flow_row(ph, 1)["of"], flow_row(ph, 1)["count"]) == ("GET /api/products/[productId]", 1985)
+    # only OWN calls are candidates: a page read the file has does not stand in for an own call it lacks
+    run = product_run(step("A", "a", [call("POST", "/flags/Resolve"), call("GET", "/api/products")]))
+    _, ph = analyze(tmp_path, run, PRODUCTS)
+    assert (flow_row(ph, 1)["call"], flow_row(ph, 1)["count"]) == ("POST /flags/Resolve", None)
+    # two own calls in the file: the mutating one, as before
+    run = product_run(step("A", "a", [call("POST", "/api/cart"), call("GET", "/api/products/{id}")]))
+    _, ph = analyze(tmp_path, run, PRODUCTS)
+    assert flow_row(ph, 1)["of"] == "POST /api/cart"

@@ -136,29 +136,31 @@ def test_a_call_several_steps_make_is_not_attributed_to_any_one_step_and_is_list
     assert [e["call"] for e in data["shared_calls"]] == ["GET /api/recommendations"]
     assert data["shared_calls"][0]["count"] == 152 and data["shared_calls"][0]["shared_by"] == 3
     html = flow_map.render(data)
-    assert "prod 152" not in html and "page calls only, no number" in html
+    assert "called 152 times in" not in html.split("<svg")[1].split("</svg>")[0] and "loads page data only (no own action)" in html
     assert len(re.findall(r'"call": "GET /api/recommendations"', flow_map._data_json(data, flow_map._layout(data)))) >= 1
 
 
-def test_the_heat_of_a_step_is_its_count_and_rank_in_text_and_the_ranks_follow_the_counts():
+def test_a_step_says_in_words_how_often_it_is_called_and_nothing_is_ranked():
     data = build()
     s = by_label(data)
-    assert (s["Open cart"]["heat"]["count"], s["Open cart"]["heat"]["rank"]) == (900, 1)
-    assert (s["Place order"]["heat"]["count"], s["Place order"]["heat"]["rank"]) == (40, 2)
+    assert s["Open cart"]["number"] == "called 900 times in 60 min" and s["Place order"]["number"] == "called 40 times in 60 min"
     html = flow_map.render(data)
-    assert "prod 900 · rank 1" in html and "prod 40 · rank 2" in html
+    assert ">called 900 times in 60 min</text>" in html and ">called 40 times in 60 min</text>" in html
+    assert not re.search(r"\bprod\b|\brank(ed|s)?\b", html, re.I)                        # "production" and "product-catalog" stay
 
 
-def test_a_step_with_no_step_specific_match_says_no_production_match_not_zero():
+def test_a_step_with_no_number_says_which_kind_of_no_number_it_is_never_zero():
     html = flow_map.render(build())
-    assert "no production match" in html and not re.search(r"prod 0\b", html)
+    assert "loads page data only (no own action)" in html and "no production data for its own action" not in html
+    assert not re.search(r"called 0 times", html)
 
 
 def test_without_a_heat_file_the_page_says_so_and_draws_no_heat():
     run = fixture_run()
     run.production_heat = None
     html = flow_map.render(build(run))
-    assert "no heat file" in html and "prod " not in html.split("</style>")[1].split("<script")[0].replace("production", "")
+    assert "no heat file" in html and "times in" not in html and "loads page data only" not in html
+    assert "No production numbers were given" in html
     assert "darker blue" not in html
 
 
@@ -195,7 +197,7 @@ def test_a_partial_step_keeps_its_dashed_lines_a_no_data_step_has_none():
 def test_the_header_counts_the_steps_with_no_backend_data():
     data = build()
     assert data["no_backend_data"] == 3 and len(data["steps"]) == 9
-    assert "no backend data for 3 of 9 steps" in flow_map.render(data)
+    assert "No backend data for 3 of 9 steps" in flow_map.render(data)
 
 
 # ------------------------------------------------------------------------------- names
@@ -257,21 +259,32 @@ def test_without_pairs_selecting_a_database_lights_the_steps_that_touch_it_direc
 
 
 # ------------------------------------------------------------------------------- the panel, verify
-def verify_file(tmp_path, component, flows, run="dirA"):
-    path = tmp_path / ("verify-" + re.sub(r"[^a-z0-9]", "_", component.lower()) + ".json")
-    path.write_text(json.dumps({"format": "flowscout-verify/1", "component": component, "inputs": {"reference": {"run": run}},
+def broke(fid, at=0, impact="broken", cascade=()):
+    """A flow of a verify file that changed: the evidence is on step `at` (0-based)."""
+    return {"flow_id": fid, "verdict": "confirmed", "impact": impact, "fact": "changed", "cascade_steps": list(cascade),
+            "evidence": [{"step": at, "signal": "x", "impact": impact}], "unobserved": []}
+
+
+def same(fid, verdict="consistent"):
+    return {"flow_id": fid, "verdict": verdict, "impact": None, "fact": "unchanged", "cascade_steps": [], "evidence": [], "unobserved": []}
+
+
+def verify_file(tmp_path, component, flows, run="dirA", kind="errors", date="2026-12-10", name=""):
+    path = tmp_path / ("verify-" + re.sub(r"[^a-z0-9]", "_", component.lower()) + name + ".json")
+    inputs = {"reference": {"run": run}, "fault_condition": {"kind": kind}, "fault_started_at": date and date + "T10:00:00Z"}
+    path.write_text(json.dumps({"format": "flowscout-verify/1", "component": component, "inputs": inputs,
                                 "summary": {"verdicts": {"confirmed": 1}}, "flows": flows}), encoding="utf-8")
     return path
 
 
-def test_the_panel_of_a_component_lists_the_hottest_step_first_with_count_rank_and_verdict(tmp_path):
-    v = verify_file(tmp_path, "service:payment", [{"flow_id": 2, "verdict": "confirmed", "impact": "broken"}])
+def test_the_panel_of_a_component_lists_the_steps_with_their_count_and_what_the_fault_test_did(tmp_path):
+    v = verify_file(tmp_path, "service:payment", [broke(2)])
     data = build(verifies=[v])
     panel = data["panel"]["service:payment"]
     assert [r["label"] for r in panel["rows"]] == ["Place order"]
     row = panel["rows"][0]
-    assert (row["count"], row["rank"], row["verdict"], row["impact"]) == (40, 2, "confirmed", "broken")
-    assert panel["verify"]["summary"] == {"confirmed": 1}
+    assert (row["count"], row["number"], row["states"]) == (40, "called 40 times in 60 min", ["broke"])
+    assert panel["tests"] == ["Fault test, 2026-12-10: payment returned errors → Place order broke (1 of 1 replayed flows changed)."]
 
 
 def test_a_panel_is_sorted_by_heat_then_the_steps_without_a_match(tmp_path):
@@ -291,9 +304,9 @@ def test_the_calls_shared_with_other_steps_are_listed_once_on_top_of_the_panel()
 
 
 def test_a_verify_file_of_another_run_is_said_not_drawn(tmp_path):
-    data = build(verifies=[verify_file(tmp_path, "service:cart", [{"flow_id": 1, "verdict": "silent", "impact": ""}], run="elsewhere")])
-    assert not data["verify"][0]["matched"] and data["panel"]["service:cart"]["verify"] is None
-    assert "no run given matches" in flow_map.render(data)
+    data = build(verifies=[verify_file(tmp_path, "service:cart", [same(1, "silent")], run="elsewhere")])
+    assert not data["verify"][0]["matched"] and data["panel"]["service:cart"]["tests"] == [] and data["experiments"] == []
+    assert "no run on this map matches it: not shown" in flow_map.render(data)
 
 
 # ------------------------------------------------------------------------------- choice groups, runs
@@ -371,7 +384,7 @@ def test_nothing_is_fetched_no_request_data_query_value_or_local_path_is_on_the_
     t = run.flows[0].transitions[0]
     t.api_calls = [{"method": "POST", "path": "/api/x?token=SECRET123", "status": 200, "request_body": "password=hunter2"}]
     t.action_label = 'Open cart "?session=SECRET456"'
-    v = verify_file(tmp_path, "service:cart", [{"flow_id": 1, "verdict": "silent", "impact": ""}], run=str(tmp_path / "dirA"))
+    v = verify_file(tmp_path, "service:cart", [same(1, "silent")], run=str(tmp_path / "dirA"))
     html = flow_map.render(flow_map.build([("autonomous crawl", run, str(tmp_path / "dirA"))], verifies=[v]))
     for banned in ("SECRET123", "hunter2", "request_body", str(tmp_path).replace("\\", "/"), str(tmp_path), "AppData", "C:/Users"):
         assert banned not in html
@@ -442,7 +455,7 @@ def test_a_store_used_by_an_entry_layer_service_still_gets_its_line_from_the_ent
 def page(tmp_path_factory):
     sync_api = pytest.importorskip("playwright.sync_api")
     tmp = tmp_path_factory.mktemp("map")
-    v = verify_file(tmp, "service:payment", [{"flow_id": 2, "verdict": "confirmed", "impact": "broken"}])
+    v = verify_file(tmp, "service:payment", [broke(2)])
     out = tmp / "map.html"
     run = fixture_run()
     run.production_heat["steps"][1]["count"] = 30                   # Open cart cooler than Place order: the sort must move them
@@ -470,18 +483,28 @@ def test_in_the_browser_selecting_a_database_dims_the_other_components_and_the_u
     assert sorted(dimmed(pg, ".comp")) == sorted(["db:redis@v:6379", "queue:kafka:orders", "service:cart", "service:checkout",
                                                  "service:payment", "service:recommendation", "service:ad"])
     assert len(dimmed(pg, ".step")) == 8 and "Place order" in pg.inner_text("#panel")
+    hidden = pg.eval_on_selector_all(".edge.dim", "els => els.map(e => getComputedStyle(e).display)")
+    assert hidden and set(hidden) == {"none"}                                              # unrelated lines are hidden, not dimmed
     pg.click('.comp[data-comp="db:postgresql@pg:5432"]')                                    # a second click clears it
     assert dimmed(pg, ".comp") == [] and dimmed(pg, ".step") == []
     assert [r for r in requests if not r.startswith("file:")] == []                          # nothing left the page
 
 
-def test_in_the_browser_the_payment_panel_lists_place_order_with_count_rank_and_verdict(page):
+def test_in_the_browser_the_payment_panel_and_its_step_say_what_the_fault_did(page):
     pg, _ = page
+    broken = lambda: pg.eval_on_selector('.step[data-step="s1"]', "e => e.classList.contains('f-broken')")          # noqa: E731
+    words = lambda: pg.eval_on_selector('.step[data-step="s1"] text.cons', "e => e.textContent")                    # noqa: E731
+    assert broken() and words() == "⚡ payment test: broke"                    # visible with nothing selected
     pg.click('.comp[data-comp="service:payment"]')
     text = pg.inner_text("#panel")
-    assert "Place order" in text and "40 · rank 1" in text and "confirmed / broken" in text
-    assert pg.eval_on_selector('.step[data-step="s1"]', "e => e.classList.contains('v-confirmed')")
-    pg.click('.comp[data-comp="service:payment"]')
+    assert "Place order" in text and "called 40 times in 60 min" in text and "payment returned errors" in text
+    assert broken() and words() == "⚡ payment test: broke"
+    assert pg.eval_on_selector_all(".fault", "els => els.filter(e => e.closest('.dim')).length") == 0
+    pg.click('.comp[data-comp="service:cart"]')                               # another component: not payment's colours
+    assert not broken() and words() == "" and pg.eval_on_selector_all(".fault", "els => els.length") == 1
+    pg.click('.comp[data-comp="service:cart"]')
+    assert broken() and words() == "⚡ payment test: broke"
+    assert pg.eval_on_selector_all(".edge.dim", "els => els.length") == 0
 
 
 def test_in_the_browser_a_critical_component_dims_every_other_component_and_its_panel_says_what_it_is(page):
@@ -594,7 +617,7 @@ def test_the_panel_of_a_critical_component_has_the_facts_a_person_acts_on():
     data = flow_map.build([("r", split_run(), "d")])
     p = data["panel"]["service:product-catalog"]
     assert p["critical"] and p["tier"] == "business" and p["observed"] == 6 and p["no_data"] == 0 and p["share"] == [6, 18, 0, 6]
-    assert p["uses"] == ["db:postgresql@pg:5432"] and p["verify"] is None
+    assert p["uses"] == ["db:postgresql@pg:5432"] and p["tests"] == []
     assert p["via"] == [{"call": "GET /api/a", "steps": 6}] and len(p["rows"]) == 6
     q = data["panel"]["db:postgresql@pg:5432"]
     assert q["used_by"] == ["service:product-catalog"] and q["critical"]
@@ -644,46 +667,144 @@ def test_the_same_sequence_found_in_two_runs_is_one_route_and_says_where_it_came
     assert len(data["routes"]) == 2 and set(data["routes"][1]["flows"]) == {"run one", "run two"}
 
 
-def test_the_heat_of_a_route_is_an_upper_bound_the_lowest_count_of_its_trusted_steps():
+def trusted(*rows):
+    return {"source": "t", "period": {}, "sampled": False, "shared_calls": [], "steps": [
+        {"label": label, "flows": flows, "call": call, "count": n, "confidence": "high", "route": call.split()[1], "shared_by": 1}
+        for label, flows, call, n in rows]}
+
+
+def test_a_route_carries_no_number_only_its_actions_do():
     run = routes_run()
-    run.production_heat = {"source": "t", "period": {}, "sampled": False, "shared_calls": [], "steps": [
-        {"label": 'Open "Cart icon"', "flows": [3], "call": "GET /a", "count": 900, "confidence": "medium", "route": "/a", "shared_by": 1},
-        {"label": 'Click "Place Order"', "flows": [3, 4], "call": "POST /checkout", "count": 40, "confidence": "high", "route": "/checkout", "shared_by": 1},
-        {"label": 'Open "Go to Shopping Cart"', "flows": [3], "call": "GET /c", "count": 5, "confidence": "shared", "route": "/c", "shared_by": 3}]}
+    run.production_heat = trusted(('Open "Cart icon"', [3], "GET /a", 900), ('Click "Place Order"', [3, 4], "POST /checkout", 40))
     data = flow_map.build([("r", run, "d")])
     long = next(r for r in data["routes"] if r["text"].startswith("Home"))
-    assert long["heat"] == {"bound": 40, "via": 'Click "Place Order"', "call": "POST /checkout", "calls": 2, "ranked": True}   # not 900, and the shared 5 is no bound
+    assert long["actions"] == [{"label": "Cart icon", "number": "called 900 times in the period"},
+                               {"label": "Go to Shopping Cart", "number": "loads page data only (no own action)"},
+                               {"label": "Place Order", "number": "called 40 times in the period"}]
     html = flow_map.render(data)
-    assert "≤ 40 in production" in html and "bounded by Click &quot;Place Order&quot;" in html
-    assert [r["heat"] is not None for r in data["routes"]] == [True, True]
-    assert data["routes"][0]["heat"]["bound"] >= data["routes"][1]["heat"]["bound"]        # hottest first
+    assert "≤" not in html and "bounded by" not in html and "only one action" not in html
+    assert "<li>Cart icon — called 900 times in the period</li>" in html
+    assert flow_map.ORDER_RULE in html and flow_map.ROUTES_NOTE in html
 
 
-def test_routes_with_different_heat_come_hottest_first():
+def test_routes_that_change_something_come_before_the_rest_which_are_alphabetical():
     run = routes_run()
-    run.production_heat = {"source": "t", "period": {}, "sampled": False, "shared_calls": [], "steps": [
-        {"label": 'Open URL directly: "/cart"', "flows": [4], "call": "GET /cart", "count": 7, "confidence": "high", "route": "/cart", "shared_by": 1},
-        {"label": 'Open "Cart icon"', "flows": [3], "call": "GET /a", "count": 900, "confidence": "high", "route": "/a", "shared_by": 1},
-        {"label": 'Click "Place Order"', "flows": [3, 4], "call": "POST /checkout", "count": 40, "confidence": "high", "route": "/checkout", "shared_by": 1}]}
+    assert [r["text"][:5] for r in flow_map.build([("r", run, "d")])["routes"]] == ["/cart", "Home "]
+    run.production_heat = trusted(('Click "Place Order"', [3], "POST /checkout", 40))       # only on the long route
+    run.production_heat["steps"][0]["flows"] = [3]
     data = flow_map.build([("r", run, "d")])
-    assert [(r["text"].split(" → ")[0], r["heat"]["bound"]) for r in data["routes"]] == [("Home", 40), ("/cart", 7)]
+    assert [r["changes"] for r in data["routes"]] == [True, True]                            # the same step is on both
+    run.production_heat = trusted(('Open "Cart icon"', [3], "POST /icon", 5))
+    data = flow_map.build([("r", run, "d")])
+    assert [(r["text"][:5], r["changes"]) for r in data["routes"]] == [("Home ", True), ("/cart", False)]
+    run.production_heat = trusted(('Open "Cart icon"', [3], "GET /icon/{id}", 5))           # a read changes nothing
+    assert [r["changes"] for r in flow_map.build([("r", run, "d")])["routes"]] == [False, False]
 
 
-def test_a_route_without_a_trusted_step_has_no_heat_and_comes_last():
+def test_a_route_a_fault_broke_comes_first_and_names_its_step(tmp_path):
+    run = routes_run()                                               # flow 4: /cart -> Place Order
+    run.production_heat = trusted(('Open "Cart icon"', [3], "POST /icon", 5))
+    v = verify_file(tmp_path, "service:cart", [broke(3, at=2)])
+    data = flow_map.build([("r", run, "dirA")], verifies=[v])
+    first = data["routes"][0]
+    assert first["text"].startswith("Home")
+    assert first["effects"] == [{"component": "service:cart", "state": "broken", "position": 3,
+                                 "text": "Fault test: cart returned errors → step 3 (Place Order) broke"}]
+    assert '<div class="fx fx-broken">Fault test: cart returned errors → step 3 (Place Order) broke</div>' in flow_map.render(data)
+    quiet = verify_file(tmp_path, "service:cart", [broke(4, at=1, impact="backend_only")], name="q")
+    worse = verify_file(tmp_path, "service:ad", [broke(3, at=0, impact="degraded")])
+    data = flow_map.build([("r", run, "dirA")], verifies=[quiet, worse])
+    assert [r["effects"][0]["state"] for r in data["routes"]] == ["degraded", "backend_only"]      # degraded before quiet
+
+
+def test_only_the_step_that_broke_is_coloured_not_the_whole_flow(tmp_path):
+    """Found on the demo: a flow of two steps, one broke, and the map painted both."""
     run = routes_run()
-    run.production_heat = {"source": "t", "period": {}, "sampled": False, "shared_calls": [], "steps": [
-        {"label": 'Open URL directly: "/cart"', "flows": [4], "call": "GET /cart", "count": 7, "confidence": "high", "route": "/cart", "shared_by": 1}]}
-    data = flow_map.build([("r", run, "d")])
-    assert [r["heat"] and r["heat"]["bound"] for r in data["routes"]] == [7, None]
-    assert "no production match" in flow_map.render(data)
+    v = verify_file(tmp_path, "service:cart", [broke(4, at=1)])                              # /cart (fine) -> Place Order (broke)
+    data = flow_map.build([("r", run, "dirA")], verifies=[v])
+    s = by_label(data)
+    assert s['Click "Place Order"']["tests"] == [("service:cart", "broken")]
+    assert s['Open URL directly: "/cart"']["tests"] == [("service:cart", "no_change")]
+    assert s['Open "Cart icon"']["tests"] == []
+    html = flow_map.render(data)
+    assert html.count('data-f="f-broken"') == 1
 
 
-def test_the_verdict_of_a_verify_file_is_on_the_route_that_has_the_step(tmp_path):
-    v = verify_file(tmp_path, "service:cart", [{"flow_id": 3, "verdict": "confirmed", "impact": "broken"}])
+def test_the_steps_after_a_failed_one_are_not_reached_and_an_unjudged_flow_says_so(tmp_path):
+    v = verify_file(tmp_path, "service:cart", [broke(3, at=0, cascade=[1, 2])])
+    s = by_label(flow_map.build([("r", routes_run(), "dirA")], verifies=[v]))
+    assert [s[n]["tests"][0][1] for n in ('Open "Cart icon"', 'Open "Go to Shopping Cart"', 'Click "Place Order"')] == [
+        "broken", "not_reached", "not_reached"]
+    unjudged = {"flow_id": 3, "verdict": "unknown", "fact": "undetermined", "evidence": []}
+    data = flow_map.build([("r", routes_run(), "dirA")], verifies=[verify_file(tmp_path, "service:cart", [unjudged], name="u")])
+    assert by_label(data)['Click "Place Order"']["tests"] == [("service:cart", "unknown")]
+    assert "no change seen (0 of 1 replayed flows changed, 1 could not be judged)" in data["findings"][-1]
+    partly = broke(3, at=0)
+    partly["unobserved"] = [{"step": 1}]
+    s = by_label(flow_map.build([("r", routes_run(), "dirA")], verifies=[verify_file(tmp_path, "service:cart", [partly], name="p")]))
+    assert s['Open "Go to Shopping Cart"']["tests"][0][1] == "unknown" and s['Click "Place Order"']["tests"][0][1] == "no_change"
+
+
+def test_unchanged_is_consistent_only_where_no_change_was_expected(tmp_path):
+    v = verify_file(tmp_path, "service:cart", [same(3, "silent"), same(4, "consistent")])
     data = flow_map.build([("r", routes_run(), "dirA")], verifies=[v])
-    long = next(r for r in data["routes"] if r["text"].startswith("Home"))
-    assert long["verify"] == [{"component": "service:cart", "verdict": "confirmed", "impact": "broken"}]
-    assert "cart: confirmed / broken" in flow_map.render(data)
+    s = by_label(data)
+    assert s['Open "Cart icon"']["tests"][0][1] == "no_change"
+    assert s['Open URL directly: "/cart"']["tests"][0][1] == "consistent"
+    assert s['Click "Place Order"']["tests"][0][1] == "no_change"                           # the less assertive of the two
+    html = flow_map.render(data)
+    assert 'data-f="f-' not in html and "Fault test: cart returned errors: no change on this route" in html      # no colour by default
+
+
+def test_one_fault_tried_on_two_runs_is_one_experiment_and_two_kinds_are_two(tmp_path):
+    a, b = routes_run(), routes_run()
+    one = verify_file(tmp_path, "service:cart", [same(3, "silent")], run="d1", name="1")
+    two = verify_file(tmp_path, "service:cart", [broke(4, at=1)], run="d2", name="2", date="2026-12-11")
+    data = flow_map.build([("one", a, "d1"), ("two", b, "d2")], verifies=[one, two])
+    [x] = data["experiments"]
+    assert (x["replayed"], x["changed"], x["dates"]) == (2, 1, ["2026-12-10", "2026-12-11"])
+    assert by_label(data)['Click "Place Order"']["tests"] == [("service:cart", "broken")]
+    assert len(data["panel"]["service:cart"]["tests"]) == 1
+    stopped = verify_file(tmp_path, "service:cart", [same(3, "silent")], run="d1", kind="stopped", name="3")
+    data = flow_map.build([("one", a, "d1"), ("two", b, "d2")], verifies=[two, stopped])
+    assert [x["kind"] for x in data["experiments"]] == ["errors", "stopped"]
+    assert "⚡ fault test: returned errors, 2026-12-11 (+1)" in flow_map.render(data)
+
+
+def test_the_tested_component_carries_a_marker_with_the_kind_and_date(tmp_path):
+    for kind, words in (("stopped", "stopped"), ("errors", "returned errors"), ("", "type not recorded")):
+        v = verify_file(tmp_path, "service:cart", [broke(1)], kind=kind, name=kind or "none")
+        html = flow_map.render(build(verifies=[v]))
+        assert f'<g class="fault" data-fault="service:cart">' in html and f"⚡ fault test: {words}, 2026-12-10</text>" in html
+    old = verify_file(tmp_path, "service:cart", [broke(1)], kind="", date="", name="old")
+    html = flow_map.render(build(verifies=[old]))
+    assert "⚡ fault test: type not recorded, date not recorded" in html and "broken in a test (type not recorded)" in html
+    assert "data-fault=" not in flow_map.render(build()) and flow_map.FAULT_NOTE in html.replace("&#x27;", "'")
+
+
+def test_a_critical_component_is_marked_in_its_block_or_on_its_box(tmp_path):
+    flows = [broke(1)]
+    data = flow_map.build([("r", split_run(), "dirA")], verifies=[
+        verify_file(tmp_path, "service:search", flows), verify_file(tmp_path, "db:postgresql@pg:5432", flows)])
+    html = flow_map.render(data)
+    assert html.count('<g class="fault"') == 2 and 'data-fault="service:search"' in html and 'data-fault="db:postgresql@pg:5432"' in html
+
+
+# ------------------------------------------------------------------------------- the findings on top
+def test_the_findings_answer_in_words_on_top_of_the_page(tmp_path):
+    data = flow_map.build([("r", split_run(), "dirA")],
+                          verifies=[verify_file(tmp_path, "service:search", [broke(1, impact="backend_only")], kind="stopped")])
+    assert data["findings"] == [
+        "No production numbers were given: which action is the most frequent is unknown.",
+        "Every step with backend data touches: postgresql@pg:5432, frontend, frontend-proxy, gateway, image-provider, "
+        "product-catalog, search. Fault-tested: search (below). Not tested: postgresql@pg:5432, frontend, frontend-proxy, "
+        "gateway, image-provider, product-catalog. Only a fault test shows what breaks without them.",
+        "Fault test, 2026-12-10: search stopped → Step 0 failed quietly (the page looks the same, the backend did not do its job) "
+        "(1 of 1 replayed flows changed)."]
+    html = flow_map.render(data)
+    assert html.index("Key findings") < html.index('class="routesline"') < html.index("<svg")
+    assert "No fault test was run." in flow_map.render(build())
+    assert "None of them was fault-tested." in flow_map.render(flow_map.build([("r", split_run(), "d")]))
 
 
 def test_the_header_counts_routes_and_the_per_run_table_is_collapsed():
@@ -737,7 +858,8 @@ def test_in_the_browser_selecting_a_route_numbers_its_steps_and_dims_the_rest(ro
     pg.click(f'.route[data-route="{long_id}"]')
     assert pg.eval_on_selector_all(".num", "els => els.map(e => e.textContent)") == ["1", "2", "3"]
     assert pg.eval_on_selector_all(".num", "els => els.map(e => +e.getAttribute('x'))") == [flow_map.STEP_X - 6] * 3     # in the gutter left of the boxes
-    assert "Home → Cart icon → Go to Shopping Cart → Place Order" in pg.inner_text("#panel") and "all calls of POST /checkout, 40" in pg.inner_text("#panel")
+    assert "Home → Cart icon → Go to Shopping Cart → Place Order" in pg.inner_text("#panel")
+    assert "Place Order — called 40 times in the period" in pg.inner_text("#panel")
     assert "Also ends here" in pg.inner_text("#panel")
     lit_steps = pg.eval_on_selector_all(".step:not(.dim)", "els => els.length")
     assert lit_steps == 3 and pg.eval_on_selector_all(".step.dim", "els => els.length") == 1            # the direct URL step is not on it
@@ -808,39 +930,31 @@ def shop(tmp_path, run=None, **header):
 def test_three_product_opens_carry_the_same_count_of_the_same_call(tmp_path):
     data = shop(tmp_path)
     s = by_label(data)
-    assert {(s[n]["heat"]["of"], s[n]["heat"]["count"], s[n]["heat"]["rank"]) for n in (COMET, SOLAR, ECLIPSE)} == {
-        ("GET /api/products/[productId]", 1985, 1)}
-    assert data["same_count"]["GET /api/products/[productId]"] == 3
+    assert {(s[n]["heat"]["of"], s[n]["number"], s[n]["same_api"]) for n in (COMET, SOLAR, ECLIPSE)} == {
+        ("GET /api/products/[productId]", "called 1985 times in 32 min", 2)}
     html = flow_map.render(data)
-    assert html.count("prod 1985 · rank 1") == 3
-    assert "1985 calls of GET /api/products/[productId] in the period" in html
-    assert "rank 1 (1 = the most called among steps with production data)" in html
+    assert html.count(">called 1985 times in 32 min</text>") == 3 and html.count(">same API as 2 other steps</text>") == 3
+    assert "1985 calls of GET /api/products/[productId] in the period of the traffic file" in html
     assert "the same count on 3 steps: the total of that call, not this step" in html
+    assert data["findings"][0] == ("Most frequent action among the steps on this map: GET /api/products/[productId], "
+                                   "called 1985 times in 32 min, made by 3 steps: Eclipsmart, The Comet Book, Solar System Color Imager.")
 
 
 def test_a_step_that_only_reads_the_page_has_no_number_and_the_call_is_counted_once_per_step(tmp_path):
     data = shop(tmp_path)
     s = by_label(data)
     assert s['Open "Cart icon"']["heat"] is None and s['Open "Cart icon"']["page_calls"] == ["GET /api/cart"]
+    assert s['Open "Cart icon"']["number"] == "loads page data only (no own action)" and s['Open "Cart icon"']["same_api"] == 0
     [entry] = [e for e in data["shared_calls"] if e["call"] == "GET /api/cart"]
     assert entry["shared_by"] == 6 and entry["count"] == 4100
-    html = flow_map.render(data)
-    assert "page calls only, no number" in html and "prod 4100" not in html
+    assert "4100 times in 32 min</text>" not in flow_map.render(data)
 
 
-def test_a_route_with_one_distinct_call_is_not_ranked_whatever_its_count(tmp_path):
+def test_the_shop_routes_list_actions_with_counts_and_put_the_changes_first(tmp_path):
     data = shop(tmp_path)
-    buy, opens, look = data["routes"]                                   # ranked first, whatever the counts
-    assert (buy["heat"]["bound"], buy["heat"]["calls"], buy["heat"]["ranked"]) == (180, 3, True)
-    assert (opens["heat"]["bound"], opens["heat"]["calls"], opens["heat"]["ranked"]) == (1985, 1, False)   # two opens, ONE count
-    assert look["heat"] is None
-    assert opens["heat_text"] == ("only one action here has production data: all calls of GET /api/products/[productId], 1985; "
-                                  "the route itself was taken at most that often")
-    assert buy["heat_text"] == '≤ 180 in production · bounded by Click "Place Order": all calls of POST /api/checkout'
-    html = flow_map.render(data)
-    assert "≤ 1985" not in html
-    assert html.index(flow_map.ROUTE_GROUPS[0]) < html.index(flow_map.ROUTE_GROUPS[1]) < html.index(flow_map.ROUTE_GROUPS[2])
-    assert flow_map.LEGEND_ROUTES in html
+    assert [r["changes"] for r in data["routes"]] == [True, False, False]
+    buy = data["routes"][0]
+    assert [a["number"] for a in buy["actions"]] == ["called 1985 times in 32 min", "called 1075 times in 32 min", "called 180 times in 32 min"]
 
 
 def test_the_header_says_whose_traffic_the_numbers_are_from_the_heat_file(tmp_path):
@@ -878,11 +992,10 @@ def test_in_the_browser_the_panel_says_what_a_number_counts(page, tmp_path):
     pg.goto(out.as_uri())
     pg.click('.comp[data-comp="service:catalog"]')
     text = pg.inner_text("#panel")
-    assert "all calls of GET /api/products/[productId] (same on 3 steps)" in text
-    assert "Calls of the page" in text and "used by 6 steps, count 4100" in text
-    pg.click('.route[data-route="r1"]')
-    assert "only one action here has production data" in pg.inner_text("#panel")
-    assert "1985 calls of GET /api/products/[productId] · rank 1" in pg.inner_text("#panel")
+    assert "all calls of GET /api/products/[productId] (same API as 2 other steps)" in text
+    assert "Calls of the page" in text and "used by 6 steps, called 4100 times in 32 min" in text
+    pg.click('.route[data-route="r0"]')
+    assert "called 1075 times in 32 min" in pg.inner_text("#panel")
     assert not errors
     pg.close()
 
@@ -901,12 +1014,107 @@ def test_a_step_whose_own_call_the_file_lacks_is_not_called_a_page_only_step(tmp
     call = lambda m, path: {"method": m, "path": path, "status": 200, "count": 1}                    # noqa: E731
     f = lambda: with_pairs(fp(COMMON, instances=[]), [])                                             # noqa: E731
     run = make_run([step("Open a product", f(), [call("POST", "/flags/Resolve"), call("GET", "/api/cart")], sig="p")],
-                   [step("Open cart", f(), [call("GET", "/api/cart")], sig="c")])
+                   [step("Open cart", f(), [call("GET", "/api/cart")], sig="c")],
+                   [step("Direct product", f(), [call("POST", "/flags/Resolve"), call("GET", "/api/products/{id}")], sig="d")])
     data = shop(tmp_path, run=run)
     s = by_label(data)
     assert s["Open a product"]["own_unmatched"] == ["POST /flags/Resolve"] and s["Open cart"]["own_unmatched"] == []
-    html = flow_map.render(data)
-    assert "no number: the traffic file has no route for its own call POST /flags/Resolve" in html
-    assert html.count(">page calls only, no number<") == 1 and html.count(">no production match<") == 1
+    assert s["Open a product"]["number"] == "no production data for its own action"
+    assert s["Open cart"]["number"] == "loads page data only (no own action)"
+    assert s["Direct product"]["number"] == "called 1985 times in 32 min"            # its own call that the file HAS
+    assert "no number: the traffic file has no route for its own call POST /flags/Resolve" in flow_map.render(data)
     [entry] = [e for e in data["shared_calls"] if e["call"] == "GET /api/cart"]
     assert entry["shared_by"] == 2 and set(entry["steps"]) == {"Open a product", "Open cart"}
+
+
+# ------------------------------------------------------------------------------- what the findings leave unsaid
+def test_the_most_frequent_action_is_not_guessed_when_no_step_has_a_number_of_its_own(tmp_path):
+    run = make_run([step("Open cart", with_pairs(fp(COMMON, instances=[]), []),
+                         [{"method": "GET", "path": "/api/cart", "status": 200, "count": 1}], sig="c")])
+    data = shop(tmp_path, run=run)
+    assert data["findings"][0].startswith("No step on this map has a production number of its own")
+
+
+def test_two_calls_tied_for_most_frequent_are_both_said(tmp_path):
+    data = shop(tmp_path, routes=[{"method": "POST", "route": "/api/cart", "count": 500},
+                                  {"method": "POST", "route": "/api/checkout", "count": 500}])
+    top = [f for f in data["findings"] if f.startswith("Most frequent")]
+    assert len(top) == 2 and "POST /api/cart" in top[0] and "POST /api/checkout" in top[1] and "made by 1 step:" in top[0]
+
+
+def test_a_step_in_several_experiments_shows_the_worst_and_says_there_are_more(tmp_path):
+    a = verify_file(tmp_path, "service:cart", [broke(3, at=0, impact="backend_only")])
+    b = verify_file(tmp_path, "service:ad", [broke(3, at=0, impact="degraded")])
+    c = verify_file(tmp_path, "service:flagd", [same(3, "silent")])
+    data = flow_map.build([("r", routes_run(), "dirA")], verifies=[a, b, c])
+    icon = by_label(data)['Open "Cart icon"']
+    assert [t[1] for t in icon["tests"]] == ["degraded", "backend_only", "no_change"]
+    html = flow_map.render(data)
+    assert ">⚡ ad test: degraded (+1 more test)</text>" in html
+
+
+def test_in_the_browser_selecting_shows_only_that_test_and_green_only_when_selected(page, tmp_path):
+    out = tmp_path / "m.html"
+    flow_map.write(out, [("r", routes_run(), "dirA")], verifies=[
+        verify_file(tmp_path, "service:cart", [broke(3, at=2), same(4, "consistent")])])
+    pg = page[0].context.browser.new_page()
+    pg.goto(out.as_uri())
+    classes = lambda: pg.eval_on_selector_all(".step", "els => els.map(e => (e.getAttribute('class').match(/f-\\S+/)||[''])[0]).sort()")   # noqa: E731
+    default = classes()
+    assert default == ["", "", "", "f-broken"]
+    pg.click('.comp[data-comp="db:redis@v:6379"]')                                   # never tested: no colour of anyone's
+    assert classes() == ["", "", "", ""]
+    pg.click('.comp[data-comp="db:redis@v:6379"]')
+    assert classes() == default
+    pg.click('.entry-n[data-comp="service:cart"]' if pg.query_selector('.entry-n[data-comp="service:cart"]')
+             else '.comp[data-comp="service:cart"]')
+    assert classes() == ["f-broken", "f-consistent", "f-no_change", "f-no_change"]
+    direct = pg.eval_on_selector_all(".route", "els => els.filter(e => e.innerText.startsWith('/cart')).map(e => e.getAttribute('data-route'))")[0]
+    pg.click(f'.route[data-route="{direct}"]')                                       # this route's own flows only
+    assert classes().count("f-consistent") >= 1 and "f-broken" not in classes()
+    pg.close()
+
+
+def test_a_step_with_evidence_of_several_kinds_is_the_worst_of_them(tmp_path):
+    flow = broke(3, at=0, impact="backend_only")
+    flow["evidence"] += [{"step": 0, "signal": "y", "impact": "broken"}, {"step": 0, "signal": "z", "impact": "degraded"}]
+    data = flow_map.build([("r", routes_run(), "dirA")], verifies=[verify_file(tmp_path, "service:cart", [flow])])
+    assert by_label(data)['Open "Cart icon"']["tests"] == [("service:cart", "broken")]
+
+
+def test_the_step_a_route_names_is_counted_across_the_flows_of_a_scenario(tmp_path):
+    run = make_run([step('Click "Add"', fp(COMMON, instances=[]), [{"method": "POST", "path": "/a", "status": 200, "count": 1}], sig="add")],
+                   [step('Open "Basket"', fp(COMMON, instances=[]), [{"method": "GET", "path": "/b", "status": 200, "count": 1}], sig="b"),
+                    step('Click "Order"', fp(COMMON, instances=[]), [{"method": "POST", "path": "/c", "status": 200, "count": 1}], sig="o")])
+    run.config["handoff"] = {"steps": [{"action": "Add"}, {"action": "Order"}]}
+    v = verify_file(tmp_path, "service:flagd", [same(1), broke(2, at=1)])
+    [route] = flow_map.build([("s", run, "dirA")], verifies=[v])["routes"]
+    assert route["effects"][0]["position"] == 3 and route["effects"][0]["text"].endswith("step 3 (Order) broke")
+    assert [route["states"][sid][0] for sid in route["steps"]] == ["consistent", "no_change", "broken"]
+
+
+def test_a_route_names_the_first_of_its_worst_steps(tmp_path):
+    flow = broke(3, at=1)
+    flow["evidence"].append({"step": 2, "signal": "y", "impact": "broken"})
+    flow["evidence"].append({"step": 0, "signal": "y", "impact": "degraded"})
+    data = flow_map.build([("r", routes_run(), "dirA")], verifies=[verify_file(tmp_path, "service:cart", [flow])])
+    home = next(r for r in data["routes"] if r["text"].startswith("Home"))
+    assert home["effects"][0]["position"] == 2
+
+
+def test_a_broken_route_comes_before_one_that_only_changes_something_and_its_worst_fault_is_first(tmp_path):
+    run = routes_run()
+    run.production_heat = trusted(('Open "Cart icon"', [3], "POST /icon", 5))                   # the Home route changes something
+    a = verify_file(tmp_path, "service:ad", [broke(4, at=0, impact="degraded")])
+    c = verify_file(tmp_path, "service:cart", [broke(4, at=1)])
+    data = flow_map.build([("r", run, "dirA")], verifies=[a, c])
+    assert [(r["text"][:5], r["changes"], len(r["effects"])) for r in data["routes"]] == [("/cart", False, 2), ("Home ", True, 0)]
+    assert [(e["component"], e["state"]) for e in data["routes"][0]["effects"]] == [("service:cart", "broken"), ("service:ad", "degraded")]
+
+
+def test_a_route_found_in_two_runs_takes_the_worst_of_them(tmp_path):
+    one = verify_file(tmp_path, "service:cart", [same(3, "silent")], run="d1", name="1")
+    two = verify_file(tmp_path, "service:cart", [broke(3, at=1)], run="d2", name="2")
+    data = flow_map.build([("a", routes_run(), "d1"), ("b", routes_run(), "d2")], verifies=[one, two])
+    home = next(r for r in data["routes"] if r["text"].startswith("Home"))
+    assert [(e["state"], e["position"]) for e in home["effects"]] == [("broken", 2)] and home["quiet"] == []

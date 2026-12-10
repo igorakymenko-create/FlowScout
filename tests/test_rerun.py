@@ -1245,3 +1245,39 @@ def test_a_control_with_an_unevaluated_flag_is_flagged_too(tmp_path):
     path, bl = blast_for(run, tmp_path, touched=[1])
     doc = rerun.rerun(run, str(tmp_path), bl, path, "control", False, 100, Fake("ok"), flags_at_run=run_notes.read_flags(p))
     assert any("productCatalogFailure (not evaluated)" in n for n in doc["notes"])
+
+
+# ------------------------------------------------------ the kind of a fault is said by the operator
+
+def test_a_fault_run_records_the_kind_it_is_told_and_nothing_else(tmp_path):
+    run = make_run([step("A")])
+    path, doc = blast_for(run, tmp_path, touched=[1])
+    go = lambda label, **kw: rerun.rerun(run, "d", doc, path, label, True, 100, Fake("ok"), **kw)       # noqa: E731
+    assert go("fault", fault_kind="stopped")["fault_kind"] == "stopped"
+    assert go("fault", condition="docker stop email")["fault_kind"] == ""                        # never read out of the text
+    with pytest.raises(rerun.RerunError, match="--fault-kind must be one of"):
+        go("fault", fault_kind="exploded")
+    with pytest.raises(rerun.RerunError, match="only a --label fault run"):
+        go("control", fault_kind="stopped")
+
+
+def test_the_command_passes_the_fault_kind_on(tmp_path, monkeypatch, capsys):
+    run = make_run([step("A")])
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "flows.json").write_text(json.dumps(run.to_json()), encoding="utf-8")
+    path, _ = blast_for(run, tmp_path, touched=[1])
+    with pytest.raises(SystemExit):
+        main(["rerun", "--run", str(ref), "--blast", str(path), "--out", str(tmp_path / "o"), "--label", "fault",
+              "--fault-kind", "exploded"])
+    assert "invalid choice" in capsys.readouterr().err
+    seen = {}
+
+    def fake(*a, **kw):
+        seen.update(kw)
+        raise rerun.RerunError("stop here")
+    monkeypatch.setattr(rerun, "rerun", fake)
+    with pytest.raises(SystemExit):
+        main(["rerun", "--run", str(ref), "--blast", str(path), "--out", str(tmp_path / "o"), "--label", "fault",
+              "--fault-kind", "latency"])
+    assert seen["fault_kind"] == "latency"
