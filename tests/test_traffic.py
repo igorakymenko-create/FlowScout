@@ -429,6 +429,59 @@ def test_the_recorded_answers_of_a_real_tempo_give_the_recorded_file():
     assert (got[("GET", "/api/products")], got[("GET", "/api/cart")], got[("GET", "/api/recommendations")]) == (60, 53, 16)
 
 
+# ------------------------------------------------------------------------------- a filter that loses spans
+class LosesSpans(FakeTempo):
+    """`attribute = nil` answers only part of the spans that lack it, as Tempo 3.0.0 does."""
+    def get(self, path, params):
+        out = super().get(path, params)
+        if path == "/api/metrics/query" and "span.http.route = nil" in params["q"]:
+            for s in out["series"]:
+                s["value"] -= 1
+        return out
+
+
+def _unrouted(n=5):
+    return [s for i in range(n) for s in request(3000 + i, T0 + i * 7, path="/plain", child=False)]
+
+
+def test_a_filter_that_loses_spans_is_refused():
+    assert sum(counts(FakeTempo(shop() + _unrouted()).read()[0]).values()) == 125
+    with pytest.raises(traffic.TrafficError, match="counts 125 requests, but 0 with a route and 123 without one"):
+        LosesSpans(shop() + _unrouted()).read(no_gateway_check=True)
+
+
+def test_the_parts_are_checked_in_every_piece_not_over_the_whole_period():
+    class Shifts(FakeTempo):                                  # one piece one short, the other one over
+        def get(self, path, params):
+            out = super().get(path, params)
+            if path == "/api/metrics/query" and "span.http.route = nil" in params["q"] and out["series"]:
+                out["series"][0]["value"] += 1 if params["start"] > T0 else -1
+            return out
+    spans = shop() + _unrouted() + [s for i in range(5) for s in request(4000 + i, T0 + 400 + i, path="/plain", child=False)]
+    window = traffic.Window(T0 + 200, T0 + 210, "operator")
+    with pytest.raises(traffic.TrafficError, match="filter lost or repeated"):
+        Shifts(spans).read(windows=[window], no_gateway_check=True)
+
+
+def test_the_recorded_loss_of_a_real_tempo_is_refused():
+    """Real answers: 441 spans, none with `db.system`, and `db.system = nil` answers 2 (another reading, after a restart, gave 3)."""
+    fixture = json.loads((Path(__file__).parent / "fixtures" / "traffic_tempo_nil.json").read_text(encoding="utf-8"))
+    backend = traffic.Tempo(CFG, lambda path, params: fixture["responses"][params["q"]])
+    start, end = fixture["start"], fixture["end"]
+    count = lambda q: sum(backend.count(q, (), start, end).values())  # noqa: E731
+    base = fixture["selector"]
+    total = count("{" + base + "}")
+    has, lacks = count("{" + base + " && span.db.system != nil}"), count("{" + base + " && span.db.system = nil}")
+    assert fixture["tempo"] == "3.0.0" and (total, has, lacks) == (441, 0, 2)
+    with pytest.raises(traffic.TrafficError, match="counts 441 requests, but 0 with a route and 2 without one"):
+        traffic.check_parts(has, lacks, total, start, end)
+
+
+def test_the_header_records_the_backend_version():
+    doc, _ = FakeTempo(shop()).read()
+    assert doc["backend"] == {"kind": "tempo", "version": "3.0.0"} and "add up" in doc["checks"]["parts"]
+
+
 # ------------------------------------------------------------------------------- the command and the readers of its file
 def _run(monkeypatch, tmp_path, fake, *extra, env=None):
     monkeypatch.setattr(traffic.Tempo, "_http", lambda self, path, params: fake.get(path, params))
@@ -485,3 +538,9 @@ def test_the_map_header_says_when_no_gateway_was_checked_and_when_nothing_was_ex
     assert "no time was excluded" in text
     one = flow_map._numbers_line(flow_map._heat_summary({**ph, "excluded_windows": [{}]}))
     assert "1 window(s) excluded" in one and "no time was excluded" not in one
+
+
+def test_parts_that_add_up_to_more_than_the_whole_are_refused_too():
+    with pytest.raises(traffic.TrafficError, match="127 together"):
+        traffic.check_parts(120, 7, 125, T0, T0 + 600)
+    traffic.check_parts(120, 5, 125, T0, T0 + 600)

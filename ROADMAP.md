@@ -7837,3 +7837,17 @@ The accepted v5 page is not replaced: the new one is a candidate (outside the re
 - **The new map against the accepted one:** the visible text differs only in numbers and the source line; the heat classes are identical. In the component panels `GET /api/currency` and `GET /api/data` swap places (that list is sorted by frequency).
 - **Tempo's stop.** `stop_grace_period: 2m` on the demo's `tempo` service (the demo's own override, outside the repository). The first stop with it took 31 s and exited 0; at Docker's default 10 s it was killed (137).
 - **Lost by my mistake: the damaged store kept as an example.** I renamed its container to `tempo-broken-store`, then ran `docker compose up tempo`: compose still saw its labels and recreated it, and the data inside the container went with it. What the damage was (from the probe made earlier): 1 block of 2467, `blocks/single-tenant/62f8e4a6-4a32-436e-8faa-5e31a1c2c27c/` with `bloom-0`, `data.parquet`, `index`, `meta.json`, all 0 bytes. A copy of the other blocks (without that one) is still in a temporary folder. That adding such a block to a healthy store brings the empty answers back is **not verified**.
+
+### A filter that loses spans: `attribute = nil` in Tempo's metrics (found 2026-12-11, preparing plan item 16)
+
+On the demo's Tempo 3.0.0, `{... && span.X = nil}` in a metrics query can return only part of the spans that lack `X`, also for an attribute no span has at all: `recommendation` has 441 client spans, none with `db.system`, and `db.system = nil` answered 2 (3 in another reading). `!= nil`, grouping and `instrumentation:name !=` added up with the totals.
+
+`flowscout traffic` splits the requests with `http.route != nil` / `= nil`. **Fixed:** in every piece the two halves must add up to the requests counted with no condition on the route, else no file. The header records `backend` (kind, version) and the check. Tests: the real answers (441 / 0 / 2) refuse; a stand-in that loses spans refuses; 8 mutations, all killed (one after an added test). Kinds added later (item 16) count by grouping only, with the same sum.
+
+**The accepted #18 window re-read with the check** (2026-12-11 on the kept store, 02:32:19-02:52:19Z; its responses had not been recorded, the store had): written, 8619 requests, the 21 rows identical to the accepted file. So `http.route = nil` had lost nothing there.
+
+**The demo's Tempo does not always stop.** With `stop_grace_period: 2m` it exited 0 once (31 s) and was killed (137) three times since, once after 300 s: its modules report stopped, the process stays. The store answered after one of those kills. The grace period lowers the risk of a damaged block, it does not remove it.
+
+### Baselines after PR #12 (merge commit 52c6406): expectations written BEFORE the run (2026-12-11)
+
+The reviewer's condition for skipping is an unchanged crawl code hash. There is no separate crawl hash: `built_by.code_hash` covers the whole package, and #12 added `traffic.py`, so it differs and the run is taken. One recorded run of `main` at 52c6406 (clean checkout), `configs/amfit.json`, `state.json` (SHA-256 94f4b5e3...) copied byte for byte first. Expected: **0 new, 0 changed, 0 missing** against the same 26 identities, so no rebase; the note that the code differs from the previous recorded run's; about 12-13 minutes, 142 flows / 64 states. A much slower run is not a result.

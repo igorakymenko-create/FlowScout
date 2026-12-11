@@ -195,7 +195,7 @@ verify quickly — it doesn't replace knowing what to point it at.
   checked against the gateway: the one service that calls it in the traces (browser
   telemetry does not count; with several, name it with `--check-against`); `--exclude-run DIR` leaves out the time a FlowScout run
   took. It writes **no file** when the numbers cannot be trusted: spans stored
-  twice, a minute with no data, too small a sample, a route that differs from the
+  twice, a minute with no data, parts that do not add up to the total, too small a sample, a route that differs from the
   gateway. `--no-gateway-check` writes it anyway, and the header says requests
   may be counted twice. **Limits:** the copy check and the sample are samples,
   not guarantees; the traffic of other clients during an excluded time is left
