@@ -461,3 +461,46 @@ def test_a_rerun_keeps_the_reference_runs_guard_unless_the_operator_asks_for_the
     assert ng.blocking(_replay_config(run, 500, include_mutating=False))
     assert not ng.blocking(_replay_config(run, 500, include_mutating=True))        # asked for: the guard must not undo it
     assert run.config["allow_mutating"] is False                                   # the reference config is not changed
+
+
+# ---------------------------------------------------------------- --state-readonly
+def _tree(root):
+    """Every file under `root` -> its SHA-256 (the whole folder, not only state.json)."""
+    import hashlib
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(root).rglob("*")) if p.is_file()}
+
+
+def _cli_crawl(config_path, out, *flags):
+    from flowscout import cli
+    cli.main(["crawl", "--config", str(config_path), "--out", str(out), *flags])
+
+
+def test_state_readonly_compares_with_the_baseline_and_leaves_the_project_folder_byte_for_byte(plain_site, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)                                  # the project folder is ./projects/<slug>
+    config = tmp_path / "c.json"
+    config.write_text(json.dumps(_crawl_config(plain_site)), encoding="utf-8")
+    _cli_crawl(config, tmp_path / "baseline")                    # the baseline run: recorded
+    project = tmp_path / "projects" / "guard"
+    assert (project / "state.json").is_file()
+    (project / "state.json.before-rebase-x").write_text("a kept copy", encoding="utf-8")   # other files of the folder
+    (project / "notes.txt").write_text("operator's note", encoding="utf-8")
+    before = _tree(project)
+    assert len(before) == 3
+
+    _cli_crawl(config, tmp_path / "check", "--state-readonly")
+    assert _tree(project) == before                              # every file of the folder, not only state.json
+    report = json.loads((tmp_path / "check" / "change_report.json").read_text(encoding="utf-8"))
+    assert report["state_recorded"] is False and report["baseline"] is False       # compared, and said not recorded
+    assert "summary" in report and (tmp_path / "check" / "flows.json").is_file()
+
+    _cli_crawl(config, tmp_path / "recorded")                    # the control: the same run without the flag writes
+    assert _tree(project) != before and _tree(project)["state.json"] != before["state.json"]
+    assert json.loads((tmp_path / "recorded" / "change_report.json").read_text(encoding="utf-8"))["state_recorded"] is True
+
+
+def test_state_readonly_and_no_state_together_are_refused_before_any_browser_starts(plain_site, tmp_path):
+    config = tmp_path / "c.json"
+    config.write_text(json.dumps(_crawl_config(plain_site)), encoding="utf-8")
+    with pytest.raises(SystemExit, match="use one"):
+        _cli_crawl(config, tmp_path / "o", "--no-state", "--state-readonly")
+    assert not (tmp_path / "o").exists()

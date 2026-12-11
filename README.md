@@ -339,6 +339,12 @@ The UI is a **local, single-operator tool by design** — no auth, no
 multi-tenant isolation, reads/writes files on the machine it runs on.
 It is not meant to be exposed on a public network; see `ROADMAP.md`.
 
+## Verifying a baseline: `--state-readonly`
+
+`flowscout crawl --state-readonly` (also `handoff`) compares the run with the project baseline, writes the change
+report (`state_recorded: false`) and records nothing: every file of `projects/<slug>/` stays byte for byte as it was.
+It cannot be combined with `--no-state` (which compares nothing).
+
 ## `allow_mutating: false` and the network guard
 
 With `"allow_mutating": false` nothing that can change data leaves the browser. This is enforced at the network, not

@@ -702,6 +702,8 @@ class ChangeReport:
     awaiting_resolution: int = 0
     # Orphaned confirmations whose identity this run found again: restored, with their confirmation, not "new".
     restored_from_orphans: int = 0
+    # False for a `--state-readonly` run: compared with the baseline, and nothing written into the project folder.
+    state_recorded: bool = True
 
     @classmethod
     def from_json(cls, data: dict) -> "ChangeReport":
@@ -712,7 +714,8 @@ class ChangeReport:
                    builder_note=data.get("builder_note"), baseline_build_note=data.get("baseline_build_note"),
                    not_compared=data.get("not_compared"),
                    awaiting_resolution=int(data.get("awaiting_resolution") or 0),
-                   restored_from_orphans=int(data.get("restored_from_orphans") or 0))
+                   restored_from_orphans=int(data.get("restored_from_orphans") or 0),
+                   state_recorded=data.get("state_recorded", True))
 
     def summary(self) -> dict:
         return {
@@ -739,6 +742,7 @@ class ChangeReport:
             "not_compared": self.not_compared,
             "awaiting_resolution": self.awaiting_resolution,
             "restored_from_orphans": self.restored_from_orphans,
+            "state_recorded": self.state_recorded,
             "events": [asdict(e) for e in self.events],
             "summary": self.summary(),
         }

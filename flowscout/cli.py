@@ -72,7 +72,10 @@ def _finish_run(run: RunResult, args) -> None:
     # the next complete run would otherwise be measured against a fraction.
     stopped = run.run_status != "complete"
     no_state = bool(getattr(args, "no_state", False))
+    state_readonly = bool(getattr(args, "state_readonly", False))
     changes = None if stopped or no_state else detect_changes(run, gap)
+    if changes is not None and state_readonly:
+        changes.state_recorded = False
     if stopped:
         print("[flowscout] change detection and project state skipped: the run did not finish", file=sys.stderr)
     elif no_state:
@@ -103,7 +106,10 @@ def _finish_run(run: RunResult, args) -> None:
                                   if project_state.variant_of(run.config) else ""), file=sys.stderr)
 
     out_dir = Path(args.out)
-    if changes is not None and not changes.not_compared:
+    if changes is not None and not changes.not_compared and state_readonly:
+        print("[flowscout] project state: NOT recorded (--state-readonly: compared with the baseline, nothing in the "
+              "project folder was written)", file=sys.stderr)
+    elif changes is not None and not changes.not_compared:
         state = project_state.record_run(run, run_id=out_dir.name)
         print(f"[flowscout] project state: {len(state.flows)} known flow identities "
               f"({project_state.state_path(run.project, project_state.variant_of(run.config))})", file=sys.stderr)
@@ -117,7 +123,13 @@ def _finish_run(run: RunResult, args) -> None:
         sys.exit(3)
 
 
+def _one_state_mode(args) -> None:
+    if getattr(args, "no_state", False) and getattr(args, "state_readonly", False):
+        sys.exit("flowscout: --no-state compares nothing and --state-readonly compares without recording: use one of them")
+
+
 def cmd_crawl(args) -> None:
+    _one_state_mode(args)
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     print(f"[flowscout] crawling {config['start_url']} ...", file=sys.stderr)
     run = crawl(config)
@@ -125,6 +137,7 @@ def cmd_crawl(args) -> None:
 
 
 def cmd_handoff(args) -> None:
+    _one_state_mode(args)
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     print(f"[flowscout] running handoff scenario ({len(config['handoff']['steps'])} step(s)) ...", file=sys.stderr)
     run = run_handoff_scenario(config)
@@ -569,6 +582,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_crawl.add_argument("--no-state", action="store_true",
                         help="a check run: do not compare with the project baseline and do not record into it "
                              "(use it for every run on a real config that is not meant to move the baseline)")
+    p_crawl.add_argument("--state-readonly", action="store_true",
+                        help="a verification run: compare with the project baseline and report the differences, but write "
+                             "NOTHING into the project folder (the baseline stays byte for byte as it was)")
     p_crawl.set_defaults(func=cmd_crawl)
 
     p_handoff = sub.add_parser(
@@ -580,6 +596,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_handoff.add_argument("--no-state", action="store_true",
                         help="a check run: do not compare with the project baseline and do not record into it "
                              "(use it for every run on a real config that is not meant to move the baseline)")
+    p_handoff.add_argument("--state-readonly", action="store_true",
+                        help="a verification run: compare with the project baseline and report the differences, but "
+                             "write NOTHING into the project folder")
     p_handoff.set_defaults(func=cmd_handoff)
 
     p_gap = sub.add_parser("gap", help="run gap analysis against an existing crawl (no re-crawl)")
