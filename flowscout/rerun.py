@@ -40,6 +40,7 @@ from .models import Risk, RunResult
 FORMAT = "flowscout-rerun/1"
 DEFAULT_WAIT_MS = 10_000
 LABELS = ("control", "fault")
+FAULT_KINDS = ("stopped", "errors", "latency", "other")      # said by the operator, never derived
 HANDOFF_NOTE = "Multi-actor handoff scenario"
 
 # the status of a step in a rerun
@@ -443,7 +444,7 @@ def _replay_handoffs(doc, run, handoff, deferred, cfg, creds, handoff_runner, st
 
 def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, include_mutating: bool, wait_ms: int,
           runner, progress=lambda text: None, footprint=None, handoff_runner=None, flags_at_run=None, condition="",
-          browser_version: str = "") -> dict:
+          browser_version: str = "", fault_kind: str = "") -> dict:
     """Replay the set and return the `rerun.json` document. `runner(transitions, cfg, credentials, scratch)`
     returns the step log; the real one drives a browser, a test passes its own. `footprint(doc)`, if given, is the
     footprint read pass that ends the rerun (it writes `otel_status`). `handoff_runner(cfg, steps, recorded, upto,
@@ -453,6 +454,10 @@ def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, incl
     from .crawler import BrowserClosed
     if label not in LABELS:
         raise RerunError(f"--label must be one of {', '.join(LABELS)}")
+    if fault_kind and fault_kind not in FAULT_KINDS:
+        raise RerunError(f"--fault-kind must be one of {', '.join(FAULT_KINDS)}")
+    if fault_kind and label != "fault":
+        raise RerunError("--fault-kind says what was done to the system: only a --label fault run has one")
     check_reference(run, blast_doc)
     by_id = {f.id: f for f in run.flows}
     groups = set_groups(blast_doc)
@@ -468,7 +473,7 @@ def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, incl
                   "negatives": blast_doc["set"].get("negatives")},
         "params": {"wait_ms": wait_ms, "include_mutating": include_mutating, "flowscout": flowscout_build(browser_version)},
         "reference_notes": run_notes.read(run_dir),
-        "flags_at_run": flags_at_run, "condition": condition or "",
+        "flags_at_run": flags_at_run, "condition": condition or "", "fault_kind": fault_kind,
         "otel_backend": run.config.get("otel_backend") or None, "otel_status": "not run",
         "started_at": _now(), "finished_at": "", "run_status": "complete", "notes": [], "flows": [],
     }

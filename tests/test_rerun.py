@@ -371,8 +371,9 @@ def test_a_real_rerun_records_every_step_and_does_not_touch_a_mutating_one(live,
     flow = next(f for f in out["flows"] if f["flow_id"] == ping)
     first, second = flow["steps"]
     assert [s["status"] for s in flow["steps"]] == [rerun.RAN, rerun.RAN]
-    assert first["observation"]["api_calls"] == [{"method": "GET", "path": "/api/about-load", "status": 200, "count": 1}]
-    assert second["observation"]["api_calls"] == [{"method": "POST", "path": "/api/ping", "status": 200, "count": 1}]
+    no_ids = lambda calls: [{k: v for k, v in c.items() if k != "trace_ids"} for c in calls]    # noqa: E731  (new random ids every run)
+    assert no_ids(first["observation"]["api_calls"]) == [{"method": "GET", "path": "/api/about-load", "status": 200, "count": 1}]
+    assert no_ids(second["observation"]["api_calls"]) == [{"method": "POST", "path": "/api/ping", "status": 200, "count": 1}]
     assert first["observation"]["trace_ids"] and set(first["observation"]["trace_ids"]).isdisjoint(second["observation"]["trace_ids"])
     ref = next(f for f in run.flows if f.id == ping)
     assert [s["observation"]["state_fp"] for s in flow["steps"]] == [t.to_fp for t in ref.transitions], \
@@ -678,7 +679,9 @@ def test_the_command_ends_with_the_footprint_read_and_prints_its_status(live, tm
     out = json.loads((tmp_path / "o" / "rerun.json").read_text(encoding="utf-8"))
     steps = [s for f in out["flows"] for s in f["steps"] if s["status"] == "ran"]
     assert steps and all(s["observation"]["backend_footprint"]["status"] == "complete" for s in steps)
-    assert len(set(asked)) == len(steps) and out["otel_status"].startswith("ok:")
+    # one trace per REQUEST now (a step with a page load and a call has two): every trace of the steps is asked, once
+    assert sorted(set(asked)) == sorted({i for s in steps for i in s["observation"]["trace_ids"]})
+    assert len(set(asked)) >= len(steps) and out["otel_status"].startswith("ok:")
     assert "rerun: footprint: ok:" in capsys.readouterr().err
 
 
@@ -985,7 +988,8 @@ def test_a_real_handoff_replay_continues_the_session_of_the_earlier_step(shop, t
     flow = out["flows"][0]
     assert [s["status"] for s in flow["steps"]] == [rerun.RAN, rerun.RAN]
     order = flow["steps"][1]["observation"]
-    assert order["api_calls"] == [{"method": "POST", "path": "/api/order", "status": 200, "count": 1}], \
+    assert [{k: v for k, v in c.items() if k != "trace_ids"} for c in order["api_calls"]] == \
+        [{"method": "POST", "path": "/api/order", "status": 200, "count": 1}], \
         "the order was accepted: the session with the cart in it was the one used"
     assert order["trace_ids"] and [h["step"] for h in out["handoff"]["steps"]] == [1, 2]
     posts = [p for p, _, _ in _Shop.log]
@@ -1241,3 +1245,39 @@ def test_a_control_with_an_unevaluated_flag_is_flagged_too(tmp_path):
     path, bl = blast_for(run, tmp_path, touched=[1])
     doc = rerun.rerun(run, str(tmp_path), bl, path, "control", False, 100, Fake("ok"), flags_at_run=run_notes.read_flags(p))
     assert any("productCatalogFailure (not evaluated)" in n for n in doc["notes"])
+
+
+# ------------------------------------------------------ the kind of a fault is said by the operator
+
+def test_a_fault_run_records_the_kind_it_is_told_and_nothing_else(tmp_path):
+    run = make_run([step("A")])
+    path, doc = blast_for(run, tmp_path, touched=[1])
+    go = lambda label, **kw: rerun.rerun(run, "d", doc, path, label, True, 100, Fake("ok"), **kw)       # noqa: E731
+    assert go("fault", fault_kind="stopped")["fault_kind"] == "stopped"
+    assert go("fault", condition="docker stop email")["fault_kind"] == ""                        # never read out of the text
+    with pytest.raises(rerun.RerunError, match="--fault-kind must be one of"):
+        go("fault", fault_kind="exploded")
+    with pytest.raises(rerun.RerunError, match="only a --label fault run"):
+        go("control", fault_kind="stopped")
+
+
+def test_the_command_passes_the_fault_kind_on(tmp_path, monkeypatch, capsys):
+    run = make_run([step("A")])
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "flows.json").write_text(json.dumps(run.to_json()), encoding="utf-8")
+    path, _ = blast_for(run, tmp_path, touched=[1])
+    with pytest.raises(SystemExit):
+        main(["rerun", "--run", str(ref), "--blast", str(path), "--out", str(tmp_path / "o"), "--label", "fault",
+              "--fault-kind", "exploded"])
+    assert "invalid choice" in capsys.readouterr().err
+    seen = {}
+
+    def fake(*a, **kw):
+        seen.update(kw)
+        raise rerun.RerunError("stop here")
+    monkeypatch.setattr(rerun, "rerun", fake)
+    with pytest.raises(SystemExit):
+        main(["rerun", "--run", str(ref), "--blast", str(path), "--out", str(tmp_path / "o"), "--label", "fault",
+              "--fault-kind", "latency"])
+    assert seen["fault_kind"] == "latency"

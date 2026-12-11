@@ -11,10 +11,12 @@ Two layers, kept apart on purpose:
     is `discovered` when it changed and `no_effect` when it did not. An undetermined fact is verdict `unknown`.
 
 IMPACT of a change (a second label, over the flows whose fact is `changed`, never part of the verdict): `broken`
-(the step failed, the answer is an error, the page's state or validation text changed), `degraded` (the interface
-works but a call it made hangs, fails or goes missing, or it made a different one) and `backend_only` (the interface
-and its answers are the same, only the backend differs: error spans, a component that is not touched any more --
-a silent business failure that UI testing cannot see, the order placed but the confirmation never sent).
+means THE ACTION WAS NOT CARRIED OUT (the step failed, the answer is an error, a call that changes something was fine
+in every control and failed, hung or was not made, or a validation message appeared where there was none);
+`degraded` (it was carried out and something differs: the page's state or a text on it, or a call that only reads
+hangs, fails, goes missing or is new) and `backend_only` (the interface and its answers are the same, only the backend
+differs: error spans, a component that is not touched any more -- a silent business failure that UI testing cannot
+see, the order placed but the confirmation never sent).
 
 Stability: a signal that differs BETWEEN controls is noise of the system, not an effect of the fault: it is set
 aside and listed. With one control stability cannot be checked, and the report says so.
@@ -29,6 +31,7 @@ from pathlib import Path
 from . import build_info
 from . import rerun as rerun_mod
 from .api_calls import is_asset_path
+from .heat import SAFE_METHODS
 from .blast import classify_step, footprint_components
 
 FORMAT = "flowscout-verify/1"
@@ -42,12 +45,21 @@ _TABLE = {("touched", "changed"): "confirmed", ("touched", "unchanged"): "silent
 IMPACTS = ("backend_only", "degraded", "broken")          # least to most severe
 
 
-def impact_of(signal: str) -> str:
-    """The impact one signal stands for (see the module docstring)."""
-    if signal in ("step status", "response_status", "state", "validation_errors"):
+_NOT_DONE = ("failed", "pending", "absent")
+
+
+def impact_of(signal: str, control=None, fault=None) -> str:
+    """The impact of one difference (see the module docstring): the signal and what it was and became."""
+    if signal in ("step status", "response_status"):
         return "broken"
-    if signal.startswith("api call "):
+    if signal == "validation_errors":
+        return "broken" if fault and not control else "degraded"
+    if signal == "state":
         return "degraded"
+    if signal.startswith("api call "):
+        state = str(fault)
+        not_done = control == "ok" and (state in _NOT_DONE or state.startswith("http "))
+        return "broken" if not_done and signal.split(" ")[2] not in SAFE_METHODS else "degraded"
     if signal.startswith("component ") or signal == "server error spans":
         return "backend_only"
     raise AssertionError(f"a signal without an impact: {signal!r}")
@@ -281,7 +293,7 @@ def compare_flow(controls: list[dict], fault: dict, intervention: str | None = N
             r["changes"].insert(0, {"step": i, "signal": "step status", "control": "ran", "fault": "failed",
                                     "detail": str(fstep.get("why", ""))[:200]})
         for c in r["changes"]:
-            c["impact"] = impact_of(c["signal"])
+            c["impact"] = impact_of(c["signal"], c.get("control"), c.get("fault"))
         if r["changes"] and out["first_divergence"] is None:
             out["first_divergence"] = i
         out["evidence"] += r["changes"]
@@ -333,7 +345,9 @@ def verify(controls: list[dict], fault: dict) -> dict:
         "component": fault["blast"].get("component"),
         "control_runs": len(controls), "stability_checked": len(controls) > 1,
         "inputs": {"controls": [c["_path"] for c in controls], "fault": fault["_path"],
-                   "fault_condition": {"flags_on": _active(fault.get("flags_at_run")), "condition": fault.get("condition", "")},
+                   "fault_condition": {"flags_on": _active(fault.get("flags_at_run")), "condition": fault.get("condition", ""),
+                                       "kind": fault.get("fault_kind", "")},
+                   "fault_started_at": fault.get("started_at", ""),
                    "reference": fault["reference"], "blast_sha256": fault["blast"]["sha256"],
                    "wait_ms": fault["params"]["wait_ms"], "include_mutating": fault["params"]["include_mutating"],
                    "flowscout": fault["params"]["flowscout"]},

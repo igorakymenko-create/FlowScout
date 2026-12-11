@@ -18,6 +18,7 @@ and the exclusions; FlowScout only matches. The file format
      "sampled": true,                                  # true / false / "unknown"
      "count_unit": "requests",                         # a count of REQUESTS, never of spans
      "excluded_windows": [{"from": "...", "to": "...", "reason": "FlowScout crawl"}],
+     "traffic": "load generator, plus FlowScout runs",   # optional: whose requests these are, in words
      "routes": [{"method": "GET", "route": "/api/products/{productId}", "count": 4120},
                 {"method": "POST", "path": "/api/checkout", "count": 31}]}   # no route on this request: its url.path
 
@@ -34,10 +35,20 @@ a Next.js server) may give its concrete `path` (url.path) instead. Ids in it
 are folded to a placeholder, and it is matched as a path, not a template, so
 it never ranks above medium confidence.
 
+Which call is a step's OWN (only an own call gives a step its count and rank): a mutating one (POST, PUT, PATCH,
+DELETE), or a read of one object, i.e. its route has a parameter (`/api/products/{id}`). Every other read is the
+page's work (a header cart, recommendations, currencies, a list): confidence `shared` when several steps make it,
+`page` when one does; kept and shown, NOT ranked, not "hot" and not a weight in `blast`. An own call that several
+steps make gives each of them the same count: the total of that call, not the step's share (`of` names what was
+counted). A GraphQL operation is a POST whether it reads or writes, so it is own only when one step makes it.
+Calls are counted as the same by the file's ROUTE they match, not by their raw path.
+
+Limits: a parameterised read every page makes (`/api/users/{id}`, `/{locale}/menu`) is taken for the step's own.
+
 A CSV file is accepted too (columns `method,route,count`, `path` may replace
 `route`): `# key: value` header lines (period_from,
 period_to, source, query, sampled, count_unit, excluded_windows as JSON),
-then a `method,route,count` table.
+then a `method,route,count` table (`traffic` is a header too).
 """
 from __future__ import annotations
 
@@ -90,6 +101,7 @@ class HeatFile:
     period_from: str = ""
     period_to: str = ""
     sampled: object = None                     # True / False / None (unknown)
+    traffic: str = ""                          # whose requests were counted, in the writer's words
     excluded_windows: list = field(default_factory=list)
     rows: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
@@ -147,7 +159,7 @@ def _build(header: dict, raw_rows: list) -> HeatFile:
     heat = HeatFile(
         source=str(header.get("source") or ""), query=str(header.get("query") or ""),
         period_from=str(header.get("period_from") or ""), period_to=str(header.get("period_to") or ""),
-        sampled=_sampled(header.get("sampled")),
+        sampled=_sampled(header.get("sampled")), traffic=str(header.get("traffic") or ""),
     )
     if header.get("count_unit") not in (None, "", "requests"):
         raise HeatFileError(f'count_unit must be "requests" (not spans), got {header.get("count_unit")!r}')
@@ -366,8 +378,15 @@ class _Matcher:
 
 # ------------------------------------------------------------ the analysis
 
+RULE = "own-call-in-file"                              # written into the stored section: older ones attributed differently
+
 def _is_mutating(method: str) -> bool:
     return (method or "").upper() not in SAFE_METHODS
+
+
+def is_own(method: str, route: str) -> bool:
+    """A step's own call: a mutating one, or a read of one object (its route has a parameter)."""
+    return _is_mutating(method) or any(is_param for is_param, _ in _template_segments(route))
 
 
 def _step_key(flow, t) -> tuple:
@@ -404,28 +423,47 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
             s["flows"].add(flow.id)
             if s["calls"] is None and getattr(t, "api_calls", None) is not None:
                 s["calls"] = t.api_calls
-    # How many distinct steps call each (method, path): the more, the less
-    # a call says about any one step.
+    # What a call is counted as: the route of the file it matches, so two ids of one object are one call.
+    found: dict[tuple, dict | None] = {}
+
+    def lookup(c) -> dict | None:
+        if c not in found:
+            found[c] = matcher.match(*c)
+        return found[c]
+
+    def identity(c) -> tuple:
+        m = lookup(c)
+        return (c[0], m["route"] if m else c[1])
+
+    # How many distinct steps make each call.
     users: dict[tuple, int] = {}
+    graphql: set[tuple] = set()
     for s in steps.values():
-        for c in {(c.get("method", ""), c.get("path", "")) for c in (s["calls"] or [])}:
+        for c in {identity((c.get("method", ""), c.get("path", ""))) for c in (s["calls"] or [])}:
             users[c] = users.get(c, 0) + 1
+        graphql |= {identity((c.get("method", ""), c.get("path", ""))) for c in (s["calls"] or []) if c.get("operation")}
+
+    def own(c) -> bool:
+        key = identity(c)
+        if key in graphql:
+            return users[key] == 1
+        return is_own(c[0], key[1])
 
     def evaluate(s) -> dict:
         t = s["t"]
         calls = [(c.get("method", ""), c.get("path", "")) for c in (s["calls"] or []) if c.get("path")]
         base = {"label": t.action_label, "flows": sorted(s["flows"])}
         if calls:
-            # Most specific call: a mutating one over a read, then the one
-            # fewest steps share, then more literal path segments.
-            chosen = sorted(set(calls), key=lambda c: (not _is_mutating(c[0]), users[c],
+            # Most specific call: the step's own over the page's; among its own, one the file has (a number
+            # exists for it); then a mutating one over a read, the one fewest steps share, more literal segments.
+            chosen = sorted(set(calls), key=lambda c: (not own(c), own(c) and lookup(c) is None, not _is_mutating(c[0]), users[identity(c)],
                                                        -sum(not _is_placeholder(x) for x in _segments(c[1])), c))[0]
-            m = matcher.match(*chosen)
+            m = lookup(chosen)
             call = f"{chosen[0]} {chosen[1]}"
             if m is None:
-                return {**base, "call": call, "count": None, "confidence": "none", "route": "", "shared_by": users[chosen],
+                return {**base, "call": call, "count": None, "confidence": "none", "route": "", "shared_by": users[identity(chosen)],
                         "note": "no route in the file matches this call (not seen in the period, or named differently)"}
-            shared = users[chosen]
+            shared = users[identity(chosen)]
             notes = []
             confidence = "high"
             if m["tied"]:
@@ -439,10 +477,19 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
             if not m["method_known"]:
                 confidence = "medium"
                 notes.append("the file gives no method for this route")
-            if shared >= 2:
-                confidence = "medium"
-                notes.append(f"shared: {shared} UI steps make this call")
-            return {**base, "call": call, "count": m["count"], "confidence": confidence, "route": m["route"],
+            of = f"{chosen[0]} {m['route']}"
+            if not own(chosen):
+                # A read of the page says nothing about this step: its count is shown ("used by N steps") but never
+                # attributed to the step as a rank, and it carries no weight in blast.
+                if shared >= 2:
+                    confidence = "shared"
+                    notes.append(f"shared: {shared} UI steps make this call; not attributed to this step")
+                else:
+                    confidence = "page"
+                    notes.append("a read of the page, not of one object: not attributed to this step")
+            elif shared >= 2:
+                notes.append(f"the count of all calls of {of}, which {shared} UI steps make: not this step's share")
+            return {**base, "call": call, "of": of, "count": m["count"], "confidence": confidence, "route": m["route"],
                     "shared_by": shared, "note": "; ".join(notes)}
         page = _page_path(run, t)
         if page:
@@ -461,7 +508,7 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
         if flow.status.value != "unique" or not flow.transitions:
             continue
         last = by_key[_step_key(flow, flow.transitions[-1])]
-        flow_rows.append({"flow_id": flow.id, "label": last["label"], **{k: last[k] for k in
+        flow_rows.append({"flow_id": flow.id, "label": last["label"], "of": last.get("of", ""), **{k: last[k] for k in
                           ("call", "count", "confidence", "route", "shared_by", "note")}})
     ranked = sorted((f for f in flow_rows if f["confidence"] in ("high", "medium")), key=lambda f: (-f["count"], f["flow_id"]))
     rank, prev = 0, None
@@ -481,6 +528,17 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
     unseen_all = sorted((r for r in kept if (r.method, r.route, r.concrete) not in seen and r.count >= min_count),
                         key=lambda r: (-r.count, r.route))
 
+    # A call several steps make (confidence "shared"), listed ONCE with the steps that make it: "used by N steps".
+    shared: dict[str, dict] = {}
+    for row in step_rows:
+        if row["confidence"] == "shared":
+            e = shared.setdefault(row["of"], {"call": row["call"], "of": row["of"], "count": row["count"], "route": row["route"],
+                                                "shared_by": row["shared_by"], "steps": set(), "flows": set()})
+            e["steps"].add(row["label"])
+            e["flows"].update(row["flows"])
+    shared_calls = [{**e, "steps": sorted(e["steps"])[:MAX_STEPS_LISTED], "flows": sorted(e["flows"])}
+                    for e in sorted(shared.values(), key=lambda e: (-e["count"], e["call"]))]
+
     calls_map: dict[str, dict] = {}
     for method, path in sorted(set(all_calls)):
         m = matcher.match(method, path)
@@ -492,7 +550,8 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
     return {
         "format": FORMAT, "source": heat.source, "query": heat.query,
         "period": {"from": heat.period_from, "to": heat.period_to},
-        "sampled": heat.sampled, "excluded_windows": heat.excluded_windows, "warnings": warnings,
+        "sampled": heat.sampled, "traffic": heat.traffic, "rule": RULE,
+        "excluded_windows": heat.excluded_windows, "warnings": warnings,
         "settings": {"hot_quantile": hot_quantile, "hot_threshold": threshold, "min_count": min_count,
                      "ignore_routes": list(patterns)},
         "rows": {"total": len(heat.rows) + heat.rows_without_route, "used": len(kept), "ignored": len(ignored),
@@ -501,6 +560,7 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
         "flows": flow_rows,
         "steps": ranked_steps[:MAX_STEPS_LISTED],
         "steps_total": len(ranked_steps),
+        "shared_calls": shared_calls,
         "unseen": [{"method": r.method, "route": r.route, "count": r.count, **({"concrete": True} if r.concrete else {})}
                    for r in unseen_all[:MAX_UNSEEN_LISTED]],
         "unseen_total": len(unseen_all),

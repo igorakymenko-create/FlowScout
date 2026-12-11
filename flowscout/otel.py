@@ -66,6 +66,7 @@ RECOGNISED_ATTRIBUTES = frozenset({SERVICE_NAME, SDK_LANGUAGE, *(n for names in 
 
 _UUID_ANYWHERE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _ERROR_CODES = {2, "2", "STATUS_CODE_ERROR"}
+MAX_PAIRS = 300                        # service -> database / queue pairs kept per footprint
 MAX_LISTED = 100                       # services / systems / destinations kept per footprint
 
 
@@ -185,6 +186,19 @@ def parse_spans(body: str) -> list[dict] | None:
     return spans or None
 
 
+def _span_unit(span: dict, instances: list[str]) -> str:
+    """The unit a span's database / queue is in a blast radius: `db:SYSTEM@ADDRESS` (the address as the footprint
+    lists it, port-joined), the coarse `db:SYSTEM` when the span has no address, `queue:SYSTEM:DESTINATION`."""
+    if span["db_system"]:
+        system, address = span["db_system"], span["db_address"]
+        if not address:
+            return f"db:{system}"
+        unit = f"{system}@{address}"
+        joined = next((i for i in instances if i.startswith(unit + ":")), None)    # "redis@h" joins the single "redis@h:PORT"
+        return f"db:{unit if unit in instances or joined is None else joined}"
+    return f'queue:{span["messaging_system"]}:{span["messaging_destination"] or "?"}'
+
+
 def reduce_footprint(spans: list[dict]) -> dict:
     """The footprint of one step from the spans of ALL its traces (the step's
     own id and the app's: a browser-instrumented app puts its own sampled
@@ -203,12 +217,16 @@ def reduce_footprint(spans: list[dict]) -> dict:
                  if ":" in i.split("@", 1)[1] or len([j for j in instances if j.startswith(i + ":")]) != 1]
     unaddressed = sorted({s["db_system"] for s in spans if s["db_system"] and not s["db_address"]})
     messaging = sorted({(s["messaging_system"], s["messaging_destination"]) for s in spans if s["messaging_system"]})
+    # Which service's span touched which database / queue. A span with `db.system` or `messaging.*` belongs to ITS
+    # OWN service, so no parent span is needed. The unit names are the ones `blast.footprint_components` uses.
+    pairs = sorted({(s["service"], _span_unit(s, instances)) for s in spans if s["db_system"] or s["messaging_system"]})
     return {
         "services": services[:MAX_LISTED],
         "db_systems": databases[:MAX_LISTED],
         "db_instances": instances[:MAX_LISTED],
         "db_unaddressed": unaddressed[:MAX_LISTED],
         "messaging": [{"system": system, "destination": destination} for system, destination in messaging][:MAX_LISTED],
+        "service_calls": [list(p) for p in pairs][:MAX_PAIRS],
         "span_count": len(spans),
         "error_spans": sum(1 for s in spans if s["error"]),
         "client_services": sorted({s["service"] for s in client_spans})[:MAX_LISTED],
@@ -542,6 +560,9 @@ def _read_steps(all_steps: list, cfg: BackendConfig, fetch, clock, sleep, worker
             status = "partial"
         footprint = reduce_footprint([s for st in found for s in st.spans]) if found else {}
         footprint.update({"status": status, "traces_found": len(found), "traces_total": len(t.trace_ids)})
+        by_call = split_by_call(t, {tid: states[tid].spans for tid in t.trace_ids}) if found else None
+        if by_call is not None:
+            footprint["by_call"] = by_call
         if unfinished_calls(t):
             footprint["unfinished_calls"] = unfinished_calls(t)
         if t.backend_footprint and _quality(footprint) < _quality(t.backend_footprint):
@@ -558,6 +579,55 @@ def _read_steps(all_steps: list, cfg: BackendConfig, fetch, clock, sleep, worker
         return f"unavailable: {error}; {summary}"
     return (f"ok: {summary}" if not counts["partial"] and not counts["not_found"]
             else f"incomplete: {summary}")
+
+
+def call_key(call: dict) -> str:
+    """The name of an API call in a footprint split: "METHOD /normalised/path" and, for GraphQL, the operation name."""
+    return " ".join(x for x in (call.get("method", ""), call.get("path", ""), call.get("operation") or "") if x)
+
+
+_PIECE_KEYS = ("services", "db_systems", "db_instances", "db_unaddressed", "messaging", "service_calls", "span_count", "error_spans")
+
+
+def _piece(spans: list[dict], ids: list[str], found: int) -> dict:
+    """What the server-side spans of some traces touched: the footprint's own sets (no browser telemetry), plus how
+    many traces that is and how many of them the backend had."""
+    fp = reduce_footprint(spans) if spans else {}
+    out = {k: fp[k] for k in _PIECE_KEYS if k in fp}
+    out.update({"traces": len(ids), "traces_found": found})
+    return out
+
+
+def split_by_call(step, trace_spans: dict) -> dict | None:
+    """A step's footprint split by the API call whose request carried each trace (`api_calls[].trace_ids`, written
+    by the injector). {"calls": {call: piece}, "unattributed": piece} or None when the step has no call that names
+    a trace (an older record, propagation off, no call): unknown, not "nothing".
+
+    A trace goes to a call only when that call is the only one that carries it. A trace the app reuses on several
+    calls, one that no call names (the page's own document load, a request that was not recorded) or that was cut
+    off by the per-step cap is `unattributed`: it is the page's work, not a call's. The step's own footprint is
+    still the union of all of them. A call made several times, or with several statuses, is one group."""
+    entries = [c for c in (getattr(step, "api_calls", None) or []) if isinstance(c, dict) and c.get("trace_ids")]
+    if not entries:
+        return None
+    readable = set(step.trace_ids or [])
+    owners: dict[str, set] = {}
+    for c in entries:
+        for tid in c["trace_ids"]:
+            owners.setdefault(tid, set()).add(call_key(c))
+    by_call: dict[str, list] = {}
+    for tid in sorted(owners):
+        if len(owners[tid]) == 1 and tid in readable:
+            by_call.setdefault(next(iter(owners[tid])), []).append(tid)
+    taken = {tid for ids in by_call.values() for tid in ids}
+    calls = {}
+    for key in sorted(by_call):
+        ids = by_call[key]
+        calls[key] = _piece([sp for tid in ids for sp in (trace_spans.get(tid) or [])], ids, sum(1 for t in ids if trace_spans.get(t)))
+    rest = [tid for tid in (step.trace_ids or []) if tid not in taken]
+    return {"calls": calls,
+            "unattributed": _piece([sp for tid in rest for sp in (trace_spans.get(tid) or [])], rest,
+                                   sum(1 for t in rest if trace_spans.get(t)))}
 
 
 def is_legacy_footprint(fp: dict) -> bool:

@@ -2186,8 +2186,11 @@ def _safe_count(fn) -> int:
         return 0
 
 
-def _api_fields(recorder) -> tuple[list | None, bool]:
-    return recorder.result() if recorder is not None else (None, False)
+def _api_fields(recorder, injector=None) -> tuple[list | None, bool]:
+    """(entries, truncated); with a trace injector each entry also carries the trace ids of its requests."""
+    if recorder is None:
+        return None, False
+    return recorder.result(injector.by_request.get if injector is not None else None)
 
 
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
@@ -2253,7 +2256,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             remove()
             dlg_remove()
             page_remove()
-        api_calls, api_truncated = _api_fields(api_recorder)
+        api_calls, api_truncated = _api_fields(api_recorder, trace_injector)
         trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
                              page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
@@ -2295,7 +2298,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             remove()
             dlg_remove()
             page_remove()
-        api_calls, api_truncated = _api_fields(api_recorder)
+        api_calls, api_truncated = _api_fields(api_recorder, trace_injector)
         trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
                              page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
@@ -2329,7 +2332,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         remove()
         dlg_remove()
         page_remove()
-    api_calls, api_truncated = _api_fields(api_recorder)
+    api_calls, api_truncated = _api_fields(api_recorder, trace_injector)
     trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
     return ActionOutcome(fill_summary, choice_state, holder["status"],
                          "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)

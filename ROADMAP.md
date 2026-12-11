@@ -7563,3 +7563,202 @@ Expectation 5 (consequences for the baselines): `amfit` must be re-taken from th
 - **A sign of a slow run.** Do together with the cost task: the run's duration against the previous recorded runs' (and the number of steps that ended at the ceiling) in the report, as a cheap hint that the site was slow. It only hints; the replay above is what decides.
 
 *`amfit` baseline re-taken from run 1 of the `built_by` check (2026-12-09, `state rebase --from-run ... --apply`).* 26 identities (kept 26, new 0, orphaned 0, dropped 5: the identities of the slow run 2, none with a TCMS link or approval). `baseline_built_by` = 0.1.0 @ 0664ae5, code f4fa856d3de5 (with the hash, so "older record" is gone); `last_built_by` is the same. Copies: state before (SHA-256 f4074c27...) at `projects/amfit/state.json.before-rebase-20261209T164433` and in the scratch folder; the applied baseline is 0eb709c1.... Not checked by a new run (twelve minutes of a live site); the next recorded `amfit` run is the control. This is a rebase on the branch `built-by-code-hash`, not on `main`: after the merge the line "baselines rebased at merge commit X" is added only if the baseline has to be re-taken again.
+
+
+### Flow map v2 on the demo: expectations written BEFORE the runs (2026-12-10, branch `flow-map`, code at 4833c08)
+
+Written before the A1 probe, the neutrality check and the re-take. The demo had been stopped for 32 h; on start `checkout` and `product-catalog` sat at 300-600 % CPU with the shop timing out (not a result; a restart of those two stateless containers cleared it, the load generator was paused meanwhile). All flags off (`flagd` file equal to `flagd.orig.json`).
+
+| # | Check | Expected | What would surprise me |
+|---|---|---|---|
+| 1 | **A1 probe** (Playwright, headers of every request around the four steps that have no API call of their own) | the footprints of those four steps come from page-level work in the step's wait window: framework prefetch / `_next/data` / RSC requests (`Next-Router-Prefetch`, `RSC`, `Sec-Purpose: prefetch`) fired by links in view, not from the click | no such requests: then the footprint has another source and B4's wording ("the traced work is not tied to this step's own request") is wrong for them |
+| 2 | **Neutrality of per-request trace ids** (same crawl shape before / after) | same steps, same statuses, same footprint union per step; the number of traces read per step grows (one per request, not one per step) and so does the read time: measured and reported, not guessed | a step changing status or losing a service: the change is not neutral and is fixed before any map is built |
+| 3 | **Re-take** on `main`+pairs: crawl, handoff checkout, heat from the load generator, blast for `service:payment` and `db:redis@valkey-cart`, one fresh `paymentFailure` series | `service_calls` present in every read footprint (`product-catalog` -> `postgresql@astronomy-db`, `cart` -> `valkey-cart`, `checkout` -> kafka); `by_call` present where an API call names its trace | pairs empty on a step that has database spans |
+| 4 | **Map from the new data** | no grey step carries heat; shared calls (`/api/cart`, `/api/currency`, ...) listed once as "used by N steps", never in one step's rank; `payment` panel lists Place Order first with count, rank, "confirmed / broken"; `valkey-cart` lights `cart` and the cart steps; the entry layer holds `frontend-proxy`, `frontend`, `flagd` (and whatever else every step touches) | a shared call ranked on one step; an entry-layer component with lines |
+| 5 | Offline, byte-identical build, no secrets / bodies / query values in the file | `flowscout map` twice on the same input gives the same bytes; no `http` request when the file is opened | a differing byte, or a network request |
+
+Not tuned afterwards: if a row fails, it is recorded as a failure with its numbers.
+
+
+### Flow map v2 on the demo: RESULTS (2026-12-10, code at 59571fa on `flow-map`)
+
+Measured on the OpenTelemetry demo, all flags off (`flowscout flags`: 22 checked, all off, on both runs). Every FlowScout run on it used `--no-state` and a throwaway project name. Files are kept outside the repo.
+
+| # | Expected (above) | Measured |
+|---|---|---|
+| 1 | A1: framework prefetch around the four no-request steps | **Rejected.** A Playwright probe recorded every request with its headers around `Open "a"`, `Open "Cart icon"`, `Open "Go Shopping"` and `Click "Continue Shopping"`: no `Next-Router-Prefetch`, `RSC`, `Sec-Purpose` or `_next/data` request at all. A click makes no backend request: only `POST /otlp-http/v1/traces\|logs` (the page's own browser telemetry) and, for `Go Shopping`, product images. The backend work is made by the page LOAD (`/` : 2x `/api/products`, 2x `/api/cart`; `/cart`: `/api/recommendations`, `/api/cart`). So the page text "the page may have been loaded earlier (prefetch / cache)" names a cause the probe did not find; the true statement is "the click made no request of its own; the page's data came when the page loaded or from cache". Not changed in code yet (the wording was the reviewer's). |
+| 2 | Per-request trace ids neutral | **Statuses: 0 differences in all three pairs** (old code twice, new code once, same config, same site, 9-11 states per crawl). **Services per step differ in 6 of 8 common steps between two runs of the SAME old code** (`ad`, `recommendation`, `product-catalog`, `currency` come and go with the site's own traffic), as much as between old and new (6 of 6, 5 of 6): the instrument cannot tell a change of code from the site's variance at this size. Cost: traces read per step 7.6 / 7.2 (old) -> 9.0 (new), max 12 -> 16 (about +20 %). **Read time was NOT measured** (the crawls' wall time, 240 s against 149 s, is dominated by the state of the site). |
+| 3 | Pairs and `by_call` in every read footprint | Pairs present: `cart -> db:redis@valkey-cart:6379`, `checkout -> queue:kafka:orders`, `product-catalog -> db:postgresql@astronomy-db`. `by_call` present on steps whose calls name their traces (`POST /api/checkout` has its own piece). |
+| 4 | Map | 14 steps, 17 components, "no backend data for 3 of 14 steps". Only 3 steps carry heat (Open "The Comet Book" prod 1985 rank 1, Click "Add To Cart" 1075 rank 2, Click "Place Order" 180 rank 3), none of them grey. The shared calls are listed once ("GET /api/cart used by 5 steps, count 4100", "GET /api/recommendations used by 10", "POST /api/cart used by 2"), never in a step's rank. Clicking `payment` lights only Place Order with "confirmed / broken". Clicking the cart database lights `cart` and 7 steps; `flagd` lights 7 steps. **My expectation about the entry layer was wrong:** it holds `frontend`, `frontend-proxy`, `image-provider`, `recommendation` AND `product-catalog` and `postgresql@astronomy-db` (every observed step's footprint contains the page load's `/api/products`), and not `flagd` (in 5 of 42 footprints). "What depends on `product-catalog`" is therefore not answerable from this crawl: a footprint is the whole wait window of a step, page-level work included. |
+| 5 | Offline, byte-identical | Opens with 0 non-file requests. **First build was NOT byte-identical**: the shared calls of a panel were listed in the iteration order of a set, which differs from one process to the next; the existing hash-seed test had one shared call per panel and could not see it. Found by building twice; fixed (59571fa), new test with four shared calls in six processes, mutant (sort removed) fails it. After the fix three seeds give one md5. No local path, credential or query value in the file; the page shows the application's URL and the heat source's address (the Tempo URL written in the heat file). |
+
+`verify` of `paymentFailure` (2 controls, 1 fault, flag restored, file equal to the original): `service:payment` touched 1 -> 1 confirmed (broken), negatives 1 -> 1 consistent, 0 unexpected. The step that diverges first: Place Order.
+
+**What went wrong in taking the data (recorded, not tuned around).** The demo had been stopped for 32 h and `docker compose start` did not bring all of it back:
+1. `kafka`, `fraud-detection`, `accounting` stayed down; `checkout` crashed at start (no kafka), the first handoff's `POST /api/checkout` returned 500 and the Place Order footprint was `frontend` only. Retaken after `docker start kafka ...` (kept as `*_nokafka`). A second attempt, taken 1 minute after restarting `checkout`, had no `checkout` spans in the trace (its exporter had not recovered): retaken once it had run for minutes.
+2. `jaeger` was down, so the collector's `otlp_grpc/jaeger` exporter kept failing ("sending queue is full", later "no children to pick from": its gRPC client cached the dead address and needed a restart of `otel-collector`). Under the load generator (about 46 000 requests in the 33-minute heat window) `product-catalog` spans were lost from footprints, intermittently: present in 11 of 18 steps in one crawl and 0 of 47 in the next on the same code. After `jaeger` and the collector were restarted and the load generator stopped, `product-catalog` is in 42 of 42 footprints. A footprint missing a service is a lost span, not a "not touched": the footprint says `complete` because every trace id was found. **Worth a line in the report of any run: the collector's own export errors.**
+3. The first fault series restored the flag from a wrong path in my script, so the second control was taken with `paymentFailure=100%` (`rerun` itself printed "this CONTROL rerun was taken with flags on"). Flag restored by hand, series retaken whole; the invalid one is not used.
+4. The heat file was taken while the collector was under back-pressure: the `frontend` server-span counts may be low; the ranks, not the absolute numbers, are what the map uses. The window excludes my crawl/handoff runs; the small A1 probe (4 browser contexts) falls inside it.
+
+**Limits of the map as built.** A footprint is a step's whole wait window (SSR / page-load work is in the step that loaded the page), so "which steps stand behind component X" includes what the page loaded. One trace per request is read now, so a call's trace belongs to that call only when no other call names it (`by_call`), the rest is `unattributed`.
+
+### Queue (from the flow map v2, 2026-12-10)
+- **Wording of a no-request step.** Replace "(prefetch / cache)" by what the A1 probe showed (see above); needs the reviewer's wording.
+- **Entry layer and `product-catalog`.** A component touched by every observed step through the page load sits in the entry layer and answers nothing about dependence. Attributing page-load requests to the navigating step instead of to every step of the page is a crawler change (out of scope of the map): "attributing prefetch / page load to the navigating step".
+- **Better step labels** for steps such as `Open "a"` (out of scope).
+- **Service -> service edges** (out of scope; pairs exist only service -> database / queue).
+- **Other sites; a web UI** (out of scope).
+- **A run report line on the collector's health** (export errors, a service present in a neighbouring run and absent in this one), see "went wrong" 2.
+- **Read time of one trace per request**, not measured: needs a run on a quiet site with the same code before and after.
+
+
+### Flow map v3: critical components, routes (2026-12-10, branch `flow-map`, code at b472cb8)
+
+Brief of the operator and the reviewer after v2: the "entry layer" had swallowed the most important finding (a component every page needs is a candidate for a single point of failure, drawn as a grey box with no lines), its panel looked dead (the same list for all six), `postgresql@astronomy-db` was drawn twice and selecting it did not light its service, and the map still had no routes. The design was answered in writing first (A1-A4) and confirmed: rule A1 (threshold 2/3), A4 (minimum, shown as "<="), folding of the beginning of a longer route ("also ends here"), one box for a critical database. **No new demo run**: built from the re-taken data (`retake/`: crawl, handoff, heat file, `paymentFailure` verify), Docker stayed down. The expectations were the brief's acceptance criteria; nothing was tuned afterwards.
+
+**What was built**
+- **Critical block ("used by every page").** A component in the footprint of every OBSERVED step (a partial step does not take one out) with at least 5 observed steps. With `by_call` it splits by a rule, not a list: a service on the path of at least two thirds of the steps' named requests is **entry**, any other (and every database / queue) is **business**; without `by_call` there is one group ("all of them"), nothing is guessed. On the demo: entry = `frontend` (38 of 42 named requests; the 4 misses are the browser's direct calls to `flagd` through the proxy) and `frontend-proxy` (42 of 42); business = `product-catalog` (19/42), `postgresql@astronomy-db` (19/42), `recommendation` (11/42) and `image-provider` ("page assets": 0 of 42 named requests, reached by the page's own asset requests in 11 of 11 steps; shown as "0/42" in the first build, which read as "unused", fixed). Any threshold from 50 % to 90 % gives the same split on this data (45 % and 90 % are the neighbours); the 2/3 is a convention.
+- **Each component once.** A critical database stays in the databases column, marked "critical: every page needs it"; the block names it (a text row, not a second box). Lines from the steps to critical services are not drawn; the line to the database starts at the row of its service.
+- **Selection follows pairs everywhere.** Selecting a database lights the services that use it, wherever they are drawn, and the steps behind them; selecting a service lights its databases / queues. Same for `redis`/`cart` and `postgresql`/`product-catalog`.
+- **Panel of a critical component.** "affects all N observed steps — a single point of failure candidate (M more steps have no data)", then the verify result or "not tested — a fault experiment here would confirm the whole-interface impact", what it uses / is used by, the calls through which pages reach it, the steps collapsed under "show all N steps". **Deviation recorded:** "affects" is the brief's wording (criterion 3) and a footprint only shows what a request TOUCHED; the next line ("not tested") and a note under the map say so.
+- **Routes.** One set: the same sequence of steps found in two runs is one route; the flows of a handoff scenario are one route (flows in the order of `config.handoff.steps`, the session passes from one to the next); a route that is the beginning of a longer one is not listed and is noted on the longer ("also ends here: after step 2 (...)"). In words: `Open "X"` / `Click "X"` -> X, `Open URL directly: "/cart"` -> `/cart`, "Home" first when the first step is on the start page. Heat of a route is an UPPER BOUND, the lowest trusted step count (`shared` and untrusted rows excluded), shown as "<= N in production (bounded by <step>)", never an exact number; routes sorted hottest first, those with no match last. A verify verdict of the route's steps is on the route. Selecting a route dims the rest, numbers its steps 1, 2, 3... on the boxes and lights only what those steps touched. Header: "routes: N (M found by the crawler, K from scenarios)"; the per-run table is collapsed under "run details".
+- **Wording and details.** A no-request step: "this click sent no request to the backend; the page was shown from the app's cache or without new data" (no "prefetch" anywhere on the page: the A1 probe found none). The Kafka blind-spot note is inside its block and dims with it. A step's tooltip says "on N route(s)", not raw flow numbers.
+
+**On the demo data (re-taken 2026-12-10):** routes: 11 (10 found by the crawler, 1 from scenarios), 3 shorter routes folded, 20 crawler flows blocked and not drawn. The checkout route is one route: `/product/OLJCESPC7Z -> Add To Cart -> /cart -> Place Order`, "<= 180 in production (bounded by Place Order)", "payment: confirmed / broken", selecting it numbers 1-4. Hottest route: `Home -> Eclipsmart Travel Refractor Telescope -> The Comet Book`, "<= 1985" (see the limit below). 2 of 11 routes have production heat, 9 say "no production match".
+
+**Acceptance:** 1 (product-catalog and postgresql critical, each once; frontend and frontend-proxy entry): met, test on the A1 rule with the exact-2/3 boundary. 2 (postgresql lights product-catalog and its 11 steps; redis lights cart): met, data-model tests and screenshot. 3 (panel first line, "not tested"): met. 4 (checkout route with its steps in order, selection numbers them): met. 5 (header): met. 6 (wording, no "prefetch"): met. 7 (Kafka note dims with its block): met, static and in a browser. 8 (byte-identical, offline, no secrets): three processes with three hash seeds give one md5 (4b8f8e65...); 0 non-file requests; no local path, credential or query value in the file. 9: screenshots (default, checkout route, postgresql, product-catalog, payment) went to the operator before any polish. 10: this entry.
+
+**Process.** 63 tests in `tests/test_flow_map.py` (1080 in the suite, green); 23 mutants of the new branches (threshold `>=`, "service only" for entry, no-`by_call` fallback, observed-only set, both directions of the pair lighting, step lines to critical services, the pair line from the block row, heat min/max and sort direction, prefix folding, "Home", scenario concatenation, the direct-URL words, `ends_also`, blocked count, verify choice, `via` count, the Kafka note inside its block, the single box of a database, the badge position, the critical marking, the wording guard) all fail the tests; two survived the first pass (the sort direction on equal bounds, the position of the badges) and got tests. A JS syntax error from my own edit (an escaped quote) made every browser test fail at once and is now caught by a test that clicks every component and route and demands no page error.
+
+**Limits, not hidden.**
+- "Used by every page" is the footprint of every observed step, and a footprint is a step's whole wait window (page-load work included): the set can contain a component a step does not itself call (`product-catalog` is reached through `recommendation` in 8 of 11 steps and through the step's own call in 3). The map does not draw service -> service (`recommendation` -> `product-catalog` is invisible): the candidate list says which components to try a fault on, not that they break the shop.
+- The heat of a route inherits the step match of Stage 4: `GET /api/products/[productId]` (1985) is the traffic of ALL product pages, not of "The Comet Book" alone, so the "<= 1985" route is a bound for any product page. 9 of 11 routes have no heat at all.
+- A route that continues with a blocked flow is shown as it ends (the blocked part has no data); the crawler's flows start from the entry page, many with the same first step, so several routes share a long beginning.
+- No fault experiment on `product-catalog` / `postgresql` was run: every critical component says "not tested". A fault experiment on `product-catalog` is the natural follow-up (the brief welcomes it; not part of this task).
+
+### Queue (from the flow map v3, 2026-12-10)
+- **Fault experiment on `product-catalog` (and its database)**: the critical components of the demo, the map says "not tested" for each. Expectation to write before: every page that loads the product list breaks; Place Order, which does not, may stay `consistent`.
+- **Service -> service edges** (already in the queue): `recommendation` -> `product-catalog` is why the catalogue is "every page" here; needs the parent span of each call.
+- **Page names for routes**: a route through a direct URL names the path (`/product/OLJCESPC7Z`); the page titles are the same for every product ("Otel Demo - Product"), so a human name needs the product's own name from the page (crawler side).
+
+### Flow map v4: what a number counts; expectations written BEFORE the run on `retake/` (2026-12-10, code at 9720bf6)
+
+**Correction of the v2 entry (item 4 of "what went wrong").** "The window excludes my crawl/handoff runs" is FALSE. The scratch script that made `heat.json` only WRITES `excluded_windows` into the header; it queries the whole period (03:20:31Z - 03:53:00Z) and sums every sample. The counts include FlowScout's own crawls and handoff (window 03:24 - 03:44) and the time `checkout` was being repaired. Their share cannot be separated from the file, and the file cannot be made again (no new demo run; the backend does not keep the data long). Found while preparing the design of v4, not by a check. The header of `heat.json` is edited BY HAND, a temporary measure: the false `excluded_windows` removed, `"traffic": "demo load generator + FlowScout runs (not excluded)"` added; the original is kept beside it as `heat.json.orig`. Counts unchanged. The cause is a traffic file made by a script outside the repository and its tests (plan item 18).
+
+**Design, approved.** A step's own call is a mutating one or a read of one object (its route has a parameter); calls are counted by the file's route; routes with one distinct count are listed apart, not ranked.
+
+**Expected on `retake/`:**
+1. The three product opens (and the direct URL of a product) show `prod 1985 · rank 1`; the tooltip says the same count on 4 steps.
+2. Both Add To Cart steps `1075 · rank 2`; Place Order `180 · rank 3`. Steps that only read the header cart, recommendations and the like: "page calls only, no number"; the three no-request steps stay grey.
+3. Ranked routes: `Home -> Eclipsmart -> Add To Cart` "<= 1075" on top, then the checkout route "<= 180". `Home -> Eclipsmart -> The Comet Book` is no longer ranked: it goes to "one production count only", with the other routes that have a product open and nothing else.
+4. Header: "demo load generator + FlowScout runs (not excluded), 32 min (2026-12-10 03:20-03:53 UTC), sampled: no" (the brief says 33 min; the period is 32 min 29 s).
+5. `payment`: "confirmed / broken", unchanged. Same input gives the same bytes; no request but the file itself.
+
+### Flow map v4: what a number counts, results (2026-12-10, branch `flow-map`, code at dadf45c)
+
+Brief: the operator could not tell why one book was `rank 1` and two other product opens were "shared call, no step match", nor what a route's "<= 1985" meant. Cause (A1): the crawler folds a path segment into `{id}` only with 3 or more digits; `HQTGWGPNH4` has one, so its call stayed raw and looked like a call only one step makes. No new demo run: `retake/` with the hand-edited header (see the expectations).
+
+**Built.** Stage 4 counts a call by the route of the traffic file it matches; only a step's OWN call (mutating, or a read of a route with a parameter) gives it a number, and steps with the same own call carry the same total. This changes `heat`, the report and the weights of `blast` too, not only the map: a list read made by one step, ranked before, is now "page read" and not ranked. Routes with one distinct count are listed apart, not ranked. The page says whose traffic the numbers are (new optional header field `traffic`), what a number counts (tooltip, panel, route list, legend), "touched by" instead of "affects". A heat file given to `map` now wins over a section stored in the run; a stored section made by the earlier rule is said to be one.
+
+**Against the expectations.**
+- 1: **not met as written.** The three clicked product opens show `prod 1985 · rank 1`; the direct URL of a product does NOT (3 steps, not 4): it also makes `POST /flagservice/flagd.evaluation.v1.Service/EventStream`, a feature-flag check over POST, which the rule takes for its own call and prefers to the product read; the heat file has no route for it. The step says "no production match". The same happens to the direct URL `/cart` (expected "page calls only").
+- Found by that: the first build labelled such a step "page calls only, no number", which is false (it has an own call, the file lacks it). Fixed (dadf45c), test and 3 mutants.
+- 2, 3, 4, 5: met. Top ranked route `Home -> Eclipsmart -> Add To Cart` "<= 1075", then checkout "<= 180" (`payment: confirmed / broken`); the three routes that end in a product open are not ranked. Header as expected. Two builds with different hash seeds give one md5 (7ece757c...); no request but the file itself.
+
+**The most frequent step-level action** is opening a product page: 1985 calls of `GET /api/products/[productId]` in 32 min (all product views, load generator and FlowScout runs together).
+
+**Checks.** 1094 tests green; 50 mutants of the map and heat branches, all killed (one survived at first: the counting by route on the map side shows only with GraphQL; test added). Four older heat tests used a parameterless read as a step's own call; they test other things and now use a POST or a page read.
+
+**Limits (also on the page where an operator needs them).**
+- Route frequency is not known and cannot be derived from a traffic file: it needs session data (plan item 17).
+- The own-call rule is wrong for a read with a parameter that every page makes (`/api/users/{id}`, `/{locale}/...`), and for page work done over POST (feature-flag checks, GraphQL, analytics beacons). GraphQL is held back (own only when one step makes it); the others are not: on a file that has their routes, every page's step would carry their count.
+- A file without route templates counts ids the crawler did not fold as different calls.
+- The counts of this heat file include FlowScout's own runs.
+
+**Plan (reviewer).** 18: a trace-backend reader in the repository with tests (run windows really excluded, one request counted once, a traffic description), next after the map and before 16 (component heat). 19: the "3 or more digits" id heuristic records one endpoint as several, in `api_calls` and in `verify`'s comparison too.
+
+### Queue (from the flow map v4, 2026-12-10)
+- **Own call the file does not have** (needs a decision): among a step's own calls prefer one the file has, so the direct product URL gets the product count. Not done: it also means a step whose real action is missing from the file would show another call's count.
+- **18, 19** above.
+
+
+### Flow map v4: the C7 test failed (operator, 2026-12-10)
+The operator was asked three questions about the v4 map, without help. All three failed.
+1. "What does the number on a route mean?" Not understood: "<= 1075 in production" reads as nothing, the single-count routes use another form for the same idea, three routes show the same 1985. The per-step numbers inside a route were understood; "rank" adds nothing to them.
+2. "Which action is the most frequent?" Found, but "prod 1985" was read as anything but "production", and three steps with one number read as three hot actions.
+3. "What breaks when `payment` fails?" Not found without help: the verify result is a small badge and a bold line, `payment` itself is white, clicking it paints a step red.
+**And the data was wrong, found while answering the next brief.** `map` gives every step of a flow that flow's verdict (`_verify_layers`), so the direct URL `/cart` was painted `confirmed / broken` although only Place Order broke (`evidence[].step` says so). Part of "a step looks broken" came from this, not from the drawing. No test had a flow of two steps with one broken. Also found: `_panel` reads only the first `verify.json` of a component.
+
+### Flow map v5: answers in words, failures visible; design approved (2026-12-10)
+- **Key findings** on top, generated, no sentence that says more than the data: the most frequent action AMONG THE STEPS ON THIS MAP (named by its call and the steps that make it: the tool does not know a call is "opening a product page"); the components every step with backend data touches, which were tested and what happened, and "only a fault test shows what breaks without them" (not "the whole shop breaks": `image-provider` is in the set); one sentence per fault test; the number of steps without backend data. Each says what is missing when its data is.
+- **Fault type**: `rerun --label fault --fault-kind stopped|errors|latency|other`, carried with the fault run's start time into `verify.json`. Never derived from old runs: a flag ending in `Failure` is no rule (`recommendationCacheFailure` is a cache failure) and `--condition` is free text. Old runs say "fault type not recorded"; `paymentFailure` is run again.
+- **Routes carry no number.** Actions in order with "called N times in M min" or "loads page data only". Order, stated on the page: routes a fault test affected (broken, degraded, quiet failure), then routes that change something, then the rest alphabetically. **"Changes something" is a workaround, not a definition**: a step whose chosen own call is POST/PUT/PATCH/DELETE AND is in the traffic file. A mutating call the file does not have still changes something; the file was taken from the `frontend` service only, and the condition is there to keep `flagd`'s POSTs out.
+- **Own call**: among a step's own calls one the traffic file has is preferred; if none is, "no production data for its own action". **Limit**: `flagd`'s POSTs count as "own" under the mutating rule; the preference only hides it on this data. The direct URL `/cart` has no other own call and says "no production data".
+- **Colour means consequence**: red broken, orange degraded, amber backend only, no colour (words only) silent / no change and unknown, green consistent (only with a component or a route selected). The blue fill stays for the production count, so consequence is a stripe, an outline and a word. The colour of a step comes from the step the evidence is on, never from the flow's verdict.
+- **Fault marker** on a tested component (type and date), in every selection state. Unrelated lines are hidden, not dimmed. Several `verify.json` of one component are merged.
+- "No `prod`, no `rank`" means the whole words: "production" and "product-catalog" stay.
+
+### Flow map v5: expectations written BEFORE the fault runs (2026-12-10)
+Reference: `retake/ref` (crawl) and `retake/refh` (scenario Add To Cart -> Place Order), not re-taken. Each series: `flags` all off, control, fault, restore, control; a series whose second control does not run clean is taken again.
+1. **`paymentFailure` (errors), `refh`**: Place Order broken (`POST /api/checkout` 422); Add To Cart consistent; the direct URL `/cart` NOT painted.
+2. **`email` stopped, `refh`**: the order goes through; Place Order "backend only" on the single signal "server error spans 0 -> 1"; Add To Cart consistent.
+3. **`product-catalog` stopped, `refh`** (2 flows, both touched): the direct product URL and Add To Cart broken (no product, no button). Place Order broken or degraded: the cart's items are completed from the catalogue, so `GET /api/cart` should fail; I do not know whether the checkout form still submits.
+4. **`product-catalog` stopped, `ref`** (8 touched, 5 unknown; no negative exists): every flow that clicks a product (19, 23, 30, 35, 36) broken, because the product list is empty and there is nothing to click. Flows through the cart page (6, 7, 9, 11) changed (degraded or broken). Flows that send no request (1, 2, 20, 21): I expect no change in their calls, but the start page's state differs without products, so they may count as changed; this is open.
+5. After the restore of `product-catalog` the demo may come up slowly (it hit its 20 MiB limit before).
+
+### Flow map v5: results (2026-12-10, branch `flow-map`, code at 5ca4846; operator's test not yet taken)
+Built as designed. 1113 tests green; the mutants of the new branches are all killed (5 survived the first pass and got tests). Fault series on the demo with the same code, `load-generator` off, flags restored and checked after the run, demo stopped.
+
+**Against the expectations.**
+1. `paymentFailure` (errors): **met**. Place Order broke; Add To Cart consistent; the direct URL `/cart` not painted.
+2. `email` stopped: **met**. The order goes through; "quiet failure: backend only" on "server error spans 0 -> 1".
+3. `product-catalog` stopped, `refh`: **partly**. Add To Cart broke. The direct product URL came out "degraded", not "broken" (its calls hang or answer 500; the page's state was not counted as changed). Place Order was not reached, so flow 2 is "could not be judged" (expected broken or degraded).
+4. `product-catalog` stopped, `ref`: **series NOT accepted** (below). In all four attempts the same 13 verdicts: the 8 touched flows confirmed broken, the 5 unplaced ones discovered broken. Flows 1, 2, 20, 21 (no request) count as "broke" only because the page behind the click differs without products (the open point of the expectation).
+5. After each restore the demo came up healthy. At the first start of the day `product-catalog` and `checkout` were unhealthy until restarted.
+
+**Why the `ref` series is not accepted.** A control had a failed step in every attempt: 4 attempts, 8 controls, 5 failures, every one flow 30 step 2 (`The Comet Book`: the recommendation to click is random, the known flake of the app). The fault run does not reach that step. Kept as `retake/v5/catalog_ref*`. Two pages were built: with the accepted series only, and with this one added, for comparison.
+
+**Found, not fixed.**
+- `verify` calls a step "broken" when the page's state differs: opening the cart icon on a page whose product list is empty "broke", although the click works. The map relays it; an operator may read it as "the button is broken".
+- With the accepted series only, the claim "every page needs `product-catalog`" rests on two flows, and the product clicks of the crawl are not coloured.
+
+**B12, Stage 4 rule change on `retake/`.** `ref`: ranked steps 2 -> 6 (flows 19, 23, 36 product opens and 35 Add To Cart from "shared" to ranked); blast weights: 1985 -> 3060 on `frontend`, `frontend-proxy`, `product-catalog`, `postgresql`, `image-provider`, `recommendation`, `ad`; none -> 1075 on `cart`, `redis`, `currency`, `flagd`, `quote`, `shipping`. `refh`: ranked steps 2 -> 3, weights unchanged.
+
+### verify: "broken" means the action was not carried out; flow 30 out of the `ref` series (reviewer, 2026-12-10), written BEFORE the re-run
+**Rule.** `broken`: the step failed; the answer is an error; a call that CHANGES something (POST, PUT, PATCH, DELETE), fine in every control, failed, hung or was not made; a validation message APPEARED where the controls had none (the page refused the action). `degraded`: only the page is different (its state, a text that disappeared or changed), or a read hangs, fails or goes missing. `backend_only`: unchanged. **My reading, to be checked:** the new validation message counts as "not carried out". **Limit:** `verify` cannot tell a flag service's POST from the action's own; none is in the evidence of these series.
+**The `ref` series of `product-catalog`** is taken again without flow 30 (`The Comet Book`: the recommendation to click is random, 5 of 8 controls failed on it). The blast file's replay set is edited by hand in a copy; the original is kept. All four series are then recomputed with `verify` (a pure function over `rerun.json`).
+**Expected.** `payment`: Place Order broken (`POST /api/checkout` 422). `email`: backend only. `product-catalog`/`refh`: Add To Cart broken, the direct product URL degraded, flow 2 not judged. `product-catalog`/`ref`: flows 19, 23, 35, 36 broken at the product click; flows 1, 2, 6, 7, 9, 11, 20, 21 degraded; both controls run all their steps.
+
+### Re-run results (2026-12-10, code at 93e700c)
+`ref` series without flow 30: **accepted**, first attempt, both controls ran all 21 steps. All four series recomputed with the new rule; **every expectation above was met**: `payment` broken, `email` backend only, `refh` Add To Cart broken / direct URL degraded / flow 2 not judged, `ref` 4 broken (19, 23, 35, 36) and 8 degraded. Flags restored, demo stopped. Pages: `retake/v5/map_v5.html`.
+**Consequence of dropping flow 30, not fixed:** `The Comet Book` has no colour, and the route `Home -> Eclipsmart -> The Comet Book` shows no fault line and sorts last, although its first step is red on the map (that colour comes from flows 35 and 36). A route whose own flows were not replayed does not say "not tested".
+**Visual:** a tested component's block is taller, has a solid thick outline (its own edge), a larger mark and the kind and date on two lines of its own; blocks of services and stores are spaced alike (20 px). A browser test checks the gaps and that the label stays inside.
+**The operator's test (C10) is still to be taken.**
+
+### Bug: a selection left the fault markers bright
+
+Found by the operator: selecting a database dimmed an unrelated tested service, but its black outline and fault label stayed at full strength around a faded name. The cause was the v5 requirement "visible in every selection state", implemented as "never dimmed". Now a marker dims exactly when its component dims (browser test; it fails without the fix). This replaces that part of B6.
+
+### Flow map v5: accepted by the operator (C10), preliminary (2026-12-10)
+
+**Preliminary: further changes are possible and will be separate tasks.** Accepted on the demo page built from `retake/` (relayed by the reviewer).
+
+**What the `flow-map` branch brings.**
+- `flowscout map`: one offline HTML page, UI steps -> services -> databases and queues, key findings, routes in words, the used-by-every-page block, fault test results and markers.
+- Heat: a step's own call (it changes something, or reads one object), counted by the traffic file's route; a call several steps make that is not their own is `shared`, not ranked, no weight in `blast`; optional `traffic` header in the traffic file.
+- Footprint: `by_call` (split by the API call behind each trace) and service -> database / queue pairs (`service_calls`).
+- Trace context: one trace id per request instead of one per step, kept on each `api_calls` entry.
+- `rerun --fault-kind`; the kind and the start time of the fault run go into `verify.json`.
+- `verify`: `broken` only when the action was not carried out; a page that only looks different is `degraded`.
+
+**Known limitations.**
+- A route carries no number: how often a whole route is taken needs session data (plan item 17).
+- The own-call rule is a rule about method and route shape. A parameterised read every page makes is taken for the step's own, and so is page work done over POST.
+- `flagd`: its flag checks are POSTs and count as "own" under that rule. On the demo they stay out only because the traffic file was taken from the `frontend` service and does not have them.
+- FlowScout's own runs are not subtracted from the demo's traffic file (made by a script outside the repository, header edited by hand): the counts include them. Plan item 18.
+- A route whose flows were not replayed in a fault test does not say "not tested".
+- A footprint is a step's whole wait window (page-load work included); service -> service calls are not drawn.
+
+**B12 again, against `main` (the numbers in "Flow map v5: results" compare two states of the branch, 884707f and the v5 rule, so they are not what a merge changes).** Same `retake/` data, heat report and blast weights, `main` at 7a16beb against the branch:
+- `ref`: ranked steps 11 -> 6. Flows 6, 7 (`GET /api/cart`, 4100) and 9 (`GET /api/recommendations`, 3520) are `shared` and no longer ranked; the product opens and Add To Cart go from `medium` to `high`. Blast weights: 10680 -> 3060 on `frontend`, `frontend-proxy`, `product-catalog`, `postgresql`, `image-provider`, `recommendation`; 5175 -> 1075 on `cart`, `redis`, `currency`, `flagd`; `ad` (3060), `quote`, `shipping` (1075) unchanged.
+- `refh`: ranked steps 2 -> 3, weights unchanged.

@@ -97,7 +97,7 @@ def test_own_trace_id_is_set_only_once_a_request_with_it_was_sent():
     inj.handle(_Route(_xhr(headers={"traceparent": "00-" + "c" * 32 + "-" + "d" * 16 + "-01"})))
     assert inj.own_trace_id == "" and inj.trace_ids == ["c" * 32]          # only the app's id went out
     inj.handle(_Route(_xhr()))
-    assert inj.own_trace_id == inj.trace_id and inj.trace_id in inj.trace_ids
+    assert inj.own_trace_id == inj.own_ids[0] and inj.own_ids[0] in inj.trace_ids
 
 
 def test_an_aborted_post_never_claims_an_id_that_no_server_received():
@@ -116,4 +116,4 @@ def test_the_cap_never_pushes_out_our_own_id():
         inj.handle(_Route(_xhr(headers={"traceparent": tp})))
     assert len(inj.trace_ids) == MAX_TRACE_IDS and inj.own_trace_id == ""
     inj.handle(_Route(_xhr()))
-    assert inj.own_trace_id == inj.trace_id and inj.trace_id in inj.trace_ids
+    assert inj.own_trace_id == inj.own_ids[0] and inj.own_ids[0] in inj.trace_ids

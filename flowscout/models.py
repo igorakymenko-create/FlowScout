@@ -228,7 +228,9 @@ class Transition:
     # off, an older flows.json, a step that wasn't the recorded one);
     # [] means recorded and the action caused none -- the report must not
     # confuse the two ("no backend call" is a claim, "not recorded" isn't).
-    # Method/path/status only: never a query string, header, cookie or
+    # Method/path/status only (plus `trace_ids`, at most 10 random 32-hex ids
+    # of the requests the entry stands for, when otel_propagation is on):
+    # never a query string, header, cookie or
     # body. Feeds no fingerprint, dedup, identity or change detection
     # (those read action_norm_signature only). Recording is not entirely
     # free of side effects on the crawl: the final step of a replay waits,
@@ -249,9 +251,11 @@ class Transition:
     # report because a replaced or kept header is something the operator
     # should be able to see, not infer.
     trace_note: str = ""
-    # The id FlowScout itself generated for this step, "" when none of the
-    # tagged requests carried it (the app's own ids were kept instead). One
-    # of trace_ids when set -- the others are the app's.
+    # The FIRST id FlowScout itself generated for this step (one per tagged
+    # request since the per-call trace ids), "" when none of the tagged
+    # requests carried it (the app's own ids were kept instead). One of
+    # trace_ids when set -- the others are the app's or FlowScout's later ones;
+    # which call carried which is in api_calls[].trace_ids.
     injected_trace_id: str = ""
     # What the trace backend says this step touched (otel.py): services, db
     # systems, messaging, span/error counts, plus "status" (complete /

@@ -175,7 +175,9 @@ verify quickly — it doesn't replace knowing what to point it at.
   changed), `consistent`, `discovered`, `no_effect`, or `unknown` when the
   steps could not be observed; every changed flow carries an impact, `broken`,
   `degraded` or `backend_only` (e.g. the order is placed but the confirmation
-  never sent: invisible to UI testing, visible in the footprint). Two controls
+  never sent: invisible to UI testing, visible in the footprint). `broken` means
+  the action was not carried out; a page that only looks different is
+  `degraded`. Two controls
   are needed to tell the system's own variance from an effect; runs of
   different FlowScout code (a hash of its source files: a commit that only
   touches the docs does not count) or different Playwright / browser versions,

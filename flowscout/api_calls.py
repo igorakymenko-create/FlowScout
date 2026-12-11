@@ -34,6 +34,8 @@ DEFAULT_IGNORED_CONTENT_TYPES = ("image/", "font/", "audio/", "video/")
 DEFAULT_IGNORED_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".bmp",
                               ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4", ".webm")
 MAX_ENTRIES_PER_STEP = 50
+# Trace ids kept per entry of a step's calls (a call repeated more often is still counted, its later ids are not kept).
+MAX_TRACE_IDS_PER_CALL = 10
 # Raw (pre-dedup) requests kept per step -- a polling page can fire
 # thousands; past this they're only counted as dropped.
 MAX_RAW_REQUESTS = 2000
@@ -185,7 +187,7 @@ class ApiCallRecorder:
                 self._dropped_raw += 1
                 return
             method = (request.method or "GET").upper()
-            record = {"method": method, "path": normalize_api_path(url),
+            record = {"method": method, "path": normalize_api_path(url), "request": request,
                       "status": None, "failed": False, "operation": None, "repeat": False}
             if is_graphql_path(parts.path, self.graphql_paths):
                 post_data = None
@@ -268,11 +270,13 @@ class ApiCallRecorder:
                        if r["status"] is None and not r["failed"] and not r["repeat"])
         return blocking == 0 and (self._clock() - self._last_activity) >= quiet_s
 
-    def result(self) -> tuple[list[dict], bool]:
+    def result(self, trace_of=None) -> tuple[list[dict], bool]:
         """(entries, truncated). Entries are deduplicated on
         (method, path, operation, status, failed, pending), in order of
         first appearance, each with a `count`. `truncated` is True if the
-        entry cap or the raw-request cap dropped anything."""
+        entry cap or the raw-request cap dropped anything. `trace_of` (request -> trace id or None): when given,
+        each entry lists the trace ids of the requests it stands for (`trace_ids`, at most
+        MAX_TRACE_IDS_PER_CALL, in order), so a step's backend footprint can be split by the call behind it."""
         entries: dict[tuple, dict] = {}
         truncated = self._dropped_raw > 0
         for r in self._records:
@@ -280,8 +284,11 @@ class ApiCallRecorder:
             aborted = bool(r.get("aborted"))
             key = (r["method"], r["path"], r["operation"], r["status"], r["failed"], pending, aborted)
             entry = entries.get(key)
+            tid = trace_of(r.get("request")) if trace_of is not None else None
             if entry is not None:
                 entry["count"] += 1
+                if tid and tid not in entry.setdefault("trace_ids", []) and len(entry["trace_ids"]) < MAX_TRACE_IDS_PER_CALL:
+                    entry["trace_ids"].append(tid)
                 continue
             if len(entries) >= self.max_entries:
                 truncated = True
@@ -295,5 +302,7 @@ class ApiCallRecorder:
                     entry["aborted"] = True
             if pending:
                 entry["pending"] = True
+            if tid:
+                entry["trace_ids"] = [tid]
             entries[key] = entry
         return list(entries.values()), truncated
