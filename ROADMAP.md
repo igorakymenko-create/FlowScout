@@ -7797,3 +7797,7 @@ C2 as briefed cannot be checked (`api_calls` holds the last step of a replay, no
 2. The old window (03:20-03:53Z) on the stored data: refused, naming the copies or the empty minutes.
 3. Load generator off, N = 200 requests to one route inside a sub-window: excluding it gives exactly 200 fewer on that route.
 4. The map rebuilt on the new file: only numbers change. The most frequent action is still the product open; product open above Add To Cart above Place Order; the fault findings are the same sentences. A conclusion that does change is recorded here.
+
+### `amfit` check after merging `flow-map` (PR #11, merge commit 0b3db80): expectations written BEFORE the run (2026-12-10)
+
+One recorded run of `main` at 0b3db80 (clean checkout, code 60b3f01d1ce5), config `configs/amfit.json` (150 / 300), against the baseline applied on 2026-12-09 (26 identities, code f4fa856d3de5; `state.json` SHA-256 0eb709c1..., copied byte for byte twice before the run). Expected: **0 new, 0 changed, 0 missing**, so no rebase; a note that the code differs from the previous recorded run's; about 12-13 minutes and 142 flows / 64 states. A much slower run is not a result (known: one slow run differed by 5 / 2 / 1). Differences are analysed before anything is re-taken.
