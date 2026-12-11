@@ -11,7 +11,7 @@ Rules (ROADMAP, plan item 18):
   route template the service reports on any of its spans, else written as a `path` row;
 - counts are instant metric queries over pieces of at most 24 h: they add up exactly (a sum of `query_range` points
   does not, each takes in a step at its edge);
-- refused: a minute with no server span (Tempo answers 200 and nothing outside its data AND with a damaged store), a
+- refused: a period that ended less than SETTLE_S ago, a minute with no server span (Tempo answers 200 and nothing outside its data AND with a damaged store), a
   sample too small to learn the libraries from, a sampled trace holding one span twice, a partial answer, no gateway
   to check against, a route that differs from the gateway's count.
 
@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -44,6 +45,9 @@ SAMPLE_SLICES, SAMPLE_PER_SLICE = 6, 20
 # Below this the libraries of the service are not known well enough: one making 10 % of the requests is missed by 30
 # traces with a probability of about 4 % (0.9 ** 30), and what is missed counts as outer.
 MIN_TRACES, MIN_SERVER_SPANS = 30, 100
+# Spans reach the backend after the request: a period that has just ended is counted short, and the gateway lags the same
+# way, so its check cannot see it.
+SETTLE_S = 120
 NOT_CHECKED = "NOT CHECKED AGAINST A GATEWAY: requests may be counted twice"
 TIMEOUT_S = 180.0
 
@@ -423,6 +427,9 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
         raise TrafficError("--traffic must say whose requests these are")
     if opts.end <= opts.start:
         raise TrafficError("the period is empty: --to must be after --from")
+    if opts.end > time.time() - SETTLE_S:
+        raise TrafficError(f"the period ends less than {SETTLE_S} s ago (or in the future): its last spans may not have "
+                           "arrived yet, and a short count looks like a full one. Wait, or move --to back")
     pieces, applied, outside = cut(opts.start, opts.end, opts.windows, opts.pad_s)
     if not pieces:
         raise TrafficError("the excluded windows cover the whole period")

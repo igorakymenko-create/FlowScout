@@ -7813,3 +7813,18 @@ One recorded run of `main` at 0b3db80 (clean checkout, code 60b3f01d1ce5), confi
 - **The header records the basis** (traces sampled, server spans, libraries with outer / nested / unknown, the excluded ones). Below **30 traces or 100 server spans** the sample is refused: a library making 10 % of the requests is missed by 30 traces with about 4 % probability.
 
 **Built** (`flowscout traffic`, `flowscout/traffic.py`, 45 tests with a stand-in that runs the command's own queries and with answers recorded from a real Tempo; 38 mutations, all killed, 5 after added tests). Checked on a copy of the stored data: a quiet 6-minute window gives 19 routes, all within 2 % of the proxy; the heat file's window is refused (297 of 341 sampled spans stored more than once). The copy was needed because a block with four empty files made the demo's Tempo answer 200 with nothing for every query. **Not done yet:** the four live runs of the expectations above.
+
+### Plan item 18: the live runs (2026-12-10, OpenTelemetry demo, flags checked off)
+
+| # | expected | result |
+|---|---|---|
+| 1 | new window: file written, no copy, routes within tolerance | **Met**, after one refusal that showed a gap (below). 02:32:19-02:52:19Z: 8619 requests, 21 routes all within 2 % of `frontend-proxy`, no copy in 374 sampled spans, `next.js` excluded as only nested (120 traces); two reads gave the same rows. |
+| 2 | old window refused | **Met**: on the stored copy for copies (297 of 341 sampled spans); on the running demo, with a fresh store, for 32 empty minutes. |
+| 3 | excluding a window of N = 200 known requests removes exactly 200 | **Met**: `GET /api/currency` 457 -> 257, no other row changed. |
+| 4 | only numbers change on the map | **Met**: findings and fault sentences identical; `GET /api/products/[productId]` 444, Add To Cart 239, Place Order 40 in 20 min; the order is unchanged. The new window is another period: the 2x inflation is shown by the proxy table above, not by these numbers. |
+
+**Found: a period that has just ended is counted short.** The first read, one second after the window, was refused for an empty last minute; ten seconds later that minute held 575 spans. A partly arrived minute is not empty, and the gateway lags the same way, so neither check would see it. Now refused when the period ends less than **120 s** ago (not in the approved design).
+
+**The demo's trace store.** The Tempo container with the damaged block answers nothing for any query; its image has no shell. It is kept, stopped, as `tempo-broken-store` (with the old data), and a new `tempo` with the same configuration and an empty store replaces it. All containers were stopped by name at the end.
+
+The accepted v5 page is not replaced: the new one is a candidate (outside the repository, as before).

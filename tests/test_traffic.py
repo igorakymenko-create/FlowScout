@@ -18,6 +18,12 @@ HTTP, NEXT, ENVOY = "@opentelemetry/instrumentation-http", "next.js", "envoy"
 CFG = backend_from_config({"kind": "tempo", "url": "http://tempo:3200"})
 
 
+@pytest.fixture(autouse=True)
+def _clock(monkeypatch):
+    """The command refuses a period that has only just ended: tests stand a day after theirs."""
+    monkeypatch.setattr(traffic.time, "time", lambda: T0 + 86_400)
+
+
 def _quoted(text):
     return text[1:-1].replace('\\"', '"').replace("\\\\", "\\")
 
@@ -354,6 +360,16 @@ def test_a_cut_answer_is_refused(answer, words):
             return answer if path == "/api/metrics/query" else super().get(path, params)
     with pytest.raises(traffic.TrafficError, match=words):
         Cut(shop()).read()
+
+
+@pytest.mark.parametrize("since_end, refused", [(119, True), (121, False), (-60, True)])
+def test_a_period_that_has_only_just_ended_is_refused(monkeypatch, since_end, refused):
+    monkeypatch.setattr(traffic.time, "time", lambda: T0 + 600 + since_end)
+    if refused:
+        with pytest.raises(traffic.TrafficError, match="may not have arrived"):
+            FakeTempo(shop()).read()
+    else:
+        assert counts(FakeTempo(shop()).read()[0]) == {("GET", "/api/cart"): 120}
 
 
 def test_the_traffic_description_is_required():

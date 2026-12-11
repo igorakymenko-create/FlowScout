@@ -1115,7 +1115,7 @@ def _numbers_line(heat) -> str:
     return (f'production numbers: {heat["traffic"] or "the heat file does not say whose traffic"}, {when}, sampled: {sampled}'
             f' · source: {heat["source"] or "not stated"}'
             + (f' · {heat["excluded"]} window(s) excluded from the count' if heat["excluded"]
-               else " · no time was excluded: FlowScout's own runs in the period are counted")
+               else " · no time was excluded (a FlowScout run inside the period would be counted)")
             + (" · NOT CHECKED AGAINST A GATEWAY: requests may be counted twice" if heat.get("gateway_checked") is False else "")
             + (" · read by an earlier rule: give the heat file again (--heat)" if heat["old_rule"] else ""))
 
