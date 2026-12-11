@@ -16,6 +16,10 @@ Rules (ROADMAP, plan item 18):
   to check against (none, or several services call it), a route that differs from the gateway's count. Browser
   telemetry (`otel.CLIENT_SDK_LANGUAGES`) is never taken for the gateway.
 
+- `attribute = nil` in Tempo's metrics can silently lose spans (3.0.0: `db.system = nil` gave 2 or 3 of 441). The route
+  split uses `http.route = nil`, so in every piece the requests with a route and without one must add up to all of
+  them, counted with no such condition; else no file.
+
 Tempo only. The credential is read from the environment variable the config NAMES and goes only into the request
 header: not into the file, not into a message.
 """
@@ -345,6 +349,14 @@ def _fold(path: str, templates: list) -> str | None:
     return top[0] if len(top) == 1 else None
 
 
+def check_parts(with_route: int, without_route: int, total: int, start: int, end: int) -> None:
+    """The two halves of a split by `attribute != nil` / `= nil` must be the whole: Tempo's `= nil` can lose spans."""
+    if with_route + without_route != total:
+        raise TrafficError(f"from {iso(start)} to {iso(end)} the backend counts {total} requests, but {with_route} with "
+                           f"a route and {without_route} without one ({with_route + without_route} together): a filter "
+                           "lost or repeated spans, so the counts cannot be trusted")
+
+
 def count_routes(backend, opts: Options, pieces: list, excluded: list) -> tuple[Counter, int, list[str]]:
     """({(method, "route" | "path" | "", value): requests}, requests whose route came from the path, the queries)."""
     without = [f"instrumentation:name != {_quoted(n)}" for n in excluded]
@@ -354,18 +366,24 @@ def count_routes(backend, opts: Options, pieces: list, excluded: list) -> tuple[
     method = ("span.http.request.method", "span.http.method")
     by_route = ("span.http.route", *method)
     by_path = ("span.url.path", "span.http.target", *method)
+    every = selector(opts.service, *without)                              # no condition on the route
     queries = [f"{routed} | count_over_time() by ({', '.join(by_route)})",
                f"{unrouted} | count_over_time() by ({', '.join(by_path)})",
-               f"{vocabulary} | count_over_time() by (span.http.route)"]
+               f"{vocabulary} | count_over_time() by (span.http.route)",
+               f"{every} | count_over_time()"]
     rows: Counter = Counter()
     names: set = set()
     paths: Counter = Counter()
     for a, b in pieces:
-        for (route, new, old), n in backend.count(routed, by_route, a, b).items():
+        with_route = backend.count(routed, by_route, a, b)
+        for (route, new, old), n in with_route.items():
             rows[((new or old).upper(), "route", _route_name(route))] += n
         names |= {_route_name(r) for (r,), n in backend.count(vocabulary, ("span.http.route",), a, b).items() if r}
-        for (url_path, target, new, old), n in backend.count(unrouted, by_path, a, b).items():
+        without_route = backend.count(unrouted, by_path, a, b)
+        for (url_path, target, new, old), n in without_route.items():
             paths[((new or old).upper(), url_path or target)] += n
+        check_parts(sum(with_route.values()), sum(without_route.values()),
+                    sum(backend.count(every, (), a, b).values()), a, b)
     names |= {value for _, kind, value in rows if kind == "route"}
     templates = [(r, _template_segments(r)) for r in sorted(names) if r.startswith("/")]
     from_path = 0
@@ -471,6 +489,7 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
             routes.append({**({"method": method} if method else {}), **({kind: value} if kind else {}), "count": count})
     doc = {
         "format": FORMAT,
+        "backend": {"kind": "tempo", "version": version},
         "source": f"tempo {version} at {backend.cfg.url} (service {opts.service})",
         "query": "; ".join(queries),
         "period": {"from": iso(opts.start), "to": iso(opts.end)},
@@ -483,6 +502,7 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
         "settle_s": opts.settle_s,
         "gateway_checked": not opts.no_gateway_check,
         "checks": {"coverage": coverage,
+                   "parts": "requests with and without a route add up to all of them, in every piece",
                    "copies": f"{seen['spans']} spans of the service in {seen['traces_sampled']} sampled traces, none "
                              "stored twice (a sample, not a guarantee)",
                    "gateway": gateway},
