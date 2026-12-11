@@ -15,4 +15,4 @@ These come from the review of this project; each one exists because it was broke
 ## Git
 - **Merge with a merge commit only** (no squash, no rebase): `ROADMAP.md` cites commits by hash. The agent never merges a PR and pushes only when the user says so.
 - Branch from `main`, not from an unmerged branch.
-- After a merge: baselines are re-taken from `main`, and `ROADMAP.md` gets the line "baselines rebased at merge commit X".
+- After a merge: compare the code hash of `main` (`build_info.code_hash()`) with the `last_built_by` of each baseline. If it differs, make one recorded run from `main` (byte copy of `state.json` first) and rebase only if the differences, once analysed, call for it. If it is the same, no run. Either way `ROADMAP.md` gets a line: "baselines rebased at merge commit X", "baselines checked, no rebase, at merge commit X" or "code hash unchanged at merge commit X". A verification run that shows differences is never discarded and re-run. The differences are investigated and written to `ROADMAP.md` together with any repeat run.
