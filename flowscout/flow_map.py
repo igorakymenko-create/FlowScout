@@ -976,7 +976,8 @@ def _fault_lines(data, comp: str) -> tuple[str, str]:
 
 
 def _fault_markers(data, lay) -> list[str]:
-    """The tested components, marked in a layer of their own: no selection dims it. A mark and an outline, not a colour."""
+    """The tested components, marked in a layer of their own: a mark and an outline, not a colour. A selection dims a
+    marker exactly when it dims that component, or the outline would stay bright around a faded name."""
     out = []
     comps = {c["id"]: c for c in data["components"]}
     for cid in sorted({x["component"] for x in data["experiments"]} & set(comps)):
@@ -1238,6 +1239,7 @@ function dimTo(lit,comp){
   all('.step').forEach(function(e){if(lit.steps.indexOf(e.getAttribute('data-step'))<0)e.classList.add('dim')});
   all('.comp').forEach(function(e){var c=e.getAttribute('data-comp');if(lit.comps.indexOf(c)<0)e.classList.add('dim');else if(c===comp)e.classList.add('sel')});
   all('.entry-n').forEach(function(e){var c=e.getAttribute('data-comp')||e.getAttribute('data-ref');if(lit.comps.indexOf(c)<0)e.classList.add('dim')});
+  all('.fault').forEach(function(e){if(lit.comps.indexOf(e.getAttribute('data-fault'))<0)e.classList.add('dim')});
   all('.edge').forEach(function(e){var a=e.getAttribute('data-a'),b=e.getAttribute('data-b');
     var ok=(lit.steps.indexOf(a)>=0||lit.comps.indexOf(a)>=0)&&lit.comps.indexOf(b)>=0;e.classList.add(ok?'sel':'dim')});
 }

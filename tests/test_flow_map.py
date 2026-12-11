@@ -490,6 +490,16 @@ def test_in_the_browser_selecting_a_database_dims_the_other_components_and_the_u
     assert [r for r in requests if not r.startswith("file:")] == []                          # nothing left the page
 
 
+def test_in_the_browser_a_fault_marker_dims_together_with_its_component(page):
+    pg, _ = page
+    opacity = lambda: pg.eval_on_selector('.fault[data-fault="service:payment"]', "e => getComputedStyle(e).opacity")   # noqa: E731
+    assert opacity() == "1"
+    pg.click('.comp[data-comp="db:postgresql@pg:5432"]')                      # payment is not behind this database
+    assert opacity() == "0.12"
+    pg.click('.comp[data-comp="db:postgresql@pg:5432"]')
+    assert opacity() == "1"
+
+
 def test_in_the_browser_the_payment_panel_and_its_step_say_what_the_fault_did(page):
     pg, _ = page
     broken = lambda: pg.eval_on_selector('.step[data-step="s1"]', "e => e.classList.contains('f-broken')")          # noqa: E731

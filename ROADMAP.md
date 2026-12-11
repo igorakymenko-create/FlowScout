@@ -7734,3 +7734,7 @@ Built as designed. 1113 tests green; the mutants of the new branches are all kil
 **Consequence of dropping flow 30, not fixed:** `The Comet Book` has no colour, and the route `Home -> Eclipsmart -> The Comet Book` shows no fault line and sorts last, although its first step is red on the map (that colour comes from flows 35 and 36). A route whose own flows were not replayed does not say "not tested".
 **Visual:** a tested component's block is taller, has a solid thick outline (its own edge), a larger mark and the kind and date on two lines of its own; blocks of services and stores are spaced alike (20 px). A browser test checks the gaps and that the label stays inside.
 **The operator's test (C10) is still to be taken.**
+
+### Bug: a selection left the fault markers bright
+
+Found by the operator: selecting a database dimmed an unrelated tested service, but its black outline and fault label stayed at full strength around a faded name. The cause was the v5 requirement "visible in every selection state", implemented as "never dimmed". Now a marker dims exactly when its component dims (browser test; it fails without the fix). This replaces that part of B6.
