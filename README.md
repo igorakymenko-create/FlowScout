@@ -339,6 +339,31 @@ The UI is a **local, single-operator tool by design** — no auth, no
 multi-tenant isolation, reads/writes files on the machine it runs on.
 It is not meant to be exposed on a public network; see `ROADMAP.md`.
 
+## `allow_mutating: false` and the network guard
+
+With `"allow_mutating": false` nothing that can change data leaves the browser. This is enforced at the network, not
+by reading button labels (a label is in any language): every request whose method is not GET, HEAD or OPTIONS is
+aborted, to any host, whatever sent it (a form submitted by navigation, `fetch`, a beacon). Service workers are
+bypassed. Each blocked request is recorded in the run (`network_guard` in `flows.json`, and `blocked_requests` on
+the step): method, host and path template, how often, in which step; never a query string, a header or a body.
+A second layer, by structure (not words), withholds a button of a form that is not a `GET` form, so the crawler
+does not click what would be blocked anyway. WebSockets are not governed by the method: the connections that were
+opened (host and path) are listed in the summary, not blocked.
+
+A read-only `POST` (GraphQL, a flag evaluation, a search) is blocked too and loses its flows. Open one endpoint at a
+time in the config; every entry names ONE method, ONE host and ONE path template (as the run record shows it, ids
+as `{id}`), a wildcard is refused when the run starts, and the run summary says how many requests each entry let
+through:
+
+```json
+"network_guard": { "allow": [
+  { "method": "POST", "host": "localhost:8080", "path": "/flagservice/flagd.evaluation.v1.Service/ResolveAll" }
+] }
+```
+
+The entries are for the whole run, not for one step. A login is a POST: either list its endpoint, or log in once and
+pass a `storage_state`.
+
 ## Embeddings (optional)
 
 Semantic dedup and TCMS gap-matching need a text-embeddings API call.

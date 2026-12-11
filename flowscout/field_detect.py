@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
+from .network_guard import RunGuard, new_context as guarded_context
+
 _FIELD_SCAN_JS = r"""
 () => {
     const SKIP_TYPES = new Set(['submit', 'button', 'hidden', 'checkbox', 'radio', 'image', 'reset', 'file']);
@@ -153,7 +155,9 @@ def detect_fields(start_url: str, timeout_ms: int = 20000) -> dict:
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
-            page = browser.new_context().new_page()
+            # Finding the login fields never needs to send anything: a click on a login trigger must not submit
+            # a form, whatever the page does with it.
+            page = guarded_context(browser, {"allow_mutating": False}, RunGuard({})).new_page()
             try:
                 page.goto(start_url, wait_until="load", timeout=timeout_ms)
                 _wait_for_any_field(page)

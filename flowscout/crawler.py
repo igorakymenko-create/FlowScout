@@ -40,6 +40,7 @@ from .actions import (api_wait_ms_from, stable_quiet_ms_from, discover_candidate
                       _wait_for_render)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
+from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for
 from .models import (
     Checkpoint, ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition,
 )
@@ -229,8 +230,9 @@ def _discover_state(page, allowed_domains, run: RunResult
     # the first place, so discovery never runs against it). See
     # StateNode.external_domain's own docstring for what this is used for.
     external_domain = "" if domain_allowed(domain, allowed_domains) else domain
+    block_forms = blocking(run.config)
     candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
-        page, domain, allowed_domains, exclude_patterns, excursion_domains)
+        page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms)
     if not candidates and not occluded and not unclassified:
         # Found literally nothing at all -- could be a genuinely empty
         # page, or a modern SPA whose own async data-fetch-then-render
@@ -258,7 +260,7 @@ def _discover_state(page, allowed_domains, run: RunResult
         # cost, once.
         _wait_for_render(page)
         candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
-            page, domain, allowed_domains, exclude_patterns, excursion_domains)
+            page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms)
     # validation_signals folded into the fingerprint itself (not just
     # reported afterward, like dialog_message/response_status are) --
     # see actions.py's discover_candidates docstring and Transition.
@@ -325,6 +327,8 @@ class PathResult(NamedTuple):
     trace_ids: list | None = None
     trace_note: str = ""
     injected_trace_id: str = ""
+    # What the network guard aborted during the FINAL step (network_guard.py): None = no guard on this context.
+    blocked_requests: list | None = None
 
 
 @dataclass
@@ -357,6 +361,7 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
     t.injected_trace_id = result.injected_trace_id
+    t.blocked_requests = getattr(result, "blocked_requests", None)     # a replay result made elsewhere may not carry it
 
 
 def _report_propagation_issues(run: RunResult, injector: TraceInjector) -> None:
@@ -481,7 +486,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     unauthenticated context with no signal that happened at all."""
     storage_state = config.get("storage_state")
     try:
-        context = browser.new_context(storage_state=storage_state) if storage_state else browser.new_context()
+        context = guarded_context(browser, config, run_guard_for(run, config), storage_state)
     except Exception as exc:
         _raise_if_browser_gone(browser, path, run, "creating a browser context")
         run.checkpoints.append(Checkpoint(
@@ -491,6 +496,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         ))
         return None
     page = context.new_page()
+    guard = guard_of(context)
+    last_blocked: list | None = None
     # config["mock_clock"] (Sep 2026): two INDEPENDENT Playwright Clock
     # API mechanisms, not one unified "just skip forward" behavior --
     # verified live, not assumed, that they don't substitute for each
@@ -606,6 +613,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                                           fetch_timeout_ms=action_timeout_ms,
                                           telemetry_paths=config.get("telemetry_paths"))
                             if otel_propagation and observe else None)
+                if guard is not None:
+                    guard.step, _ = t.action_label, guard.take_blocked()     # what an earlier step blocked is not this one's
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
                                              api_recorder=recorder, trace_injector=injector,
@@ -629,6 +638,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                         seen.state_note = f"could not read the state: {str(exc)[:200]}"
                     step_log.append(seen)
                 if is_final:
+                    if guard is not None:
+                        last_blocked = guard.take_blocked()
                     last_trace_ids, last_trace_note = outcome.trace_ids, outcome.trace_note
                     last_own_trace_id = outcome.own_trace_id
                     if record_api_calls:
@@ -680,7 +691,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             validation_errors=validation_errors, captcha_detected=captcha_detected,
             external_domain=external_domain, api_calls=last_api_calls,
             api_calls_truncated=last_api_calls_truncated, trace_ids=last_trace_ids,
-            trace_note=last_trace_note, injected_trace_id=last_own_trace_id)
+            trace_note=last_trace_note, injected_trace_id=last_own_trace_id, blocked_requests=last_blocked)
     finally:
         try:
             context.close()
@@ -1420,6 +1431,7 @@ def crawl(config: dict) -> RunResult:
     cluster_options(config)
     api_wait_ms_from(config)
     stable_quiet_ms_from(config)
+    parse_allow(config)                    # a network_guard entry that names too much stops the run here
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -2460,6 +2472,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     as a checkpoint) rather than silently skipping past it or
     fabricating a click that never really happened."""
     _choice_sampling_options(config)       # refused before any browser starts
+    parse_allow(config)
     cluster_options(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
@@ -2601,8 +2614,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
                     # break the "every replay is independent, fresh,
                     # closed" invariant every other feature here relies
                     # on.
-                    context = (browser.new_context(storage_state=storage_state) if storage_state
-                               else browser.new_context())
+                    context = guarded_context(browser, config, run_guard_for(run, config), storage_state)
                     page = context.new_page()
                     try:
                         page.goto(config["start_url"], wait_until="load")

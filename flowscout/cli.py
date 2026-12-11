@@ -58,6 +58,9 @@ def _finish_run(run: RunResult, args) -> None:
           f"{s['checkpoints']} checkpoints, {s['skipped_candidates']} actions withheld", file=sys.stderr)
     if run.run_status != "complete":
         print(f"[flowscout] RUN DID NOT FINISH -- {run.run_status}", file=sys.stderr)
+    guard = getattr(run, "guard", None)
+    if guard is not None and guard.report_line():
+        print(f"[flowscout] {guard.report_line()}", file=sys.stderr)
 
     gap = _run_gap_analysis(run, args.tcms, args.gap_threshold) if args.tcms else None
 

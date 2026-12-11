@@ -15,6 +15,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from .fingerprint import normalize_signature
 from .models import ElementCandidate, Risk
+from .network_guard import guard_of
 from .risk import classify
 from .trace_propagation import HopWatcher
 
@@ -65,6 +66,15 @@ _CLOSEST_FORM_LIKE_FN_JS = r"""
             n = n.parentElement;
         }
         return null;
+    }
+    // What kind of form the control belongs to, for the structural guard (never a word of any language):
+    // '' not in a form; 'get' a real <form> whose method is GET (the default); 'post' a real <form> with any
+    // other method; 'loose' a container the page built itself, which can send by script only.
+    function formKindOf(el) {
+        const f = closestFormLike(el);
+        if (!f) return '';
+        if (f.tagName === 'FORM') return (f.getAttribute('method') || 'get').toLowerCase() === 'get' ? 'get' : 'post';
+        return 'loose';
     }
 """
 
@@ -321,7 +331,7 @@ _DISCOVER_JS = r"""
             textSource: pickedText[0],
             textSourceValue: pickedText[0] === 'text' ? fullFirstBlockText(pickedText[1]) : String(pickedText[1]).slice(0, 300),
             type: (n.getAttribute('type') || '').toLowerCase(),
-            inForm: !!closestFormLike(n),
+            inForm: !!closestFormLike(n), formKind: formKindOf(n),
             occluded: occluded,
             occludedBy: occluded
                 ? (atPoint ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60)
@@ -417,7 +427,7 @@ _DISCOVER_JS = r"""
             textSourceValue: fullFirstBlockText(el.innerText || el.getAttribute('aria-label')
                    || (el.querySelector('img[alt]') || {}).alt || el.getAttribute('title') || ''),
             type: (el.getAttribute('type') || '').toLowerCase(),
-            inForm: !!closestFormLike(el),
+            inForm: !!closestFormLike(el), formKind: formKindOf(el),
             // Same full-page-overlay reasoning as the main candidates
             // above -- a div-as-button element behind an open modal is
             // just as unreachable as an <a>/<button> would be.
@@ -485,7 +495,7 @@ _DISCOVER_JS = r"""
                 href: '',
                 text: (opt.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
                 type: 'select-option',
-                inForm: !!closestFormLike(s),
+                inForm: !!closestFormLike(s), formKind: formKindOf(s),
                 occluded: false, occludedBy: '',
                 className: (s.className || '').toString().slice(0, 120),
                 ariaLabel: s.getAttribute('aria-label') || '',
@@ -574,7 +584,7 @@ _DISCOVER_JS = r"""
             href: '',
             text: inputLabelText(el),
             type: 'radio-choice',
-            inForm: !!closestFormLike(el),
+            inForm: !!closestFormLike(el), formKind: formKindOf(el),
             occluded: false, occludedBy: '',
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
@@ -602,7 +612,7 @@ _DISCOVER_JS = r"""
             href: '',
             text: inputLabelText(el),
             type: 'checkbox-toggle',
-            inForm: !!closestFormLike(el),
+            inForm: !!closestFormLike(el), formKind: formKindOf(el),
             occluded: false, occludedBy: '',
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
@@ -657,7 +667,7 @@ _DISCOVER_JS = r"""
             href: '',
             text: name,
             type: role === 'radio' ? 'role-radio-choice' : 'role-checkbox-toggle',
-            inForm: !!closestFormLike(el),
+            inForm: !!closestFormLike(el), formKind: formKindOf(el),
             occluded: false, occludedBy: '',
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
@@ -701,7 +711,7 @@ _DISCOVER_JS = r"""
             href: '',
             text: name,
             type: 'role-tab-choice',
-            inForm: !!closestFormLike(el),
+            inForm: !!closestFormLike(el), formKind: formKindOf(el),
             occluded: false, occludedBy: '',
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
@@ -1239,9 +1249,32 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
     ), None
 
 
+def structural_form_risk(el: dict) -> str:
+    """Why a control sends a form that may change data, judged by structure alone (the second layer of the
+    network guard, see network_guard.py): "" when it does not. A control that can submit a form is a button, an
+    input or role=button inside a real <form> that is not a GET form, or inside a container the page built
+    itself (those send by script, and only a button-like control can submit one). A type="button" inside a real
+    form is a Cancel, not a submit (the same rule fill_enclosing_form applies). No label is read."""
+    kind = el.get("formKind") or ""
+    if kind not in ("post", "loose") or not el.get("inForm"):
+        return ""
+    if el.get("type") in ("select-option", "radio-choice", "checkbox-toggle", "role-radio-choice",
+                          "role-checkbox-toggle", "role-tab-choice"):
+        return ""
+    tag, role, type_ = el.get("tag"), el.get("role"), (el.get("type") or "").lower()
+    if not (tag in ("button", "input") or role == "button"):
+        return ""
+    if tag == "input" and type_ not in ("submit", "image", "button"):
+        return ""
+    if type_ == "button" and kind == "post":
+        return ""
+    return ("a button of a form that is not a GET form" if kind == "post"
+            else "a button of a form the page sends by script")
+
+
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                          exclude_patterns: list[str] | None = None,
-                         excursion_domains: list[str] | None = None
+                         excursion_domains: list[str] | None = None, block_forms: bool = False
                          ) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
     """Returns (candidates, occluded, unclassified, disabled, validation_signals,
     captcha_signals). `excursion_domains` is passed straight through to
@@ -1360,6 +1393,10 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
         cand, occ = _build_candidate(el, via, current_domain, allowed_domains, exclude_patterns, seen,
                                       is_choice=is_choice, excursion_domains=excursion_domains)
         if cand is not None:
+            if block_forms and cand.risk == Risk.SAFE:
+                why = structural_form_risk(el)
+                if why:
+                    cand.risk, cand.risk_reason = Risk.MUTATING, f"{why} (structure, allow_mutating is false)"
             candidates.append(cand)
         elif occ is not None:
             occluded.append(occ)
@@ -1968,17 +2005,22 @@ def _capture_trace_context(page, injector):
             except Exception:
                 pass
 
+    guard = guard_of(context)
+
     def _remove():
-        try:
-            context.unroute("**/*", injector.handle, behavior="wait")
-        except Exception:
-            # Older Playwright (no `behavior`) or a failure while waiting for
-            # a running handler: ask once more, without waiting, so a route
-            # is never left behind just because the patient form failed.
+        if guard is not None:
+            guard.clear_delegate()
+        else:
             try:
-                context.unroute("**/*", injector.handle)
+                context.unroute("**/*", injector.handle, behavior="wait")
             except Exception:
-                pass
+                # Older Playwright (no `behavior`) or a failure while waiting for
+                # a running handler: ask once more, without waiting, so a route
+                # is never left behind just because the patient form failed.
+                try:
+                    context.unroute("**/*", injector.handle)
+                except Exception:
+                    pass
         try:
             context.remove_listener("page", _on_page)
         except Exception:
@@ -2003,7 +2045,10 @@ def _capture_trace_context(page, injector):
     # Registered AFTER _remove exists so a failure half-way (route added,
     # listener not) takes the route back out instead of leaking it.
     try:
-        context.route("**/*", injector.handle)
+        if guard is not None:
+            guard.set_delegate(injector.handle)     # the guard's handler stays the only one: it decides first
+        else:
+            context.route("**/*", injector.handle)
         context.on("request", injector.on_request)
         context.on("page", _on_page)
         _watch(page)

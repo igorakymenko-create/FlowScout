@@ -1,0 +1,258 @@
+"""The network guard: with `allow_mutating: false`, no request that can change data leaves the browser.
+
+Why this is not a word list. `risk.py` classifies a control by its label, and a label is in any language: a
+Ukrainian "Надіслати повідомлення" ("Send message") was `safe`, and five `POST /ua/contact` reached a live site
+in one run with `allow_mutating: false`. The guarantee therefore sits at the network: every request whose method
+is not GET, HEAD or OPTIONS is aborted, whatever sent it (a form submitted by navigation, fetch, a beacon), to
+any host, unless an entry of `network_guard.allow` names it.
+
+One handler, one order. A browser context gets exactly ONE route handler, `ContextGuard.handle`. The guard's
+decision comes first; only a request the guard lets through reaches the `delegate` (trace injection, see
+`trace_propagation.py`). The delegate is set and removed through the guard, so a handler added later cannot get
+round the guard by the order it was registered in. With `allow_mutating` true (or unset) the guard blocks nothing
+and, until a delegate is wanted, installs no route at all: routing turns the HTTP cache off, which must not
+happen to a run that does not need it.
+
+What it records (run summary `network_guard`, and per step `Transition.blocked_requests`): method, host and the
+NORMALIZED path of each blocked request, how often, and the step; per allow-list entry, how many requests it let
+through; the WebSocket connections that were opened (host + path). Never a query string, a header or a body: a
+WebSocket is not governed by the method, so it is a known limitation that is reported, not blocked.
+
+Nothing here imports Playwright: a context is any object with `route`, `unroute`, `on` and `new_page` events, so
+the decisions are testable with fake requests.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from urllib.parse import urlsplit
+
+from .api_calls import normalize_api_path
+
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+MAX_BLOCKED_KEPT = 200          # distinct (method, host, path) entries kept in the run summary
+ALLOW_KEYS = ("method", "host", "path")
+
+
+class GuardConfigError(ValueError):
+    """A `network_guard` section that cannot be trusted: refused at load, never silently narrowed."""
+
+
+def parse_allow(config: dict) -> list[dict]:
+    """The entries of `network_guard.allow`, validated. Each entry names ONE method, ONE host (host[:port]) and
+    ONE path template (the form the run record shows: ids as `{id}`); a wildcard in any of them is refused, so
+    an entry can never open more than the one endpoint it names."""
+    section = config.get("network_guard")
+    if section is None:
+        return []
+    if not isinstance(section, dict) or set(section) - {"allow"}:
+        raise GuardConfigError("network_guard: only an `allow` list is known")
+    entries = section.get("allow", [])
+    if not isinstance(entries, list):
+        raise GuardConfigError("network_guard.allow must be a list")
+    out: list[dict] = []
+    for n, entry in enumerate(entries, 1):
+        where = f"network_guard.allow[{n}]"
+        if not isinstance(entry, dict) or set(entry) != set(ALLOW_KEYS):
+            raise GuardConfigError(f"{where}: exactly {', '.join(ALLOW_KEYS)} are needed")
+        method, host, path = entry["method"], entry["host"], entry["path"]
+        if not all(isinstance(v, str) and v.strip() for v in (method, host, path)):
+            raise GuardConfigError(f"{where}: method, host and path must be non-empty text")
+        if any(ch in method for ch in "*?[]"):
+            raise GuardConfigError(f"{where}: no wildcard in method ({method!r}): name the one method")
+        if method.upper() in SAFE_METHODS:
+            raise GuardConfigError(f"{where}: {method} is never blocked, an entry for it means nothing")
+        if method.upper() != method or not method.isalpha():
+            raise GuardConfigError(f"{where}: method must be one HTTP method in capitals, not {method!r}")
+        for name, value in (("host", host), ("path", path)):
+            if any(ch in value for ch in "*?[]") or value != value.strip():
+                raise GuardConfigError(f"{where}: no wildcard in {name} ({value!r}): name the endpoint")
+        if not path.startswith("/") or "?" in path or "#" in path:
+            raise GuardConfigError(f"{where}: path must be a path template starting with /, without a query")
+        out.append({"method": method, "host": host.lower(), "path": path})
+    seen: set = set()
+    for e in out:
+        key = (e["method"], e["host"], e["path"])
+        if key in seen:
+            raise GuardConfigError(f"network_guard.allow names {e['method']} {e['host']}{e['path']} twice")
+        seen.add(key)
+    return out
+
+
+def blocking(config: dict) -> bool:
+    """True when the run must not send anything that changes data: `allow_mutating` is false. Unset means true,
+    as everywhere else in the crawler."""
+    return config.get("allow_mutating", True) is False
+
+
+class RunGuard:
+    """What the guard did over ONE run: shared by every browser context the run opens."""
+
+    def __init__(self, config: dict):
+        self.modes: set = set()                           # the `blocking` flag of every context the run opened
+        self.allow = parse_allow(config)
+        self.let_through: Counter = Counter()             # allow-list index -> requests let through
+        self.blocked: Counter = Counter()                 # (method, host, path template) -> requests aborted
+        self.first_step: dict = {}                        # the same key -> the step it was first blocked in
+        self.websockets: set = set()                      # (host, path)
+
+    def decide(self, blocking_: bool, method: str, url: str) -> tuple[bool, str, str, str, int | None]:
+        """(block, method, host, path template, allow-list index used) for one request."""
+        method = (method or "GET").upper()
+        parts = urlsplit(url)
+        host, path = parts.netloc.lower(), normalize_api_path(url)
+        if not blocking_ or method in SAFE_METHODS:
+            return False, method, host, path, None
+        for i, e in enumerate(self.allow):
+            if e["method"] == method and e["host"] == host and e["path"] == path:
+                return False, method, host, path, i
+        return True, method, host, path, None
+
+    def summary(self) -> dict:
+        blocked = sorted(self.blocked.items(), key=lambda kv: (-kv[1], kv[0]))
+        return {
+            "mode": self.mode(),
+            "allow": [{**e, "let_through": self.let_through.get(i, 0)} for i, e in enumerate(self.allow)],
+            "blocked_total": sum(self.blocked.values()),
+            "blocked": [{"method": m, "host": h, "path": p, "count": n,
+                         "first_step": self.first_step.get((m, h, p), "")}
+                        for (m, h, p), n in blocked[:MAX_BLOCKED_KEPT]],
+            "websockets": [{"host": h, "path": p} for h, p in sorted(self.websockets)],
+        }
+
+    def mode(self) -> str:
+        if self.modes == {True}:
+            return "blocking (allow_mutating is false)"
+        if self.modes == {True, False}:
+            return "mixed (allow_mutating was false for some steps of the run, not for others)"
+        return "off (allow_mutating is not false)"
+
+    def report_line(self) -> str:
+        s = self.summary()
+        if True not in self.modes:
+            return ""
+        used = sum(e["let_through"] for e in s["allow"])
+        return (f"network guard: {s['blocked_total']} request(s) that could change data were blocked"
+                f" ({len(s['blocked'])} distinct), {used} let through by {len(s['allow'])} allow-list entr"
+                f"{'y' if len(s['allow']) == 1 else 'ies'}, {len(s['websockets'])} WebSocket connection(s) opened")
+
+
+class ContextGuard:
+    """The one route handler of one browser context (see the module docstring)."""
+
+    def __init__(self, run_guard: RunGuard, context, blocking_: bool):
+        self.run = run_guard
+        self.blocking = blocking_
+        self.context = context
+        self.step = "(page load)"          # the step the requests belong to, set by the crawler before each action
+        self.delegate = None               # a callable(route) for requests the guard lets through, or None
+        self.step_blocked: list[dict] = []  # blocked since the last `take_blocked()`
+        self._routed = False
+
+    # -- the one handler ---------------------------------------------------
+    def handle(self, route) -> None:
+        request = route.request
+        block, method, host, path, used = self.run.decide(self.blocking, getattr(request, "method", "GET"), request.url)
+        if block:
+            key = (method, host, path)
+            self.run.blocked[key] += 1
+            self.run.first_step.setdefault(key, self.step)
+            for e in self.step_blocked:
+                if (e["method"], e["host"], e["path"]) == key:
+                    e["count"] += 1
+                    break
+            else:
+                self.step_blocked.append({"method": method, "host": host, "path": path, "count": 1})
+            try:
+                route.abort("blockedbyclient")
+            except Exception:              # the page is gone: nothing was sent either way
+                pass
+            return
+        if used is not None:
+            self.run.let_through[used] += 1
+        if self.delegate is not None:
+            self.delegate(route)
+        else:
+            route.continue_()
+
+    def take_blocked(self) -> list[dict]:
+        """What was blocked since the last call (the step's own `blocked_requests`)."""
+        taken, self.step_blocked = self.step_blocked, []
+        return taken
+
+    # -- registration ------------------------------------------------------
+    def install(self) -> None:
+        """Route every request through the guard. Only a blocking run needs it from the start."""
+        if not self._routed:
+            self.context.route("**/*", self.handle)
+            self._routed = True
+
+    def set_delegate(self, handler) -> None:
+        """Hand the requests the guard lets through to `handler` (trace injection). Installs the route if it is
+        not there yet; `clear_delegate` takes the handler out and, in a run that does not block, the route too."""
+        self.delegate = handler
+        self.install()
+
+    def clear_delegate(self) -> None:
+        self.delegate = None
+        if not self.blocking and self._routed:
+            try:
+                self.context.unroute("**/*", self.handle, behavior="wait")
+            except Exception:
+                # Older Playwright (no `behavior`) or a failure while waiting for a running handler: ask once more,
+                # without waiting, so a route is never left behind just because the patient form failed.
+                try:
+                    self.context.unroute("**/*", self.handle)
+                except Exception:
+                    pass
+            self._routed = False
+
+    # -- WebSockets --------------------------------------------------------
+    def watch_page(self, page) -> None:
+        try:
+            page.on("websocket", self._on_websocket)
+        except Exception:
+            pass
+
+    def _on_websocket(self, ws) -> None:
+        try:
+            parts = urlsplit(ws.url)
+            self.run.websockets.add((parts.netloc.lower(), normalize_api_path(ws.url)))
+        except Exception:
+            pass
+
+
+def guard_of(context):
+    """The ContextGuard a context was created with (`new_context`), or None for a context made elsewhere."""
+    return getattr(context, "_flowscout_guard", None)
+
+
+def new_context(browser, config: dict, run_guard: RunGuard, storage_state=None):
+    """THE way to open a browser context in this project (a test fails when any other call is left). Returns
+    the context with its guard attached: a blocking run routes through it from the first request, popups and
+    service workers included (service workers are blocked outright: a request they make does not pass a
+    route)."""
+    blocking_ = blocking(config)
+    run_guard.modes.add(blocking_)
+    options: dict = {"service_workers": "block"} if blocking_ else {}
+    if storage_state:
+        options["storage_state"] = storage_state
+    context = browser.new_context(**options)
+    guard = ContextGuard(run_guard, context, blocking_)
+    context._flowscout_guard = guard
+    if blocking_:
+        guard.install()
+    try:
+        context.on("page", guard.watch_page)
+    except Exception:
+        pass
+    return context
+
+
+def run_guard_for(run, config: dict) -> RunGuard:
+    """The run's guard, made on first use and kept on the run (`RunResult.guard`); the summary is read from it
+    when the run is written."""
+    guard = getattr(run, "guard", None)
+    if guard is None:
+        guard = RunGuard(config)
+        run.guard = guard
+    return guard
