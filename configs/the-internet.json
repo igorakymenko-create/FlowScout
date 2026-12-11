@@ -1,0 +1,31 @@
+{
+  "project": "the-internet",
+  "start_url": "https://the-internet.herokuapp.com/",
+  "credentials": {
+    "username": "tomsmith",
+    "password": "SuperSecretPassword!"
+  },
+  "limits": {
+    "max_depth": 2,
+    "max_breadth_per_state": 10,
+    "max_states": 20,
+    "max_flows": 25
+  },
+  "allow_mutating": false,
+  "allowed_domains": [
+    "the-internet.herokuapp.com"
+  ],
+  "semantic_dedup": {
+    "enabled": false
+  },
+  "otel_propagation": true,
+  "network_guard": {
+    "allow": [
+      {
+        "method": "POST",
+        "host": "the-internet.herokuapp.com",
+        "path": "/authenticate"
+      }
+    ]
+  }
+}

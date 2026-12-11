@@ -151,7 +151,7 @@ class ContextGuard:
     # -- the one handler ---------------------------------------------------
     def handle(self, route) -> None:
         request = route.request
-        block, method, host, path, used = self.run.decide(self.blocking, getattr(request, "method", "GET"), request.url)
+        block, method, host, path, used = self.run.decide(self.blocking, request.method, request.url)
         if block:
             key = (method, host, path)
             self.run.blocked[key] += 1
@@ -251,7 +251,7 @@ def new_context(browser, config: dict, run_guard: RunGuard, storage_state=None):
 def run_guard_for(run, config: dict) -> RunGuard:
     """The run's guard, made on first use and kept on the run (`RunResult.guard`); the summary is read from it
     when the run is written."""
-    guard = getattr(run, "guard", None)
+    guard = run.guard
     if guard is None:
         guard = RunGuard(config)
         run.guard = guard

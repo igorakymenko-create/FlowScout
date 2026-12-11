@@ -58,9 +58,8 @@ def _finish_run(run: RunResult, args) -> None:
           f"{s['checkpoints']} checkpoints, {s['skipped_candidates']} actions withheld", file=sys.stderr)
     if run.run_status != "complete":
         print(f"[flowscout] RUN DID NOT FINISH -- {run.run_status}", file=sys.stderr)
-    guard = getattr(run, "guard", None)
-    if guard is not None and guard.report_line():
-        print(f"[flowscout] {guard.report_line()}", file=sys.stderr)
+    if run.guard is not None and run.guard.report_line():
+        print(f"[flowscout] {run.guard.report_line()}", file=sys.stderr)
 
     gap = _run_gap_analysis(run, args.tcms, args.gap_threshold) if args.tcms else None
 
@@ -72,7 +71,7 @@ def _finish_run(run: RunResult, args) -> None:
     # the next complete run would otherwise be measured against a fraction.
     stopped = run.run_status != "complete"
     no_state = bool(getattr(args, "no_state", False))
-    state_readonly = bool(getattr(args, "state_readonly", False))
+    state_readonly = bool(args.state_readonly)         # no default: a missing flag must fail, not quietly record
     changes = None if stopped or no_state else detect_changes(run, gap)
     if changes is not None and state_readonly:
         changes.state_recorded = False
@@ -124,7 +123,7 @@ def _finish_run(run: RunResult, args) -> None:
 
 
 def _one_state_mode(args) -> None:
-    if getattr(args, "no_state", False) and getattr(args, "state_readonly", False):
+    if args.no_state and args.state_readonly:
         sys.exit("flowscout: --no-state compares nothing and --state-readonly compares without recording: use one of them")
 
 

@@ -34,7 +34,7 @@ def test_the_cli_stamps_the_run_with_the_build_that_took_it(monkeypatch, tmp_pat
     written = {}
     monkeypatch.setattr(cli, "_write_outputs", lambda run, *a, **k: written.setdefault("run", run))
     run = RunResult(project="p", start_url="http://x.test/", config={})
-    cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "o"), tcms=None, gap_threshold=0.5, no_state=True))
+    cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "o"), tcms=None, gap_threshold=0.5, no_state=True, state_readonly=False))
     assert written["run"].built_by == {"version": "3.1", "commit": "fff9999", "dirty": False}
 
 
@@ -474,7 +474,7 @@ def test_the_console_of_a_crawl_names_the_confirmations_that_wait(projects, tmp_
     orphaned_state(projects, tcms_id="TC-7")
     monkeypatch.setattr(cli, "_write_outputs", lambda *a, **k: None)
     run = real_run([A, ("/b2", "open b")])
-    cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "o"), tcms=None, gap_threshold=0.5, no_state=False))
+    cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "o"), tcms=None, gap_threshold=0.5, no_state=False, state_readonly=False))
     assert "1 confirmations await resolution" in capsys.readouterr().err
 
 
@@ -540,7 +540,7 @@ def test_the_console_and_the_report_say_what_was_restored(projects, tmp_path, ca
     from flowscout.models import ChangeReport
     state, old, new = orphaned_state(projects, tcms_id="TC-7")
     monkeypatch.setattr(cli, "_write_outputs", lambda *a, **k: None)
-    cli._finish_run(real_run([A, B]), argparse.Namespace(out=str(tmp_path / "o"), tcms=None, gap_threshold=0.5, no_state=False))
+    cli._finish_run(real_run([A, B]), argparse.Namespace(out=str(tmp_path / "o"), tcms=None, gap_threshold=0.5, no_state=False, state_readonly=False))
     assert "restored from orphans: 1" in capsys.readouterr().err
     html = report_mod._change_report_html(ChangeReport(project="p", baseline=False, restored_from_orphans=2))
     assert "Restored from orphans: 2" in html

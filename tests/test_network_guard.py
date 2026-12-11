@@ -225,14 +225,14 @@ def test_every_browser_context_of_the_project_is_made_by_the_one_function():
 
 # ---------------------------------------------------------------- the structural layer
 def _el(**kw):
-    return {"tag": "button", "type": "submit", "inForm": True, "formKind": "post", "role": None, **kw}
+    return {"tag": "button", "type": "submit", "inForm": True, "formKind": "post", "role": None,
+            "formTarget": "POST http://app.test/contact", **kw}
 
 
-def test_a_button_of_a_form_that_is_not_get_is_withheld_by_structure():
+def test_a_button_of_a_real_form_that_sends_data_is_withheld_by_structure():
     assert structural_form_risk(_el())
     assert structural_form_risk(_el(tag="input", type="submit"))
     assert structural_form_risk(_el(tag="div", role="button", type=""))
-    assert structural_form_risk(_el(formKind="loose", type="button"))            # a script-sent form: a button submits it
     assert not structural_form_risk(_el(formKind="get"))                         # a search form
     assert not structural_form_risk(_el(formKind=""))
     assert not structural_form_risk(_el(inForm=False))
@@ -241,6 +241,24 @@ def test_a_button_of_a_form_that_is_not_get_is_withheld_by_structure():
     assert not structural_form_risk(_el(tag="input", type="text"))
     assert not structural_form_risk(_el(type="radio-choice"))
     assert not structural_form_risk({})
+
+
+def test_a_form_the_page_sends_by_script_is_left_to_the_network_guard():
+    """Where it sends to is not knowable from the page: the crawler tries it, the guard blocks and records it, and an
+    allow-list entry can open it. Withholding it would hide it from the blocked list."""
+    assert not structural_form_risk(_el(formKind="loose", type="button", formTarget=""))
+    assert not structural_form_risk(_el(formKind="loose", formTarget=""))
+
+
+def test_a_form_whose_own_request_the_allow_list_names_is_not_withheld():
+    allowed = lambda method, url: (method, url) == ("POST", "http://app.test/contact")
+    assert not structural_form_risk(_el(), allowed)
+    assert structural_form_risk(_el(formTarget="POST http://app.test/other"), allowed)       # another endpoint
+    assert structural_form_risk(_el(formTarget="PUT http://app.test/contact"), allowed)      # another method
+    assert structural_form_risk(_el(formTarget=""), allowed)                                  # target unknown: withheld
+    assert structural_form_risk(_el(), None)
+    assert "(POST app.test/contact)" in structural_form_risk(_el())              # the entry the operator would write
+    assert "(POST app.test/api/items/{id})" in structural_form_risk(_el(formTarget="POST http://app.test/api/items/17"))
 
 
 # ---------------------------------------------------------------- in a browser
@@ -407,7 +425,7 @@ def test_a_crawl_with_allow_mutating_false_sends_nothing_and_says_what_it_withhe
     withheld = [c for s in run.states.values() for c in s.candidates if c.risk.value == "mutating"]
     assert any("Надіслати" in c.label and "structure" in c.risk_reason for c in withheld)     # layer 2, no English word
     skipped = [s for s in run.skipped_candidates if "Надіслати" in s["label"]]
-    assert skipped and "withheld" in skipped[0]["reason"]
+    assert skipped and "withheld" in skipped[0]["reason"] and "structure" in skipped[0]["reason"]
     labels = [t.action_label for f in run.flows for t in f.transitions]
     assert any("Знайти" in l for l in labels)                                              # the GET search form is explored
     assert any(e[1] == "/search" for e in SEEN)
@@ -438,6 +456,25 @@ def test_an_allow_list_entry_opens_one_read_only_post_and_its_count_is_in_the_su
     assert set(_non_get()) == {("POST", "/api/read/7")}                                        # that one, nothing else
     allow = run.to_json()["network_guard"]["allow"]
     assert allow[0]["let_through"] == len([e for e in _non_get()]) >= 1
+
+
+def test_the_allow_list_gives_a_login_like_form_back_and_only_that_one(plain_site):
+    """A real POST form is withheld before the click (layer 2) and would be blocked after it (layer 1). Naming its
+    request in the allow-list opens it: the button is clicked, the POST reaches the server, the page behind it is a
+    flow. Nothing else changes: the fetch, the beacon and the read-only POST stay blocked."""
+    from flowscout.crawler import crawl
+    base = plain_site
+    host = base.split("//")[1]
+    del SEEN[:]
+    run = crawl(_crawl_config(base, network_guard={"allow": [{"method": "POST", "host": host, "path": "/contact"}]}))
+    assert ("POST", "/contact") in _non_get() and {e for e in _non_get()} == {("POST", "/contact")}
+    labels = [t.action_label for f in run.flows for t in f.transitions]
+    assert any("Надіслати" in l for l in labels)                                          # the form was submitted
+    assert any(s.title == "Sent" for s in run.states.values())                            # and the page behind it reached
+    summary = run.to_json()["network_guard"]
+    assert summary["allow"][0]["let_through"] == len([e for e in _non_get()])
+    assert {b["path"] for b in summary["blocked"]} >= {"/api/send", "/api/beacon", "/api/read/{id}"}
+    assert "/contact" not in {b["path"] for b in summary["blocked"]}
 
 
 def test_a_wildcard_entry_stops_the_crawl_before_any_browser_starts(plain_site):

@@ -231,8 +231,10 @@ def _discover_state(page, allowed_domains, run: RunResult
     # StateNode.external_domain's own docstring for what this is used for.
     external_domain = "" if domain_allowed(domain, allowed_domains) else domain
     block_forms = blocking(run.config)
+    _rg = run_guard_for(run, run.config)
+    form_allowed = lambda method, url: not _rg.decide(True, method, url)[0]     # does the allow-list name it?
     candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
-        page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms)
+        page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed)
     if not candidates and not occluded and not unclassified:
         # Found literally nothing at all -- could be a genuinely empty
         # page, or a modern SPA whose own async data-fetch-then-render
@@ -260,7 +262,7 @@ def _discover_state(page, allowed_domains, run: RunResult
         # cost, once.
         _wait_for_render(page)
         candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
-            page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms)
+            page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed)
     # validation_signals folded into the fingerprint itself (not just
     # reported afterward, like dialog_message/response_status are) --
     # see actions.py's discover_candidates docstring and Transition.
@@ -361,7 +363,7 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
     t.injected_trace_id = result.injected_trace_id
-    t.blocked_requests = getattr(result, "blocked_requests", None)     # a replay result made elsewhere may not carry it
+    t.blocked_requests = result.blocked_requests
 
 
 def _report_propagation_issues(run: RunResult, injector: TraceInjector) -> None:
@@ -497,6 +499,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         return None
     page = context.new_page()
     guard = guard_of(context)
+    if guard is None:                  # every context of the project is made by network_guard.new_context
+        raise RuntimeError("a browser context without its network guard")
     last_blocked: list | None = None
     # config["mock_clock"] (Sep 2026): two INDEPENDENT Playwright Clock
     # API mechanisms, not one unified "just skip forward" behavior --
@@ -1139,7 +1143,8 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
             frame.any_risk_skipped = True
             run.skipped_candidates.append({
                 "state_fp": frame.fp, "label": describe_action(json.loads(candidate.selector), None),
-                "reason": "mutating action withheld (allow_mutating=false)", "risk": "mutating",
+                "reason": "mutating action withheld (allow_mutating=false)"
+                          + (f": {candidate.risk_reason}" if candidate.risk_reason else ""), "risk": "mutating",
             })
             continue
 
