@@ -7873,3 +7873,39 @@ Both: `python -m flowscout.cli crawl --config configs/amfit.json --out <scratch>
 **Baselines checked, no rebase, at merge commit 52c6406.** The 4 new of the first run come from the crawler, not from the application. Only `amfit`; `saucedemo` and `orangehrm-demo` were not checked.
 
 The wording of the baseline rule in `CLAUDE.md` that would allow skipping on an unchanged code hash is proposed separately (branch `claude-md-rebase-rule`) and waits for Igor's approval.
+
+## A network guard for `allow_mutating: false` (2026-12-11)
+
+**Why.** With `allow_mutating: false` the crawler still sent 5 `POST /ua/contact` (all 200) to the live `amfit.net` in one run, and 1 `POST /ru/contact` in a kept run of 2026-12-09: the button's text was Ukrainian and `risk.py` knows English words only. A guard that depends on words cannot hold. The guard goes to the network.
+
+**Audit of every saved run (168 `flows.json`, 2026-12-11).** Non-GET requests with a 2xx answer, by what the config allowed:
+- `amfit` (live site, `allow_mutating: false`, 35 runs): the 6 above.
+- `orangehrm-demo` (12 runs) and `the-internet` (4), both `false`: 0 recorded.
+- `saucedemo` and variants (35 runs, `true` by config): 0 recorded.
+- the local demo, `true`: `POST /api/cart` and `/api/checkout` (allowed), and the browser's reads of the feature flags (`flagd.evaluation.v1.Service/ResolveAll`, `EventStream`). Two demo runs with `false` sent only the browser's telemetry (`POST /otlp-http/v1/traces`, `/logs`).
+- local fixtures, `true`: their own.
+
+**Limit of the audit.** The run record keeps XHR and fetch only. A form sent by plain navigation is not in it, so "0 recorded" for the three configs above means "not seen", not "did not happen". Runs of `handoff` and `rerun` that wrote no `flows.json` are not covered either.
+
+**Design (confirmed by the reviewer and Igor).**
+1. *Network layer, the guarantee.* One function creates every browser context (the four places that call `new_context` today, a test fails if a direct call is left). On it one route handler: first the guard, then trace injection, so no later handler can get round the guard by the order it was registered in. With `allow_mutating: false` every request whose method is not GET, HEAD or OPTIONS is aborted, to any host, whatever sent it (form, fetch, beacon). Service workers are blocked (they would go round routing).
+2. *Allow-list.* `network_guard.allow` in the config: entries of method + path template + host, no wildcard method or path, refused at load otherwise. For the whole run. The run summary shows, per entry, how many requests it let through. The demo config lists its telemetry and flag reads.
+3. *Record.* Per step: method, normalized path, count of each blocked request; never a query string, body or value. The run summary: the mode, the allow-list with counts, the total blocked, and the WebSocket connections that were opened (host + path): WebSockets are not governed by the method and stay a known limitation.
+4. *Structural layer, not a guarantee.* A control that would fill and send a form is `mutating` (withheld, with its own reason) unless the form is a real `<form>` with method GET. No words of any language. A read-only POST (GraphQL, search) loses its flows: they show in the blocked list, and an allow-list entry reopens one.
+5. *`--state-readonly`* (separate commit): the comparison and the report are made, nothing in the project folder is written. `CLAUDE.md` gets: verification runs use this flag.
+
+**Expectations, written before any code.**
+- *Fixture* (a local server that counts the requests it receives by method, independent of the browser): a contact form with a Ukrainian button, a plain `<form method="post">` sent by navigation without JS, a JS `fetch` POST on a click, a `sendBeacon`, a GET search form, a read-only POST for the allow-list. With `allow_mutating: false`: the server counts **0** non-GET requests (except the allow-listed one, equal to its entry's count), also with `otel_propagation` on, with `rerun`, and with a captured session. The control run with `true`: **more than 0 for each of the three kinds** (navigation, fetch, beacon); a counter that cannot show requests proves nothing.
+- Each blocked request is in the record with method, path template and step; a grep of the output for the values typed into the form finds nothing.
+- The Ukrainian form's send button is withheld by layer 3 with the structural reason; the GET search form is not withheld.
+- An allow-list entry with a wildcard method or path is refused at load; an entry that is used shows its count in the summary.
+- `--state-readonly`: a hash over **every file** of the project folder is the same before and after; the change report is still written; without the flag the hash changes (so the check can fail).
+- Mutations of the guard (each must turn a test red): the method test weakened (`POST` only), the guard skipped for `fetch`, the injector placed before the guard, the allow-list matched by host only, blocked requests not recorded, service workers not blocked, a context created outside the one function, a wildcard entry accepted, the read-only mode writing `state.json`.
+- The suite stays green; the pre-commit hook runs all of it.
+- **Out of this branch:** the route announcer in the fingerprint (open issue 2), the unexplored contact form (open issue 3), serving forms of other kinds.
+
+**The baseline run required after PRs #13 and #14 is deferred** until this branch is merged: no `amfit` run before. One run afterwards covers all the code-hash changes since 52c6406. The acceptance run of this branch is that run, with `--state-readonly`: expected **0 non-GET requests with a 2xx answer**, the contact form in the withheld list (layer 3) and, if the crawl gets there, in the blocked list (layer 1).
+
+### Demo notes: stopping Tempo (measured 2026-12-11, grafana/tempo 3.0.0)
+
+There is no flush or shutdown endpoint (`/status/endpoints`); `/live-store/prepare-downscale` and `/live-store/prepare-partition-downscale` change ring membership and do not flush. `docker stop` usually ends in a kill (exit 137) with SIGTERM or SIGINT, also on an almost empty store, so a longer timeout does not help (60 s, 120 s, 300 s; two clean exits, 30 and 31 s, on the demo store). A throwaway Tempo with the same config, 7 rounds of "send 1000 spans, stop 0-90 s later, start, count": 1000 of 1000 every time, the loss was **not reproduced**. It can still happen: the demo store's log has `deleting WAL block that was never completed` at two starts, and a stop at the default 10 s once left a block of empty files. After every start of `tempo`, `check_store.py` (kept with the demo files, outside the repository) compares a known window (2026-12-11 14:04-14:12Z) with the recorded counts; it shows the store is readable, not that the last minutes before the previous stop survived. For a run that matters, record its counts before the stop and compare after the start.
