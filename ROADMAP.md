@@ -7762,3 +7762,38 @@ Found by the operator: selecting a database dimmed an unrelated tested service, 
 **B12 again, against `main` (the numbers in "Flow map v5: results" compare two states of the branch, 884707f and the v5 rule, so they are not what a merge changes).** Same `retake/` data, heat report and blast weights, `main` at 7a16beb against the branch:
 - `ref`: ranked steps 11 -> 6. Flows 6, 7 (`GET /api/cart`, 4100) and 9 (`GET /api/recommendations`, 3520) are `shared` and no longer ranked; the product opens and Add To Cart go from `medium` to `high`. Blast weights: 10680 -> 3060 on `frontend`, `frontend-proxy`, `product-catalog`, `postgresql`, `image-provider`, `recommendation`; 5175 -> 1075 on `cart`, `redis`, `currency`, `flagd`; `ad` (3060), `quote`, `shipping` (1075) unchanged.
 - `refh`: ranked steps 2 -> 3, weights unchanged.
+
+### The numbers on the accepted v5 map are inflated about 2x (found 2026-12-10, preparing plan item 18)
+
+Compared with an independent count, the entry proxy's (`frontend-proxy`) server spans over the heat file's own window (2026-12-10 03:20:31Z - 03:53:00Z):
+
+| route | on the map (`heat.json`) | proxy |
+|---|---|---|
+| `/api/products/{id}` | 1985 | 1000 |
+| `/api/cart` (GET + POST) | 5175 | 2611 |
+| `/api/recommendations` | 3520 | 1878 |
+| `/api/currency` | 1360 | 705 |
+| `/api/checkout` | 180 | 81 |
+
+The order of the actions barely changes (the inflation is about the same everywhere); the absolute numbers on the page ("called 1985 times") are wrong. Two causes, both in the scratch script's input and method:
+- Much of the `frontend` data of that window is stored several times (in a sample of 60 traces 57 of 88 server spans are stored 5 times; the proxy's once). The likely mechanism, **not verified**: Jaeger was down and the collector retried whole batches, which Tempo stored again.
+- The script summed `query_range` samples, which take in one extra step at the edge: two adjacent pieces counted almost twice.
+
+The same query on the same window now answers 12953 for `/api/cart` (the file says 4100): the old file cannot be reproduced. A quiet window (20:34-20:40Z) has no copies, and `frontend` and proxy agree exactly (164 and 164 `/api/` requests).
+
+### Plan item 18: the traffic reader, design (approved by the reviewer, 2026-12-10)
+
+`flowscout traffic` writes a `flowscout-heat/1` file. Tempo only in this version (Prometheus later: not verified; Jaeger has no aggregation).
+- **One request, one count:** a server span of the service whose parent is not a server span of the same service (TraceQL `S !> S`). The route comes from that span; without one, its `url.path` goes through `normalize_api_path` and is folded into a route template the service reports on any of its spans, else written as a `path` row.
+- **Counts** are instant metric queries (additive), in pieces of at most 24 h.
+- **Refusals** (no file is written): a minute of the period with no server span at all (unless `--allow-idle`: Tempo answers 200 and nothing both outside its data and with a damaged store); a sampled trace that holds a span stored twice; a partial answer; with `--check-against SERVICE`, a route whose count differs from the gateway's by more than the tolerance (2 % or 2 requests). The trace sample is no guarantee; the header says what was checked.
+- **Own traffic:** `--exclude-run DIR` cuts the period around the run's `started_at`/`finished_at` (`--pad`, 10 s) and adds the pieces. Other traffic of those minutes goes with it; the header says so. Trace ids are not used: FlowScout knows only each replay's last step.
+- **Header:** written only for what was done: source, queries, period, excluded windows, `traffic` (required), `sampled`, counting rule, both checks, build, requests counted by path.
+
+C2 as briefed cannot be checked (`api_calls` holds the last step of a replay, not a run's requests); replaced by: with the load generator off, send a known number of requests and see that excluding their window removes exactly that number.
+
+#### Expectations, written BEFORE the live runs
+1. A new window of about 20 min, demo healthy (Jaeger up), load generator on, flags off, `--check-against frontend-proxy`: the file is written; no copy found; every checked route within the tolerance.
+2. The old window (03:20-03:53Z) on the stored data: refused, naming the copies or the empty minutes.
+3. Load generator off, N = 200 requests to one route inside a sub-window: excluding it gives exactly 200 fewer on that route.
+4. The map rebuilt on the new file: only numbers change. The most frequent action is still the product open; product open above Add To Cart above Place Order; the fault findings are the same sentences. A conclusion that does change is recorded here.
