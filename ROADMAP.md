@@ -7852,6 +7852,24 @@ On the demo's Tempo 3.0.0, `{... && span.X = nil}` in a metrics query can return
 
 The reviewer's condition for skipping is an unchanged crawl code hash. There is no separate crawl hash: `built_by.code_hash` covers the whole package, and #12 added `traffic.py`, so it differs and the run is taken. One recorded run of `main` at 52c6406 (clean checkout), `configs/amfit.json`, `state.json` (SHA-256 94f4b5e3...) copied byte for byte first. Expected: **0 new, 0 changed, 0 missing** against the same 26 identities, so no rebase; the note that the code differs from the previous recorded run's; about 12-13 minutes, 142 flows / 64 states. A much slower run is not a result.
 
-**Results (2026-12-11).** First run: **not a result**. 1028 s instead of about 720, 151 flows / 66 states, **4 new**, 0 changed, 0 missing. All four are submit buttons of the form on `/ua/contact`: that page was captured once in a second state (same title and buttons, a different fingerprint; the click into it saw 23 visible messages instead of 60, so likely not fully loaded, **not verified**), and the form was submitted from it. `state.json` was restored from the byte copy (SHA-256 94f4b5e3...; the state after that run is kept as `state.json.after-slow-merge12-run`). Second run, site answering in 0.2-0.3 s: 705 s, 142 flows, 64 states, **0 new, 0 changed, 0 missing**, the same 26 identities (`state.json` after: cd2e59b7...). **Baselines checked, no rebase, at merge commit 52c6406.** Only `amfit`; `saucedemo` and `orangehrm-demo` were not checked.
+**Results (2026-12-11), rewritten after review.** An earlier version of this entry called the first run "not a result" and said its click "saw 23 visible messages instead of 60, so likely not fully loaded". The first was wrong to do: a run that shows differences is a finding. The second was false: 23 and 60 are the **lengths in characters** of one text, not counts of messages.
+
+| Run | Time | Flows / states | new / changed / missing |
+|---|---|---|---|
+| first | 1028 s | 151 / 66 | **4** / 0 / 0 |
+| second | 705 s | 142 / 64 | 0 / 0 / 0 |
+
+Both: `python -m flowscout.cli crawl --config configs/amfit.json --out <scratch>`, code of `main` at 52c6406, **without `--no-state`**: the run was meant to be compared with the baseline, and `--no-state` compares nothing. That is not a "deliberate baseline (re)take", so it was against the first rule of `CLAUDE.md`. Both runs wrote `state.json`. After the first it was put back from the byte copy (SHA-256 94f4b5e3...; the written one is kept as `state.json.after-slow-merge12-run`); after the second it was left written (cd2e59b7..., the same 26 identities).
+
+**Cause of the 4 new.** Reached by Click "UA" > Open contact, the page `/ua/contact` has the same URL, title and 20 candidates in both runs. The two state records differ in the fingerprint only, and the only input that differs is one `role="alert"` text: the first run read "Зв'яжіться з нами" (the page's `h1`), the second the document title. The element is Next.js's route announcer (`next-route-announcer`, seen live on the page), not a validation message. So the first run took a known page for a new state. **It is not the stable wait**: nothing shows an incomplete capture. When the announcer holds which text was not established.
+
+**151 against 142.** Through the extra state the first run walked 10 flows (139-148) where the second walked 1. Four are the new ones (the four topic buttons of the form). The other five are not new identities: the form's send button is classified `safe`, so "open contact" and "send the form" share one identity (143, 147), and 144-146 end on pages the baseline already knows. Net +9. The 323 s of extra time are not explained by 31 extra steps; why the first run was slow was not established.
+
+**Open issues found here (not for #16).**
+1. **`allow_mutating: false` did not stop a form from being sent to the live site.** The first run made **5 `POST /ua/contact`, all 200**, with the test values (`flowscout_test`, `flowscout_test@example.com`). The button is "Надіслати повідомлення" ("Send message"); `risk.py` knows only English words, so it is `safe`. A kept run of 2026-12-09 made 1 `POST /ru/contact` the same way. Only kept runs were read (34 of `amfit`); there may be others.
+2. **A framework's route announcer is part of the state fingerprint** (above): new flows can appear with no change in the application.
+3. **The baseline never explores the contact form.** The state is first reached at `max_depth`, where all 20 candidates are skipped; the shorter path found later is a revisit and is not expanded. So the baseline's "0 missing" says nothing about that form.
+
+**Baselines checked, no rebase, at merge commit 52c6406.** The 4 new of the first run come from the crawler, not from the application. Only `amfit`; `saucedemo` and `orangehrm-demo` were not checked.
 
 The wording of the baseline rule in `CLAUDE.md` that would allow skipping on an unchanged code hash is proposed separately (branch `claude-md-rebase-rule`) and waits for Igor's approval.
