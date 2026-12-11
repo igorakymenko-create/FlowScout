@@ -7738,3 +7738,27 @@ Built as designed. 1113 tests green; the mutants of the new branches are all kil
 ### Bug: a selection left the fault markers bright
 
 Found by the operator: selecting a database dimmed an unrelated tested service, but its black outline and fault label stayed at full strength around a faded name. The cause was the v5 requirement "visible in every selection state", implemented as "never dimmed". Now a marker dims exactly when its component dims (browser test; it fails without the fix). This replaces that part of B6.
+
+### Flow map v5: accepted by the operator (C10), preliminary (2026-12-10)
+
+**Preliminary: further changes are possible and will be separate tasks.** Accepted on the demo page built from `retake/` (relayed by the reviewer).
+
+**What the `flow-map` branch brings.**
+- `flowscout map`: one offline HTML page, UI steps -> services -> databases and queues, key findings, routes in words, the used-by-every-page block, fault test results and markers.
+- Heat: a step's own call (it changes something, or reads one object), counted by the traffic file's route; a call several steps make that is not their own is `shared`, not ranked, no weight in `blast`; optional `traffic` header in the traffic file.
+- Footprint: `by_call` (split by the API call behind each trace) and service -> database / queue pairs (`service_calls`).
+- Trace context: one trace id per request instead of one per step, kept on each `api_calls` entry.
+- `rerun --fault-kind`; the kind and the start time of the fault run go into `verify.json`.
+- `verify`: `broken` only when the action was not carried out; a page that only looks different is `degraded`.
+
+**Known limitations.**
+- A route carries no number: how often a whole route is taken needs session data (plan item 17).
+- The own-call rule is a rule about method and route shape. A parameterised read every page makes is taken for the step's own, and so is page work done over POST.
+- `flagd`: its flag checks are POSTs and count as "own" under that rule. On the demo they stay out only because the traffic file was taken from the `frontend` service and does not have them.
+- FlowScout's own runs are not subtracted from the demo's traffic file (made by a script outside the repository, header edited by hand): the counts include them. Plan item 18.
+- A route whose flows were not replayed in a fault test does not say "not tested".
+- A footprint is a step's whole wait window (page-load work included); service -> service calls are not drawn.
+
+**B12 again, against `main` (the numbers in "Flow map v5: results" compare two states of the branch, 884707f and the v5 rule, so they are not what a merge changes).** Same `retake/` data, heat report and blast weights, `main` at 7a16beb against the branch:
+- `ref`: ranked steps 11 -> 6. Flows 6, 7 (`GET /api/cart`, 4100) and 9 (`GET /api/recommendations`, 3520) are `shared` and no longer ranked; the product opens and Add To Cart go from `medium` to `high`. Blast weights: 10680 -> 3060 on `frontend`, `frontend-proxy`, `product-catalog`, `postgresql`, `image-provider`, `recommendation`; 5175 -> 1075 on `cart`, `redis`, `currency`, `flagd`; `ad` (3060), `quote`, `shipping` (1075) unchanged.
+- `refh`: ranked steps 2 -> 3, weights unchanged.
