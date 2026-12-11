@@ -187,6 +187,19 @@ verify quickly — it doesn't replace knowing what to point it at.
   consumer) is outside the footprint, so a fault there is never predicted; the
   procedure and the live acceptance run on the OpenTelemetry demo are in
   `ROADMAP.md` ("Backend footprint and production heat via OpenTelemetry").
+- **Counts production traffic from a trace backend** (Tempo only for now):
+  `flowscout traffic --url http://tempo:3200 --from T --to T --traffic "load
+  generator" --out heat.json` writes the file `heat` and `map` read. One request
+  is counted once even when a service records two server spans for it (full
+  traces show which instrumentation only makes nested ones); the counts are
+  checked against the gateway: the one service that calls it in the traces (browser
+  telemetry does not count; with several, name it with `--check-against`); `--exclude-run DIR` leaves out the time a FlowScout run
+  took. It writes **no file** when the numbers cannot be trusted: spans stored
+  twice, a minute with no data, too small a sample, a route that differs from the
+  gateway. `--no-gateway-check` writes it anyway, and the header says requests
+  may be counted twice. **Limits:** the copy check and the sample are samples,
+  not guarantees; the traffic of other clients during an excluded time is left
+  out with it.
 - **Runs scripted multi-actor scenarios** (`flowscout handoff`, or the
   step-by-step builder in the local UI) for workflows no single
   autonomous persona can complete alone — an admin

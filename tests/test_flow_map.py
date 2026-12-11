@@ -971,7 +971,7 @@ def test_the_header_says_whose_traffic_the_numbers_are_from_the_heat_file(tmp_pa
     head = lambda h: h.split('<details class="runs">')[0]                                          # noqa: E731
     html = head(flow_map.render(shop(tmp_path)))
     assert "production numbers: demo load generator, 32 min (2026-12-10 03:20–03:53 UTC), sampled: no · source: tempo test (shop)" in html
-    assert "excluded" not in html and "earlier rule" not in html
+    assert "no time was excluded (a FlowScout run inside the period would be counted)" in html and "earlier rule" not in html
     other = head(flow_map.render(shop(tmp_path, traffic="", sampled=True, period={"from": "2026-01-01T23:00:00Z", "to": "2026-01-02T01:00:00Z"},
                                       excluded_windows=[{"from": "2026-01-01T23:10:00Z", "to": "2026-01-01T23:20:00Z"}])))
     assert ("the heat file does not say whose traffic, period 2026-01-01 23:00 – 2026-01-02 01:00 UTC, sampled: yes" in other

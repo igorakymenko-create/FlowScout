@@ -102,6 +102,7 @@ class HeatFile:
     period_to: str = ""
     sampled: object = None                     # True / False / None (unknown)
     traffic: str = ""                          # whose requests were counted, in the writer's words
+    gateway_checked: bool | None = None        # False: the writer says it checked against no gateway; None: silent
     excluded_windows: list = field(default_factory=list)
     rows: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
@@ -160,6 +161,7 @@ def _build(header: dict, raw_rows: list) -> HeatFile:
         source=str(header.get("source") or ""), query=str(header.get("query") or ""),
         period_from=str(header.get("period_from") or ""), period_to=str(header.get("period_to") or ""),
         sampled=_sampled(header.get("sampled")), traffic=str(header.get("traffic") or ""),
+        gateway_checked=header.get("gateway_checked") if isinstance(header.get("gateway_checked"), bool) else None,
     )
     if header.get("count_unit") not in (None, "", "requests"):
         raise HeatFileError(f'count_unit must be "requests" (not spans), got {header.get("count_unit")!r}')
@@ -213,6 +215,8 @@ def _build(header: dict, raw_rows: list) -> HeatFile:
         heat.warnings.append("the file does not say whether its counts are sampled; read them as relative, not exact")
     elif heat.sampled:
         heat.warnings.append("the counts are sampled: compare routes with each other, not with the real request totals")
+    if heat.gateway_checked is False:
+        heat.warnings.append("the counts were not checked against a gateway: requests may be counted twice")
     if not heat.source or not heat.query:
         heat.warnings.append("the file header lacks the source and/or the query that produced it; "
                              "nobody will be able to tell later where these numbers came from")
@@ -550,7 +554,7 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
     return {
         "format": FORMAT, "source": heat.source, "query": heat.query,
         "period": {"from": heat.period_from, "to": heat.period_to},
-        "sampled": heat.sampled, "traffic": heat.traffic, "rule": RULE,
+        "sampled": heat.sampled, "traffic": heat.traffic, "gateway_checked": heat.gateway_checked, "rule": RULE,
         "excluded_windows": heat.excluded_windows, "warnings": warnings,
         "settings": {"hot_quantile": hot_quantile, "hot_threshold": threshold, "min_count": min_count,
                      "ignore_routes": list(patterns)},

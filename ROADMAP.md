@@ -7762,3 +7762,78 @@ Found by the operator: selecting a database dimmed an unrelated tested service, 
 **B12 again, against `main` (the numbers in "Flow map v5: results" compare two states of the branch, 884707f and the v5 rule, so they are not what a merge changes).** Same `retake/` data, heat report and blast weights, `main` at 7a16beb against the branch:
 - `ref`: ranked steps 11 -> 6. Flows 6, 7 (`GET /api/cart`, 4100) and 9 (`GET /api/recommendations`, 3520) are `shared` and no longer ranked; the product opens and Add To Cart go from `medium` to `high`. Blast weights: 10680 -> 3060 on `frontend`, `frontend-proxy`, `product-catalog`, `postgresql`, `image-provider`, `recommendation`; 5175 -> 1075 on `cart`, `redis`, `currency`, `flagd`; `ad` (3060), `quote`, `shipping` (1075) unchanged.
 - `refh`: ranked steps 2 -> 3, weights unchanged.
+
+### The numbers on the accepted v5 map are inflated about 2x (found 2026-12-10, preparing plan item 18)
+
+Compared with an independent count, the entry proxy's (`frontend-proxy`) server spans over the heat file's own window (2026-12-10 03:20:31Z - 03:53:00Z):
+
+| route | on the map (`heat.json`) | proxy |
+|---|---|---|
+| `/api/products/{id}` | 1985 | 1000 |
+| `/api/cart` (GET + POST) | 5175 | 2611 |
+| `/api/recommendations` | 3520 | 1878 |
+| `/api/currency` | 1360 | 705 |
+| `/api/checkout` | 180 | 81 |
+
+The order of the actions barely changes (the inflation is about the same everywhere); the absolute numbers on the page ("called 1985 times") are wrong. Two causes, both in the scratch script's input and method:
+- Much of the `frontend` data of that window is stored several times (in a sample of 60 traces 57 of 88 server spans are stored 5 times; the proxy's once). The likely mechanism, **not verified**: Jaeger was down and the collector retried whole batches, which Tempo stored again.
+- The script summed `query_range` samples, which take in one extra step at the edge: two adjacent pieces counted almost twice.
+
+The same query on the same window now answers 12953 for `/api/cart` (the file says 4100): the old file cannot be reproduced. A quiet window (20:34-20:40Z) has no copies, and `frontend` and proxy agree exactly (164 and 164 `/api/` requests).
+
+### Plan item 18: the traffic reader, design (approved by the reviewer, 2026-12-10)
+
+`flowscout traffic` writes a `flowscout-heat/1` file. Tempo only in this version (Prometheus later: not verified; Jaeger has no aggregation).
+- **One request, one count:** a server span of the service whose parent is not a server span of the same service (TraceQL `S !> S`). The route comes from that span; without one, its `url.path` goes through `normalize_api_path` and is folded into a route template the service reports on any of its spans, else written as a `path` row.
+- **Counts** are instant metric queries (additive), in pieces of at most 24 h.
+- **Refusals** (no file is written): a minute of the period with no server span at all (unless `--allow-idle`: Tempo answers 200 and nothing both outside its data and with a damaged store); a sampled trace that holds a span stored twice; a partial answer; with `--check-against SERVICE`, a route whose count differs from the gateway's by more than the tolerance (2 % or 2 requests). The trace sample is no guarantee; the header says what was checked.
+- **Own traffic:** `--exclude-run DIR` cuts the period around the run's `started_at`/`finished_at` (`--pad`, 10 s) and adds the pieces. Other traffic of those minutes goes with it; the header says so. Trace ids are not used: FlowScout knows only each replay's last step.
+- **Header:** written only for what was done: source, queries, period, excluded windows, `traffic` (required), `sampled`, counting rule, both checks, build, requests counted by path.
+
+C2 as briefed cannot be checked (`api_calls` holds the last step of a replay, not a run's requests); replaced by: with the load generator off, send a known number of requests and see that excluding their window removes exactly that number.
+
+#### Expectations, written BEFORE the live runs
+1. A new window of about 20 min, demo healthy (Jaeger up), load generator on, flags off, `--check-against frontend-proxy`: the file is written; no copy found; every checked route within the tolerance.
+2. The old window (03:20-03:53Z) on the stored data: refused, naming the copies or the empty minutes.
+3. Load generator off, N = 200 requests to one route inside a sub-window: excluding it gives exactly 200 fewer on that route.
+4. The map rebuilt on the new file: only numbers change. The most frequent action is still the product open; product open above Add To Cart above Place Order; the fault findings are the same sentences. A conclusion that does change is recorded here.
+
+### `amfit` check after merging `flow-map` (PR #11, merge commit 0b3db80): expectations written BEFORE the run (2026-12-10)
+
+One recorded run of `main` at 0b3db80 (clean checkout, code 60b3f01d1ce5), config `configs/amfit.json` (150 / 300), against the baseline applied on 2026-12-09 (26 identities, code f4fa856d3de5; `state.json` SHA-256 0eb709c1..., copied byte for byte twice before the run). Expected: **0 new, 0 changed, 0 missing**, so no rebase; a note that the code differs from the previous recorded run's; about 12-13 minutes and 142 flows / 64 states. A much slower run is not a result (known: one slow run differed by 5 / 2 / 1). Differences are analysed before anything is re-taken.
+
+**Result (2026-12-10): as expected.** 715 s, 142 flows, 64 states: **0 new, 0 changed, 0 missing**, the note that the code differs (f4fa856d3de5 -> 60b3f01d1ce5), the same 26 identities (`state.json` after the run: SHA-256 94f4b5e3..., the "last seen" marks moved). **No rebase at merge commit 0b3db80.** Only `amfit` was checked; `saucedemo` and `orangehrm-demo` were not (`orangehrm-demo` was already waiting to be re-taken).
+
+### Plan item 18: A2 was wrong as approved, replaced by A2' (reviewer, 2026-12-10)
+
+`S !> S` was said to count each request once, on a check that holds whatever the operator answers (outer plus nested spans add up to all of them). Live, on a window with no copies, Tempo 3.0 called 25 nested `next.js` spans outer although their parent is stored and is a server span: their traces run 70-80 s (likely stored in parts, not verified), and `GET /api/products` came out 84 against the proxy's 60. The gateway check refused the file.
+
+**A2'.** Full traces (the trace API returns one whole) show which instrumentation libraries make ONLY nested server spans; the metrics count server spans without them (here `next.js`; no name is in the code). A library both outer and nested: refused. With two conditions of the reviewer:
+- **The gateway check is on by default**: `--check-against SERVICE`, else the service that calls the outer spans in the sampled traces; none: refused. Only `--no-gateway-check` skips it, and the header says "NOT CHECKED AGAINST A GATEWAY: requests may be counted twice" (the map shows it).
+- **The header records the basis** (traces sampled, server spans, libraries with outer / nested / unknown, the excluded ones). Below **30 traces or 100 server spans** the sample is refused: a library making 10 % of the requests is missed by 30 traces with about 4 % probability.
+
+**Built** (`flowscout traffic`, `flowscout/traffic.py`, 45 tests with a stand-in that runs the command's own queries and with answers recorded from a real Tempo; 38 mutations, all killed, 5 after added tests). Checked on a copy of the stored data: a quiet 6-minute window gives 19 routes, all within 2 % of the proxy; the heat file's window is refused (297 of 341 sampled spans stored more than once). The copy was needed because a block with four empty files made the demo's Tempo answer 200 with nothing for every query. **Not done yet:** the four live runs of the expectations above.
+
+### Plan item 18: the live runs (2026-12-10, OpenTelemetry demo, flags checked off)
+
+| # | expected | result |
+|---|---|---|
+| 1 | new window: file written, no copy, routes within tolerance | **Met**, after one refusal that showed a gap (below). 02:32:19-02:52:19Z: 8619 requests, 21 routes all within 2 % of `frontend-proxy`, no copy in 374 sampled spans, `next.js` excluded as only nested (120 traces); two reads gave the same rows. |
+| 2 | old window refused | **Met**: on the stored copy for copies (297 of 341 sampled spans); on the running demo, with a fresh store, for 32 empty minutes. |
+| 3 | excluding a window of N = 200 known requests removes exactly 200 | **Met**: `GET /api/currency` 457 -> 257, no other row changed. |
+| 4 | only numbers change on the map | **Met**: findings and fault sentences identical; `GET /api/products/[productId]` 444, Add To Cart 239, Place Order 40 in 20 min; the order is unchanged. The new window is another period: the 2x inflation is shown by the proxy table above, not by these numbers. |
+
+**Found: a period that has just ended is counted short.** The first read, one second after the window, was refused for an empty last minute; ten seconds later that minute held 575 spans. A partly arrived minute is not empty, and the gateway lags the same way, so neither check would see it. Now refused when the period ends less than **120 s** ago (not in the approved design).
+
+**The demo's trace store.** The Tempo container with the damaged block answers nothing for any query; its image has no shell. It is kept, stopped, as `tempo-broken-store` (with the old data), and a new `tempo` with the same configuration and an empty store replaces it. All containers were stopped by name at the end.
+
+The accepted v5 page is not replaced: the new one is a candidate (outside the repository, as before).
+
+### Plan item 18: the reviewer's two additions and the gateway question (2026-12-10)
+
+- **Settle time is the operator's** (`--settle SECONDS`, default 120) and is written to the header as `settle_s`.
+- **The gateway is not "the busiest caller".** As first built, the first other service up the parent chain was a candidate whatever its telemetry, and the one with at least half of the spans was taken. Now browser telemetry (the `otel.CLIENT_SDK_LANGUAGES` mark the footprint uses) is never a candidate, and **exactly one** other caller is needed: several are refused with their counts, none is refused (`--check-against` names it). The header lists `callers` and `browser_callers`. A stray caller outside the sample is not seen; the route comparison with the chosen gateway still applies.
+- **On the demo** (2026-12-11 04:20-04:28Z): gateway `frontend-proxy`, the only caller (122 spans), 21 routes within 2 %, 4696 requests. In 20 traces that hold `frontend-web` spans it is flagged as browser telemetry, and `frontend` is called by `frontend-proxy` only. 14 mutations of the new branches, all killed.
+- **The new map against the accepted one:** the visible text differs only in numbers and the source line; the heat classes are identical. In the component panels `GET /api/currency` and `GET /api/data` swap places (that list is sorted by frequency).
+- **Tempo's stop.** `stop_grace_period: 2m` on the demo's `tempo` service (the demo's own override, outside the repository). The first stop with it took 31 s and exited 0; at Docker's default 10 s it was killed (137).
+- **Lost by my mistake: the damaged store kept as an example.** I renamed its container to `tempo-broken-store`, then ran `docker compose up tempo`: compose still saw its labels and recreated it, and the data inside the container went with it. What the damage was (from the probe made earlier): 1 block of 2467, `blocks/single-tenant/62f8e4a6-4a32-436e-8faa-5e31a1c2c27c/` with `bloom-0`, `data.parquet`, `index`, `meta.json`, all 0 bytes. A copy of the other blocks (without that one) is still in a temporary folder. That adding such a block to a healthy store brings the empty answers back is **not verified**.
