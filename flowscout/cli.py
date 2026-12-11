@@ -252,6 +252,45 @@ def cmd_heat(args) -> None:
     _write_outputs(run, Path(args.out or args.run), gap, changes)
 
 
+def cmd_traffic(args) -> None:
+    """Count the requests of a service in a trace backend and write the traffic file `heat` and `map` read. Refuses,
+    writing nothing, when the numbers could not be trusted."""
+    from . import traffic
+    from .otel import OtelBackendError, backend_from_config
+    try:
+        if args.config:
+            block = json.loads(Path(args.config).read_text(encoding="utf-8")).get("otel_backend")
+        else:
+            block = {"kind": args.backend, "url": args.url}
+        cfg = backend_from_config(block)
+        if cfg.kind != "tempo":
+            raise traffic.TrafficError(f'only Tempo can count requests; the backend is "{cfg.kind}"')
+        windows = [w for d in args.exclude_run or [] for w in traffic.run_windows(d)]
+        for spec in args.exclude_window or []:
+            a, sep, b = spec.partition("/")
+            if not sep:
+                raise traffic.TrafficError(f"--exclude-window takes FROM/TO, got {spec!r}")
+            windows.append(traffic.Window(traffic.epoch(a), traffic.epoch(b, up=True), "operator"))
+        opts = traffic.Options(
+            service=args.service, start=traffic.epoch(getattr(args, "from")), end=traffic.epoch(args.to, up=True),
+            traffic=args.traffic, windows=windows, pad_s=args.pad, check_against=args.check_against or "",
+            no_gateway_check=args.no_gateway_check,
+            tolerance=args.tolerance, allow_idle=args.allow_idle,
+            sampled={"yes": True, "no": False}.get(args.sampled, "unknown"))
+        doc, notes = traffic.read(traffic.Tempo(cfg), opts)
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out).write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    except (traffic.TrafficError, OtelBackendError, OSError, ValueError) as exc:
+        print(f"[flowscout] traffic: no file written: {exc}", file=sys.stderr)
+        sys.exit(2)
+    for note in notes:
+        print(f"[flowscout] traffic: {note}", file=sys.stderr)
+    for name, text in doc["checks"].items():
+        print(f"[flowscout] traffic: {name}: {text}", file=sys.stderr)
+    print(f"[flowscout] traffic: {sum(r['count'] for r in doc['routes'])} requests in {len(doc['routes'])} row(s), "
+          f"{len(doc['excluded_windows'])} window(s) excluded -> {args.out}", file=sys.stderr)
+
+
 def cmd_map(args) -> None:
     """One HTML page: UI steps -> services -> databases and queues from the footprints, with heat, blast and verify
     layers. Reads files only: no browser, no network."""
@@ -579,6 +618,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_heat.add_argument("--min-count", type=int, default=heat.DEFAULT_MIN_COUNT,
                         help="list production routes the crawl did not find only from this count (default 1)")
     p_heat.set_defaults(func=cmd_heat)
+
+    p_traffic = sub.add_parser(
+        "traffic", help="count a service's requests in a trace backend and write a traffic file for `heat` and `map`")
+    p_traffic.add_argument("--backend", choices=("tempo",), default="tempo")
+    source = p_traffic.add_mutually_exclusive_group(required=True)
+    source.add_argument("--url", help="the backend's base URL, no credentials in it")
+    source.add_argument("--config", help="a run config whose otel_backend block says where and how to read (auth from "
+                                         "the environment variable it names)")
+    p_traffic.add_argument("--service", default="frontend", help="the service whose requests are counted")
+    p_traffic.add_argument("--from", required=True, help="start of the period, ISO-8601")
+    p_traffic.add_argument("--to", required=True, help="end of the period, ISO-8601")
+    p_traffic.add_argument("--traffic", required=True, help='whose requests these are, in words ("load generator")')
+    p_traffic.add_argument("--exclude-run", action="append", metavar="DIR",
+                           help="a crawl, handoff or rerun directory: the time it ran is left out of the period")
+    p_traffic.add_argument("--exclude-window", action="append", metavar="FROM/TO", help="another time to leave out")
+    p_traffic.add_argument("--pad", type=int, default=10, help="seconds added on both sides of an excluded window")
+    gate = p_traffic.add_mutually_exclusive_group()
+    gate.add_argument("--check-against", metavar="SERVICE",
+                      help="the entry gateway the counts are checked against (default: the service that calls --service "
+                           "in the sampled traces)")
+    gate.add_argument("--no-gateway-check", action="store_true",
+                      help="write the file without that check; its header says requests may be counted twice")
+    p_traffic.add_argument("--tolerance", type=float, default=0.02, help="allowed difference to the gateway (0.02 = 2%%)")
+    p_traffic.add_argument("--allow-idle", action="store_true", help="accept minutes without a single request")
+    p_traffic.add_argument("--sampled", choices=("yes", "no", "unknown"), default="unknown",
+                           help="whether the backend holds only a sample of the traces")
+    p_traffic.add_argument("--out", required=True, help="the traffic file to write")
+    p_traffic.set_defaults(func=cmd_traffic)
 
     p_map = sub.add_parser(
         "map", help="draw the footprints of one or more runs as one HTML page: UI steps -> services -> databases and "

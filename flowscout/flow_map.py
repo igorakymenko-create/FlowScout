@@ -520,7 +520,7 @@ def _heat_summary(ph):
         return None
     return {"source": ph.get("source", ""), "period": ph.get("period") or {}, "sampled": ph.get("sampled"),
             "traffic": ph.get("traffic", ""), "excluded": len(ph.get("excluded_windows") or []),
-            "old_rule": ph.get("rule") != heat_mod.RULE}
+            "gateway_checked": ph.get("gateway_checked"), "old_rule": ph.get("rule") != heat_mod.RULE}
 
 
 def _blast_summary(b):
@@ -1114,7 +1114,9 @@ def _numbers_line(heat) -> str:
     sampled = {True: "yes", False: "no"}.get(heat["sampled"], "unknown")
     return (f'production numbers: {heat["traffic"] or "the heat file does not say whose traffic"}, {when}, sampled: {sampled}'
             f' · source: {heat["source"] or "not stated"}'
-            + (f' · {heat["excluded"]} window(s) excluded from the count' if heat["excluded"] else "")
+            + (f' · {heat["excluded"]} window(s) excluded from the count' if heat["excluded"]
+               else " · no time was excluded: FlowScout's own runs in the period are counted")
+            + (" · NOT CHECKED AGAINST A GATEWAY: requests may be counted twice" if heat.get("gateway_checked") is False else "")
             + (" · read by an earlier rule: give the heat file again (--heat)" if heat["old_rule"] else ""))
 
 
