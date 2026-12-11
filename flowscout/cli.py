@@ -276,7 +276,7 @@ def cmd_traffic(args) -> None:
             traffic=args.traffic, windows=windows, pad_s=args.pad, check_against=args.check_against or "",
             no_gateway_check=args.no_gateway_check,
             tolerance=args.tolerance, allow_idle=args.allow_idle,
-            sampled={"yes": True, "no": False}.get(args.sampled, "unknown"))
+            sampled={"yes": True, "no": False}.get(args.sampled, "unknown"), settle_s=args.settle)
         doc, notes = traffic.read(traffic.Tempo(cfg), opts)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
@@ -641,6 +641,8 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--no-gateway-check", action="store_true",
                       help="write the file without that check; its header says requests may be counted twice")
     p_traffic.add_argument("--tolerance", type=float, default=0.02, help="allowed difference to the gateway (0.02 = 2%%)")
+    p_traffic.add_argument("--settle", type=int, default=120, metavar="SECONDS",
+                           help="refuse a period that ended less than this long ago (its last spans may still be arriving)")
     p_traffic.add_argument("--allow-idle", action="store_true", help="accept minutes without a single request")
     p_traffic.add_argument("--sampled", choices=("yes", "no", "unknown"), default="unknown",
                            help="whether the backend holds only a sample of the traces")

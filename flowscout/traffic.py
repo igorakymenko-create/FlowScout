@@ -11,9 +11,10 @@ Rules (ROADMAP, plan item 18):
   route template the service reports on any of its spans, else written as a `path` row;
 - counts are instant metric queries over pieces of at most 24 h: they add up exactly (a sum of `query_range` points
   does not, each takes in a step at its edge);
-- refused: a period that ended less than SETTLE_S ago, a minute with no server span (Tempo answers 200 and nothing outside its data AND with a damaged store), a
+- refused: a period that ended less than the settle time ago (SETTLE_S, --settle), a minute with no server span (Tempo answers 200 and nothing outside its data AND with a damaged store), a
   sample too small to learn the libraries from, a sampled trace holding one span twice, a partial answer, no gateway
-  to check against, a route that differs from the gateway's count.
+  to check against (none, or several services call it), a route that differs from the gateway's count. Browser
+  telemetry (`otel.CLIENT_SDK_LANGUAGES`) is never taken for the gateway.
 
 Tempo only. The credential is read from the environment variable the config NAMES and goes only into the request
 header: not into the file, not into a message.
@@ -80,6 +81,7 @@ class Options:
     tolerance: float = DEFAULT_TOLERANCE
     allow_idle: bool = False
     sampled: object = "unknown"
+    settle_s: int = SETTLE_S
 
 
 def iso(seconds: int) -> str:
@@ -214,16 +216,19 @@ class Tempo:
         doc = self.get("/api/search", {"q": query, "start": start, "end": end, "limit": limit})
         return [str(t["traceID"]) for t in doc.get("traces") or [] if t.get("traceID")]
 
-    def spans(self, trace_id: str) -> list[tuple[str, str, dict]]:
-        """(service name, instrumentation library, span) of every stored span of one trace, copies included."""
+    def spans(self, trace_id: str) -> list[tuple[str, str, dict, bool]]:
+        """(service name, instrumentation library, span, is browser telemetry) of every stored span of one trace,
+        copies included."""
         doc = self.get("/api/traces/" + urllib.parse.quote(trace_id, safe=""))
         out = []
         for rs in doc.get("batches") or doc.get("resourceSpans") or []:
             attributes = (rs.get("resource") or {}).get("attributes") or []
             service = next((_label_value(a) for a in attributes if a.get("key") == "service.name"), "")
+            language = next((_label_value(a) for a in attributes if a.get("key") == otel.SDK_LANGUAGE), "")
+            client = language.strip().lower() in otel.CLIENT_SDK_LANGUAGES
             for scope in rs.get("scopeSpans") or []:
                 library = (scope.get("scope") or {}).get("name") or ""
-                out += [(service, library, span) for span in scope.get("spans") or []]
+                out += [(service, library, span, client) for span in scope.get("spans") or []]
         return out
 
 
@@ -257,21 +262,22 @@ def sample_ids(backend, opts: Options, pieces: list) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
-def _place(span: dict, by_id: dict, service: str) -> tuple[str, str]:
-    """("nested" | "outer" | "unknown", the other service that called it) of one server span in its whole trace."""
+def _place(span: dict, by_id: dict, service: str) -> tuple[str, str, bool]:
+    """("nested" | "outer" | "unknown", the other service that called it, whether that one is a browser) of one
+    server span in its whole trace."""
     parent, seen = span.get("parentSpanId") or "", set()
     while parent and parent not in seen:
         seen.add(parent)
         found = by_id.get(parent)
         if found is None:
-            return "unknown", ""                                    # the parent is not stored: says nothing
-        owner, above = found
+            return "unknown", "", False                             # the parent is not stored: says nothing
+        owner, above, client = found
         if owner != service:
-            return "outer", owner
+            return "outer", owner, client
         if above.get("kind") == "SPAN_KIND_SERVER":
-            return "nested", ""
+            return "nested", "", False
         parent = above.get("parentSpanId") or ""
-    return "outer", ""
+    return "outer", "", False
 
 
 def study(backend, opts: Options, pieces: list) -> dict:
@@ -280,24 +286,25 @@ def study(backend, opts: Options, pieces: list) -> dict:
     ids = sample_ids(backend, opts, pieces)
     libraries: dict[str, Counter] = {}
     callers: Counter = Counter()
+    browsers: Counter = Counter()
     traces = spans = copied = 0
     for trace_id in ids:
         whole = backend.spans(trace_id)
-        mine = [s for service, _, s in whole if service == opts.service]
+        mine = [s for service, _, s, _ in whole if service == opts.service]
         if not mine:
             continue
         stored = Counter(s.get("spanId") for s in mine)
         spans += len(stored)
         copied += sum(1 for n in stored.values() if n > 1)
-        by_id = {s.get("spanId"): (service, s) for service, _, s in whole}
-        servers = {s.get("spanId"): (library, s) for service, library, s in whole
+        by_id = {s.get("spanId"): (service, s, client) for service, _, s, client in whole}
+        servers = {s.get("spanId"): (library, s) for service, library, s, _ in whole
                    if service == opts.service and s.get("kind") == "SPAN_KIND_SERVER"}
         traces += bool(servers)
         for library, span in servers.values():
-            place, caller = _place(span, by_id, opts.service)
+            place, caller, browser = _place(span, by_id, opts.service)
             libraries.setdefault(library, Counter())[place] += 1
             if caller:
-                callers[caller] += 1
+                (browsers if browser else callers)[caller] += 1
     if not spans:
         raise TrafficError(f"no trace of {opts.service} could be sampled, so copies of spans cannot be ruled out")
     if copied:
@@ -315,11 +322,10 @@ def study(backend, opts: Options, pieces: list) -> dict:
     excluded = sorted(n for n, c in libraries.items() if c["nested"])
     if excluded and not all(excluded):
         raise TrafficError("the nested server spans name no instrumentation library, so they cannot be left out")
-    top = callers.most_common(1)
     return {"traces_sampled": traces, "server_spans": server_spans,
             "libraries": {n: {k: c[k] for k in ("outer", "nested", "unknown")} for n, c in sorted(libraries.items())},
             "excluded_as_only_nested": excluded, "copies": copied, "spans": spans,
-            "caller": top[0][0] if top and 2 * top[0][1] >= sum(callers.values()) else ""}
+            "callers": dict(sorted(callers.items())), "browser_callers": dict(sorted(browsers.items()))}
 
 
 # ---------------------------------------------------------------- counting
@@ -385,7 +391,7 @@ def _url_pattern(value: str) -> tuple[str, str]:
     return rf"^[a-z]+://[^/]+{path}([?#].*)?$", rf"^{path}$"
 
 
-def check_gateway(backend, opts: Options, gateway_name: str, pieces: list, rows: Counter) -> str:
+def check_gateway(backend, opts: Options, gateway_name: str, pieces: list, rows: Counter, found: str = "") -> str:
     """Every row against the gateway's own server spans. A route the gateway never saw is listed as unchecked."""
     keys = [k for k in sorted(rows) if k[1]]
     checked, unseen, wrong = 0, [], []
@@ -414,7 +420,7 @@ def check_gateway(backend, opts: Options, gateway_name: str, pieces: list, rows:
     if not checked:
         raise TrafficError(f"{gateway_name} saw none of the routes: not the gateway of {opts.service}, or it "
                            "records no URL")
-    text = f"{checked} route(s) within {opts.tolerance:.0%} (or {TOLERANCE_FLOOR} requests) of {gateway_name}"
+    text = f"{checked} route(s) within {opts.tolerance:.0%} (or {TOLERANCE_FLOOR} requests) of {gateway_name}{found}"
     return text + (f"; not seen there, so not checked: {', '.join(unseen[:20])}" + (" and more" if len(unseen) > 20 else "")
                    if unseen else "")
 
@@ -427,8 +433,10 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
         raise TrafficError("--traffic must say whose requests these are")
     if opts.end <= opts.start:
         raise TrafficError("the period is empty: --to must be after --from")
-    if opts.end > time.time() - SETTLE_S:
-        raise TrafficError(f"the period ends less than {SETTLE_S} s ago (or in the future): its last spans may not have "
+    if opts.settle_s < 0:
+        raise TrafficError("--settle cannot be negative")
+    if opts.end > time.time() - opts.settle_s:
+        raise TrafficError(f"the period ends less than {opts.settle_s} s ago (or in the future): its last spans may not have "
                            "arrived yet, and a short count looks like a full one. Wait, or move --to back")
     pieces, applied, outside = cut(opts.start, opts.end, opts.windows, opts.pad_s)
     if not pieces:
@@ -446,11 +454,17 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
         gateway = NOT_CHECKED
     else:
         if not gateway_name:
-            gateway_name, found = seen["caller"], " (found in the sampled traces)"
-        if not gateway_name:
-            raise TrafficError(f"no one service calls {opts.service} in the sampled traces, so there is no gateway to "
-                               "check the counts against: name it with --check-against, or --no-gateway-check")
-        gateway = check_gateway(backend, opts, gateway_name, pieces, rows) + found
+            candidates = seen["callers"]
+            if len(candidates) != 1:
+                who = ("no service calls" if not candidates else "several services call") + f" {opts.service}"
+                if candidates:
+                    who += " (" + ", ".join(f"{n}: {c}" for n, c in candidates.items()) + " spans)"
+                elif seen["browser_callers"]:
+                    who += " apart from browser telemetry (" + ", ".join(seen["browser_callers"]) + ")"
+                raise TrafficError(f"{who} in the sampled traces, so which one is its gateway cannot be told: name it "
+                                   "with --check-against, or --no-gateway-check")
+            gateway_name, found = next(iter(candidates)), " (the only service calling it in the sampled traces)"
+        gateway = check_gateway(backend, opts, gateway_name, pieces, rows, found)
     routes = []
     for (method, kind, value), count in sorted(rows.items(), key=lambda kv: (-kv[1], kv[0])):
         if count:
@@ -464,7 +478,9 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
         "traffic": opts.traffic.strip(), "sampled": opts.sampled, "count_unit": "requests",
         "counting_rule": COUNTING_RULE,
         "requests_by_path": from_path,
-        "rule_basis": {k: seen[k] for k in ("traces_sampled", "server_spans", "libraries", "excluded_as_only_nested")},
+        "rule_basis": {k: seen[k] for k in ("traces_sampled", "server_spans", "libraries", "excluded_as_only_nested",
+                                            "callers", "browser_callers")},
+        "settle_s": opts.settle_s,
         "gateway_checked": not opts.no_gateway_check,
         "checks": {"coverage": coverage,
                    "copies": f"{seen['spans']} spans of the service in {seen['traces_sampled']} sampled traces, none "

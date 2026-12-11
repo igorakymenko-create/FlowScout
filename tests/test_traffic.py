@@ -64,7 +64,8 @@ class FakeTempo:
         if path.startswith("/api/traces/"):
             trace = path.rsplit("/", 1)[1]
             mine = [s for s in self.spans if s["trace"] == trace]
-            return {"batches": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": s["service"]}}]},
+            return {"batches": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": s["service"]}},
+                                                         {"key": "telemetry.sdk.language", "value": {"stringValue": s.get("language", "go")}}]},
                                  "scopeSpans": [{"scope": {"name": s["library"]}, "spans": [
                                      {"spanId": s["id"], "parentSpanId": s["parent"], "kind": s["kind"]}]}]} for s in mine]}
         if path == "/api/metrics/query_range":
@@ -216,13 +217,40 @@ def test_without_the_gateway_check_that_library_inflates_and_the_header_says_it_
 
 def test_the_gateway_is_found_in_the_traces_and_checked_by_default():
     doc, _ = FakeTempo(shop()).read()
-    assert doc["gateway_checked"] is True and "of frontend-proxy (found in the sampled traces)" in doc["checks"]["gateway"]
+    assert doc["gateway_checked"] is True and "of frontend-proxy (the only service calling it in the sampled traces)" in doc["checks"]["gateway"]
 
 
 def test_no_service_calling_it_and_no_flag_is_refused():
     with pytest.raises(traffic.TrafficError, match="--check-against"):
         FakeTempo(shop(gateway=False)).read()
     assert FakeTempo(shop(gateway=False)).read(no_gateway_check=True)[0]["gateway_checked"] is False
+
+
+def _called_by(name, n=30, language="go"):
+    """`n` more requests the service gets straight from another service."""
+    out = []
+    for i in range(n):
+        one = request(2000 + i, T0 + i * 20, route="/api/data", gateway=False)
+        one[0]["parent"] = f"{i}x"
+        out += one + [{**span(name, "lib", one[0]["trace"], f"{i}x", "", T0 + i * 20, "SPAN_KIND_CLIENT"), "language": language}]
+    return out
+
+
+def test_several_services_calling_it_are_refused_not_the_busiest_taken():
+    spans = _called_by("checkout", n=3) + shop()          # first, so the sample holds them
+    with pytest.raises(traffic.TrafficError, match=r"several services call frontend \(checkout: 3, frontend-proxy: 117 spans\)"):
+        FakeTempo(spans).read()
+    doc, _ = FakeTempo(spans).read(check_against="frontend-proxy")
+    assert doc["rule_basis"]["callers"] == {"checkout": 3, "frontend-proxy": 117}
+
+
+def test_a_browser_is_not_a_candidate_for_the_gateway():
+    doc, _ = FakeTempo(_called_by("frontend-web", language="webjs") + shop()).read()
+    assert "of frontend-proxy (the only service" in doc["checks"]["gateway"]
+    assert doc["rule_basis"]["callers"] == {"frontend-proxy": 90}
+    assert doc["rule_basis"]["browser_callers"] == {"frontend-web": 30}
+    with pytest.raises(traffic.TrafficError, match=r"no service calls frontend apart from browser telemetry \(frontend-web\)"):
+        FakeTempo(_called_by("frontend-web", language="WebJS") + shop(gateway=False)).read()
 
 
 def test_a_gateway_that_saw_nothing_is_not_a_check():
@@ -372,6 +400,16 @@ def test_a_period_that_has_only_just_ended_is_refused(monkeypatch, since_end, re
         assert counts(FakeTempo(shop()).read()[0]) == {("GET", "/api/cart"): 120}
 
 
+def test_the_settle_time_is_the_operators_and_is_recorded(monkeypatch):
+    monkeypatch.setattr(traffic.time, "time", lambda: T0 + 600 + 200)
+    assert FakeTempo(shop()).read()[0]["settle_s"] == 120
+    assert FakeTempo(shop()).read(settle_s=200)[0]["settle_s"] == 200
+    with pytest.raises(traffic.TrafficError, match="less than 201 s ago"):
+        FakeTempo(shop()).read(settle_s=201)
+    with pytest.raises(traffic.TrafficError, match="negative"):
+        FakeTempo(shop()).read(settle_s=-1)
+
+
 def test_the_traffic_description_is_required():
     with pytest.raises(traffic.TrafficError, match="--traffic"):
         FakeTempo(shop()).read(traffic="  ")
@@ -431,10 +469,10 @@ def test_a_url_with_credentials_is_refused(monkeypatch, tmp_path, capsys, url):
 
 def test_the_command_passes_the_operators_choices_on(monkeypatch, tmp_path):
     out = _run(monkeypatch, tmp_path, FakeTempo(shop()), "--url", "http://tempo:3200", "--no-gateway-check",
-               "--exclude-window", "2026-12-10T10:01:00Z/2026-12-10T10:02:00Z", "--pad", "0", "--sampled", "no")
+               "--exclude-window", "2026-12-10T10:01:00Z/2026-12-10T10:02:00Z", "--pad", "0", "--sampled", "no", "--settle", "7")
     doc = json.loads(out.read_text())
     assert doc["gateway_checked"] is False and doc["sampled"] is False and len(doc["excluded_windows"]) == 1
-    assert sum(r["count"] for r in doc["routes"]) == 108
+    assert sum(r["count"] for r in doc["routes"]) == 108 and doc["settle_s"] == 7
     assert "may be counted twice" in " ".join(heat.load_heat_file(out).warnings)
 
 

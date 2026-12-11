@@ -192,8 +192,8 @@ verify quickly — it doesn't replace knowing what to point it at.
   generator" --out heat.json` writes the file `heat` and `map` read. One request
   is counted once even when a service records two server spans for it (full
   traces show which instrumentation only makes nested ones); the counts are
-  checked against the gateway that calls the service (found in the traces, or
-  `--check-against`); `--exclude-run DIR` leaves out the time a FlowScout run
+  checked against the gateway: the one service that calls it in the traces (browser
+  telemetry does not count; with several, name it with `--check-against`); `--exclude-run DIR` leaves out the time a FlowScout run
   took. It writes **no file** when the numbers cannot be trusted: spans stored
   twice, a minute with no data, too small a sample, a route that differs from the
   gateway. `--no-gateway-check` writes it anyway, and the header says requests
