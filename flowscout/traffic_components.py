@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from . import otel
 from .api_calls import normalize_api_path
-from .traffic import TOLERANCE_FLOOR, SeriesLimit, TrafficError, _quoted, iso
+from .traffic import TOLERANCE_FLOOR, SeriesLimit, TrafficError, _quoted, iso, search_slices
 
 KINDS = ("services", "databases", "queues")
 SAMPLE_SLICES, SAMPLE_PER_SLICE = 6, 10
@@ -31,7 +31,8 @@ MIN_TRACES = 30          # or every span of the service is in the sample
 SERVICE_RULE = ("server spans of the service, without the instrumentation libraries that only make server spans nested "
                 "in another server span of it (learnt from full traces)")
 NO_CALLER_RULE = ("an operation (span name) all of whose sampled server spans have no parent span: nothing in any trace "
-                  "called it (health checks, metrics scrapes). Counted, and shown apart")
+                  "called it: health checks and scrapes, and also requests of a client that sends no telemetry. "
+                  "Counted, and shown apart")
 SERVICE_CHECK = (f"the requests with a caller against the client spans of the calling services, within the tolerance (or "
                  f"{TOLERANCE_FLOOR} requests)")
 TARGET_RULE = ("a client span with no rpc.service, upstream_cluster or server.address is attributed to the host of its "
@@ -237,9 +238,8 @@ def take_sample(backend, pieces: list, wanted: list) -> Sample:
         selector = "{resource.service.name=" + _quoted(service) + " && " + condition + "}"
         for a, b in pieces:
             slices = max(1, round(SAMPLE_SLICES * (b - a) / total))
-            width = max(1, (b - a) // slices)
-            for k in range(slices):
-                ids += backend.search(selector, a + k * width, min(a + (k + 1) * width, b), SAMPLE_PER_SLICE)
+            for start, end in search_slices(a, b, slices):
+                ids += backend.search(selector, start, end, SAMPLE_PER_SLICE)
     sample = Sample(pieces)
     for trace_id in dict.fromkeys(ids):
         sample.add(backend.spans(trace_id))

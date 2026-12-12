@@ -312,6 +312,19 @@ def _filler():
         span("web", f"f{i}", f"f{i}", "", T0 + i * 5, name="GET /", http__request__method="GET", http__route="/"),)]
 
 
+@pytest.mark.parametrize("a, b, slices", [(0, 148, 5), (10, 100, 6), (0, 3, 6), (5, 6, 1)])
+def test_search_windows_leave_no_second_of_the_period_unsearched(a, b, slices):
+    cut = traffic.search_slices(a, b, slices)
+    assert cut[0][0] == a and cut[-1][1] == b and len(cut) <= slices
+    assert all(x < y for x, y in cut) and all(one[1] == two[0] for one, two in zip(cut, cut[1:]))
+
+
+def test_a_rare_span_in_the_last_seconds_is_in_the_sample():
+    spans = shop() + _filler()
+    spans.append(span("rare", "r", "r", "", T0 + 598, name="GET /metrics"))
+    assert rows(FakeShop(spans).read(end=T0 + 599)["services"])["rare"]["count"] == 1
+
+
 def test_spans_outside_the_counted_pieces_are_not_compared_with_the_counts():
     """A trace fetched for the period reaches beyond it: those spans are not in the metric counts either."""
     spans = shop(10) + _filler()

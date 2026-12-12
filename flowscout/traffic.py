@@ -259,15 +259,21 @@ def check_coverage(backend, opts: Options) -> str:
                        "or no traffic. Narrow the period, or --allow-idle if the application really was idle")
 
 
+def search_slices(a: int, b: int, slices: int) -> list[tuple[int, int]]:
+    """(a, b) cut into search windows that leave nothing out: the last one takes what whole seconds do not divide."""
+    width = max(1, (b - a) // slices)
+    starts = [a + k * width for k in range(slices) if a + k * width < b]
+    return list(zip(starts, [*starts[1:], b]))
+
+
 def sample_ids(backend, opts: Options, pieces: list) -> list[str]:
     """Trace ids spread over the period."""
     total = sum(b - a for a, b in pieces)
     ids: list[str] = []
     for a, b in pieces:
         slices = max(1, round(SAMPLE_SLICES * (b - a) / total))
-        width = max(1, (b - a) // slices)
-        for k in range(slices):
-            ids += backend.search(selector(opts.service), a + k * width, min(a + (k + 1) * width, b), SAMPLE_PER_SLICE)
+        for start, end in search_slices(a, b, slices):
+            ids += backend.search(selector(opts.service), start, end, SAMPLE_PER_SLICE)
     return list(dict.fromkeys(ids))
 
 
