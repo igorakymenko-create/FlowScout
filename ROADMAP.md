@@ -8044,3 +8044,18 @@ The C2, C3 and C4 expectations above stand unchanged. Added by the final rule an
 **Calibration (2026-12-12, 23:39:59-23:40:01Z, 10 add-to-cart, load generator off, 22 flags off, code of 15300dc):** `m` = 2 (`cart` handles `AddItem` and `GetCart`), `k` = 4 (Redis calls of `cart` in each of the 10 traces). Outside those traces 5 more Redis `GET` calls, taken to be the client's own at first connection (not established). On the way up `checkout` and `product-catalog` spun at their 20 MiB memory limit and failed health checks; restarted by name, then healthy.
 
 **Main run, expected numbers:** batch A of 200 add-to-cart, a pause, batch B of 200. Read of A alone: `frontend-proxy` 200, `frontend` 200, `cart` 400, `redis@valkey-cart` from `cart` 800, no queue messages, no `postgresql` calls from a business request, other services only health / `/metrics` lines, `flagd` left out or its own stream only. C4: the period over A and B read with B excluded gives the same `cart` and Redis numbers as A alone; without the exclusion, `cart` 800 and Redis 1600.
+
+**C2 and C4, first reads (2026-12-12, code of 15300dc; batch A 23:41:54-23:42:37Z, batch B 23:44:08-23:44:51Z, 200 of 200 answered in each).**
+
+| Read | `/api/cart` | `cart` | Redis from `cart` | `frontend`, `frontend-proxy` |
+|---|---|---|---|---|
+| A alone | 200 | 400 | 818 | 201 |
+| A and B, B excluded | 200 | 400 | 836 | 203 |
+| A and B | 400 | 800 | 1648 | 404 |
+
+As expected: routes and `cart` exact, the exclusion takes out exactly batch B, no queue messages, no `postgresql` calls. Not as expected, or not foreseen:
+- **Redis above 800/1600:** by statement `HGET` 400, `HMSET` 200, `EXPIRE` 200 per batch (4 per request, exact); the rest is `GET`, 12 a minute whatever the load. So the calibration's guess "at first connection" was **wrong**; what sends them is not established.
+- **`/` requests** (1, 3, 4): the demo collector probing `frontend-proxy` (`Go-http-client`). Real background, not extra load.
+- **`flagd` was counted** (221, 242, 456, all sent by `cart`), not left out: with the generator off `cart` is its only caller. My expectation was wrong.
+- **`ad` left out in the B-excluded read** ("17 of its 18 server spans"): **a bug**. The period is searched in slices of equal whole seconds and the remainder at the end is never searched. It errs on the side of refusing, not of a wrong count.
+- **The "no caller" line takes real requests too:** `frontend-proxy`'s 201 are all there, because my load script sends no telemetry. The rule text says "health checks, metrics scrapes", which is too narrow.
