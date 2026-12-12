@@ -7981,3 +7981,15 @@ With `allow_mutating: false`, withheld: a button of a real `<form>` whose method
 ### Open issue: a form-like container without `<form>` can never be opened by the allow-list (2026-12-12, no code)
 
 Its endpoint cannot be told from the page, so layer 2 withholds its button whatever `network_guard.allow` names. A login that exists only in JavaScript (no `<form>`) on a future site can therefore not be allowed with `allow_mutating: false`; such a site needs a `storage_state`. Kept open.
+
+### Deferred `amfit` run after the structural-layer change (PR #18, `main` at c473dc7): expectations written BEFORE the run (2026-12-12)
+
+One run, `--state-readonly`, code of `main` at c473dc7 (hash 63cbf4dd53ee; the branch adds only this text), `projects/` copied byte for byte first. **How the prediction was made:** the pages of the previous run (e9952540ea13) were opened with the guarded browser, nothing clicked except `Sign Up`, `Forgot password?` and generator steps, and the candidates the new layer withholds were listed. **What amfit has:** structural withholds only on form submit buttons: `Send Message` / `Отправить сообщение` / `Надіслати повідомлення` (contact), `Sign In` / `Войти` / `Увійти` (login), `Register` (sign-up state). **No method-less search or filter forms and no buttons withheld for sitting next to inputs** were found (the generator has no `<form>` and nothing withheld); states not probed could differ.
+
+Predicted differences from the previous run (64 states, 142 flows, 37 unique / 62 duplicate / 43 blocked):
+- **Disappears:** the one flow that clicks a withheld button, `Open "Start Workout" > Open "Pricing" > Open "Library" > Click "Sign In"` (duplicate, ended in revisit).
+- **Appears:** its breadth slot on that `/en/login` state goes to the next candidate that was cut by the limit, most likely `Click "EN"`, one flow ending in revisit. So **142 flows, 64 states** (141 if the slot stays empty).
+- Contact states are at the depth limit: their buttons are listed as withheld or cut, no flow changes. No flow clicked `Register`.
+- **Change detection against the baseline: 0 new, 0 changed, 0 missing** (none of the 26 identities submits a form).
+- Guard: nothing blocked on amfit's own host; third-party pings at page load may be blocked (`pagead2.googlesyndication.com`, `csp.withgoogle.com` seen). 0 non-GET with a 2xx.
+- About 14 minutes. A much slower run is not a result. Every difference is either one of the above or gets explained; nothing is discarded or re-run.
