@@ -10,15 +10,19 @@ windows as the route counts. A count that cannot be established is left out WITH
   itself is not asked: there is no independent check;
 - queues: `producer` spans by destination; consumed by `process` spans, else `receive`; a batch of several messages is
   refused; a consumer must agree with what was published;
+- a client span that names no target (rpc.service, upstream_cluster, server.address) is attributed to the host of its
+  url.full / http.url; which service that host is, the traces tell, as for any other target. Grouped, never filtered;
+  only host names leave the answer, and what has no host is shown as unresolved;
 - a copy of a span in any sampled trace refuses the whole file (checked for every service, not one kind).
 """
 from __future__ import annotations
 
 from collections import Counter
+from urllib.parse import urlsplit
 
 from . import otel
 from .api_calls import normalize_api_path
-from .traffic import TOLERANCE_FLOOR, TrafficError, _quoted, iso
+from .traffic import TOLERANCE_FLOOR, SeriesLimit, TrafficError, _quoted, iso
 
 KINDS = ("services", "databases", "queues")
 SAMPLE_SLICES, SAMPLE_PER_SLICE = 6, 10
@@ -30,6 +34,8 @@ NO_CALLER_RULE = ("an operation (span name) all of whose sampled server spans ha
                   "called it (health checks, metrics scrapes). Counted, and shown apart")
 SERVICE_CHECK = (f"the requests with a caller against the client spans of the calling services, within the tolerance (or "
                  f"{TOLERANCE_FLOOR} requests)")
+TARGET_RULE = ("a client span with no rpc.service, upstream_cluster or server.address is attributed to the host of its "
+               "url.full, else http.url; which service a host is, full traces show. Without a host it stays unresolved")
 DATABASE_RULE = ("client spans with db.system(.name) not nested in another such span of the same service; one span, one "
                  "call")
 DATABASE_CHECK = "no independent check: the database itself is not asked"
@@ -43,6 +49,7 @@ SERVICE_BY = ("resource.service.name", "instrumentation:name", "name")
 CALL_BY = ("resource.service.name", "instrumentation:name", "span.rpc.service", "span.upstream_cluster",
            "span.server.address")
 PRESENT_BY = ("resource.service.name", "kind", "resource.telemetry.sdk.language")
+HOST_BY = ("span.rpc.service", "span.upstream_cluster", "span.server.address", "span.http.url", "span.url.full")
 DB_BY = ("resource.service.name", "span.db.system", "span.db.system.name", "span.server.address", "span.server.port")
 DB_OLD_BY = ("resource.service.name", "span.db.system", "span.db.system.name", "span.net.peer.name",
              "span.net.peer.port")
@@ -80,9 +87,64 @@ def _db_system(span: dict) -> str:
     return _attr(span, *otel.ATTRIBUTE_ALIASES["db_system"])
 
 
+def _host(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+
+
 def _target(span: dict) -> str:
     """What a client span says it called, in the order the metric side can group by."""
-    return _attr(span, "rpc.service") or _attr(span, "upstream_cluster") or _attr(span, "server.address")
+    return (_attr(span, "rpc.service") or _attr(span, "upstream_cluster") or _attr(span, "server.address")
+            or _host(_attr(span, "url.full") or _attr(span, "http.url")))
+
+
+def attribute_targets(backend, pieces: list, calls: Counter) -> tuple[Counter, dict]:
+    """(client spans by (caller, library, target), what happened to those that named no target) from the CALL_BY
+    groups. Resolved by host and unresolved add up to all of them, or the second grouping is not trusted."""
+    out: Counter = Counter()
+    bare: Counter = Counter()
+    for (caller, library, rpc, cluster, address), n in calls.items():
+        target = rpc or cluster or address
+        if target:
+            out[(caller, library, target)] += n
+        elif n:
+            bare[(caller, library)] += n
+    by_caller = []
+    for (caller, library), total in sorted(bare.items()):
+        hosts: Counter = Counter()
+        row = {"caller": caller, "library": library}
+        if library:                                  # without a name the library's spans cannot be selected
+            selector = ("{kind=client && resource.service.name=" + _quoted(caller) + " && instrumentation:name="
+                        + _quoted(library) + "}")
+            try:
+                groups = grouped(backend, selector, HOST_BY, pieces)
+            except SeriesLimit as exc:
+                row["why"] = str(exc)
+            else:
+                seen = 0
+                for (rpc, cluster, address, url, full), n in groups.items():
+                    if rpc or cluster or address:
+                        continue
+                    seen += n
+                    host = _host(full or url)
+                    if host:
+                        hosts[host] += n
+                if seen != total:
+                    raise TrafficError(f"{caller} ({library}) has {total} client spans without a target in one grouping "
+                                       f"and {seen} in the other: spans were lost or repeated")
+        for host, n in hosts.items():
+            out[(caller, library, host)] += n
+        unresolved = total - sum(hosts.values())
+        if unresolved:
+            out[(caller, library, "")] += unresolved
+        row.update(hosts=dict(sorted(hosts.items())), unresolved=unresolved)
+        by_caller.append(row)
+    total = sum(bare.values())
+    unresolved = sum(r["unresolved"] for r in by_caller)
+    return out, {"rule": TARGET_RULE, "total": total, "resolved": total - unresolved, "unresolved": unresolved,
+                 "by_caller": by_caller}
 
 
 class Sample:
@@ -216,13 +278,10 @@ def _operation_name(name: str) -> str:
 
 # ---------------------------------------------------------------- services
 
-def services_section(sample: Sample, per_name: Counter, calls: Counter, handles: set, entry: set,
+def services_section(sample: Sample, per_name: Counter, client: Counter, handles: set, entry: set,
                      tolerance: float) -> dict:
-    """`per_name`: (service, library, span name) -> server spans; `calls`: CALL_BY groups of client spans;
+    """`per_name`: (service, library, span name) -> server spans; `client`: (caller, library, target) -> client spans;
     `handles`: the services with server spans (the application's request handlers)."""
-    client = Counter()
-    for (caller, library, rpc, cluster, address), n in calls.items():
-        client[(caller, library, rpc or cluster or address)] += n
     learnt: dict = {}                                    # service -> keys; a key two services share tells nothing
     for service, spans in sample.servers.items():
         for library, _, place, caller, key, _ in spans.values():
@@ -436,9 +495,16 @@ def read_components(backend, pieces: list, kinds: tuple, entry: set, tolerance: 
               + [(s, "kind=producer") for s in sorted(producing)])
     sample = take_sample(backend, pieces, wanted)
 
+    def services() -> dict:
+        client, targetless = attribute_targets(backend, pieces, grouped(backend, "{kind=client}", CALL_BY, pieces))
+        section = services_section(sample, per_name, client, handles, entry, tolerance)
+        section["query"] += "; " + _query("{kind=client && resource.service.name=CALLER && instrumentation:name=LIBRARY}",
+                                          HOST_BY)
+        section["no_target"] = targetless
+        return section
+
     builders = {
-        "services": lambda: services_section(sample, per_name, grouped(backend, "{kind=client}", CALL_BY, pieces),
-                                             handles, entry, tolerance),
+        "services": services,
         "databases": lambda: databases_section(backend, pieces, sample),
         "queues": lambda: queues_section(backend, pieces, sample, tolerance),
     }

@@ -204,10 +204,12 @@ verify quickly — it doesn't replace knowing what to point it at.
   routes,services,databases,queues`, all by default): requests each service
   handled (checked against the client spans of the services that call it),
   calls to each database (`db:system@address`, per calling service; no
-  independent check) and messages published and consumed per queue. A count that
-  cannot be established is left out and the file says why. **Limits:** a service
-  whose callers cannot be told apart in the metrics is left out (on the demo:
-  `flagd`); a service called only from outside the application has nothing to be
+  independent check) and messages published and consumed per queue. A client span
+  that names no target is attributed to the host of its URL; what has no host is
+  shown as unresolved. A count that cannot be established is left out and the
+  file says why. **Limits:** a service whose callers cannot be told apart in the
+  metrics, or whose callers' spans do not add up to its requests, is left out (on
+  the demo: `flagd`); a service called only from outside the application has nothing to be
   checked against. `map --heat` shows each component's load in words with its
   rank, a neutral bar, the callers inside a database box, and a block for
   traffic on no crawled route.

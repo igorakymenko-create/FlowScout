@@ -65,6 +65,10 @@ class TrafficError(Exception):
     """Why no file was written."""
 
 
+class SeriesLimit(TrafficError):
+    """A grouped answer as long as the backend's limit: it may be cut."""
+
+
 @dataclass
 class Window:
     start: int
@@ -197,7 +201,7 @@ class Tempo:
     def _series(self, path: str, params: dict) -> list:
         series = self.get(path, params).get("series") or []
         if len(series) >= SERIES_LIMIT:
-            raise TrafficError(f"the answer has {len(series)} series, the backend's limit: it may be cut, so the counts "
+            raise SeriesLimit(f"the answer has {len(series)} series, the backend's limit: it may be cut, so the counts "
                                "cannot be trusted (a shorter period has fewer different paths)")
         return series
 

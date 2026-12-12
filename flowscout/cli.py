@@ -323,6 +323,10 @@ def cmd_traffic(args) -> None:
             for e in doc[kind]["excluded"]:
                 who = " / ".join(e[k] for k in ("unit", "service") if k in e)
                 print(f"[flowscout] traffic: {kind}: left out {who}: {e['why']}", file=sys.stderr)
+            bare = doc[kind].get("no_target")
+            if bare and bare["total"]:
+                print(f"[flowscout] traffic: {kind}: {bare['total']} client spans name no target: {bare['resolved']} "
+                      f"attributed by URL host, {bare['unresolved']} unresolved", file=sys.stderr)
 
 
 def cmd_map(args) -> None:

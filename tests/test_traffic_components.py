@@ -188,6 +188,80 @@ def test_callers_that_cannot_be_told_apart_are_said_so():
     assert "goes to more than one service" in why["web"] and "goes to more than one service" in why["other"]
 
 
+def _urls(spans, host="web", key="http.url"):
+    """The gateway names no target, only a URL; `load` of `other` goes through the same library."""
+    for s in spans:
+        if s["id"].endswith("gc"):
+            s["attrs"] = {key: f"http://user:secret@{host}:8080/api/cart?token=secret"}
+    for i in range(N):
+        spans += [span("gateway", f"t{i}", f"{i}gc2", f"{i}g", T0 + i * 5, "client", **{key.replace(".", "__"): "http://other/x"}),
+                  span("other", f"t{i}", f"{i}o", f"{i}gc2", T0 + i * 5)]
+    return spans
+
+
+@pytest.mark.parametrize("key", ["http.url", "url.full"])
+def test_a_client_span_without_a_target_is_attributed_by_host(key):
+    services = FakeShop(_urls(shop(), key=key)).read()["services"]
+    assert rows(services)["web"]["check"] == f"{N} with a caller, {N} sent by gateway"
+    assert rows(services)["other"]["check"] == f"{N} with a caller, {N} sent by gateway"
+    assert services["excluded"] == []
+    bare = services["no_target"]
+    assert (bare["total"], bare["resolved"], bare["unresolved"]) == (3 * N, 2 * N, N)       # `load` has no URL
+    assert bare["by_caller"] == [
+        {"caller": "gateway", "library": "gateway-client", "hosts": {"other": N, "web": N}, "unresolved": 0},
+        {"caller": "load", "library": "load-client", "hosts": {}, "unresolved": N}]
+    assert "secret" not in json.dumps(services) and "/api/cart" not in json.dumps(services)
+
+
+def test_what_has_no_host_is_shown_as_unresolved_not_dropped():
+    spans = _urls(shop())
+    spans += [span("gateway", f"u{i}", f"u{i}", "", T0 + i * 9, "client", **extra)
+              for i, extra in enumerate([{}, {"http__url": "/relative"}, {"http__url": "http://[bad"}])]
+    bare = FakeShop(spans).read()["services"]["no_target"]
+    assert (bare["total"], bare["resolved"], bare["unresolved"]) == (3 * N + 3, 2 * N, N + 3)
+    assert bare["by_caller"][0]["unresolved"] == 3
+
+
+def test_a_span_without_a_library_name_stays_unresolved():
+    spans = _urls(shop()) + [dict(span("gateway", "n", "n", "", T0 + 5, "client", http__url="http://web/"), library="")]
+    bare = FakeShop(spans).read()["services"]["no_target"]
+    assert bare["by_caller"][0] == {"caller": "gateway", "library": "", "hosts": {}, "unresolved": 1}
+
+
+def test_one_library_with_and_without_targets_and_a_callee_reached_without_one():
+    spans = shop()
+    for s in spans:
+        if s["id"].endswith("gc"):
+            s["attrs"] = {}                      # web is still reached: by spans that say nothing about their target
+    spans += [span("gateway", f"t{i}", f"{i}gx", f"{i}g", T0 + i * 5, "client", server__address="elsewhere")
+              for i in range(N)]
+    services = FakeShop(spans).read()["services"]
+    assert rows(services)["web"]["check"] == f"{N} with a caller, {N} sent by gateway"
+    assert services["no_target"]["total"] == 2 * N == services["no_target"]["unresolved"]      # gateway and load
+
+
+def test_host_grouping_that_does_not_add_up_refuses_the_services():
+    class LosesOne(FakeShop):                  # the same span is lost with and without grouping: only the sum shows it
+        def _select(self, q, start, end):
+            found = super()._select(q, start, end)
+            return found[1:] if 'instrumentation:name="gateway-client"' in q else found
+    doc = LosesOne(_urls(shop())).read()
+    assert "services" not in doc and "in the other" in doc["kinds_missing"]["services"]
+
+
+def test_a_host_grouping_at_the_series_limit_is_left_unresolved(monkeypatch):
+    class Cut(FakeShop):
+        def get(self, path, params):
+            out = super().get(path, params)
+            if path == "/api/metrics/query" and "span.http.url" in params["q"]:
+                out["series"] = out["series"] * traffic.SERIES_LIMIT
+            return out
+    services = Cut(_urls(shop())).read()["services"]
+    row = services["no_target"]["by_caller"][0]
+    assert row["unresolved"] == 2 * N and row["hosts"] == {} and "series" in row["why"]
+    assert {e["service"] for e in services["excluded"]} >= {"web", "other"}
+
+
 def test_a_library_that_only_nests_is_not_counted_and_a_mixed_one_refuses_its_service():
     nested = [span("cart", f"t{i}", f"{i}n", f"{i}c", T0 + i, library="framework", name="handler") for i in range(N)]
     doc = FakeShop(shop() + nested).read()
@@ -336,6 +410,8 @@ def test_the_real_answers_of_a_tempo_give_the_recorded_sections():
     assert services["image-provider"]["no_caller"]["operations"] == ["GET /status"]
     assert services["ad"]["no_caller"]["operations"] == ["GET /metrics"]
     assert "flagd" in {e["service"] for e in doc["services"]["excluded"]}
+    load = [r for r in doc["services"]["no_target"]["by_caller"] if r["caller"] == "load-generator"]
+    assert set(load[0]["hosts"]) == {"agent", "flagd", "frontend-proxy"} and load[0]["unresolved"] == 0
     units = rows(doc["databases"], "unit")
     assert set(units) == {"db:postgresql@astronomy-db", "db:redis@valkey-cart:6379"}
     assert set(units["db:postgresql@astronomy-db"]["callers"]) == {"accounting", "product-catalog"}
@@ -351,8 +427,26 @@ def test_the_recorded_answers_hold_only_the_fields_the_reader_uses():
             for sc in rs["scopeSpans"]:
                 for s in sc["spans"]:
                     keys |= {a["key"] for a in s.get("attributes") or []}
+                    for a in s.get("attributes") or []:
+                        if a["key"] in ("url.full", "http.url"):
+                            assert re.fullmatch(r"(https?://[\w.-]+/)?", a["value"]["stringValue"]), a
+        for series in doc.get("series") or []:
+            for label in series["labels"]:
+                if label["key"] in ("span.url.full", "span.http.url"):
+                    assert re.fullmatch(r"(https?://[\w.-]+/|nil)?", label["value"].get("stringValue", "")), label
     assert keys <= {"service.name", "telemetry.sdk.language", "rpc.service", "upstream_cluster", "server.address",
-                    "db.system", "db.system.name"}
+                    "db.system", "db.system.name", "url.full", "http.url"}
+
+
+def test_the_command_says_what_was_attributed_by_host(monkeypatch, tmp_path, capsys):
+    fake = FakeShop(_urls(shop()))
+    monkeypatch.setattr(traffic.Tempo, "_http", lambda self, path, params: fake.get(path, params))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["flowscout", "traffic", "--url", "http://tempo:3200", "--service", "web",
+                                     "--no-gateway-check", "--from", "2026-12-10T10:00:00Z", "--to",
+                                     "2026-12-10T10:10:00Z", "--traffic", "load", "--out", "h.json"])
+    cli.main()
+    assert f"{3 * N} client spans name no target: {2 * N} attributed by URL host, {N} unresolved" in capsys.readouterr().err
 
 
 def test_the_command_counts_every_kind_by_default_and_refuses_an_unknown_one(monkeypatch, tmp_path, capsys):
