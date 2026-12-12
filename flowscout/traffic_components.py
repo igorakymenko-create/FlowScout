@@ -36,8 +36,8 @@ DATABASE_CHECK = "no independent check: the database itself is not asked"
 QUEUE_RULE = ("published: producer spans per destination; consumed: per consuming service its `process` spans, else its "
               "`receive` spans; a batch of more than one message is refused")
 QUEUE_CHECK = "each consumer against the messages published to the destination, within the tolerance"
-ENTRY_RULE = ("the service whose routes are counted, its gateway, and every service that no request-handling service of "
-              "the application calls")
+ENTRY_RULE = ("the service whose routes are counted, its gateway, and every service whose callers are all outside the "
+              "application (they handle no requests of it)")
 
 SERVICE_BY = ("resource.service.name", "instrumentation:name", "name")
 CALL_BY = ("resource.service.name", "instrumentation:name", "span.rpc.service", "span.upstream_cluster",
@@ -248,7 +248,7 @@ def services_section(sample: Sample, per_name: Counter, calls: Counter, handles:
         no_caller = sum(n for (s, lib, name), n in per_name.items() if s == service and lib not in skip and name in lonely)
         keys = learnt.get(service, set())
         callers = sorted({k[0] for k in keys})
-        if not any(c in handles for c in callers):
+        if callers and not any(c in handles for c in callers):
             entries.add(service)
         row = {"service": service, "count": count}
         if no_caller:

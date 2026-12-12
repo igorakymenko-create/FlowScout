@@ -108,6 +108,8 @@ class HeatFile:
     warnings: list = field(default_factory=list)
     rows_without_route: int = 0
     requests_without_route: int = 0
+    components: dict = field(default_factory=dict)        # "services" / "databases" / "queues" sections (plan item 16)
+    kinds_missing: dict = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------- reading
@@ -245,7 +247,19 @@ def load_heat_file(path) -> HeatFile:
     if not isinstance(period, dict):
         raise HeatFileError('"period" must be {"from": ..., "to": ...}')
     header = {**doc, "period_from": period.get("from"), "period_to": period.get("to")}
-    return _build(header, doc["routes"])
+    heat = _build(header, doc["routes"])
+    for name, key in (("services", "service"), ("databases", "unit"), ("queues", "unit")):
+        section = doc.get(name)
+        if section is None:
+            continue
+        if not isinstance(section, dict) or not isinstance(section.get("rows"), list) or any(
+                not isinstance(r, dict) or not isinstance(r.get(key), str) or not isinstance(r.get("count"), int)
+                for r in section["rows"]):
+            raise HeatFileError(f'"{name}" must be an object with "rows" of {{{key}, count}}')
+        heat.components[name] = section
+    missing = doc.get("kinds_missing")
+    heat.kinds_missing = dict(missing) if isinstance(missing, dict) else {}
+    return heat
 
 
 def _parse_csv(text: str) -> tuple[dict, list]:

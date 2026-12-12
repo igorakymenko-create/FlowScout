@@ -7981,3 +7981,23 @@ With `allow_mutating: false`, withheld: a button of a real `<form>` whose method
 ### Open issue: a form-like container without `<form>` can never be opened by the allow-list (2026-12-12, no code)
 
 Its endpoint cannot be told from the page, so layer 2 withholds its button whatever `network_guard.allow` names. A login that exists only in JavaScript (no `<form>`) on a future site can therefore not be allowed with `allow_mutating: false`; such a site needs a `storage_state`. Kept open.
+
+### Plan item 16: counting and map built, checked on recorded demo data only (2026-12-12)
+
+Built: sections `services`, `databases`, `queues` in the traffic file (`--kinds`, all by default) and their load on the map. Data: the stored demo window 2026-12-11 14:04–14:12Z (load generator, all flags off), Tempo 3.0.0; tests replay real answers of 14:04–14:06Z. **The live checks C2, C3, C4 have NOT been run**, the screenshot has not been shown to the operator.
+
+| Read from the window | Result |
+|---|---|
+| services | 14 of 15 counted; 12 agree with their callers **exactly**; `frontend-proxy` is called only from outside, `telemetry-docs` by nothing: no check for those two |
+| `flagd` | **left out**: `load-generator` calls it (1 call in the sample) with a client span that names no target (only `http.url`), the same key it calls `frontend-proxy` with, so the metrics cannot tell the two apart |
+| `image-provider` | cause of 143/2071 found: `GET /status`, no parent span; the other 1928 equal what `frontend-proxy` sent. The rule was not changed |
+| databases | `postgresql@astronomy-db` 2,657 (`product-catalog` 2,644, `accounting` 13), `redis@valkey-cart:6379` 1,032 (`cart`) |
+| queues | `orders`: 12 published, 12 received by `accounting`, 12 by `fraud-detection` |
+
+Differences from the design and the expectations:
+- **Entry services:** the first wording ("no request-handling service calls it") made `telemetry-docs`, which nothing calls, an entry service. Now: the counted service, its gateway, and services whose callers are all outside the application.
+- **"Busiest after the entry services" is `product-catalog`** (2,644), not `flagd` as expected when the objection was made, because `flagd` is not counted; the finding says so.
+- **Group-by limit:** Tempo 3.0.0 accepts at most 5 attributes, so old attribute names and batch sizes are asked by second queries.
+- Found on the first real read: a full trace reaches beyond the period, so the sample held 14 database spans of `accounting` against 13 counted. Only spans inside the counted pieces are learnt from now.
+
+**Open question:** `flagd` could be counted if client spans without a target were attributed by the host of `http.url` (one regex query per callee, as the route check does). That is an extension of the rule, not made without the reviewer's answer.

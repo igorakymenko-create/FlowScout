@@ -208,7 +208,9 @@ verify quickly — it doesn't replace knowing what to point it at.
   cannot be established is left out and the file says why. **Limits:** a service
   whose callers cannot be told apart in the metrics is left out (on the demo:
   `flagd`); a service called only from outside the application has nothing to be
-  checked against.
+  checked against. `map --heat` shows each component's load in words with its
+  rank, a neutral bar, the callers inside a database box, and a block for
+  traffic on no crawled route.
 - **Runs scripted multi-actor scenarios** (`flowscout handoff`, or the
   step-by-step builder in the local UI) for workflows no single
   autonomous persona can complete alone — an admin

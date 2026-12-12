@@ -138,6 +138,13 @@ def test_services_are_counted_once_and_checked_against_their_callers():
     assert doc["services"]["excluded"] == [] and "no parent span" in doc["services"]["no_caller_rule"]
 
 
+def test_a_service_nothing_calls_is_not_an_entry_service():
+    spans = shop() + [span("docs", f"d{i}", f"d{i}", "", T0 + i * 5, name="GET") for i in range(N)]
+    services = FakeShop(spans).read()["services"]
+    assert "docs" not in services["entry"]["services"]
+    assert rows(services)["docs"]["check"] == "nothing called it in the sampled traces"
+
+
 def test_databases_and_queues():
     doc = FakeShop(shop()).read()
     assert doc["databases"]["rows"] == [{"unit": "db:redis@valkey:6379", "count": N, "callers": {"cart": N}}]
