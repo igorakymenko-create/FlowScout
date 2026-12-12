@@ -36,6 +36,7 @@ from . import build_info
 from . import otel
 from . import run_notes
 from .models import Risk, RunResult
+from .network_guard import new_context as guarded_context, run_guard_for
 
 FORMAT = "flowscout-rerun/1"
 DEFAULT_WAIT_MS = 10_000
@@ -174,12 +175,16 @@ def _credentials(config: dict) -> dict[str, dict]:
     return {p.get("name", "default"): p.get("credentials", {}) for p in personas}
 
 
-def _replay_config(run: RunResult, wait_ms: int) -> dict:
+def _replay_config(run: RunResult, wait_ms: int, include_mutating: bool = False) -> dict:
     """The reference run's own config (already carrying the sandbox card fields and the personas), with what a
     rerun needs on: tagging and recording on every step, and the wait ceiling asked for."""
     cfg = dict(run.config)
     cfg["otel_propagation"] = True
     cfg["record_api_calls"] = True
+    if include_mutating:
+        # The operator asked for the steps that change data: the guard that the reference run's `allow_mutating:
+        # false` would set must not undo that. Without the flag the reference run's own setting stands.
+        cfg["allow_mutating"] = True
     cfg["limits"] = {**(run.config.get("limits") or {}), "api_wait_ms": wait_ms}
     return cfg
 
@@ -308,7 +313,7 @@ def real_handoff_runner(browser):
                 values[capture["as"]] = m.group(1) if m.groups() else m.group(0)
             name = step.get("capture_session")
             if name:
-                context = browser.new_context(storage_state=storage) if storage else browser.new_context()
+                context = guarded_context(browser, cfg, run_guard_for(scratch, cfg), storage)
                 try:
                     page = context.new_page()
                     page.goto(cfg["start_url"], wait_until="load")
@@ -464,7 +469,7 @@ def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, incl
     missing = [fid for fid, _ in groups if fid not in by_id]
     if missing:
         raise RerunError(f"flow(s) {missing} of the replay set are not in this run")
-    cfg = _replay_config(run, wait_ms)
+    cfg = _replay_config(run, wait_ms, include_mutating)
     creds = _credentials(run.config)
     doc = {
         "format": FORMAT, "label": label,

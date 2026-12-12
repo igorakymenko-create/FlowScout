@@ -97,7 +97,7 @@ def test_an_interrupted_run_is_neither_compared_nor_remembered_and_exits_nonzero
         raise AssertionError("must not be called for an interrupted run")
     monkeypatch.setattr(cli, "detect_changes", boom)
     monkeypatch.setattr(cli.project_state, "record_run", boom)
-    args = argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5)
+    args = argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5, no_state=False, state_readonly=False)
     with pytest.raises(SystemExit) as exit_info:
         cli._finish_run(run, args)
     assert exit_info.value.code == 3

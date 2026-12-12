@@ -264,6 +264,10 @@ class Transition:
     # Like trace_ids it is random-per-execution data and feeds no fingerprint,
     # dedup, identity or change detection.
     backend_footprint: Optional[dict] = None
+    # The requests the network guard aborted during this step (network_guard.py): each {"method", "host", "path"
+    # (normalized), "count"}. Never a query string, header or body. None = not recorded (an older flows.json, a
+    # step that was not the observed one); [] = observed, nothing was blocked.
+    blocked_requests: Optional[list] = None
 
 
 @dataclass
@@ -363,6 +367,10 @@ class RunResult:
     # page signature was still changing: url / title / interactive)}. {} = the wait was off.
     # A description of the run's conditions, not of the site: nothing in identity reads it.
     settle: dict = field(default_factory=dict)
+    # The network guard of this run (network_guard.RunGuard): what it blocked, let through and saw. Runtime only;
+    # `network_guard` below is what is written. {} = the run had no guard (a run saved before it existed).
+    guard: object = field(default=None, repr=False, compare=False)
+    network_guard: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return {
@@ -380,6 +388,8 @@ class RunResult:
             **({"built_by": self.built_by} if self.built_by else {}),
             **({"browser_version": self.browser_version} if self.browser_version else {}),
             **({"settle": self.settle} if self.settle else {}),
+            **({"network_guard": self.guard.summary()} if self.guard is not None else
+               ({"network_guard": self.network_guard} if self.network_guard else {})),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
@@ -403,6 +413,7 @@ class RunResult:
         run.blast = d.get("blast")
         run.built_by = d.get("built_by") or {}
         run.settle = d.get("settle") or {}
+        run.network_guard = d.get("network_guard") or {}
         run.browser_version = d.get("browser_version") or ""
         run.skipped_candidates = d.get("skipped_candidates", [])
         for fp, s in d.get("states", {}).items():
@@ -691,6 +702,8 @@ class ChangeReport:
     awaiting_resolution: int = 0
     # Orphaned confirmations whose identity this run found again: restored, with their confirmation, not "new".
     restored_from_orphans: int = 0
+    # False for a `--state-readonly` run: compared with the baseline, and nothing written into the project folder.
+    state_recorded: bool = True
 
     @classmethod
     def from_json(cls, data: dict) -> "ChangeReport":
@@ -701,7 +714,8 @@ class ChangeReport:
                    builder_note=data.get("builder_note"), baseline_build_note=data.get("baseline_build_note"),
                    not_compared=data.get("not_compared"),
                    awaiting_resolution=int(data.get("awaiting_resolution") or 0),
-                   restored_from_orphans=int(data.get("restored_from_orphans") or 0))
+                   restored_from_orphans=int(data.get("restored_from_orphans") or 0),
+                   state_recorded=data.get("state_recorded", True))
 
     def summary(self) -> dict:
         return {
@@ -728,6 +742,7 @@ class ChangeReport:
             "not_compared": self.not_compared,
             "awaiting_resolution": self.awaiting_resolution,
             "restored_from_orphans": self.restored_from_orphans,
+            "state_recorded": self.state_recorded,
             "events": [asdict(e) for e in self.events],
             "summary": self.summary(),
         }

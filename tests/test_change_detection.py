@@ -20,7 +20,7 @@ def isolated(tmp_path, monkeypatch):
 
 def make_run(flow_ids=(1, 2), states=("s",), project="p"):
     flows = [SimpleNamespace(id=i, status=FlowStatus.UNIQUE, persona="default", end_state_fp="s", transitions=[SimpleNamespace(action_label=f"step {i}")]) for i in flow_ids]
-    return SimpleNamespace(project=project, config={}, start_url="http://x.test/", states={name: SimpleNamespace(url_pattern="/") for name in states}, flows=flows)
+    return SimpleNamespace(project=project, config={}, guard=None, start_url="http://x.test/", states={name: SimpleNamespace(url_pattern="/") for name in states}, flows=flows)
 
 
 def as_built_by(monkeypatch, version="1.0", commit="aaa1111", dirty=False, **extra):
@@ -114,7 +114,7 @@ def test_the_cli_neither_compares_nor_remembers_a_run_that_never_reached_the_app
     run = RunResult(project="p", start_url="http://x.test/", config={})
     monkeypatch.setattr(cli, "_write_outputs", lambda *a, **k: None)
     with pytest.raises(SystemExit) as stop:
-        cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5))
+        cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5, no_state=False, state_readonly=False))
     assert stop.value.code == 3
     assert project_state.state_path("p").read_text(encoding="utf-8") == before
 
@@ -176,7 +176,7 @@ def _finish(monkeypatch, tmp_path, run):
     import argparse
     from flowscout import cli
     monkeypatch.setattr(cli, "_write_outputs", lambda *a, **k: None)
-    cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5))
+    cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5, no_state=False, state_readonly=False))
 
 
 def test_the_console_says_when_the_baseline_is_from_another_flowscout(monkeypatch, tmp_path, capsys):
@@ -227,7 +227,7 @@ def test_no_state_compares_nothing_and_records_nothing(monkeypatch, tmp_path, ca
     monkeypatch.setattr(cli, "_write_outputs", lambda *a, **k: None)
     monkeypatch.setattr(cli, "detect_changes", lambda *a, **k: pytest.fail("compared although --no-state"))
     cli._finish_run(with_summary(make_run((7, 8, 9))), argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5,
-                                                            no_state=True))
+                                                            no_state=True, state_readonly=False))
     assert path.read_bytes() == before
     assert "--no-state" in capsys.readouterr().err
 

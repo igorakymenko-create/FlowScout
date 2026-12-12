@@ -4,6 +4,7 @@ These come from the review of this project; each one exists because it was broke
 
 ## Runs
 - **Check runs use `--no-state`.** Any `crawl` / `handoff` on a real project config (not a test fixture) that is not a deliberate baseline (re)take must be run with `--no-state`; otherwise it is compared with and recorded into `projects/<slug>/state.json` and moves the real baseline. A rule kept only in someone's memory was broken twice.
+- **Verification runs use `--state-readonly`.** A run that checks a baseline (after a merge, after a crawler change) compares with `projects/<slug>/state.json` and writes nothing into the project folder. `--no-state` compares nothing, so it cannot verify a baseline. Only a deliberate (re)take records into the state.
 - Re-taking a baseline is not "run once more": the state is cumulative. Keep a byte-for-byte copy of `state.json` before touching one. Never delete a state that holds confirmed TCMS links or approvals without saying so.
 - A run on a live site changes with the site: say what was measured, on which commit, and whether the site was healthy (a slow or unreachable demo is not a result).
 
@@ -15,4 +16,4 @@ These come from the review of this project; each one exists because it was broke
 ## Git
 - **Merge with a merge commit only** (no squash, no rebase): `ROADMAP.md` cites commits by hash. The agent never merges a PR and pushes only when the user says so.
 - Branch from `main`, not from an unmerged branch.
-- After a merge: compare the code hash of `main` (`build_info.code_hash()`) with the `last_built_by` of each baseline. If it differs, make one recorded run from `main` (byte copy of `state.json` first) and rebase only if the differences, once analysed, call for it. If it is the same, no run. Either way `ROADMAP.md` gets a line: "baselines rebased at merge commit X", "baselines checked, no rebase, at merge commit X" or "code hash unchanged at merge commit X". A verification run that shows differences is never discarded and re-run. The differences are investigated and written to `ROADMAP.md` together with any repeat run.
+- After a merge: compare the code hash of `main` (`build_info.code_hash()`) with the `last_built_by` of each baseline. If it differs, make one verification run from `main` with `--state-readonly` (byte copy of the project folder first anyway) and rebase only if the differences, once analysed, call for it. If it is the same, no run. Either way `ROADMAP.md` gets a line: "baselines rebased at merge commit X", "baselines checked, no rebase, at merge commit X" or "code hash unchanged at merge commit X". A verification run that shows differences is never discarded and re-run. The differences are investigated and written to `ROADMAP.md` together with any repeat run.

@@ -1,0 +1,27 @@
+{
+  "project": "orangehrm-demo",
+  "start_url": "https://opensource-demo.orangehrmlive.com/web/index.php/auth/login",
+  "credentials": {
+    "username": "Admin",
+    "password": "admin123"
+  },
+  "limits": {
+    "max_depth": 2,
+    "max_states": 15,
+    "max_flows": 15,
+    "max_breadth_per_state": 8
+  },
+  "allow_mutating": false,
+  "allowed_domains": [
+    "opensource-demo.orangehrmlive.com"
+  ],
+  "network_guard": {
+    "allow": [
+      {
+        "method": "POST",
+        "host": "opensource-demo.orangehrmlive.com",
+        "path": "/web/index.php/auth/validate"
+      }
+    ]
+  }
+}

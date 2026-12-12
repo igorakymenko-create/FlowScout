@@ -283,7 +283,7 @@ def test_the_browser_version_goes_from_the_run_into_the_build_it_is_stamped_with
     run = RunResult(project="p", start_url="http://x.test/", config={})
     run.browser_version = "136.0.7103.25"
     with pytest.raises(SystemExit):
-        cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5))
+        cli._finish_run(run, argparse.Namespace(out=str(tmp_path / "out"), tcms=None, gap_threshold=0.5, no_state=False, state_readonly=False))
     assert run.built_by["browser_version"] == "136.0.7103.25" and seen["v"] == "136.0.7103.25"
 
 
