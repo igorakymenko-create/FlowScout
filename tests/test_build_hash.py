@@ -5,6 +5,7 @@ another FlowScout" fired on it (the amfit control run, 4b8038c vs 44dc753) and w
 What decides "another build" is now the hash of the package's source files; the browser stack is a difference of its
 own; the commit stays as information. The baseline's build and the previous run's build are kept apart."""
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -116,9 +117,13 @@ def test_a_copy_without_git_records_the_hash_and_an_unknown_commit(tmp_path):
     assert "commit unknown" in build_info.label({"version": "1.0", "code_hash": "ab" * 32})
 
 
-def test_a_package_inside_someone_elses_repository_does_not_take_that_repositorys_commit(tmp_path):
+def test_a_package_inside_someone_elses_repository_does_not_take_that_repositorys_commit(tmp_path, monkeypatch):
     if not shutil.which("git"):
         pytest.skip("git is not available")
+    # Run from a git hook, GIT_INDEX_FILE / GIT_DIR of the OUTER commit are in the environment and every git call here
+    # (the test's and build_info's) would act on that repository instead of the temporary one.
+    for name in [n for n in os.environ if n.startswith("GIT_")]:
+        monkeypatch.delenv(name)
     _git(tmp_path, "init", "-q")
     (tmp_path / "f.txt").write_text("x")
     _git(tmp_path, "add", "f.txt")

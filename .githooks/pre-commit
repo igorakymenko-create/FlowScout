@@ -3,6 +3,12 @@
 # the commit is documentation (.md); anything else (code, test fixtures, configs, pyproject,
 # this hook) runs the whole suite, so a new kind of file cannot slip through unchecked.
 # Installed with:  git config core.hooksPath .githooks
+# Nothing is committed on main: main moves by merging a pull request on GitHub (CLAUDE.md, "Git"). Checked before
+# the documentation skip, so a .md commit is refused too.
+if [ "$(git symbolic-ref --short -q HEAD)" = "main" ]; then
+    echo "[pre-commit] no commits on main: make a branch (git checkout -b <name>)" >&2
+    exit 1
+fi
 not_docs=$(git diff --cached --name-only --diff-filter=ACMRD | grep -v -E '\.md$')
 [ -z "$not_docs" ] && exit 0
 echo "[pre-commit] this commit changes more than documentation: running the whole test suite" >&2
