@@ -352,8 +352,11 @@ by reading button labels (a label is in any language): every request whose metho
 aborted, to any host, whatever sent it (a form submitted by navigation, `fetch`, a beacon). Service workers are
 bypassed. Each blocked request is recorded in the run (`network_guard` in `flows.json`, and `blocked_requests` on
 the step): method, host and path template, how often, in which step; never a query string, a header or a body.
-A second layer, by structure (not words), withholds a button of a form that is not a `GET` form, so the crawler
-does not click what would be blocked anyway. WebSockets are not governed by the method: the connections that were
+A second layer, by structure (not words), does not click what may send data: a button of a `<form>` is safe only if
+the form says `method="get"`; with no method, `post`, `dialog` or anything else it is withheld, and so is a button of
+a form-like container the page built itself. An allow-list entry opens a `<form>` (for one with no method, name
+`POST` and its action or the page's path); it does not open a form-like container, whose endpoint cannot be told from
+the page. So search and filter forms without `method="get"` are not submitted either. WebSockets are not governed by the method: the connections that were
 opened (host and path) are listed in the summary, not blocked.
 
 A read-only `POST` (GraphQL, a flag evaluation, a search) is blocked too and loses its flows. Open one endpoint at a

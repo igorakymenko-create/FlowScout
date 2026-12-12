@@ -243,11 +243,13 @@ def test_a_button_of_a_real_form_that_sends_data_is_withheld_by_structure():
     assert not structural_form_risk({})
 
 
-def test_a_form_the_page_sends_by_script_is_left_to_the_network_guard():
-    """Where it sends to is not knowable from the page: the crawler tries it, the guard blocks and records it, and an
-    allow-list entry can open it. Withholding it would hide it from the blocked list."""
-    assert not structural_form_risk(_el(formKind="loose", type="button", formTarget=""))
-    assert not structural_form_risk(_el(formKind="loose", formTarget=""))
+def test_a_form_like_container_is_withheld_and_no_allow_list_entry_opens_it():
+    """Where it sends to is not knowable from the page."""
+    everything = lambda method, url: True
+    for el in (_el(formKind="loose", type="button", formTarget=""), _el(formKind="loose", formTarget=""),
+               _el(formKind="loose", tag="input", type="button", formTarget="")):
+        assert "cannot be told" in structural_form_risk(el, everything)
+    assert not structural_form_risk(_el(formKind="loose", tag="input", type="text"))
 
 
 def test_a_form_whose_own_request_the_allow_list_names_is_not_withheld():
@@ -563,7 +565,41 @@ def test_the_real_amfit_contact_form_sends_nothing_with_the_guard_on(plain_site,
         return
     assert _non_get() == [], _non_get()
     summary = run.to_json()["network_guard"]
-    assert [(b["method"], b["path"]) for b in summary["blocked"]] == [("POST", "/ua/contact")]     # layer 1
     send = [c for s in run.states.values() for c in s.candidates if "Надіслати повідомлення" in c.label]
-    # layer 2 does not see it: a form with no method is a GET form, the button is not withheld and is clicked
-    assert send and all(c.risk.value == "safe" for c in send)
+    # layer 2: no method is not a GET form; the button is withheld, so it is never clicked and nothing is blocked
+    assert send and all(c.risk.value == "mutating" and "does not say method=get" in c.risk_reason
+                        and "/ua/contact" in c.risk_reason for c in send)
+    assert not [t for f in run.flows for t in f.transitions if "Надіслати" in t.action_label]
+    assert summary["blocked_total"] == 0
+
+
+# Which form controls layer 2 withholds, read from real markup in a browser.
+_KINDS = """<!doctype html><title>k</title>
+<form><input name=a><button>no method</button></form>
+<form method="get"><input name=b><button>says get</button></form>
+<form method="GET"><input name=c><input type=submit value="says GET"></form>
+<form method="post"><input name=d><button>says post</button><button type="button">cancel</button></form>
+<form method="dialog"><input name=e><button>dialog</button></form>
+<form method="got"><input name=f><button>misspelt</button></form>
+<form method="get" action="/s"><input name=g><button formmethod="post">get overridden</button></form>
+<form><input name=h><button type="button">script button</button></form>
+<form><input name=i><input type=button value="script input"></form>
+<div><input name=j><button type="button">no form</button></div>
+<button>lone button</button>
+"""
+
+
+def test_only_a_form_that_says_get_is_safe(site, monkeypatch):
+    from flowscout.actions import discover_candidates
+    browser, base = site
+    monkeypatch.setitem(PAGES, "/kinds", _KINDS)
+    context = browser.new_context()
+    page = context.new_page()
+    page.goto(base + "/kinds")
+    candidates = discover_candidates(page, "127.0.0.1", ["127.0.0.1"], block_forms=True)[0]
+    context.close()
+    risk = {c.label: c.risk.value for c in candidates}
+    assert risk == {"says get": "safe", "says GET": "safe", "cancel": "safe", "lone button": "safe",
+                    "no method": "mutating", "says post": "mutating", "dialog": "mutating", "misspelt": "mutating",
+                    "get overridden": "mutating", "script button": "mutating", "script input": "mutating",
+                    "no form": "mutating"}, risk

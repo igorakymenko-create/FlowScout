@@ -69,26 +69,36 @@ _CLOSEST_FORM_LIKE_FN_JS = r"""
         return null;
     }
     // What kind of form the control belongs to, for the structural guard (never a word of any language):
-    // '' not in a form; 'get' a real <form> whose method is GET (the default) or dialog (neither sends data);
-    // 'post' a real <form> with any other method; 'loose' a container the page built itself, which can only send
-    // by script: its endpoint is not knowable here.
+    // '' not in a form; 'get' a real <form> that SAYS method="get" (the only safe one); 'post' any other real <form>
+    // (no method at all included: such a form is as often sent by a script); 'loose' a sender whose endpoint is not
+    // knowable here: a container the page built itself, or a type="button" in a real form with no submit control.
+    function formMethodOf(el, form) {
+        return (el.getAttribute('formmethod') || form.getAttribute('method') || '').toLowerCase();
+    }
     function formKindOf(el) {
         const f = closestFormLike(el);
         if (!f) return '';
-        if (f.tagName === 'FORM') {
-            const m = (f.getAttribute('method') || 'get').toLowerCase();
-            return (m === 'get' || m === 'dialog') ? 'get' : 'post';
-        }
-        return 'loose';
+        if (f.tagName !== 'FORM') return 'loose';
+        if (formMethodOf(el, f) === 'get') return 'get';
+        const isButton = (el.getAttribute('type') || '').toLowerCase() === 'button';
+        const hasSubmit = f.querySelector(
+            'button:not([type=button]):not([type=reset]), input[type=submit], input[type=image]');
+        return isButton && !hasSubmit ? 'loose' : 'post';
     }
-    // Where a real form sends to: its method (capitals) and its action as an absolute URL (the page's own URL when
-    // it has none). '' for anything else. The query string is dropped here: a path is all the guard compares.
+    // Where a real form sends to, as the allow-list would name it: a method (capitals) and its action as an absolute
+    // URL (the page's own URL when it has none). A form with no method (or an unknown one) is taken as POST, what its
+    // script most likely sends. '' for a dialog form and for anything not a real form. The query string is dropped
+    // here: a path is all the guard compares.
     function formTargetOf(el) {
         const f = closestFormLike(el);
         if (!f || f.tagName !== 'FORM') return '';
+        const said = formMethodOf(el, f);
+        if (said === 'dialog') return '';
+        const method = ['get', 'put', 'patch', 'delete'].includes(said) ? said : 'post';
         try {
-            const u = new URL(f.getAttribute('action') || location.href, location.href);
-            return (f.getAttribute('method') || 'get').toUpperCase() + ' ' + u.origin + u.pathname;
+            const action = el.getAttribute('formaction') || f.getAttribute('action') || location.href;
+            const u = new URL(action, location.href);
+            return method.toUpperCase() + ' ' + u.origin + u.pathname;
         } catch (e) { return ''; }
     }
 """
@@ -1265,17 +1275,17 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
 
 
 def structural_form_risk(el: dict, allowed=None) -> str:
-    """Why a control sends a REAL form that may change data, judged by structure alone (the second layer of the
-    network guard, see network_guard.py): "" when it does not, or when the form's own request is in the
-    allow-list. A control that can submit such a form is a button, an input or role=button inside a real <form>
-    that is not a GET form. A type="button" inside a real form is a Cancel, not a submit (the rule
-    fill_enclosing_form applies). No label is read.
+    """Why a control may send data, judged by structure alone (the second layer of the network guard, see
+    network_guard.py): "" when it does not, or when the form's own request is in the allow-list. A control that can
+    send is a button, an input or role=button of a real <form> that does not SAY method="get", or of a form-like
+    container the page built itself. A type="button" of a real form that has a submit control is a Cancel, not a
+    submit (the rule fill_enclosing_form applies). No label is read.
 
-    A container the page built itself ("loose": a button that sends by script) is NOT judged here: where it sends
-    to is not knowable from the page, so the crawler tries it and the network guard decides, with the blocked
-    request in the run record, where an allow-list entry can open it. `allowed(method, url) -> bool` says whether
-    the allow-list names the form's request; with none given nothing is allowed."""
-    if (el.get("formKind") or "") != "post" or not el.get("inForm"):
+    `allowed(method, url) -> bool` says whether the allow-list names the form's request; with none given nothing is
+    allowed. Where a form-like container ("loose") sends to is not knowable from the page, so no allow-list entry
+    opens it."""
+    kind = el.get("formKind") or ""
+    if kind not in ("post", "loose") or not el.get("inForm"):
         return ""
     if el.get("type") in ("select-option", "radio-choice", "checkbox-toggle", "role-radio-choice",
                           "role-checkbox-toggle", "role-tab-choice"):
@@ -1283,8 +1293,10 @@ def structural_form_risk(el: dict, allowed=None) -> str:
     tag, role, type_ = el.get("tag"), el.get("role"), (el.get("type") or "").lower()
     if not (tag in ("button", "input") or role == "button"):
         return ""
-    if tag == "input" and type_ not in ("submit", "image"):
+    if tag == "input" and type_ not in (("submit", "image") if kind == "post" else ("submit", "image", "button")):
         return ""
+    if kind == "loose":
+        return "a button of a form that a script sends, to an endpoint that cannot be told from the page"
     if type_ == "button":
         return ""
     method, _, url = (el.get("formTarget") or "").partition(" ")
@@ -1292,7 +1304,7 @@ def structural_form_risk(el: dict, allowed=None) -> str:
         return ""
     # The request, in the form an allow-list entry takes (method, host, path template), so the operator can copy it.
     named = f" ({method} {urlsplit(url).netloc}{normalize_api_path(url)})" if method and url else ""
-    return f"a button of a form that sends data (not a GET form) to an endpoint the allow-list does not name{named}"
+    return f"a button of a form that may send data (it does not say method=get), not named by the allow-list{named}"
 
 
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
