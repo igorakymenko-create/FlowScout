@@ -7935,3 +7935,7 @@ There is no flush or shutdown endpoint (`/status/endpoints`); `/live-store/prepa
 *orangehrm R2 failed once and was repeated.* The first branch run with the allow entry ended with `Click "Login"` outcome **error**, 1 checkpoint: `Could not load start_url for this replay: Page.goto: Timeout 30000ms exceeded` (the public demo was slow). The guard had no part in it (0 blocked, 0 let through, the page never loaded). The same command repeated: 2 states, 3 flows (2 unique / 1 duplicate), 0 checkpoints, `Click "Login"` outcome revisit, the same as R0; guard: 0 blocked, 0 let through. The first run is kept as found (`ng-live/orangehrm-demo.R2`), not discarded. Because the orangehrm form is never submitted by the crawler on either commit, this site shows the allow entry parsed and the run unchanged, not the login POST; the-internet is the evidence that an allowed login works.
 
 `projects/` was hashed before and after every one of these runs: all files byte-identical.
+
+### Open issue: the keyword layer in `risk.py` ignores `network_guard.allow` (2026-12-12, not fixed now)
+
+With `allow_mutating: false`, a control whose label matches the word list (`add to cart`, `place order`, ...) is withheld before the click whatever the allow-list says; only the structural layer 2 reads the allow-list. So a mutating step that the operator explicitly allowed on a real site is still never clicked, and an allow-list cannot bring such a flow back. Found while choosing the demo config (`allow_mutating: true` was accepted for the demo). Kept open.
