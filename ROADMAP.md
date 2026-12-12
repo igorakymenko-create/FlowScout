@@ -8059,3 +8059,7 @@ As expected: routes and `cart` exact, the exclusion takes out exactly batch B, n
 - **`flagd` was counted** (221, 242, 456, all sent by `cart`), not left out: with the generator off `cart` is its only caller. My expectation was wrong.
 - **`ad` left out in the B-excluded read** ("17 of its 18 server spans"): **a bug**. The period is searched in slices of equal whole seconds and the remainder at the end is never searched. It errs on the side of refusing, not of a wrong count.
 - **The "no caller" line takes real requests too:** `frontend-proxy`'s 201 are all there, because my load script sends no telemetry. The rule text says "health checks, metrics scrapes", which is too narrow.
+
+**After the fix (72817c1), the same three windows re-read from the same store:** identical numbers, except that `ad` is now counted in the B-excluded read (18). The slicing fix is also in the route sample of `traffic.py`; it changes what the sample sees, not how anything is counted. The `no_caller` rule text now says that requests of clients without telemetry land there too.
+
+**C3 window:** 2026-12-12T23:58:00Z to 2026-12-13T00:10:00Z, load generator on since 23:50Z, no test run or other work of mine on the machine's demo inside it, 22 flags off.
