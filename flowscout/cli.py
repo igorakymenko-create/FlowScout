@@ -267,6 +267,16 @@ def cmd_heat(args) -> None:
     _write_outputs(run, Path(args.out or args.run), gap, changes)
 
 
+def _component_kinds(text: str) -> tuple:
+    """The kinds besides routes, which are always counted."""
+    from . import traffic, traffic_components
+    names = [n.strip() for n in text.split(",") if n.strip()]
+    unknown = [n for n in names if n not in ("routes", *traffic_components.KINDS)]
+    if unknown:
+        raise traffic.TrafficError(f"--kinds does not know {unknown[0]!r}: routes, {', '.join(traffic_components.KINDS)}")
+    return tuple(k for k in traffic_components.KINDS if k in names)
+
+
 def cmd_traffic(args) -> None:
     """Count the requests of a service in a trace backend and write the traffic file `heat` and `map` read. Refuses,
     writing nothing, when the numbers could not be trusted."""
@@ -291,7 +301,8 @@ def cmd_traffic(args) -> None:
             traffic=args.traffic, windows=windows, pad_s=args.pad, check_against=args.check_against or "",
             no_gateway_check=args.no_gateway_check,
             tolerance=args.tolerance, allow_idle=args.allow_idle,
-            sampled={"yes": True, "no": False}.get(args.sampled, "unknown"), settle_s=args.settle)
+            sampled={"yes": True, "no": False}.get(args.sampled, "unknown"), settle_s=args.settle,
+            kinds=_component_kinds(args.kinds))
         doc, notes = traffic.read(traffic.Tempo(cfg), opts)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
@@ -304,6 +315,14 @@ def cmd_traffic(args) -> None:
         print(f"[flowscout] traffic: {name}: {text}", file=sys.stderr)
     print(f"[flowscout] traffic: {sum(r['count'] for r in doc['routes'])} requests in {len(doc['routes'])} row(s), "
           f"{len(doc['excluded_windows'])} window(s) excluded -> {args.out}", file=sys.stderr)
+    for kind, why in doc.get("kinds_missing", {}).items():
+        print(f"[flowscout] traffic: {kind}: NOT WRITTEN: {why}", file=sys.stderr)
+    for kind in ("services", "databases", "queues"):
+        if kind in doc:
+            print(f"[flowscout] traffic: {kind}: {len(doc[kind]['rows'])} counted", file=sys.stderr)
+            for e in doc[kind]["excluded"]:
+                who = " / ".join(e[k] for k in ("unit", "service") if k in e)
+                print(f"[flowscout] traffic: {kind}: left out {who}: {e['why']}", file=sys.stderr)
 
 
 def cmd_map(args) -> None:
@@ -667,6 +686,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_traffic.add_argument("--allow-idle", action="store_true", help="accept minutes without a single request")
     p_traffic.add_argument("--sampled", choices=("yes", "no", "unknown"), default="unknown",
                            help="whether the backend holds only a sample of the traces")
+    p_traffic.add_argument("--kinds", default="routes,services,databases,queues",
+                           help="what to count besides the routes, which are always counted (default: all)")
     p_traffic.add_argument("--out", required=True, help="the traffic file to write")
     p_traffic.set_defaults(func=cmd_traffic)
 

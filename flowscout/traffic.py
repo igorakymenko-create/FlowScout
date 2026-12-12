@@ -86,6 +86,7 @@ class Options:
     allow_idle: bool = False
     sampled: object = "unknown"
     settle_s: int = SETTLE_S
+    kinds: tuple = ()                   # besides the routes: traffic_components.KINDS
 
 
 def iso(seconds: int) -> str:
@@ -509,6 +510,13 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
         "flowscout_build": build_info.describe(),
         "routes": routes,
     }
+    if opts.kinds:
+        from . import traffic_components
+        sections, missing = traffic_components.read_components(
+            backend, pieces, opts.kinds, {opts.service, *([gateway_name] if gateway_name else [])}, opts.tolerance)
+        doc.update(sections)
+        if missing:
+            doc["kinds_missing"] = missing
     if applied:
         doc["excluded_how"] = (f"the period was cut around the windows (each widened by {opts.pad_s} s) and the pieces "
                                "added; ALL requests of those times are left out, not FlowScout's alone")

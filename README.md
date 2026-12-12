@@ -200,6 +200,15 @@ verify quickly — it doesn't replace knowing what to point it at.
   may be counted twice. **Limits:** the copy check and the sample are samples,
   not guarantees; the traffic of other clients during an excluded time is left
   out with it.
+- **Counts the load of services, databases and queues** (same command; `--kinds
+  routes,services,databases,queues`, all by default): requests each service
+  handled (checked against the client spans of the services that call it),
+  calls to each database (`db:system@address`, per calling service; no
+  independent check) and messages published and consumed per queue. A count that
+  cannot be established is left out and the file says why. **Limits:** a service
+  whose callers cannot be told apart in the metrics is left out (on the demo:
+  `flagd`); a service called only from outside the application has nothing to be
+  checked against.
 - **Runs scripted multi-actor scenarios** (`flowscout handoff`, or the
   step-by-step builder in the local UI) for workflows no single
   autonomous persona can complete alone — an admin
