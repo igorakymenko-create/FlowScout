@@ -8025,3 +8025,12 @@ Differences from the design and the expectations:
 - Found on the first real read: a full trace reaches beyond the period, so the sample held 14 database spans of `accounting` against 13 counted. Only spans inside the counted pieces are learnt from now.
 
 **Open question:** `flagd` could be counted if client spans without a target were attributed by the host of `http.url` (one regex query per callee, as the route check does). That is an extension of the rule, not made without the reviewer's answer.
+
+### Plan item 16, rule change: a client span that names no target is attributed by host (2026-12-12), written BEFORE the code
+
+Approved by the reviewer with four conditions. **Rule, for every service:** a client span with no `rpc.service`, `upstream_cluster` or `server.address` is attributed to the host of its `url.full`, else `http.url`. Which service a host belongs to is learnt from full traces as for any other target; no name matching, no special case. The metrics only **group** (by the three target attributes and the two URL attributes, one query per calling service and library that has such spans); nothing is filtered on an attribute. **Sum:** for each such caller, the spans without a target in the second grouping must equal those in the first, or the services section is refused; resolved by host plus unresolved (no URL, or no host in it) equals all of them, and the unresolved remainder is written in the file and printed. Only host names leave the backend answer: no path, query or credentials.
+
+**Expectations on the stored window (14:04-14:12Z), before the real run:**
+- The **12 exact caller matches stay exactly as they are**: `frontend` 4933, `product-catalog` 2644, `image-provider` 1928 (+143), `cart` 698, `currency` 506, `recommendation` 441, `ad` 173 (+48), `shipping` 93, `checkout` 12 (+78), `quote` 81, `email` 12, `payment` 12. If one moves: stop and report.
+- `flagd`: the shared-key refusal goes away. I expect it to **stay left out** all the same, because its callers' spans seen in the sample do not add up to its server spans (in 14:04-14:06Z, 753 against 241 before this change).
+- `frontend-proxy`: unchanged (7135, called from outside only, no check); the file will show how many spans `load-generator` sent to it by host.
