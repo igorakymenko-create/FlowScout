@@ -7982,6 +7982,30 @@ With `allow_mutating: false`, withheld: a button of a real `<form>` whose method
 
 Its endpoint cannot be told from the page, so layer 2 withholds its button whatever `network_guard.allow` names. A login that exists only in JavaScript (no `<form>`) on a future site can therefore not be allowed with `allow_mutating: false`; such a site needs a `storage_state`. Kept open.
 
+### Deferred `amfit` run after the structural-layer change (PR #18, `main` at c473dc7): expectations written BEFORE the run (2026-12-12)
+
+One run, `--state-readonly`, code of `main` at c473dc7 (hash 63cbf4dd53ee; the branch adds only this text), `projects/` copied byte for byte first. **How the prediction was made:** the pages of the previous run (e9952540ea13) were opened with the guarded browser, nothing clicked except `Sign Up`, `Forgot password?` and generator steps, and the candidates the new layer withholds were listed. **What amfit has:** structural withholds only on form submit buttons: `Send Message` / `Отправить сообщение` / `Надіслати повідомлення` (contact), `Sign In` / `Войти` / `Увійти` (login), `Register` (sign-up state). **No method-less search or filter forms and no buttons withheld for sitting next to inputs** were found (the generator has no `<form>` and nothing withheld); states not probed could differ.
+
+Predicted differences from the previous run (64 states, 142 flows, 37 unique / 62 duplicate / 43 blocked):
+- **Disappears:** the one flow that clicks a withheld button, `Open "Start Workout" > Open "Pricing" > Open "Library" > Click "Sign In"` (duplicate, ended in revisit).
+- **Appears:** its breadth slot on that `/en/login` state goes to the next candidate that was cut by the limit, most likely `Click "EN"`, one flow ending in revisit. So **142 flows, 64 states** (141 if the slot stays empty).
+- Contact states are at the depth limit: their buttons are listed as withheld or cut, no flow changes. No flow clicked `Register`.
+- **Change detection against the baseline: 0 new, 0 changed, 0 missing** (none of the 26 identities submits a form).
+- Guard: nothing blocked on amfit's own host; third-party pings at page load may be blocked (`pagead2.googlesyndication.com`, `csp.withgoogle.com` seen). 0 non-GET with a 2xx.
+- About 14 minutes. A much slower run is not a result. Every difference is either one of the above or gets explained; nothing is discarded or re-run.
+
+**First run: not as predicted (2026-12-12, 18:54:51Z to 19:04:06Z, kept in full as `base18/run`).** 50 states, 111 flows (31 unique / 45 duplicate / 35 blocked), 1 checkpoint; against the baseline 0 new, 1 changed, 5 missing. `projects/` byte-identical; 0 non-GET with a 2xx; blocked: 8 third-party pings only.
+- **Cause of all but one missing flow:** one `page.goto("https://amfit.net/en")` failed with `net::ERR_NO_BUFFER_SPACE` (the Windows socket-buffer error on this machine) on the replay of `Click "UA"`. That flow ended in error, so the Ukrainian subtree was never explored: 14 states and 30 flows gone, and with them the 5 missing identities (all start with `Click "UA"`). The 1 "changed" is the same `Click "UA"` behaviour now represented by the later `... > Click "Next" > Click "UA"` flow, so it became unique. Not the site's answer and not the guard (0 blocked on that step). Why the buffers ran out is **not established**: afterwards the machine showed ordinary socket numbers; the earlier run on the same machine had no such error.
+- **Predicted and seen:** the `Click "Sign In"` flow gone; structural withholds exactly `Send Message`, `Отправить сообщение`, `Sign In`, `Войти`, `Увійти`, `Register` (the Ukrainian contact state was not reached).
+- **Prediction wrong in part:** the freed slot on `/en/login` stayed empty (`Click "EN"` is still "breadth limit exceeded"): the breadth limit is applied before the withheld candidates are dropped, so a withheld button keeps its slot. My main guess was wrong, the stated alternative (141) is the right one.
+- **Repeat, written before it:** same code and command, to cover the subtree the first run did not explore. Expected: 141 flows, 64 states, 0 new, 0 changed, 0 missing. The first run stays recorded whatever the second shows.
+
+**Repeat run: as predicted (19:04:42Z to 19:16:13Z).** 64 states (the same 64), 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints; against the previous good run the only difference is the `Click "Sign In"` flow; against the baseline **0 new, 0 changed, 0 missing**. 0 non-GET with a 2xx; blocked: 8 third-party pings, nothing on amfit's host; `projects/` byte-identical. **No rebase at merge commit c473dc7 (PR #18); `amfit` only** (`saucedemo` and `orangehrm-demo` were not run).
+
+### After the merge of PR #19 (`main` at 2224688, 2026-12-12)
+
+PR #19 changes only `ROADMAP.md`: **code hash unchanged at merge commit 2224688**, no run.
+
 ### Plan item 16: counting and map built, checked on recorded demo data only (2026-12-12)
 
 Built: sections `services`, `databases`, `queues` in the traffic file (`--kinds`, all by default) and their load on the map. Data: the stored demo window 2026-12-11 14:04–14:12Z (load generator, all flags off), Tempo 3.0.0; tests replay real answers of 14:04–14:06Z. **The live checks C2, C3, C4 have NOT been run**, the screenshot has not been shown to the operator.
