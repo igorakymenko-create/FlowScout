@@ -7,7 +7,7 @@
     "max_states": 12,
     "max_flows": 12
   },
-  "allow_mutating": false,
+  "allow_mutating": true,
   "allowed_domains": [
     "localhost"
   ],
@@ -15,29 +15,5 @@
     "enabled": false
   },
   "record_api_calls": true,
-  "otel_propagation": true,
-  "network_guard": {
-    "allow": [
-      {
-        "method": "POST",
-        "host": "localhost:8080",
-        "path": "/flagservice/flagd.evaluation.v1.Service/ResolveAll"
-      },
-      {
-        "method": "POST",
-        "host": "localhost:8080",
-        "path": "/flagservice/flagd.evaluation.v1.Service/EventStream"
-      },
-      {
-        "method": "POST",
-        "host": "localhost:8080",
-        "path": "/otlp-http/v1/traces"
-      },
-      {
-        "method": "POST",
-        "host": "localhost:8080",
-        "path": "/otlp-http/v1/logs"
-      }
-    ]
-  }
+  "otel_propagation": true
 }
