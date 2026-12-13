@@ -8822,3 +8822,35 @@ After the merge of `judge-step`, before the `saucedemo` / `orangehrm-demo` basel
    `--state-readonly`, predictions first.
 
 Credentials scan: no rotation needed (agreed). The temporary run folders are Igor's to clean.
+
+## `flows.json` and secrets (branch `flows-no-secrets`, 2026-12-13)
+
+### After the merge of PR #24 (`main` at 5777962)
+
+**Baseline verification run deferred** until the `flows.json` fix: every run made now would leave one more file with
+credentials. Code hash of `main` b183da9d39e6; only `amfit`'s baseline is stamped (dcd082131b3e, commit 52c6406), so
+it differs. The other three baselines predate the stamp.
+
+### The fingerprint question (addition 2)
+
+Redaction applies to **stored output only**. The state fingerprint is computed in memory from the live page text
+(`_discover_state`), and identity and `content_hash` from the live run. None of them sees a marker.
+
+**Predictions for the four verification runs, written before any code:** this change moves nothing: the same
+fingerprints, identities, content hashes and statuses. Against the baselines: `amfit` 0 new / 0 changed / 0 missing;
+`the-internet` 0/0/0; `saucedemo` as on `main` before (9 new / 9 missing, stale baseline); `orangehrm-demo` as before
+(6 missing). A live site can change on its own; semantic dedup on `amfit` and `saucedemo` compares label texts, which
+`judge-step` shortened.
+
+### How it is done, with two refinements of the approved design
+
+- A value is replaced by a **marker** that can be put back: the config's own `${SITE_PASSWORD}` when it was written
+  that way, else `${credentials.KEY}`. A command that replays a saved run (`rerun`, the UI's resume) or computes
+  identities from it (`state rebase`) reads the config named in `flows.json` (or `--config`) and restores the text
+  exactly; without the values it stops and names what is missing. Restoring is needed because a page can show a value
+  inside what a replay locates an element by.
+- **Which values are replaced where.** The approved text said: logins only in URLs, dialogs and messages. Test 3 says
+  no value anywhere. Rule taken: a value is replaced **everywhere** (as a whole word) when it has 6 characters or more
+  and is a password or card, or has 8 or more, or holds a digit or punctuation; a shorter one (`Admin`, a CVV) only in
+  URLs, dialogs, validation and error messages; one of 1-2 characters only in the config block. So a short plain
+  login shown in a title or a button stays. That is the one place test 3 does not reach.
