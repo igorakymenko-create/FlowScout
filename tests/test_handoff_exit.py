@@ -1,5 +1,6 @@
 """A plain `handoff` whose scenario did not reach its last step never exits 0. A step that errored exits 6, whichever
-way it errored; the judged outcomes (1, 4, 5) are covered in test_step_effect.py and test_no_values.py."""
+way it errored; the judged outcomes (1, 4, 5) are covered in test_step_effect.py and test_no_values.py. Code 1
+means "a step was rejected" only: whatever keeps the command from doing its work exits 2."""
 import json
 
 import pytest
@@ -68,3 +69,46 @@ def test_a_step_that_raises_exits_6_not_1(url, tmp_path, monkeypatch):
 def test_a_scenario_that_finishes_exits_0(url, tmp_path, monkeypatch):
     step = {"seed_url": url + "/ok", "action": "Send"}
     assert _exit(tmp_path, monkeypatch, step, step, url=url) == (0, True)
+
+
+def _command(monkeypatch, *args):
+    monkeypatch.setattr("sys.argv", ["flowscout", "handoff", "--out", "out", *args])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    return stopped.value.code
+
+
+GOOD = {"project": "it", "start_url": "http://127.0.0.1:9/", "allowed_domains": ["127.0.0.1"],
+        "handoff": {"steps": [{"seed_url": "http://127.0.0.1:9/"}]}}
+
+
+@pytest.mark.parametrize("text", [
+    None, "{not json", "[]", json.dumps({"project": "it"}), json.dumps({**GOOD, "handoff": {"steps": []}}),
+    json.dumps({**GOOD, "network_guard": {"allow": "everything"}}),
+], ids=["missing", "not-json", "not-an-object", "no-handoff", "no-steps", "bad-guard"])
+def test_an_error_before_the_scenario_starts_exits_2(tmp_path, monkeypatch, text):
+    monkeypatch.chdir(tmp_path)
+    if text is not None:
+        (tmp_path / "c.json").write_text(text, encoding="utf-8")
+    assert _command(monkeypatch, "--config", "c.json", "--no-state") == 2
+
+
+def test_contradicting_flags_exit_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert _command(monkeypatch, "--config", "c.json", "--no-state", "--state-readonly") == 2
+    assert "use one of them" in capsys.readouterr().err
+
+
+def test_an_unreadable_env_file_exits_2(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env.local").write_bytes(b"A=\xff\xfe\x00")
+    assert _command(monkeypatch, "--config", "c.json", "--no-state") == 2
+
+
+def test_a_crash_while_writing_the_reports_exits_2(url, tmp_path, monkeypatch, capsys):
+    def full_disk(*a, **kw):
+        raise OSError("no space left")
+    monkeypatch.setattr(cli, "_write_outputs", full_disk)
+    step = {"seed_url": url + "/422", "action": "Send"}          # rejected, but the command did not do its work
+    assert _exit(tmp_path, monkeypatch, step, url=url)[0] == 2
+    assert "OSError: no space left" in capsys.readouterr().err

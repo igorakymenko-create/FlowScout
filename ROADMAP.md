@@ -8770,8 +8770,9 @@ a value.
 merge: `no-effect` 5 and an **errored** step 6 (both were 0). All codes are in `README.md`. A plain handoff that did
 not reach its last step cannot exit 0: the code is decided by the step loop not running to its end, not by reading
 checkpoint messages. An exception inside a step used to leave as a traceback with code 1, the same as `rejected`;
-it is now recorded as a checkpoint, the reports are written and the code is 6. An error before the scenario starts
-(an unreadable config) still exits 1. 8 mutations of these branches, all caught.
+it is now recorded as a checkpoint, the reports are written and the code is 6. **Code 1 means "a step was rejected"
+only** (reviewer): an unreadable or invalid config or `.env` file, contradicting flags, or a crash while writing the
+reports, all of which exited 1, now exit 2. 8 mutations of these branches, all caught.
 My mistake on the way: one new test broke the second browser context instead of the third, so it was red. The
 pre-commit hook refused the commit; the first mutation run had been made with that red test and proved nothing, and
 was made again after checking that the unmutated code passes.

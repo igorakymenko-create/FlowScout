@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import traceback
 from pathlib import Path
 
 from . import blast, build_info, codegen, heat, project_state, rerun, state_rebase
@@ -135,12 +136,28 @@ def cmd_crawl(args) -> None:
     _finish_run(run, args)
 
 
-# A plain `handoff` whose scenario did not reach its last step: the exit code says why. 2 is a usage error and
-# 3 a run that did not finish or never reached the application, as everywhere in this CLI.
+# A plain `handoff` whose scenario did not reach its last step: the exit code says why. 2 is a command that could
+# not do its work (usage, config, an error of the program) and 3 a run that did not finish or never reached the
+# application. Code 1 means "a step was rejected" and nothing else: a CI job acts on it.
 HANDOFF_EXIT = {"rejected": 1, "blocked": 4, "no-effect": 5, "error": 6}
+COULD_NOT_RUN = 2
 
 
 def cmd_handoff(args) -> None:
+    try:
+        _handoff(args)
+    except SystemExit as exc:
+        if not isinstance(exc.code, str):
+            raise
+        print(exc.code, file=sys.stderr)        # sys.exit("message") would leave with 1
+        sys.exit(COULD_NOT_RUN)
+    except Exception as exc:                    # an uncaught exception would leave with 1 too
+        traceback.print_exc()
+        print(f"[flowscout] handoff: could not run: {type(exc).__name__}: {exc}", file=sys.stderr)
+        sys.exit(COULD_NOT_RUN)
+
+
+def _handoff(args) -> None:
     _one_state_mode(args)
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     print(f"[flowscout] running handoff scenario ({len(config['handoff']['steps'])} step(s)) ...", file=sys.stderr)
@@ -833,7 +850,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None):
-    load_dotenv(".env.local", ".env")  # e.g. GEMINI_API_KEY -- see .env.example
+    try:
+        load_dotenv(".env.local", ".env")  # e.g. GEMINI_API_KEY -- see .env.example
+    except (OSError, UnicodeError) as exc:      # before any command has started: never that command's exit code 1
+        print(f"[flowscout] cannot read .env.local / .env: {type(exc).__name__}", file=sys.stderr)
+        sys.exit(COULD_NOT_RUN)
     args = build_parser().parse_args(argv)
     args.func(args)
 
