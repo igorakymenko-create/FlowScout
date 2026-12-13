@@ -87,7 +87,7 @@ def classify_step(t) -> tuple[set[str], str]:
     """(components seen, why absence proves nothing or "" when it does).
     The reason is "" only for a complete reading of a finished request."""
     outcome = getattr(t, "outcome", "ok")
-    if outcome in ("skipped", "error", "blocked"):
+    if outcome in ("skipped", "error", "blocked", "rejected", "no-effect"):
         return set(), f"not executed ({outcome})"
     if not t.trace_ids:
         return set(), "no trace ids (propagation off or nothing tagged)"

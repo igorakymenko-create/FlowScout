@@ -272,6 +272,20 @@ Open `runs/demo/report.html` when it finishes — every flow the crawler
 actually found, each one matched against those 10 test cases and
 marked covered, partially covered, or a gap.
 
+## `handoff` exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Every step of the scenario was carried out. What an `explore` crawl finds after a step does not change the code |
+| 1 | A step was **rejected** (by the browser, the page or the server), and nothing else |
+| 2 | The command could not do its work: bad arguments, an unreadable or invalid config or `.env` file, or an error of FlowScout itself (before the scenario or while writing the reports) |
+| 3 | The run did not finish (the browser closed), or never reached the application |
+| 4 | A step was **blocked** by the network guard |
+| 5 | A step had **no effect** |
+| 6 | A step **errored**: its page or button was not found, `capture` or a captured session failed, an unknown persona, or an exception |
+
+With 1, 4, 5 and 6 the scenario stops at that step and the reports are written.
+
 ## Baseline and check runs (`--no-state`)
 
 Every `crawl` / `handoff` is compared with the previous runs of the same

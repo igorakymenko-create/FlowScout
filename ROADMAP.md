@@ -8444,3 +8444,381 @@ As predicted: `amfit` 63 states (the `/en/generator` pair, which expanded no flo
 **Planned after this branch, separately:** rebase the demo's baseline (`otel-demo-shop`), which differs since `826c3c5` changed its config on purpose.
 
 **Result (2026-12-13 17:15:34Z, code of `264e986`, clean tree, exit 0, kept in `FlowScout-review/base23/`): as expected except one status.** 63 states, 141 flows, 0 checkpoints, **0 new, 0 changed, 0 missing**, no step carries any `validation_errors`, 2 non-GET blocked (third-party pings), `projects/amfit/` byte for byte unchanged. Statuses **37 unique / 62 duplicate / 42 blocked** (expected 37 / 61 / 43): one flow, `... > Open "Start Workout"` ending on `/en/generator`, was `blocked` in `base20` because it ended in the announcer's second copy of that page, taken as new at the depth limit; it now ends in the known state and is a duplicate. It follows from the merge I predicted; I had copied `base20`'s statuses. The only difference in flows from `base20`. No rebase.
+
+### After the merge of PR #23 (`main` at c168ccb, 2026-12-13)
+
+`main`'s code hash `d6f12aaa6ad9` **equals** that of the `amfit` run made on the branch at `264e986` (`base23`: 63 states, 141 flows, 0 new / 0 changed / 0 missing, project folder unchanged): **code hash unchanged by the merge, no new run; baselines checked, no rebase, at merge commit c168ccb** (`amfit`).
+
+### Demo baseline (`otel-demo-shop`): the rebase, plan and expectations written BEFORE the runs
+
+The state holds 2 identities, both plain navigation, from one crawl of 2026-12-06 with the old config (`max_states` 12, `max_flows` 12). Since then both the config (`826c3c5`, `c34d654`) and the crawler changed. To attribute each difference, not argue it:
+
+| Run | Config | Code | Its differences show |
+|---|---|---|---|
+| A | before `826c3c5` | `main` | against the state: what the CRAWLER changed since 12-06 (neither cause asked for) |
+| B1, B2 | current | `main` | the new baseline, and whether two runs agree |
+| C | current | `9e0d390` (before the announcer fix) | against B: what the announcer fix changed |
+
+All with `--state-readonly` (C: `--no-state`), 22 flags off, no load generator. **Expected:** A: 0 new / 0 changed / 0 missing; if not, the rebase stops and is reported. B against the state: 2 changed, 7 or so new, 0 missing (as the stored run at `c34d654`), from the config; B1 and B2 the same identities. C: the same identities as B, up to 2 more states. **Rebase only if** every difference is attributed to the config or the announcer fix and B1 and B2 agree. The source is a crawl only: `handoff` writes into the same state, and its two identities would then read as "missing" in every later crawl.
+
+**Result: the rebase is stopped. The baseline is untouched** (`state.json` sha256
+992f199d..., same before and after; a byte copy of the project folder is in
+`FlowScout-review/demo-base/projects.before`). 22 flags off, store check OK.
+
+| run | code | config | states / flows | new / changed / missing against the baseline |
+|---|---|---|---|---|
+| A | `main` | old | 7 / 12 | **1 / 1 / 1** (expected 0 / 0 / 0) |
+| B1 | `main` | current | 12 / 35 | 4 / 2 / 0 |
+| B2 | `main` | current | 7 / 24 | 6 / 2 / 0 |
+| C | 9e0d390 (before the announcer fix) | current | 9 / 36 | 8 / 2 / 0 |
+| D (added, not planned) | 7eb66fe | old | 3 / 12 | 0 / 0 / 0 |
+
+1. **A third cause, which I had not considered.** 4449c19 (made about five hours
+   after the baseline's crawl) lets a replay find icon-only controls. Before it,
+   "Cart icon" failed on every attempt (`get_by_text("Cart icon")` timed out);
+   now it opens, the 12-flow budget is spent under the cart, and "Go Shopping >
+   Solar System Color Imager" is no longer reached. D, with the code from just
+   before that commit and today's demo, matches the baseline exactly and fails
+   on "Cart icon" again. So none of A's differences comes from the config or
+   the announcer fix.
+2. **The current config does not reproduce itself.** B1 and B2 are the same code
+   and config. Four identities are in B1, B2 and C alike; a baseline taken from
+   B1 would report 4 new, 2 missing and 3 changed on B2. One cause is measured:
+   the demo's recommendations are random (four identical requests, four
+   different product sets), and replays then fail to find a product link. It
+   may not be the only one. The announcer fix cannot be told apart from this
+   variation on the demo.
+
+Also seen, not fixed: on a product page the quantity options are replayed with
+`get_by_text("6")` and fail (`Element is not a <select> element`, or a
+timeout). A replay fault of ours, in all of B1, B2 and C.
+
+**Proposed:** leave the baseline as it is and do not use a crawl of this demo
+for change detection. If a demo baseline is wanted, take one from `handoff`
+alone under its own project name, after measuring that two handoff runs agree
+(not measured). No decision taken.
+
+## Design: keep what the page filled in, and judge a submit by what happened (2026-12-13, no code yet)
+
+**Why the card fields "were not overwritten" on 8 to 10 December: they were.**
+Those runs did not use the committed config. Their stored config has
+`credentials` with `credit_card_number`, `credit_card_cvv`, `month`, `year`
+and more, which match the demo's field `id`s, and the values are the demo's own
+test data. So valid values were typed over valid values. The committed config
+had no `credentials` until c34d654, so the filler typed `flowscout_test` into
+the card number.
+
+**Seen on the demo today** (probe, no `credentials`): all ten prefilled fields
+were replaced, the two expiry selects too (month 1 to 2, year 2030 to 2027);
+the browser fired `invalid` on the card number and CVV, sent no request, and
+both fields matched `:user-invalid`.
+
+**Why it is recorded as `ok`:** `outcome` is `ok` whenever the click did not
+throw. A crawl does record `validation_errors` beside it. A `handoff` does not:
+its steps carry no `validation_errors`, `form_fields`, `response_status` or
+filled-field label (seen in the stored runs: `Click "Place Order"`,
+`form_fields: []` after ten fields were typed).
+
+### Part 1: what the filler types
+
+1. A field that matches a `credentials` key gets that value, prefilled or not
+   (the operator said so). This now applies to selects too.
+2. Otherwise a field that already has a value is left alone.
+3. Otherwise an empty field is filled as today.
+4. A select keeps its selection unless that option is disabled or has an empty
+   value; then the first option that is neither.
+
+The step's label names the typed fields as today and adds "N fields kept as the
+page had them". **Kept values are never written** to the label, the files or the
+report: they can be real personal data. `form_fields` lists typed fields only,
+so generated tests do not type over prefilled ones either.
+
+### Part 2: the outcome of a form submission
+
+A listener for `invalid` events and a count of the page's requests are set
+before the click. `validation_errors` are read before and after it.
+
+| what happened | outcome |
+|---|---|
+| no request, and an `invalid` event or a new validation signal | `rejected` |
+| the step's own non-GET request answered 4xx or 5xx | `rejected` (status shown) |
+| no navigation, request, state change, dialog or new tab | `no-effect` |
+| a request sent, no answer inside the wait | `ok`, with "no answer yet" shown |
+| anything else | `ok` or `revisit`, as today |
+
+Telemetry paths and other domains do not count as the step's requests. A request
+the network guard blocked keeps today's handling and is never `rejected`. The
+table applies to form submissions only; other clicks keep today's outcomes.
+
+### What the operator sees
+
+- A red mark on the step with the reason, for example "rejected by the browser:
+  credit_card_number, credit_card_cvv; no request was sent".
+- `handoff`: the same data as a crawl, a checkpoint for a `rejected` or
+  `no-effect` step, and **the scenario stops there**, because later steps depend
+  on it.
+- `crawl`: the flow ends there as today's validation states do; nothing else
+  about the exploration changes.
+
+### Consumers of `outcome`
+
+`blast.py` must treat `rejected` and `no-effect` as not executed. `rerun.py`
+already treats anything but `ok`/`revisit` that way. `report.py` needs the new
+marks. The web UI and `verify.py` are to be checked. Each gets a test.
+
+### Saved baselines
+
+Identity and content hash are built from persona, end URL pattern and action
+signatures. Typed values, labels and outcomes are not in them, so the change
+alone moves nothing. Flows move only where the application now behaves
+differently: a submit that used to fail succeeds, or a validation state is gone.
+Every project with prefilled forms can see that once. Recompute is not possible
+offline (it depends on what the page does), so: one verification run per
+baseline with `--state-readonly`, differences attributed before any rebase.
+
+### Open questions for the reviewer
+
+1. Should a `handoff` with a `rejected` step also exit non-zero? Proposed: yes.
+2. `no-effect` can be legitimate (copy to clipboard). Report it, without a
+   checkpoint in `crawl`? Proposed: yes.
+
+### Approved (2026-12-13), with these additions, and built
+
+(a) a submit the network guard stops is `blocked`; (b) `handoff` exits non-zero
+on `rejected` only in a plain run, a `rerun` records it and goes on; (c)
+`no-effect` means nothing observable within the stable-wait window and a slow
+answer is never that; (d) `no-effect` in a crawl is only shown; (e) `handoff`
+records validation errors and filled field names, no values.
+
+**Built** (`flowscout/step_effect.py`, the filler, both record paths). The
+window is `max(limits.stable_quiet_ms, 700)`, waited out also when the step wait
+is off. `verify` has a new signal, `outcome`: a step the controls carried out
+and the fault run `rejected`, `blocked` or `no-effect` is impact `broken`.
+
+**Choices not in the approved text, for the reviewer:**
+- `rejected` by the server needs every answered non-GET request to be 4xx/5xx;
+  one accepted request beside a failed one keeps `ok`.
+- A `handoff` stops at `blocked` too (the step did not happen), exit code 0.
+- Beacons and `ping` requests are not a submission. A third party's blocked
+  request is the step's `blocked` only when nothing else came of the click.
+- A crawl's label still shows typed values as before; a `handoff` step shows
+  names only. Semantic dedup ignores the "kept as the page had them" note.
+- A `rerun` does not replay past a reference step that is not `ok`/`revisit`
+  (unchanged code), so reference flows with a `rejected` step drop out of an
+  experiment.
+
+**Limits of the rules.** A success message with `role="alert"` and no request
+at all reads as `rejected`. A change that is only visual (a class, a colour)
+with no request reads as `no-effect`.
+
+**Existing tests.** Four tests of `test_form_detection.py` saw "the filler took
+this for a form" as the select moving to its second option. A filled select is
+now kept, so their probe names the select in `credentials`; their assertions are
+unchanged.
+
+**The earlier Place Order verdicts (addition b).** All 19 stored `verify.json`
+of this work were recomputed with the code of `main` and of this branch: 18
+recomputable (one lacks a control file), 96 flows, identical. A second pass put
+`rejected` on the 4 fault steps whose `POST /api/checkout` answered 422, as a
+new rerun would: still identical, the call itself already made them
+`changed`/`broken`.
+
+**Tests.** 54 in `tests/test_step_effect.py` (a local server; a fixture for ok,
+rejected by the browser, by the page, by 4xx/5xx, blocked, no-effect, slow answer
+and a late request). 45 mutations: 42 failed the tests at once, 3 survived (the
+wait for an answer with `record_api_calls` off, a Cancel button of a real form,
+the dedup note where it is used) and are now covered. The first full run of the
+suite had the 4 failures above; it was not committed red.
+
+### Verification runs: predictions written BEFORE the runs
+
+The `saucedemo`, `the-internet` and `orangehrm-demo` baselines are old and name
+no build, so a difference from the state can come from earlier crawler changes
+(as on the demo). Each project therefore gets, the same day: one run of this
+branch with `--state-readonly`, and one control run of `main` with
+`--state-readonly` from a copy of its project folder. Both are reported.
+
+| project | expected of the branch run |
+|---|---|
+| `amfit` | 0 new / 0 changed / 0 missing; 63 states, 141 flows (37 / 62 / 42) as `base23`; contact topic buttons marked `no-effect`; no step `rejected` |
+| `saucedemo` | the same identities and statuses as the `main` run (its forms start empty); no step `rejected` or `blocked` |
+| `the-internet` | the same identities and statuses as the `main` run |
+| `orangehrm-demo` | the same identities and statuses as the `main` run, if the public demo answers |
+
+A difference between the branch and `main` runs is investigated before anything
+else; the live sites change on their own, so a repeat of both is then recorded
+with it. Nothing is rebased.
+
+**Results (2026-12-13, 18:50-19:30Z).** Branch at 100e59d (code `22ae3adf8848`),
+control `main` (`d6f12aaa6ad9`), all `--state-readonly`, the four project folders
+byte for byte unchanged (copies in `FlowScout-review/judge/projects.before`). In
+all four projects the branch and `main` runs have the same identities, contents,
+flow statuses and counts.
+
+| project | states / flows | new / changed / missing against the state, both runs | prediction |
+|---|---|---|---|
+| `amfit` | 63 / 141 (37 / 62 / 42) | 0 / 0 / 0 | met, except `no-effect` |
+| `saucedemo` | 19 / 59 | 9 / 0 / 9 | met |
+| `the-internet` | 7 / 25 | 0 / 0 / 0 | met |
+| `orangehrm-demo` | 2 / 3 | 0 / 0 / 6 | identities met; one `no-effect` not predicted |
+
+- **`amfit`: my `no-effect` prediction was wrong.** The topic-button "Fill form
+  and submit" steps existed only under the extra announcer state, gone since
+  PR #23; neither run has one. So `amfit` did not exercise the new rules at all,
+  and neither did `the-internet`. They were exercised by `saucedemo` (59 login
+  steps, all `ok`) and `orangehrm-demo` (two steps). No kept field occurred in
+  any run.
+- **`orangehrm-demo`: the one `no-effect` is right, and shows an older fault.**
+  "Click Login" replays as `get_by_text("Login")`, first match: the page's
+  `<h5>` heading, not the button. Nothing is sent. `main` records it as
+  `revisit` (reproduced with a probe).
+- **`saucedemo` 9 / 9 and `orangehrm-demo` 6 missing are not from this change**
+  (`main` shows the same). Not analysed further: the `saucedemo` state's steps
+  still show the sort select being typed over (fixed in c984e88) and today's
+  crawl walks "Dynamic Catalog" pages; the missing `orangehrm` flows are behind
+  a login that today's run does not get through. Both baselines are stale.
+- Blocked requests in `amfit` were third-party pings only (1 and 4).
+
+**Nothing was rebased.**
+
+### Open, found on the way (not fixed)
+
+- **A crawl of a page with random content does not reproduce itself** (the demo's
+  recommendations), and a small `max_flows` budget makes one newly working
+  control move the whole crawl. A crawler weakness, not only the demo's.
+- **Quantity options are not selected on replay** (`get_by_text("6")`, "Element
+  is not a `<select>` element").
+- **4449c19 changed what the demo crawl does and no baseline check followed it.**
+- **A button replayed by text can hit a heading with the same words**
+  (OrangeHRM "Login").
+- **A step taken before the page has rendered types nothing:** OrangeHRM shows no
+  inputs 200 ms after `load`, when the filler runs; the click then waits for the
+  button and goes ahead with the fields empty.
+- **`saucedemo`, `the-internet` and `orangehrm-demo` baselines predate the build
+  stamp**; `saucedemo` and `orangehrm-demo` no longer match `main`.
+
+### Live check on the demo, the fault this started from (expectations, before the run)
+
+Not asked for in the acceptance. `handoff` of the committed config **without its
+`credentials`** (the case that failed), `--no-state`, 22 flags off. Expected: the
+Place Order step is `ok`, `POST /api/checkout` answered 200, its label says the
+fields were kept, exit code 0.
+
+**Result: met** (100e59d, store check OK, 22 flags off, demo stopped after).
+"Add To Cart" `ok` (1 field kept, `POST /api/cart` 200); "Place Order" `ok` with
+"10 fields kept as the page had them" and `POST /api/checkout` 200; exit 0.
+
+One run more, stated before it: the card number forced to `not-a-card` through
+`credentials` gives `rejected` naming the field, no `POST /api/checkout`, exit 1.
+**Met:** "rejected by the browser: credit_card_number; no request was sent",
+9 fields kept, a checkpoint, exit 1. This is the case recorded as `ok` before.
+
+## Review of `judge-step`: values in data, the exit code for `blocked`, flows a replay drops (2026-12-13)
+
+Pushed as it was (17689cc) for the PR; merge waits for these.
+
+### Are labels part of flow identity?
+
+No. Identity is persona + end `url_pattern` + the signatures of mutating and choice actions; `content_hash` is the
+signature sequence. Signatures come from the element, never from the label. One indirect path exists: semantic
+dedup (tier 2) embeds the labels and may demote a flow that ends on a **different** URL, which would take that
+identity out of the unique set.
+
+**Predicted baseline shifts from the label change, written before any run:**
+
+| Config | Semantic dedup | Prediction |
+|---|---|---|
+| `the-internet` | off | 0 new / 0 changed / 0 missing |
+| `orangehrm-demo` | on, nothing merged by tier 2 | no shift from labels |
+| `saucedemo` | on, 4 flows merged by tier 2 | no shift expected; a tier-2 merge of a borderline pair is the only way |
+| `amfit` | on, 3 flows merged by tier 2 | the same |
+
+(`saucedemo` and `orangehrm-demo` differ from their baselines on `main` already; that is the next task.)
+`state.json` keeps each flow's `summary` (labels): old values stay there until a run records over it.
+
+### Labels
+
+Field names only, everywhere (`describe_action` no longer has a mode with values); choice options read from the form
+follow the same rule.
+
+### Found on the way, larger than the labels: `flows.json` embeds the config, credentials included
+
+`RunResult.to_json` writes `config` as it is, so every saved run holds the passwords and card numbers of its config
+in plain text. Not fixed here: `rerun`, `footprint` and the web UI's resume read those values back from
+`flows.json`, so removing them changes how a replay gets them. **Design, waiting for the reviewer:**
+
+- `flows.json` keeps the credential key names, with the values replaced by a marker; it records the path of the
+  config file it came from (`config_file`, a path, nothing else).
+- `rerun` and the other commands that drive a browser from a saved run read the values from that file, or from
+  `--config`; with neither, they stop with a message naming the keys that are missing. Never a silent synthetic value.
+- The web UI keeps the values in memory for the runs it started; after a restart it asks for the config again.
+- Old `flows.json` files still work: values present in them are used, with a note that the file holds secrets.
+- Open for the reviewer: a value the **page** shows back (a user name in a welcome banner, a GET form's query in a
+  URL, an `alert()`) reaches titles, URLs and messages. Proposed: replace every `password` and card value in all
+  written text; for logins only in URLs, dialogs and validation messages, because a short login ("Admin") is also
+  a menu label.
+
+`tests/test_no_values.py` checks everything a crawl and a handoff write **except** that `config` block, and pins the
+block itself with a strict `xfail`, which starts failing the day it is fixed. It does not cover a page that echoes
+a value.
+
+`report.html` printed `personas[].credentials` in its footer (only the top-level `credentials` was left out). Fixed.
+
+### `handoff` exit codes
+
+`rejected` 1 (as before), `blocked` 4 (was 0); 2 and 3 keep their meaning. Added after the review, before the
+merge: `no-effect` 5 and an **errored** step 6 (both were 0). All codes are in `README.md`. A plain handoff that did
+not reach its last step cannot exit 0: the code is decided by the step loop not running to its end, not by reading
+checkpoint messages. An exception inside a step used to leave as a traceback with code 1, the same as `rejected`;
+it is now recorded as a checkpoint, the reports are written and the code is 6. **Code 1 means "a step was rejected"
+only** (reviewer): an unreadable or invalid config or `.env` file, contradicting flags, or a crash while writing the
+reports, all of which exited 1, now exit 2. 8 mutations of these branches, all caught.
+My mistake on the way: one new test broke the second browser context instead of the third, so it was red. The
+pre-commit hook refused the commit; the first mutation run had been made with that red test and proved nothing, and
+was made again after checking that the unmutated code passes.
+
+### Flows a replay cannot follow
+
+`rerun.json` has `cut_short`: every unique flow of the reference run with a step judged `rejected`, `blocked` or
+`no-effect`, in the replay set or not, with the step, the reason, how many steps are not replayed and, for a
+handoff, the scenario steps that never ran. `verify.json` carries the list and both commands print it.
+
+### Accepted limitations, recorded
+
+- `rejected` by the server needs **all** answered non-GET requests to be 4xx/5xx: one 2xx among them reads as `ok`.
+- A success message with `role="alert"` and no request at all reads as `rejected`.
+- A purely visual change with no request and no text or field change reads as `no-effect`.
+
+### Open (in addition to the list above)
+
+- OrangeHRM: "Click Login" replays on the `<h5>Login` heading instead of the button.
+- **Watch:** `tests/test_step_effect.py::test_a_slow_answer_is_never_no_effect[600-...]` failed once (the start page
+  of the local server did not load, `_run_path` returned nothing) and passed on the rerun.
+- Next task, after the merge: `saucedemo` and `orangehrm-demo` diverge from their baselines on `main`: triage every
+  difference, then rebase with reasons.
+
+### Scan of saved runs for `credentials` values (2026-12-13)
+
+Looked through the project folder, `FlowScout-review` and the session temp folders (not `.env*`): 268 files hold a
+value from some config's `credentials`, mostly run outputs in the temp folders. No real account or card among them:
+the logins and passwords are the ones the public test sites publish (they are in the tracked configs), one card
+number and CVV are the OpenTelemetry demo's own sample, the other "card number" is the invalid string used for the
+live check, and one address is on a reserved example domain. No label of a saved run holds a value that no config
+on disk explains. In the project folder outside configs and docs: five `state.json` (login in `summary`) and one
+old run under `runs/`. The list of files is in `D:\Games\Mod\FlowScout-review\credentials-scan.txt`. Nothing deleted:
+that and any rotation are Igor's decision.
+
+### The `flows.json` design is approved; next task, on a new branch from `main` (2026-12-13)
+
+After the merge of `judge-step`, before the `saucedemo` / `orangehrm-demo` baseline triage. With these additions:
+
+1. A config may reference environment variables (`${SITE_PASSWORD}`); a real site's secret lives only in the
+   environment or `.env.local`. `flows.json` stores the reference, never the resolved value.
+2. Say whether redaction applies only to stored output or also to the text the state fingerprint is computed from.
+   If the latter, predict the baseline shifts per config before any run.
+3. Test: no `credentials` value appears anywhere in run output (`flows.json`, reports, `state.json`, logs). The
+   strict `xfail` becomes a normal passing test.
+4. After the fix: the deferred verification runs (`amfit`, `saucedemo`, `the-internet`, `orangehrm-demo`) with
+   `--state-readonly`, predictions first.
+
+Credentials scan: no rotation needed (agreed). The temporary run folders are Igor's to clean.

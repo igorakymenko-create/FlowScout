@@ -60,6 +60,9 @@ from .fingerprint import human_page_label
 from .identity import mutating_signature_set
 from .models import Flow, FlowStatus, RunResult
 
+# How many fields a form step left alone says nothing about what the flow does.
+_KEPT_NOTE = re.compile(r"; \d+ fields? kept as the page had them(?=\)$)| \(\d+ fields? kept as the page had them\)$")
+
 DEFAULT_THRESHOLD = 0.95
 
 
@@ -71,7 +74,7 @@ def _flow_text(flow: Flow, states: dict) -> str:
     for t in flow.transitions:
         from_state = states.get(t.from_fp)
         page = human_page_label(from_state.url_pattern) if from_state else "unknown page"
-        parts.append(f"On {page}: {t.action_label}")
+        parts.append(f"On {page}: {_KEPT_NOTE.sub('', t.action_label)}")
     return " -> ".join(parts)
 
 

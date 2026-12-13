@@ -45,6 +45,7 @@ from .models import (
     Checkpoint, ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition,
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
+from .step_effect import SubmitWatch, classify, redact
 from .semantic_dedup import DEFAULT_THRESHOLD, apply_semantic_dedup
 
 
@@ -331,6 +332,10 @@ class PathResult(NamedTuple):
     injected_trace_id: str = ""
     # What the network guard aborted during the FINAL step (network_guard.py): None = no guard on this context.
     blocked_requests: list | None = None
+    # The verdict on the final step's form submission (step_effect.py): "" = keeps its usual outcome.
+    verdict: str = ""
+    verdict_detail: str = ""
+    fields_kept: int = 0
 
 
 @dataclass
@@ -354,6 +359,7 @@ class StepObservation:
     captcha_detected: str = ""
     state_note: str = ""                   # why the state could not be read, "" when it was
     error: str = ""                        # set only on the step that raised: the replay stops there
+    verdict: str = ""                      # blocked / rejected / no-effect (step_effect.py), "" otherwise
 
 
 def _record_observations(t: Transition, result: "PathResult") -> None:
@@ -364,6 +370,15 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
     t.injected_trace_id = result.injected_trace_id
     t.blocked_requests = result.blocked_requests
+
+
+def _apply_verdict(t: Transition, result: "PathResult") -> None:
+    """A submission is judged by what happened: the verdict replaces "ok"/"revisit", and its detail (or the
+    note on an unanswered request) is kept on the step."""
+    if result.verdict:
+        t.outcome = result.verdict
+    if result.verdict_detail:
+        t.detail = result.verdict_detail
 
 
 def _report_propagation_issues(run: RunResult, injector: TraceInjector) -> None:
@@ -414,6 +429,18 @@ def _raise_if_browser_gone(browser, path: list, run: RunResult, doing: str = "lo
     browser is the run's status, not one more finding."""
     if not browser.is_connected():
         raise BrowserClosed(_browser_lost_message(run, doing))
+
+
+def _kept_redacted(signals: list, outcome) -> list:
+    return redact(signals, list((outcome.kept or {}).values()))
+
+
+def _judge(outcome, signals_after: list, fp: str, t: Transition) -> tuple[str, str]:
+    """(verdict, detail) of one step's submission; ("", "") for a step that was not watched."""
+    if outcome.effect is None:
+        return "", ""
+    new = [s for s in signals_after if s not in (outcome.validation_before or [])]
+    return classify(outcome.effect, _kept_redacted(new, outcome), bool(t.from_fp) and fp != t.from_fp)
 
 
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict,
@@ -536,6 +563,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             ))
             return None
     last_fill_summary = None
+    last_fields_kept = 0
+    last_outcome = None                        # perform_action's answer for the final step
     last_choice_state: dict = {}
     last_response_status: int | None = None
     last_dialog_message = ""
@@ -622,7 +651,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
                                              api_recorder=recorder, trace_injector=injector,
-                                             stable_quiet_ms=stable_quiet_ms, settle=run.settle if stable_quiet_ms else None)
+                                             stable_quiet_ms=stable_quiet_ms, settle=run.settle if stable_quiet_ms else None,
+                                             watch=SubmitWatch(config) if observe else None)
                 finally:
                     if injector is not None:
                         _report_propagation_issues(run, injector)
@@ -636,7 +666,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                         scratch = RunResult(project=run.project, start_url=run.start_url, config=run.config)
                         found = _discover_state(page, config["allowed_domains"], scratch)
                         seen.state_fp, seen.url_pattern = found[0], found[1]
-                        seen.validation_errors, seen.captcha_detected = "; ".join(found[7]), "; ".join(found[8])
+                        seen.validation_errors, seen.captcha_detected = "; ".join(_kept_redacted(found[7], outcome)), "; ".join(found[8])
+                        seen.verdict = _judge(outcome, found[7], found[0], t)[0]
                     except Exception as exc:
                         _raise_if_browser_gone(browser, path, run, f"reading the state after {t.action_label!r}")
                         seen.state_note = f"could not read the state: {str(exc)[:200]}"
@@ -649,6 +680,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     if record_api_calls:
                         last_api_calls = outcome.api_calls
                         last_api_calls_truncated = outcome.api_calls_truncated
+                    last_outcome = outcome
                     last_fill_summary = outcome.fill_summary
                     last_choice_state = outcome.choice_state
                     last_response_status = outcome.response_status
@@ -685,6 +717,11 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 detail=str(exc)[:1200],
             ))
             return None
+        verdict, verdict_detail = "", ""
+        if last_outcome is not None:
+            verdict, verdict_detail = _judge(last_outcome, validation_signals, fp, path[-1])
+            last_fields_kept = len(last_outcome.kept or {})
+            validation_signals = _kept_redacted(validation_signals, last_outcome)
         validation_errors = "; ".join(validation_signals)
         captcha_detected = "; ".join(captcha_signals)
         return PathResult(
@@ -695,7 +732,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             validation_errors=validation_errors, captcha_detected=captcha_detected,
             external_domain=external_domain, api_calls=last_api_calls,
             api_calls_truncated=last_api_calls_truncated, trace_ids=last_trace_ids,
-            trace_note=last_trace_note, injected_trace_id=last_own_trace_id, blocked_requests=last_blocked)
+            trace_note=last_trace_note, injected_trace_id=last_own_trace_id, blocked_requests=last_blocked,
+            verdict=verdict, verdict_detail=verdict_detail, fields_kept=last_fields_kept)
     finally:
         try:
             context.close()
@@ -1216,11 +1254,13 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
         # must never reach trial.form_fields, since M4's codegen turns that
         # into .fill() calls and .fill() raises on a radio/checkbox input.
         label_fields = {**(fill_summary or {}), **(choice_state or {})}
-        trial.action_label = describe_action(el_meta, label_fields or None)
+        trial.action_label = describe_action(el_meta, label_fields if label_fields or result.fields_kept else None,
+                                             result.fields_kept)
         if fill_summary:
             trial.form_fields = list(fill_summary.keys())
         trial.to_fp = new_fp
         trial.outcome = "revisit" if new_fp in run.states else "ok"
+        _apply_verdict(trial, result)
         trial.response_status = response_status
         _record_observations(trial, result)
         trial.dialog_message = dialog_message
@@ -1252,7 +1292,7 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
                 # state FIRST got marked blocked; every later one reading
                 # the exact same challenge page read as an ordinary,
                 # unremarkable "unique"/"duplicate" flow instead.
-                trial.outcome = "blocked"
+                trial.outcome, trial.detail = "blocked", ""
                 emit_flow(new_path, end_fp=new_fp, forced_status=FlowStatus.BLOCKED,
                           extra_reason=f"Blocked by a CAPTCHA/challenge page ({captcha_detected}) "
                                        f"-- never explored further")
@@ -1271,7 +1311,7 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
             # itself rather than the app under test. trial.outcome was
             # set to "ok"/"revisit" above -- overwritten here since
             # neither is accurate for what actually happened.
-            trial.outcome = "blocked"
+            trial.outcome, trial.detail = "blocked", ""
             run.states[new_fp] = StateNode(
                 fingerprint=new_fp, url_pattern=url_pat, raw_url=raw_url, title=title,
                 candidates=new_candidates, discovered_by_flow=next_flow_id[0],
@@ -1911,7 +1951,8 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
 
     last = combo_path[-1]
     label_fields = {**(fill_summary or {}), **(choice_state or {})}
-    last.action_label = describe_action(json.loads(last.replay_meta), label_fields or None)
+    last.action_label = describe_action(json.loads(last.replay_meta),
+                                        label_fields if label_fields or result.fields_kept else None, result.fields_kept)
     if fill_summary:
         last.form_fields = list(fill_summary.keys())
     last.to_fp = new_fp
@@ -1924,6 +1965,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
 
     if new_fp in run.states and not captcha_detected:
         last.outcome = "revisit"
+        _apply_verdict(last, result)
         flow = Flow(
             id=next_flow_id[0], status=FlowStatus.UNIQUE, duplicate_of=None,
             dedup_reason=f"{combo_note} -- reached an already-known state",
@@ -1934,7 +1976,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
         return "revisit"
 
     if captcha_detected:
-        last.outcome = "blocked"
+        last.outcome, last.detail = "blocked", ""
         if new_fp not in run.states:
             run.states[new_fp] = StateNode(
                 fingerprint=new_fp, url_pattern=url_pat, raw_url=raw_url, title=title,
@@ -1953,6 +1995,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
         return "blocked"
 
     last.outcome = "ok"
+    _apply_verdict(last, result)
     new_node = StateNode(
         fingerprint=new_fp, url_pattern=url_pat, raw_url=raw_url, title=title,
         candidates=new_candidates, discovered_by_flow=next_flow_id[0],
@@ -2402,6 +2445,19 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
     return result, full_path, None
 
 
+def _record_handoff_step(t: Transition, result: "PathResult") -> None:
+    meta = json.loads(t.replay_meta) if t.replay_meta else {}
+    if result.fill_summary is not None:
+        t.action_label = describe_action(meta, result.fill_summary, result.fields_kept)
+        t.form_fields = list(result.fill_summary)
+    _apply_verdict(t, result)
+    t.response_status = result.response_status
+    t.validation_errors = result.validation_errors
+    t.captcha_detected = result.captcha_detected
+    t.dialog_message = result.dialog_message
+    t.opened_new_page = result.opened_new_page
+
+
 def run_handoff_scenario(config: dict) -> RunResult:
     """Executes a scripted, multi-actor scenario -- `config["handoff"]
     ["steps"]`, an ORDERED list of steps, each performed as a named
@@ -2495,6 +2551,10 @@ def run_handoff_scenario(config: dict) -> RunResult:
     captured_values: dict[str, str] = {}
     captured_sessions: dict[str, dict] = {}
     next_flow_id = [1]
+    # Why the scenario ended before its last step, for the exit code (cli.HANDOFF_EXIT): "" when it did not.
+    # "error" until proven otherwise, so that a new way out of the loop cannot read as a finished scenario.
+    run.handoff_stop = "error"
+    where = "handoff"
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
@@ -2569,6 +2629,10 @@ def run_handoff_scenario(config: dict) -> RunResult:
                 if (path and path[-1].api_calls is None and path[-1].trace_ids is None
                         and (result.api_calls is not None or result.trace_ids is not None)):
                     _record_observations(path[-1], result)
+                # The step the scenario itself asked for (no `to_fp`: it is not one the search had walked and
+                # already described) carries what a crawl's step does, with field names only.
+                if path and path[-1].to_fp is None:
+                    _record_handoff_step(path[-1], result)
                 if fp not in run.states:
                     run.states[fp] = StateNode(
                         fingerprint=fp, url_pattern=url_pat, raw_url=raw_url, title=title, candidates=candidates,
@@ -2586,6 +2650,15 @@ def run_handoff_scenario(config: dict) -> RunResult:
                     origin_note="Multi-actor handoff scenario",
                 ))
                 next_flow_id[0] += 1
+
+                if result.verdict:
+                    run.checkpoints.append(Checkpoint(
+                        kind="error", flow_id=next_flow_id[0] - 1, state_fp=fp,
+                        message=f"{where}: the step did not happen ({result.verdict}); the scenario stops here",
+                        detail=result.verdict_detail,
+                    ))
+                    run.handoff_stop = result.verdict
+                    break
 
                 capture_cfg = step.get("capture")
                 if capture_cfg:
@@ -2655,12 +2728,18 @@ def run_handoff_scenario(config: dict) -> RunResult:
                              max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
                              states_before, flows_before, False, {}, set(),
                              origin_note=f"{where}: continued exploring after the handoff")
+            else:
+                run.handoff_stop = ""
         except BrowserClosed as exc:
             run.run_status = str(exc)
-        except Exception:
+        except Exception as exc:
             if browser.is_connected():
-                raise
-            run.run_status = _browser_lost_message(run, "running a handoff step")
+                run.checkpoints.append(Checkpoint(
+                    kind="error", flow_id=None, state_fp=None, message=f"{where} failed",
+                    detail=f"{type(exc).__name__}: {str(exc)[:1200]}",
+                ))
+            else:
+                run.run_status = _browser_lost_message(run, "running a handoff step")
         finally:
             try:
                 _close_quietly(browser)

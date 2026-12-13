@@ -9,7 +9,10 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 
 from flowscout import actions  # noqa: E402
 
-SEL = '<select id="s"><option value="a">A</option><option value="b">B</option><option value="c">C</option></select>'
+# The filler leaves a select as the page had it unless `credentials` names it, so the probe names it (PICK): a
+# container wrongly taken for a form shows as the select moving from "a" to "b".
+PICK = {"pick": "b"}
+SEL = '<select id="s" data-test="pick"><option value="a">A</option><option value="b">B</option><option value="c">C</option></select>'
 
 
 @pytest.fixture(scope="module")
@@ -42,7 +45,7 @@ def probe(page, html, text):
     """(inForm at discovery, container at action time, select value after the form fill)."""
     meta = meta_of(page, html, text)
     cid = container_id(page, meta)
-    summary = actions.fill_enclosing_form(page, meta, {})
+    summary = actions.fill_enclosing_form(page, meta, PICK)
     sel = page.query_selector("#s")
     return meta["inForm"], cid, (sel.evaluate("e => e.value") if sel else None), summary
 

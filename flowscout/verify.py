@@ -12,7 +12,8 @@ Two layers, kept apart on purpose:
 
 IMPACT of a change (a second label, over the flows whose fact is `changed`, never part of the verdict): `broken`
 means THE ACTION WAS NOT CARRIED OUT (the step failed, the answer is an error, a call that changes something was fine
-in every control and failed, hung or was not made, or a validation message appeared where there was none);
+in every control and failed, hung or was not made, the submission was rejected, blocked or had no effect where the
+controls' was not, or a validation message appeared where there was none);
 `degraded` (it was carried out and something differs: the page's state or a text on it, or a call that only reads
 hangs, fails, goes missing or is new) and `backend_only` (the interface and its answers are the same, only the backend
 differs: error spans, a component that is not touched any more -- a silent business failure that UI testing cannot
@@ -52,6 +53,8 @@ def impact_of(signal: str, control=None, fault=None) -> str:
     """The impact of one difference (see the module docstring): the signal and what it was and became."""
     if signal in ("step status", "response_status"):
         return "broken"
+    if signal == "outcome":                        # rejected / blocked / no-effect (step_effect.py)
+        return "broken" if fault and not control else "degraded"
     if signal == "validation_errors":
         return "broken" if fault and not control else "degraded"
     if signal == "state":
@@ -219,6 +222,7 @@ def compare_step(index: int, controls: list[dict], fault: dict, persona: str, in
             changes.append({"step": index, "signal": name, "control": value, "fault": get(fault["observation"])})
 
     scalar("response_status", lambda o: _http_state(o.get("response_status")))
+    scalar("outcome", lambda o: o.get("outcome") or "")
     scalar("state", lambda o: o.get("state_fp"))
     scalar("validation_errors", lambda o: o.get("validation_errors") or "")      # a text (the page's alert / inline errors)
     if fault["status"] != "ran":
@@ -357,6 +361,7 @@ def verify(controls: list[dict], fault: dict) -> dict:
                     "impacts": {p: {i: sum(1 for f in flows if f["prediction"] == p and f["impact"] == i) for i in IMPACTS}
                                 for p in ("touched", "unknown", "negative")}},
         "flows": flows,
+        "cut_short": fault.get("cut_short") or [],      # reference flows no run of this experiment could follow
     }
 
 
@@ -389,4 +394,5 @@ def render(doc: dict) -> list[str]:
                        + (f" | {len(f['cascade_steps'])} later step(s) not reached: its cascade" if f["cascade_steps"] else ""))
         elif f["verdict"] == "unknown":
             out.append(f"  flow {f['flow_id']}: unknown - {f['why_undetermined']}")
+    out += [f"  {line}" for line in rerun_mod.cut_short_lines(doc.get("cut_short") or [])]
     return out

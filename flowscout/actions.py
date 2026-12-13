@@ -17,6 +17,7 @@ from .api_calls import normalize_api_path
 from .fingerprint import normalize_signature
 from .models import ElementCandidate, Risk
 from .network_guard import guard_of
+from .step_effect import Effect, SubmitWatch
 from .risk import classify
 from .trace_propagation import HopWatcher
 
@@ -917,20 +918,25 @@ def classify_menu_kind(el_meta: dict) -> str | None:
     return None
 
 
-def describe_action(el_meta: dict, fill_summary: dict | None) -> str:
+def describe_action(el_meta: dict, fill_summary: dict | None, kept: int = 0) -> str:
     """Human-readable description of an interaction, for the flow report.
     Raw element text alone ("Sauce Labs Backpack", "Open Menu") reads as
     ambiguous -- readers can't tell if that's a link being followed, a
     button being pressed, or a form being submitted. Name the verb, and
-    for form submissions, name what was actually filled in (masking
-    passwords) so e.g. login steps show which account was used."""
+    for form submissions, name the fields that were filled or chosen --
+    never their values: a label goes into every report and state file, and
+    what was typed can be a password or a card number."""
     if el_meta.get("tag") == "direct-nav":
         return f'Open URL directly: "{el_meta.get("text") or el_meta["href"]}"'
     text = el_meta.get("text") or el_meta.get("dataTest") or el_meta.get("id") or el_meta.get("tag", "element")
     if fill_summary is not None:
+        parts = []
         if fill_summary:
-            fields = ", ".join(f'{k}="{v}"' for k, v in fill_summary.items())
-            return f'Fill form and submit "{text}" ({fields})'
+            parts.append(", ".join(fill_summary))
+        if kept:
+            parts.append(f"{kept} field{'s' if kept > 1 else ''} kept as the page had them")
+        if parts:
+            return f'Fill form and submit "{text}" ({"; ".join(parts)})'
         return f'Fill form and submit "{text}"'
     if el_meta.get("tag") == "select":
         group = el_meta.get("dataTest") or el_meta.get("id") or "dropdown"
@@ -1722,12 +1728,31 @@ def id_looks_generated(value: str) -> bool:
     return len(words) < 2
 
 
-def fill_enclosing_form(page, el_meta: dict, credentials: dict) -> dict | None:
-    """Best-effort: fill every visible input/select/textarea in the form
+_SELECT_STATE_JS = """(s) => {
+    const usable = (o) => o && !o.disabled && !(o.parentElement && o.parentElement.disabled) && o.value !== '';
+    return {keeps: usable(s.options[s.selectedIndex]), value: s.value,
+            first: Array.from(s.options).findIndex(usable)};
+}"""
+
+
+def _configured_value(match_key: str, credentials: dict) -> str | None:
+    """The value `credentials` names for a field, or None: the operator's word beats what the page holds."""
+    name = match_key.lower()
+    return next((val for key, val in credentials.items() if key.lower() in name), None)
+
+
+def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | None = None) -> dict | None:
+    """Best-effort: fill the EMPTY visible fields of the form
     (or form-LIKE container -- see _closest_form_like_handle) that
     contains the target element, using config credentials where the
     field name matches, else a synthetic safe value. Mirrors the spec's
     'boundary/valid-value' idea in its simplest form for M0.
+
+    A field (or select) that already holds a value is left alone unless
+    `credentials` names it: typing over what the page filled in replaced a
+    valid card number with a dummy and stopped the order. `kept`, when
+    given, collects {field_name: value} of those left alone -- for counting
+    and for redacting validation messages; the values are never written.
 
     Returns None if `el_meta` isn't actually a submit control (so the
     caller knows this wasn't a form submission at all -- e.g. a "Cancel"
@@ -1799,10 +1824,30 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict) -> dict | None:
                 field.get_attribute("name"), field.get_attribute("id"),
                 field.get_attribute("placeholder"), data_test,
             ]))
+            configured = _configured_value(match_key, credentials)
             if tag == "select":
-                field.select_option(index=1)
+                state = field.evaluate(_SELECT_STATE_JS)
+                if configured is not None:
+                    try:
+                        field.select_option(value=str(configured), timeout=1000)
+                    except Exception:
+                        field.select_option(label=str(configured), timeout=1000)
+                elif state["keeps"]:
+                    if kept is not None:
+                        kept[display_name] = state["value"]
+                    continue
+                elif state["first"] >= 0:
+                    field.select_option(index=state["first"])
+                else:
+                    continue
                 summary[display_name] = "(selected)"
             else:
+                if configured is None:
+                    held = field.input_value()
+                    if held.strip():
+                        if kept is not None:
+                            kept[display_name] = held
+                        continue
                 value = _synth_value(match_key, type_, credentials)
                 field.fill(value)
                 summary[display_name] = "•" * min(len(value), 10) if type_ == "password" else value
@@ -2063,6 +2108,11 @@ class ActionOutcome(NamedTuple):
     trace_ids: list | None = None
     trace_note: str = ""
     own_trace_id: str = ""      # the id FlowScout generated, when any request carried it
+    # A form submission only (step_effect.py): the fields left as the page had them ({name: value}, never written),
+    # the evidence of what the click did (None = not watched) and the validation signals from before the step.
+    kept: dict | None = None
+    effect: "Effect | None" = None
+    validation_before: list | None = None
 
 
 def _noop():
@@ -2345,7 +2395,8 @@ def _api_fields(recorder, injector=None) -> tuple[list | None, bool]:
 
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
                    api_recorder=None, trace_injector=None, api_wait_ms: int = DEFAULT_API_WAIT_MS,
-                   stable_quiet_ms: int = 0, settle: dict | None = None) -> ActionOutcome:
+                   stable_quiet_ms: int = 0, settle: dict | None = None,
+                   watch: SubmitWatch | None = None) -> ActionOutcome:
     """Returns an ActionOutcome(fill_summary, choice_state,
     response_status, dialog_message, opened_new_page, api_calls,
     api_calls_truncated). `api_recorder` (api_calls.ApiCallRecorder or
@@ -2452,7 +2503,17 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
                              page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
-    fill_summary = fill_enclosing_form(page, el_meta, credentials)
+    validation_before = None
+    if watch is not None and el_meta.get("inForm"):      # what the page already complained of, before any typing
+        try:
+            validation_before = discover_candidates(page, current_domain(page.url), watch.allowed)[4]
+        except Exception:
+            validation_before = []
+    kept: dict = {}
+    fill_summary = fill_enclosing_form(page, el_meta, credentials, kept)
+    if fill_summary is None:
+        watch = None                                     # not a submission: its outcome is not judged
+    effect = None
     choice_state = _read_choice_state(page, el_meta)
     blocker = _wait_until_unoccluded(page, loc, max_wait_ms=occlusion_grace_ms)
     if blocker:
@@ -2467,16 +2528,25 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     try:
         api_remove = _capture_api_calls(page, api_recorder)
         trace_remove = _capture_trace_context(page, trace_injector)
+        if watch is not None:
+            watch.start(page, loc)
         _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
         try:
             page.wait_for_load_state("load", timeout=timeout_ms)
         except Exception:
             pass
         _settle(page)
-        _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
-                                also_pending=getattr(trace_remove, "pending", None),
-                                stable_ms=stable_quiet_ms, settle=settle)
+        redirects = getattr(trace_remove, "pending", None)
+        also_pending = redirects if watch is None else (
+            lambda: watch.pending() + (redirects() if redirects else 0))
+        _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms, also_pending=also_pending,
+                            stable_ms=stable_quiet_ms, settle=settle)
+        if watch is not None:
+            effect = watch.finish(max(stable_quiet_ms, DEFAULT_STABLE_QUIET_MS),
+                                  dialog=bool(dlg_holder["messages"]), new_page=page_holder["url"] is not None)
     finally:
+        if watch is not None:
+            watch.stop()
         api_remove()
         trace_remove()
         remove()
@@ -2485,7 +2555,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     api_calls, api_truncated = _api_fields(api_recorder, trace_injector)
     trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
     return ActionOutcome(fill_summary, choice_state, holder["status"],
-                         "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
+                         "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note,
+                         own_trace_id, kept or None, effect, validation_before)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

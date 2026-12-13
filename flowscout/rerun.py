@@ -193,7 +193,7 @@ def _observation(o) -> dict:
     return {"api_calls": o.api_calls, "api_calls_truncated": o.api_calls_truncated, "trace_ids": o.trace_ids,
             "trace_note": o.trace_note, "own_trace_id": o.own_trace_id, "response_status": o.response_status,
             "state_fp": o.state_fp, "url_pattern": o.url_pattern, "validation_errors": o.validation_errors,
-            "captcha_detected": o.captcha_detected, "state_note": o.state_note,
+            "captcha_detected": o.captcha_detected, "state_note": o.state_note, "outcome": o.verdict,
             "backend_footprint": None}
 
 
@@ -257,6 +257,41 @@ def plan_handoff(run: RunResult, flows: list) -> dict:
                 blockers[flow.id] = (f"scenario step {bad}: {problem[bad]}" if bad == n
                                      else f"it needs scenario step {bad} first, which cannot be replayed: {problem[bad]}")
     return {"steps": scenario, "recorded": recorded, "blockers": blockers, "upto": upto}
+
+
+# Outcomes of a form submission that was judged not to have happened (step_effect.classify).
+JUDGED = ("rejected", "blocked", "no-effect")
+
+
+def cut_short(run: RunResult, groups: dict) -> list[dict]:
+    """The reference run's flows that a replay cannot follow to the end because a step was judged not carried out
+    there, with the reason. All of them, in the replay set or not: what is missing from an experiment has to be
+    visible in its report."""
+    scenario = (run.config.get("handoff") or {}).get("steps") or []
+    out = []
+    for flow in run.flows:
+        if flow.status.value != "unique":
+            continue
+        i = next((i for i, t in enumerate(flow.transitions) if t.outcome in JUDGED), None)
+        if i is None:
+            continue
+        t = flow.transitions[i]
+        n = handoff_step_number(flow) if is_handoff_flow(flow) else None
+        out.append({"flow_id": flow.id, "group": groups.get(flow.id, "not in the replay set"), "step": i + 1,
+                    "label": t.action_label, "outcome": t.outcome, "reason": t.detail,
+                    "steps_not_replayed": len(flow.transitions) - i,
+                    "scenario_steps_never_run": list(range(n + 1, len(scenario) + 1)) if n else []})
+    return out
+
+
+def cut_short_lines(entries: list[dict]) -> list[str]:
+    lines = []
+    for e in entries:
+        more = e["scenario_steps_never_run"]
+        lines.append(f"flow {e['flow_id']} ({e['group']}): cut short at step {e['step']}, {e['outcome']} in the reference run"
+                     + (f" - {e['reason']}" if e["reason"] else "") + f"; {e['steps_not_replayed']} step(s) not replayed"
+                     + (f"; scenario step(s) {', '.join(map(str, more))} never ran there" if more else ""))
+    return lines
 
 
 def real_handoff_runner(browser):
@@ -528,6 +563,7 @@ def rerun(run: RunResult, run_dir, blast_doc: dict, blast_path, label: str, incl
     if deferred:
         stopped = _replay_handoffs(doc, run, handoff, deferred, cfg, creds, handoff_runner, stopped, progress)
     doc["flows"] = plans
+    doc["cut_short"] = cut_short(run, dict(groups))
     doc["finished_at"] = _now()
     if footprint is not None:
         progress("reading the backend footprint ...")
