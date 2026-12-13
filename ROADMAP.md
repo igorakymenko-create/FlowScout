@@ -8165,3 +8165,20 @@ the `otel-demo-shop` state will differ, because the config crawls more.
   guard does bring: Playwright disables the HTTP cache while routing is on, so a
   multi-step replay downloads more. A candidate, not a finding. Temporary folders
   of other sessions were not searched.
+
+### After the merge of PR #20 (`main` at 52a13bf): expectations written BEFORE the run (2026-12-12)
+
+PR #20 was merged at `445fac7`. The last commit of that branch, `10c1395` (the
+map must not say "with a caller" of requests without a parent span), was made
+after the push and **is not in `main`**: `main` still prints the wrong sentence.
+It is merged into this branch (`map-reading`).
+
+Code hash of `main` 3488d392b8aa, `amfit` `last_built_by` dcd082131b3e: one
+verification run with `--state-readonly`, code of `main` (this branch adds only
+this text so far), `projects/` hashed and copied first. PR #20 changes the
+traffic reader, the map and the demo config, not the crawler, so the run should
+equal the last good one (`base18`, second run): **64 states, 141 flows (37
+unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0
+missing**, 0 non-GET with a 2xx, blocked third-party pings only, about 12
+minutes, `projects/amfit/` byte for byte unchanged. `saucedemo` and
+`orangehrm-demo` are not run.
