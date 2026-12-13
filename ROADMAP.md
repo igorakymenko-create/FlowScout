@@ -8460,3 +8460,124 @@ The state holds 2 identities, both plain navigation, from one crawl of 2026-12-0
 | C | current | `9e0d390` (before the announcer fix) | against B: what the announcer fix changed |
 
 All with `--state-readonly` (C: `--no-state`), 22 flags off, no load generator. **Expected:** A: 0 new / 0 changed / 0 missing; if not, the rebase stops and is reported. B against the state: 2 changed, 7 or so new, 0 missing (as the stored run at `c34d654`), from the config; B1 and B2 the same identities. C: the same identities as B, up to 2 more states. **Rebase only if** every difference is attributed to the config or the announcer fix and B1 and B2 agree. The source is a crawl only: `handoff` writes into the same state, and its two identities would then read as "missing" in every later crawl.
+
+**Result: the rebase is stopped. The baseline is untouched** (`state.json` sha256
+992f199d..., same before and after; a byte copy of the project folder is in
+`FlowScout-review/demo-base/projects.before`). 22 flags off, store check OK.
+
+| run | code | config | states / flows | new / changed / missing against the baseline |
+|---|---|---|---|---|
+| A | `main` | old | 7 / 12 | **1 / 1 / 1** (expected 0 / 0 / 0) |
+| B1 | `main` | current | 12 / 35 | 4 / 2 / 0 |
+| B2 | `main` | current | 7 / 24 | 6 / 2 / 0 |
+| C | 9e0d390 (before the announcer fix) | current | 9 / 36 | 8 / 2 / 0 |
+| D (added, not planned) | 7eb66fe | old | 3 / 12 | 0 / 0 / 0 |
+
+1. **A third cause, which I had not considered.** 4449c19 (made about five hours
+   after the baseline's crawl) lets a replay find icon-only controls. Before it,
+   "Cart icon" failed on every attempt (`get_by_text("Cart icon")` timed out);
+   now it opens, the 12-flow budget is spent under the cart, and "Go Shopping >
+   Solar System Color Imager" is no longer reached. D, with the code from just
+   before that commit and today's demo, matches the baseline exactly and fails
+   on "Cart icon" again. So none of A's differences comes from the config or
+   the announcer fix.
+2. **The current config does not reproduce itself.** B1 and B2 are the same code
+   and config. Four identities are in B1, B2 and C alike; a baseline taken from
+   B1 would report 4 new, 2 missing and 3 changed on B2. One cause is measured:
+   the demo's recommendations are random (four identical requests, four
+   different product sets), and replays then fail to find a product link. It
+   may not be the only one. The announcer fix cannot be told apart from this
+   variation on the demo.
+
+Also seen, not fixed: on a product page the quantity options are replayed with
+`get_by_text("6")` and fail (`Element is not a <select> element`, or a
+timeout). A replay fault of ours, in all of B1, B2 and C.
+
+**Proposed:** leave the baseline as it is and do not use a crawl of this demo
+for change detection. If a demo baseline is wanted, take one from `handoff`
+alone under its own project name, after measuring that two handoff runs agree
+(not measured). No decision taken.
+
+## Design: keep what the page filled in, and judge a submit by what happened (2026-12-13, no code yet)
+
+**Why the card fields "were not overwritten" on 8 to 10 December: they were.**
+Those runs did not use the committed config. Their stored config has
+`credentials` with `credit_card_number`, `credit_card_cvv`, `month`, `year`
+and more, which match the demo's field `id`s, and the values are the demo's own
+test data. So valid values were typed over valid values. The committed config
+had no `credentials` until c34d654, so the filler typed `flowscout_test` into
+the card number.
+
+**Seen on the demo today** (probe, no `credentials`): all ten prefilled fields
+were replaced, the two expiry selects too (month 1 to 2, year 2030 to 2027);
+the browser fired `invalid` on the card number and CVV, sent no request, and
+both fields matched `:user-invalid`.
+
+**Why it is recorded as `ok`:** `outcome` is `ok` whenever the click did not
+throw. A crawl does record `validation_errors` beside it. A `handoff` does not:
+its steps carry no `validation_errors`, `form_fields`, `response_status` or
+filled-field label (seen in the stored runs: `Click "Place Order"`,
+`form_fields: []` after ten fields were typed).
+
+### Part 1: what the filler types
+
+1. A field that matches a `credentials` key gets that value, prefilled or not
+   (the operator said so). This now applies to selects too.
+2. Otherwise a field that already has a value is left alone.
+3. Otherwise an empty field is filled as today.
+4. A select keeps its selection unless that option is disabled or has an empty
+   value; then the first option that is neither.
+
+The step's label names the typed fields as today and adds "N fields kept as the
+page had them". **Kept values are never written** to the label, the files or the
+report: they can be real personal data. `form_fields` lists typed fields only,
+so generated tests do not type over prefilled ones either.
+
+### Part 2: the outcome of a form submission
+
+A listener for `invalid` events and a count of the page's requests are set
+before the click. `validation_errors` are read before and after it.
+
+| what happened | outcome |
+|---|---|
+| no request, and an `invalid` event or a new validation signal | `rejected` |
+| the step's own non-GET request answered 4xx or 5xx | `rejected` (status shown) |
+| no navigation, request, state change, dialog or new tab | `no-effect` |
+| a request sent, no answer inside the wait | `ok`, with "no answer yet" shown |
+| anything else | `ok` or `revisit`, as today |
+
+Telemetry paths and other domains do not count as the step's requests. A request
+the network guard blocked keeps today's handling and is never `rejected`. The
+table applies to form submissions only; other clicks keep today's outcomes.
+
+### What the operator sees
+
+- A red mark on the step with the reason, for example "rejected by the browser:
+  credit_card_number, credit_card_cvv; no request was sent".
+- `handoff`: the same data as a crawl, a checkpoint for a `rejected` or
+  `no-effect` step, and **the scenario stops there**, because later steps depend
+  on it.
+- `crawl`: the flow ends there as today's validation states do; nothing else
+  about the exploration changes.
+
+### Consumers of `outcome`
+
+`blast.py` must treat `rejected` and `no-effect` as not executed. `rerun.py`
+already treats anything but `ok`/`revisit` that way. `report.py` needs the new
+marks. The web UI and `verify.py` are to be checked. Each gets a test.
+
+### Saved baselines
+
+Identity and content hash are built from persona, end URL pattern and action
+signatures. Typed values, labels and outcomes are not in them, so the change
+alone moves nothing. Flows move only where the application now behaves
+differently: a submit that used to fail succeeds, or a validation state is gone.
+Every project with prefilled forms can see that once. Recompute is not possible
+offline (it depends on what the page does), so: one verification run per
+baseline with `--state-readonly`, differences attributed before any rebase.
+
+### Open questions for the reviewer
+
+1. Should a `handoff` with a `rejected` step also exit non-zero? Proposed: yes.
+2. `no-effect` can be legitimate (copy to clipboard). Report it, without a
+   checkpoint in `crawl`? Proposed: yes.
