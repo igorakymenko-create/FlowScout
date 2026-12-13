@@ -8319,3 +8319,9 @@ reads a queue, and the note about an uncounted kind was asserted too weakly; a
 test each). `map_c7.html` / `.png` redrawn from the same inputs, buttons off.
 C7 on it is Igor's; not answered yet. After the merge: `amfit` verification run
 with `--state-readonly`.
+
+**The database box says `calls by:`, not `used by:`** (the words of the review).
+A reader added the box of `product-catalog` (3969 requests it received) to
+`accounting`'s 31 and missed one of the database's 3999: the box of a database
+counts calls made to it (3968 + 31). Why the two numbers of `product-catalog`
+differ by one was not looked into.

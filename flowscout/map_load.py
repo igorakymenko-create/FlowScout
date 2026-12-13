@@ -46,9 +46,9 @@ def _wrap(words: list, width: int) -> list:
 
 
 def _used_by(callers: list) -> list:
-    """Every caller of a database with its count, as text for the box: `used by: a 2,644, b 13`."""
+    """Every caller of a database with its count, as text for the box: `calls by: a 2,644, b 13`."""
     items = [f"{s} {n:,}" + ("," if i < len(callers) - 1 else "") for i, (s, n) in enumerate(callers)]
-    return _wrap(["used by:", *items], STORE_CHARS)
+    return _wrap(["calls by:", *items], STORE_CHARS)
 
 
 def _ranked(rows: list, key: str, prefix: str) -> dict:

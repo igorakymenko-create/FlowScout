@@ -49,7 +49,7 @@ def test_every_component_says_its_load_and_rank_in_words(tmp_path):
     got = lines(build(tmp_path))
     assert got["service:frontend"] == ["5,210 requests in 20 min", "entry", map_load.NO_CALLS]  # the excluded window is not time
     assert got["service:cart"] == ["40 requests in 20 min", "1st of 2 services"]               # the entry service is not ranked
-    assert got["db:redis@v:6379"] == ["1,000 calls in 20 min", "1st of 2 databases", "used by: cart 990, accounting 10"]
+    assert got["db:redis@v:6379"] == ["1,000 calls in 20 min", "1st of 2 databases", "calls by: cart 990, accounting 10"]
     assert got["queue:kafka:orders"] == ["12 messages in 20 min", "to accounting: 12"]
 
 
@@ -156,7 +156,7 @@ def test_a_database_box_lists_every_caller_with_its_count(tmp_path):
     many = json.loads(json.dumps(LOAD))
     many["databases"]["rows"][0]["callers"] = {"cart": 2644, "accounting": 13, "product-catalog": 7, "recommendation": 1}
     said = lines(build(tmp_path, sections=many))["db:redis@v:6379"][2:]
-    assert " ".join(said) == "used by: cart 2,644, accounting 13, product-catalog 7, recommendation 1"
+    assert " ".join(said) == "calls by: cart 2,644, accounting 13, product-catalog 7, recommendation 1"
     assert len(said) > 1 and all(len(x) <= map_load.STORE_CHARS for x in said)
     drawn = svg(build(tmp_path, sections=many))
     assert all(f">{x}</text>" in drawn for x in said)
