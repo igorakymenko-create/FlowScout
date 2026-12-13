@@ -1384,7 +1384,7 @@ text.num{fill:#1f4fd8;font-weight:700;font-size:12px}
 .comp rect{fill:#fff;stroke:#35507c}.comp.db rect{fill:#f3f8ee;stroke:#5c7f3a}.comp.queue rect{fill:#fff6e6;stroke:#b36b00}.comp,.step,.entry-n{cursor:pointer}
 .comp.crit rect{fill:#fff7ed;stroke:#c2410c;stroke-width:2}text.crit-tag{fill:#9a3412;font-size:10px}
 .crit rect{fill:#fff7ed;stroke:#c2410c;stroke-width:2}.crit rect.cbox{fill:#fff;stroke:#35507c;stroke-width:1;cursor:pointer}text.entry-mark{font-size:10px;font-weight:600;fill:#9a3412}.crit text.load,.crit text.entry-mark,.crit text.note,.crit rect.loadbar{pointer-events:none}
-#unreached rect.frame{fill:none;stroke:#6a7385;stroke-width:1.5;stroke-dasharray:7 4}text.out-t{font-weight:600}.outbox rect{fill:#fff;stroke:#35507c}.outbox.db rect{fill:#f3f8ee;stroke:#5c7f3a}.outbox.queue rect{fill:#fff6e6;stroke:#b36b00}.outbox rect.loadbar{fill:#8b93a3;stroke:none}
+#unreached rect.frame{fill:none;stroke:#6a7385;stroke-width:1.5;stroke-dasharray:7 4}text.out-t{font-weight:600}text.out-t,#unreached>text.note{paint-order:stroke;stroke:#fcfdff;stroke-width:5px}.outbox rect{fill:#fff;stroke:#35507c}.outbox.db rect{fill:#f3f8ee;stroke:#5c7f3a}.outbox.queue rect{fill:#fff6e6;stroke:#b36b00}.outbox rect.loadbar{fill:#8b93a3;stroke:none}
 text.crit-t{font-weight:600;fill:#9a3412}text.crit-h{fill:#9a3412;font-size:10px;font-weight:600}
 text.entry-n{fill:#1d2330}text.entry-n:hover{text-decoration:underline}text.entry-n.ref{fill:#5c7f3a}
 .edge{fill:none;stroke:#5d6b82;opacity:.5;stroke-width:1.4}.edge.page{stroke:#c3cad6;opacity:.7}.edge.partial{stroke:#999;stroke-dasharray:5 4}.edge.direct{stroke:#8a6d3b;stroke-dasharray:2 3}
