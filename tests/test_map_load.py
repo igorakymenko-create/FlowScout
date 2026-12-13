@@ -5,7 +5,8 @@ import re
 import pytest
 
 from flowscout import flow_map, heat, map_load
-from tests.test_flow_map import build as build_plain, fixture_run, page, split_run  # noqa: F401
+from tests.test_blast import fp, make_run, step
+from tests.test_flow_map import build as build_plain, fixture_run, page, split_run, with_pairs  # noqa: F401
 
 LOAD = {
     "services": {
@@ -46,17 +47,17 @@ def lines(data):
 
 def test_every_component_says_its_load_and_rank_in_words(tmp_path):
     got = lines(build(tmp_path))
-    assert got["service:frontend"] == ["5,210 requests in 20 min", "1st of 3 services"]       # the excluded window is not time
-    assert got["service:cart"] == ["40 requests in 20 min", "2nd of 3 services"]               # equal counts share a rank
+    assert got["service:frontend"] == ["5,210 requests in 20 min", "entry", map_load.NO_CALLS]  # the excluded window is not time
+    assert got["service:cart"] == ["40 requests in 20 min", "1st of 2 services"]               # the entry service is not ranked
     assert got["db:redis@v:6379"] == ["1,000 calls in 20 min", "1st of 2 databases", "used by: cart 990, accounting 10"]
     assert got["queue:kafka:orders"] == ["12 messages in 20 min", "to accounting: 12"]
 
 
 def test_what_was_not_counted_is_said_never_left_blank(tmp_path):
     data = build(tmp_path)
-    assert lines(data)["service:flagd"] == ["load not counted"]
-    assert data["panel"]["service:flagd"]["load"] == ["load not counted: the callers cannot be told apart"]
-    assert lines(data)["service:checkout"] == ["none in the traffic file"]
+    assert lines(data)["service:flagd"] == ["load not counted", map_load.NO_CALLS]
+    assert data["panel"]["service:flagd"]["load"] == ["load not counted: the callers cannot be told apart", map_load.NO_CALLS]
+    assert lines(data)["service:checkout"] == ["none in the traffic file"]             # it publishes: nothing more to say
     assert "consumer fraud-detection not counted: it received 3" in data["panel"]["queue:kafka:orders"]["load"]
     part = build(tmp_path, sections={"services": LOAD["services"]}, kinds_missing={"databases": "spans were lost"})
     assert part["panel"]["db:redis@v:6379"]["load"] == ["load not counted: spans were lost"]
@@ -64,13 +65,13 @@ def test_what_was_not_counted_is_said_never_left_blank(tmp_path):
     assert "spans were lost" in flow_map.render(part)
 
 
-def test_traffic_on_no_crawled_route_has_its_own_block(tmp_path):
+def test_traffic_on_no_crawled_route_is_on_the_map_only(tmp_path):
     data = build(tmp_path)
     (found,) = data["load"]["outside"]
     assert (found["id"], found["text"]) == (
         "service:accounting", "40 requests in 20 min; 10 calls to redis@v:6379; 12 messages from kafka:orders")
     html = flow_map.render(data)
-    assert "Seen in production traffic, not on any crawled route" in html and "10 calls to redis@v:6379" in html
+    assert "<th>component</th><th>kind</th><th>load</th>" not in html and "nothing here says unused" in html
     assert 'data-comp="service:accounting"' not in html
 
 
@@ -172,13 +173,14 @@ def test_the_gateway_says_all_browser_traffic_and_why_it_has_no_line(tmp_path):
     data = split(tmp_path)
     marks = {c["id"]: c["entry"] for c in data["components"]}
     assert marks["service:frontend-proxy"] == ["entry — all browser traffic", "passes through it"]
-    assert marks["service:frontend"] == ["entry service"] and marks["service:search"] == []
+    assert marks["service:frontend"] == [] and marks["service:search"] == []
+    assert data["panel"]["service:frontend"]["entry"] == "entry service"
     panel = data["panel"]["service:frontend-proxy"]
     assert panel["why"][0].startswith("It is the gateway: the requests of every step pass through it")
     assert panel["why"][1].startswith("No call from it to a database or queue was seen")
     assert panel["entry_rule"] == "the rule" and data["panel"]["service:frontend"]["why"] == []
     drawn = svg(data)
-    assert ">entry — all browser traffic</text>" in drawn and ">entry service</text>" in drawn
+    assert ">entry — all browser traffic</text>" in drawn
 
 
 def test_a_gateway_that_not_every_request_passes_is_not_said_to_carry_all_traffic(tmp_path):
@@ -229,3 +231,128 @@ def test_in_the_browser_the_new_boxes_do_not_overlap_and_follow_a_selection(page
     assert dimmed('.outbox[data-out="service:accounting"]') and "It is the gateway" in pg.inner_text("#panel")
     assert not errors
     pg.close()
+
+
+QUEUES = {"rows": [{"unit": "queue:kafka:orders", "count": 12, "published": {"checkout": 10, "emitter": 2},
+                    "consumed": {"accounting": 12, "cart": 7}},
+                   {"unit": "queue:kafka:audit", "count": 3, "published": {"accounting": 3}, "consumed": {}}],
+          "excluded": []}
+
+
+def queue_edges(html):
+    return {(a, b) for a, b in re.findall(r'class="edge pair[^"]*" data-a="([^"]+)" data-b="([^"]+)"', html)
+            if "queue:" in a + b}
+
+
+def test_every_queue_named_in_a_box_has_its_line(tmp_path):
+    data = build(tmp_path, sections={**LOAD, "queues": QUEUES})
+    drawn = svg(data)
+    edges = queue_edges(drawn)
+    said = set()
+    for cid, name, body in re.findall(r'data-(?:comp|out)="((?:service|queue):[^"]+)">(?:<rect[^>]*/>)<text[^>]*>([^<]*)</text>(.*?)<title>', drawn):
+        text = " ".join(re.findall(r">([^<]+)</text>", body))           # a box wraps its words over lines
+        for way, queue in re.findall(r"messages? (from|to) (kafka:\w+)", text):
+            said.add(("queue:" + queue, cid) if way == "from" else (cid, "queue:" + queue))
+        if cid.startswith("queue:"):
+            said |= {(cid, "service:" + s) for s in re.findall(r"to ([\w-]+): [\d,]+", text)}
+    assert said == {("queue:kafka:orders", "service:accounting"), ("queue:kafka:orders", "service:cart"),
+                    ("service:emitter", "queue:kafka:orders"), ("service:accounting", "queue:kafka:audit")}
+    assert said <= edges and ("service:checkout", "queue:kafka:orders") in edges
+    assert 'data-out="service:emitter"' in drawn                        # a producer no step reaches has its box
+    assert re.search(r'class="edge pair consume w1" data-a="queue:kafka:orders" data-b="service:accounting"', drawn)
+    assert "<title>queue:kafka:orders → service:cart: consumes 7 in 20 min</title>" in drawn
+    assert "from a queue to a service that reads it" in flow_map.render(data)
+
+
+def test_selecting_a_queue_or_its_reader_lights_the_other(tmp_path):
+    data = build(tmp_path, sections={**LOAD, "queues": QUEUES})
+    assert {"service:accounting", "service:cart", "service:checkout", "service:emitter"} <= set(data["lit"]["queue:kafka:orders"]["comps"])
+    assert "queue:kafka:orders" in data["lit"]["service:cart"]["comps"]
+    assert "used by service(s): accounting, cart, checkout, emitter" in flow_map.render(data)
+
+
+def build_plain_small():
+    return flow_map.build([("r", make_run([step("Open cart", with_pairs(fp(["cart"], instances=[]), []), [])]), "d")])
+
+
+def quiet(data):
+    return {c["id"].split(":", 1)[1] for c in data["components"] if map_load.NO_CALLS in c["load"]["lines"]}
+
+
+def test_no_calls_is_said_of_a_service_with_none_and_only_when_that_is_known(tmp_path):
+    data = build(tmp_path)
+    assert {"frontend", "ad", "flagd", "payment"} <= quiet(data) and not quiet(data) & {"cart", "checkout", "product-catalog"}
+    assert not quiet(build(tmp_path, sections={"services": LOAD["services"]}))
+    whole = json.loads(json.dumps(LOAD))
+    whole["databases"]["excluded"] = [{"unit": "db:x", "why": "lost"}]
+    assert not quiet(build(tmp_path, sections=whole))
+    one = json.loads(json.dumps(LOAD))
+    one["queues"]["excluded"] = [{"unit": "queue:kafka:orders", "service": "ad", "why": "it received 3"}]
+    assert "ad" not in quiet(build(tmp_path, sections=one)) and "payment" in quiet(build(tmp_path, sections=one))
+    empty = {**LOAD, "databases": {"rows": [], "excluded": []}, "queues": {"rows": [], "excluded": []}}
+    kept = quiet(build(tmp_path, sections=empty))
+    assert not kept & {"cart", "product-catalog", "checkout"} and "ad" in kept      # the footprints show those three calling
+
+
+def test_an_unreached_service_without_calls_says_so_in_its_box(tmp_path):
+    lonely = json.loads(json.dumps(LOAD))
+    lonely["services"]["rows"].append({"service": "docs", "count": 9, "check": "c"})
+    box = re.search(r'data-out="service:docs">.*?</g>', svg(build(tmp_path, sections=lonely)), re.S).group(0)
+    assert f">{map_load.NO_CALLS}</text>" in box and ">9 requests in 20 min</text>" in box
+
+
+def test_entry_services_are_not_ranked_and_the_gateway_has_its_mark_instead(tmp_path):
+    sections = json.loads(json.dumps(GATEWAY))
+    sections["services"]["rows"].append({"service": "frontend-proxy", "count": 9000, "check": "c"})
+    got = lines(split(tmp_path, sections=sections))
+    assert got["service:frontend-proxy"] == ["9,000 requests in 20 min", map_load.NO_CALLS]
+    assert got["service:frontend"][1] == "entry"
+    ranked = build(tmp_path, sections=sections)["load"]["components"]
+    assert ranked["service:cart"]["lines"][1] == "1st of 2 services"
+
+
+def test_the_panel_of_an_every_page_service_says_what_a_failure_can_reach(tmp_path):
+    data = split(tmp_path)
+    assert data["panel"]["service:search"]["reach"] == flow_map.REACH
+    assert data["panel"]["db:postgresql@pg:5432"]["reach"] == ""
+    assert 'id="everylinks"' in flow_map.render(data) and 'id="everylinks"' not in flow_map.render(build_plain_small())
+
+
+def test_in_the_browser_the_lines_to_every_page_services_are_off_until_asked_for(page, tmp_path):
+    out = tmp_path / "m.html"
+    data = flow_map.write(out, [("r", split_run(), "d")], heat_file=heat_file(tmp_path, sections=GATEWAY))
+    critical = [c["id"] for c in data["components"] if c["critical"] and c["kind"] == "service"]
+    expected = sum(1 for s in data["steps"] for c in critical if c in s["components"])
+    pg = page[0].context.browser.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(out.as_uri())
+    shown = lambda: pg.eval_on_selector_all(".edge.every", "els => els.filter(e => getComputedStyle(e).display !== 'none').length")   # noqa: E731
+    assert expected and pg.locator(".edge.every").count() == expected and shown() == 0
+    pg.click("#everylinks")
+    assert shown() == expected and pg.inner_text("#everylinks").startswith("hide")
+    pg.click('.cbox[data-box="service:search"]', position={"x": 190, "y": 4})
+    assert 0 < shown() < expected and "can affect every step" in pg.inner_text("#panel")
+    pg.click('.cbox[data-box="service:search"]', position={"x": 190, "y": 4})
+    pg.click("#sortheat")
+    moved = pg.eval_on_selector_all(".edge.every", """els => els.every(e => { const id = e.getAttribute('data-a'),
+        s = document.querySelector('.step[data-step="' + id + '"] rect.box'), dy = new DOMMatrix(getComputedStyle(s.parentNode).transform).m42;
+        return Math.abs(e.getPointAtLength(0).y - (+s.getAttribute('y') + dy + +s.getAttribute('height') / 2)) < 3 })""")
+    assert moved, "the hidden lines follow the steps when they are sorted"
+    pg.click("#everylinks")
+    assert shown() == 0 and pg.inner_text("#everylinks").startswith("show")
+    assert not errors
+    pg.close()
+
+
+def test_a_service_that_only_reads_a_queue_is_not_said_to_make_no_call(tmp_path):
+    queues = json.loads(json.dumps(LOAD["queues"]))
+    queues["rows"][0]["consumed"] = {"ad": 12}
+    queues["excluded"] = []
+    data = build(tmp_path, sections={**LOAD, "queues": queues})
+    assert "ad" not in quiet(data) and "payment" in quiet(data)
+
+
+def test_what_the_file_could_not_count_is_said_under_the_map(tmp_path):
+    html = flow_map.render(build(tmp_path, sections={"services": LOAD["services"]}, kinds_missing={"databases": "spans were lost"}))
+    assert '<p class="hint">The load of databases is not in the traffic file: spans were lost</p>' in html

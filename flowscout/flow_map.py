@@ -411,7 +411,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
         minutes = map_load._minutes(heat_data.period_from, heat_data.period_to, heat_data.excluded_windows)
         data["load"] = map_load.build(heat_data.components, heat_data.kinds_missing,
                                       f"in {minutes} min" if minutes else "in the period",
-                                      {c["id"] for c in data["components"]})
+                                      {c["id"] for c in data["components"]}, {s for s, _ in data["pairs"]})
         for c in data["components"]:
             c["load"] = data["load"]["components"][c["id"]]
     for c in data["components"]:
@@ -687,8 +687,14 @@ def _services_of_store(data, store: str) -> list[str]:
 def _users_of_store(data, store: str) -> list[str]:
     """Those of the footprints and those the traffic file alone knows (a service no crawled step reaches)."""
     load = data.get("load")
-    counted = {s for s, t in load["edges"] if t == store} if load else set()
+    counted = {s for s, t in load["edges"] if t == store} | {s for t, s in load["consumed"] if t == store} if load else set()
     return sorted({*_services_of_store(data, store), *counted})
+
+
+def _stores_of_service(data, service: str) -> set:
+    load = data.get("load")
+    counted = {t for s, t in load["edges"] if s == service} | {t for t, s in load["consumed"] if s == service} if load else set()
+    return {t for s, t in data["pairs"] if s == service} | counted
 
 
 def _is_gateway(data, comp: str) -> bool:
@@ -697,15 +703,19 @@ def _is_gateway(data, comp: str) -> bool:
 
 
 def _entry_lines(data, comp: str) -> list[str]:
-    """What the box of an entry service says. "All browser traffic" is said of the gateway only, and only when every
-    named request of the observed steps passed through it."""
-    entry = data["load"]["entry"] if data.get("load") else {}
+    """The gateway's mark (the other entry services say "entry" where the rest say their rank). "All browser traffic" is
+    said only when every named request of the observed steps passed through it."""
     if _is_gateway(data, comp):
         share = data["shares"].get(comp)
         if share and share[1] and share[0] == share[1]:
             return ["entry — all browser traffic", "passes through it"]
         return ["entry — the gateway"]
-    return ["entry service"] if comp.split(":", 1)[1] in entry.get("services", ()) and comp.startswith("service:") else []
+    return []
+
+
+def _is_entry(data, comp: str) -> bool:
+    entry = data["load"]["entry"] if data.get("load") else {}
+    return comp.startswith("service:") and comp.split(":", 1)[1] in entry.get("services", ())
 
 
 def _why(data, comp: str) -> list[str]:
@@ -714,10 +724,9 @@ def _why(data, comp: str) -> list[str]:
         return []
     out = []
     if any(c["id"] == comp and c["critical"] for c in data["components"]):
-        out.append("It is the gateway: the requests of every step pass through it, so it belongs to no single step "
-                   "and no line leads to it from one.")
-    counted = {"db", "queue"} - {k.split(":")[0].rstrip("s") for k in data["load"]["missing"]}
-    if counted == {"db", "queue"} and not any(s == comp for s, _ in [*data["pairs"], *data["load"]["edges"]]):
+        out.append("It is the gateway: the requests of every step pass through it, so it belongs to no single step; its "
+                   "lines to the steps are hidden until switched on above the map.")
+    if comp in data["load"]["silent"]:
         out.append("No call from it to a database or queue was seen, so no line goes from it to one.")
     return out
 
@@ -735,7 +744,7 @@ def connected(data: dict, comp: str) -> dict:
     lit_steps, lit_comps = set(), {comp}
     if by_id[comp]["kind"] == "service":
         lit_steps = {sid for sid, s in steps.items() if comp in s["components"]}
-        lit_comps |= {t for s, t in data["pairs"] if s == comp}
+        lit_comps |= _stores_of_service(data, comp)
     else:
         services = _services_of_store(data, comp)
         lit_comps |= set(_users_of_store(data, comp))
@@ -774,8 +783,9 @@ def _panel(data: dict, comp: str) -> dict:
     return {"component": comp, "critical": c["critical"], "tier": c["tier"], "rows": rows,
             "observed": data["observed_steps"], "no_data": data["no_backend_data"], "share": data["shares"].get(comp),
             "uses": sorted(t for s, t in data["pairs"] if s == comp), "used_by": _users_of_store(data, comp) if c["kind"] != "service" else [],
-            "why": _why(data, comp), "entry": " ".join(c["entry"]),
-            "entry_rule": data["load"]["entry"].get("rule", "") if c["entry"] else "",
+            "why": _why(data, comp), "entry": " ".join(c["entry"]) or ("entry service" if _is_entry(data, comp) else ""),
+            "entry_rule": data["load"]["entry"].get("rule", "") if _is_entry(data, comp) else "",
+            "reach": REACH if c["critical"] and c["kind"] == "service" else "",
             "via": [{"call": k, "steps": n} for k, n in sorted(via.items(), key=lambda kv: (-kv[1], kv[0]))][:6],
             "shared": [{"call": e["call"], "count": e["count"], "used_by": e["shared_by"]}
                        for e in sorted(shared.values(), key=lambda e: (-e["count"], e["call"]))],   # a set's order differs per process
@@ -793,8 +803,10 @@ def _row_height(step) -> int:
     return base + LINE * bool(step["same_api"]) + LINE * bool(step["tests"])
 
 
-CRIT_HEAD = ("these serve every step, so no line", "leads to them from a single step:",
+CRIT_HEAD = ("these serve every step; their lines", "to the steps are hidden (button):",
              "possible single points of failure")
+REACH = ("Every step with backend data passes through it, so a failure here can affect every step. Only a fault test "
+         "shows what it does to each.")
 CRIT_GROUPS = (("entry", "entry: on the path of most requests"), ("business", "business: every page needs it"),
                ("every", "all of them (no per-call data to tell them apart)"))
 
@@ -926,28 +938,56 @@ def _edges(data, lay) -> list[str]:
             out.append(f'<path class="{cls}" data-a="{s["id"]}" data-b="{_esc(cid)}" data-x1="{x1}" data-x2="{x2}" data-y2="{y2}" '
                        f'd="{_curve(x1, sy, x2, y2)}"><title>{_esc(s["label"])} → {_esc(cid)}'
                        f'{" (the page\'s work or a call other steps make too)" if "page" in cls else ""}</title></path>')
+    out += _store_edges(data, lay) + _every_edges(data, lay)
+    return out
+
+
+def _busiest(load: dict) -> int:
+    return max([*load["edges"].values(), *load["consumed"].values()], default=0)
+
+
+def _store_edges(data, lay) -> list[str]:
+    """The lines between services and databases / queues: those of the footprints, then every one the traffic file has
+    and the footprints do not, and from each queue to those who read it. A box that names a queue has its line."""
     load = data["load"]
-    busiest = max((load["edges"].get((s, t), 0) for s, t in data["pairs"]), default=0) if load else 0
-    for service, store in data["pairs"]:
-        if store not in store_y:
-            continue
-        if service in lay["crit_y"]:
-            x1, y1 = SVC_X + SVC_W - 4, lay["crit_y"][service]                 # the edge of the service's own box
-        elif service in svc_y:
-            x1, y1 = SVC_X + SVC_W, svc_y[service] + 12
-        else:
-            continue
-        n = load["edges"].get((service, store)) if load else None
+    busiest = _busiest(load) if load else 0
+    at_service = {**{c: (SVC_X + SVC_W, y + 12) for c, y in {**lay["svc_y"], **lay["out_y"]}.items() if c.startswith("service:")},
+                  **{c: (SVC_X + SVC_W - 4, y) for c, y in lay["crit_y"].items() if c.startswith("service:")}}
+    at_store = {c: y + 12 for c, y in {**lay["out_y"], **lay["store_y"]}.items() if not c.startswith("service:")}
+    pairs = [tuple(p) for p in data["pairs"]]
+    out = []
+
+    def line(a, b, path, n, said, kind=""):
         width = f" w{map_load.edge_step(n, busiest)}" if n is not None else ""
-        said = f': {n:,} {load["when"]}' if n is not None else ""
-        out.append(f'<path class="edge pair{width}" data-a="{_esc(service)}" data-b="{_esc(store)}" d="{_curve(x1, y1, STORE_X, store_y[store] + 12)}">'
-                   f'<title>{_esc(service)} → {_esc(store)}{_esc(said)}</title></path>')
-    every_y = {**lay["out_y"], **store_y}
-    for (service, store), n in sorted(load["edges"].items()) if load else ():        # from a service no step reaches
-        if service in lay["out_y"] and store in every_y:
-            out.append(f'<path class="edge pair w{map_load.edge_step(n, busiest)}" data-a="{_esc(service)}" data-b="{_esc(store)}" '
-                       f'd="{_curve(SVC_X + SVC_W, lay["out_y"][service] + 12, STORE_X, every_y[store] + 12)}">'
-                       f'<title>{_esc(service)} → {_esc(store)}: {n:,} {_esc(load["when"])}</title></path>')
+        said = f': {said}{n:,} {load["when"]}' if n is not None else ""
+        out.append(f'<path class="edge pair{kind}{width}" data-a="{_esc(a)}" data-b="{_esc(b)}" d="{path}">'
+                   f'<title>{_esc(a)} → {_esc(b)}{_esc(said)}</title></path>')
+
+    for service, store in pairs + sorted(set(load["edges"]) - set(pairs) if load else ()):
+        if service not in at_service or store not in at_store:
+            continue
+        x1, y1 = at_service[service]
+        line(service, store, _curve(x1, y1, STORE_X, at_store[store]), load["edges"].get((service, store)) if load else None, "")
+    for (queue, service), n in sorted(load["consumed"].items()) if load else ():
+        if service not in at_service or queue not in at_store:
+            continue
+        x2, y2 = at_service[service]
+        line(queue, service, _curve(STORE_X, at_store[queue] + 8, x2, y2 + 8), n, "consumes ", " consume")
+    return out
+
+
+def _every_edges(data, lay) -> list[str]:
+    """From each step to the services of the "used by every page" block it touches; hidden until switched on."""
+    out = []
+    for cid, y2 in lay["crit_y"].items():
+        if not cid.startswith("service:"):
+            continue
+        for s in data["steps"]:
+            if cid not in s["components"]:
+                continue
+            x1, x2, y1 = STEP_X + STEP_W, ENTRY_X + 4, lay["centre"][s["id"]]
+            out.append(f'<path class="edge every" data-a="{s["id"]}" data-b="{_esc(cid)}" data-x1="{x1}" data-x2="{x2}" '
+                       f'data-y2="{y2}" d="{_curve(x1, y1, x2, y2)}"><title>{_esc(s["label"])} → {_esc(cid)}</title></path>')
     return out
 
 
@@ -959,7 +999,10 @@ def render(data: dict, title: str = "") -> str:
            _STYLE, "</head><body>"]
     out.append(_header(data))
     out.append(_legend(has_heat, bool(lay["crit_rows"]), bool(data["experiments"]), data))
-    out.append('<div class="bar"><button id="sortheat" type="button">sort steps by how often called</button> '
+    every = ('<button id="everylinks" type="button" data-other="hide the lines to &quot;used by every page&quot;">'
+             'show the lines to "used by every page"</button> '
+             if any(c.startswith("service:") for c in lay["crit_y"]) else "")
+    out.append(f'<div class="bar">{every}<button id="sortheat" type="button">sort steps by how often called</button> '
                '<span id="sortnote"></span></div>')
     out.append('<div class="wrap"><div class="mapbox">')
     out.append(f'<svg id="map" xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{lay["height"]}" '
@@ -989,7 +1032,7 @@ def render(data: dict, title: str = "") -> str:
     out.append('<aside id="side">' + _routes_html(data) +
                '<div id="panel"><h2>Component panel</h2><p class="hint">Click a component to see which steps stand behind it, '
                "how often they are called, and what happened to them in a fault test. Click a route to see its steps in order.</p></div></aside></div>")
-    out.append(_outside_html(data))
+    out.append(_traffic_notes(data))
     out.append("<h2>What this map does not show</h2><ul>" + "".join(f"<li>{_esc(n)}</li>" for n in LAYER_NOTES) + "</ul>")
     out.append(f'<script id="data" type="application/json">{_data_json(data, lay)}</script>')
     out.append(_SCRIPT)
@@ -1303,29 +1346,27 @@ def _header(data) -> str:
 
 def _load_legend(data: dict) -> str:
     load = data["load"]
-    drawn = [load["edges"][p] for p in (tuple(x) for x in data["pairs"]) if p in load["edges"]]
+    drawn = [*load["edges"].values(), *load["consumed"].values()]
     text = ('<span class="lg"><i class="sw bar-sw"></i> bar: load relative to the busiest of its kind, in the period of '
             'the traffic file</span>')
     if drawn:
         low, high = (round(share * max(drawn)) for share in map_load.EDGE_SHARES)
         text += (f'<span class="lg">line to a database or queue: thin under {low:,}, medium up to {high:,}, thick above '
                  f'{high:,} calls or messages {_esc(load["when"])}</span>')
+    if load["consumed"]:
+        text += '<span class="lg"><i class="sw consume-sw"></i> from a queue to a service that reads it</span>'
     return '<div class="legend-load">' + text + "</div>"
 
 
-def _outside_html(data: dict) -> str:
+def _traffic_notes(data: dict) -> str:
+    """What the drawing cannot say by itself about the traffic file."""
     load = data["load"]
     if not load:
         return ""
-    rows = "".join(f'<tr><td>{_esc(x["id"].split(":", 1)[1])}</td><td>{_esc(x["id"].split(":", 1)[0])}</td>'
-                   f'<td>{_esc(x["text"])}</td></tr>' for x in load["outside"])
     missing = "".join(f"<p class=\"hint\">The load of {_esc(k)} is not in the traffic file: {_esc(v)}</p>"
                       for k, v in sorted(load["missing"].items()))
-    body = (f'<table class="hdr"><tr><th>component</th><th>kind</th><th>load</th></tr>{rows}</table>' if rows
-            else '<p class="hint">nothing</p>')
-    return ('<div id="outside"><h2>Seen in production traffic, not on any crawled route</h2>'
-            '<p class="hint">Only what the traffic file contains: not an inventory, and nothing here says unused.</p>'
-            f'{body}{missing}</div>')
+    return ('<p class="hint">Loads are only what the traffic file contains: not an inventory, and nothing here says '
+            f'unused.</p>{missing}')
 
 
 def _legend(has_heat: bool, has_crit: bool = False, has_tests: bool = False, data: dict | None = None) -> str:
@@ -1388,7 +1429,7 @@ text.num{fill:#1f4fd8;font-weight:700;font-size:12px}
 text.crit-t{font-weight:600;fill:#9a3412}text.crit-h{fill:#9a3412;font-size:10px;font-weight:600}
 text.entry-n{fill:#1d2330}text.entry-n:hover{text-decoration:underline}text.entry-n.ref{fill:#5c7f3a}
 .edge{fill:none;stroke:#5d6b82;opacity:.5;stroke-width:1.4}.edge.page{stroke:#c3cad6;opacity:.7}.edge.partial{stroke:#999;stroke-dasharray:5 4}.edge.direct{stroke:#8a6d3b;stroke-dasharray:2 3}
-.edge.pair{stroke:#35507c;opacity:.6;stroke-width:1.8}.edge.pair.w1{stroke-width:1}.edge.pair.w2{stroke-width:3}.edge.pair.w3{stroke-width:5.5}
+.edge.pair{stroke:#35507c;opacity:.6;stroke-width:1.8}.edge.pair.consume{stroke:#b36b00}.consume-sw{border-top:2px solid #b36b00;height:0}.edge.every{display:none;stroke:#c2410c;opacity:.35;stroke-width:1}#map.every .edge.every{display:inline}#map.every .edge.every.dim{display:none}.edge.pair.w1{stroke-width:1}.edge.pair.w2{stroke-width:3}.edge.pair.w3{stroke-width:5.5}
 text.load{font-size:10px;fill:#1d2330}rect.loadbar,.comp rect.loadbar,.crit rect.loadbar{fill:#8b93a3;stroke:none}.bar-sw{background:#8b93a3;height:4px}.legend-load{font-size:12px;margin-top:3px}
 .dim{opacity:.12}.edge.dim{display:none}.edge.sel{opacity:.95;stroke:#1f4fd8}.comp.sel rect{stroke-width:3}
 text.same{fill:#586174;font-size:10px;font-style:italic}text.cons{font-weight:700;font-size:11px}
@@ -1445,6 +1486,7 @@ function panelHtml(comp){
   var tests=p.tests.map(function(s){return '<p><b>'+esc(s)+'</b></p>'}).join('');
   if(p.critical){
     h+='<div class="crit-line"><b>touched by all '+p.observed+' observed steps</b> — a single point of failure candidate ('+(p.tests.length?'tested, below':'not tested')+')'+(p.no_data?' <span class="hint">('+p.no_data+' more steps have no data)</span>':'')+'</div>';
+    if(p.reach)h+='<p><b>'+esc(p.reach)+'</b></p>';
     if(p.tier==='entry'||p.tier==='business')h+='<p class="hint">'+(p.tier==='entry'?'entry: on the path of most requests':'business: every page needs it, through the page\\'s own calls')+(p.share?(p.share[0]===0&&p.share[2]?' (no named request; the page\\'s own requests, such as assets, in '+p.share[2]+' of '+p.share[3]+' steps)':' ('+p.share[0]+' of '+p.share[1]+' named requests)'):'')+'</p>';
     h+=tests||'<p><b>not tested</b> — only a fault experiment shows what breaks.</p>';
     if(p.uses.length)h+='<p>uses: '+p.uses.map(short).join(', ')+'</p>';
@@ -1501,6 +1543,9 @@ function place(order){
   all('.edge[data-x1]').forEach(function(e){var id=e.getAttribute('data-a'),y1=order[id]+D.rows[id]/2,x1=+e.getAttribute('data-x1'),x2=+e.getAttribute('data-x2'),y2=+e.getAttribute('data-y2'),m=(x1+x2)/2;
     e.setAttribute('d','M'+x1+','+y1+' C'+m+','+y1+' '+m+','+y2+' '+x2+','+y2)});
 }
+var every=document.getElementById('everylinks');
+if(every)every.addEventListener('click',function(){var on=svg.classList.toggle('every');
+  var next=every.getAttribute('data-other');every.setAttribute('data-other',every.textContent);every.textContent=next});
 var btn=document.getElementById('sortheat'),note=document.getElementById('sortnote');
 btn.addEventListener('click',function(){heatOrder=!heatOrder;place(heatOrder?D.yheat:D.ypage);
   btn.textContent=heatOrder?'back to pages':'sort steps by how often called';note.textContent=heatOrder?'most called first; steps without a number follow':''});
