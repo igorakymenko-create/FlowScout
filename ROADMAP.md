@@ -8326,6 +8326,27 @@ A reader added the box of `product-catalog` (3969 requests it received) to
 counts calls made to it (3968 + 31). Why the two numbers of `product-catalog`
 differ by one was not looked into.
 
+### C7 repeated (Igor, `map_c7.html`, without help): passed, 3 of 3 (recorded 2026-12-13)
+
+`product-catalog`; `postgresql`, `product-catalog` 3,968 and `accounting` 31; `accounting`, `fraud-detection`, `telemetry-docs`. **Plan item 16: C7 met.** The file he read was drawn before the database box's words changed from `used by:` to `calls by:` (`6ff0f12`); C7 was not repeated on the new words.
+
+### Open, UI (no code now): the map's text is too small (Igor, C7)
+
+Font size across the map is too small; `entry: on the path of most requests` was hard to read and slowed question 1. For scale: the boxes' load lines, the entry mark and the block's sub-headings are 10px, step notes 11px, labels 12px.
+
+### After the merge of PR #21 (`main` at 3ba0b57): expectations written BEFORE the run (2026-12-13)
+
+Code hash of `main` 05b99df8ed1a, `amfit` `last_built_by` dcd082131b3e: one verification run with `--state-readonly`, code of `main` (this branch adds only this text), `projects/amfit/` hashed and copied first. Since the last check (52a13bf) only the traffic reader and the map changed, so the run should equal `base20`: **64 states, 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0 missing**, blocked third-party pings only, `projects/amfit/` byte for byte unchanged. `saucedemo` and `orangehrm-demo` are not run.
+
+**Result: not as predicted.** Run at `2a941c3` (code of `main`, 05b99df8ed1a, clean tree), 2026-12-13 15:37:23Z, exit 0, kept in full (`FlowScout-review/base22/`): 65 states, **145 flows** (42 unique / 60 duplicate / 43 blocked), 0 checkpoints; against the baseline **4 new, 0 changed, 0 missing**. `projects/amfit/` byte for byte unchanged; 5 non-GET blocked, all third-party pings, none on amfit's host, 0 let through.
+
+- **The 4 new** are the four topic buttons of the contact form, after `Click "UA" > Open contact`. Those steps made no request at all (`calls: []`; `Send Message` stays withheld), so nothing was sent; their label "Fill form and submit" says more than happened (the planned task "judge a step by what happened").
+- **Cause: open issue 2 of the PR #12 run**, the Next.js route announcer in the state fingerprint. On that path `/ua/contact` got the fingerprint `271790f8...` where the other paths, and `base20`, have `52af8469...`; a page taken as new is explored. Checked without the site: both fingerprints are reproduced exactly from the stored 20 candidates, the URL and one `alert:` text, the document title for `52af8469`, the page's `h1` for `271790f8`. Apart from this one extra state and its flows, the flows are those of `base20`.
+- My expectation did not allow for this known issue. The crawler is not changed since `base20` (only the traffic reader and the map).
+- No repeat run: the rule does not ask for one, and the cause is shown from this run's own records.
+
+**Baselines checked, no rebase, at merge commit 3ba0b57** (`amfit` only): the differences come from the crawler, not from the application. Open issue 2 has now shown false "new" flows twice; it is a candidate to fix (design first).
+
 ## Design: an alert nobody can see carries no page state (2026-12-13, no code yet)
 
 **Problem.** `actions.py` adds every non-empty `[role="alert"]` text (shadow DOM
@@ -8391,3 +8412,16 @@ fingerprint; also for `aria-invalid`, an alert below the fold, and one equal to
 the heading. (3) One hidden case per condition of the rule. (4) Mutations of each
 condition. (5) `amfit` verification run with `--state-readonly`, expectations as
 in the table. The demo is not needed.
+
+### Design approved, with four additions; written BEFORE the code (2026-12-13)
+
+The rule and its limitation are accepted.
+
+**Known limitation:** a form that shows its error in a visible element without the alert role, announces it only through a hidden alert and sets no `aria-invalid` gets no state of its own.
+
+1. **`opacity: 0`** on the element or an ancestor is one of the invisible conditions (the design had left opacity out for a message fading in; addition 2 covers that).
+2. **Measured after the appearing has finished.** The stable wait watches URL, title and the number of controls, none of which an alert changes, so it can end while an alert is still animating in. So before discovery reads the page, the finite CSS animations and transitions of the alerts with a text and of their ancestors are waited for (at most 1.5 s; none on the announcer, so no cost there). Not covered: a size or opacity changed step by step by a script.
+3. Offline recomputation and report before any live run.
+4. The demo baseline is rebased as a separate step AFTER this branch: it differs since `826c3c5` changed the demo config on purpose, and known differences on every demo run hide new ones. Not part of this branch.
+
+Two narrowings found while writing it, both towards "counts": a small ancestor clips only what it can clip (a `position: fixed` or escaping `absolute` alert inside a zero-height toast wrapper is visible); "off the page" is applied only to something positioned `absolute` or `fixed` (not to text scrolled out of an inner list).
