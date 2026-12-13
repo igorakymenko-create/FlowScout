@@ -8063,3 +8063,15 @@ As expected: routes and `cart` exact, the exclusion takes out exactly batch B, n
 **After the fix (72817c1), the same three windows re-read from the same store:** identical numbers, except that `ad` is now counted in the B-excluded read (18). The slicing fix is also in the route sample of `traffic.py`; it changes what the sample sees, not how anything is counted. The `no_caller` rule text now says that requests of clients without telemetry land there too.
 
 **C3 window:** 2026-12-12T23:58:00Z to 2026-12-13T00:10:00Z, load generator on since 23:50Z, no test run or other work of mine on the machine's demo inside it, 22 flags off.
+
+### Plan item 16, live checks: results (2026-12-13, code of 72817c1 for C3)
+
+- **C2 (known load): met, with the differences recorded above.** `cart` = 200 x 2, its business Redis calls = 200 x 4, no queue messages, no `postgresql`; `flagd` counted (my expectation was wrong).
+- **C3 (normal load, 12 minutes): met.** 14 services counted. Every one with callers agrees with them **exactly**: `frontend` 7339, `product-catalog` 3969, `cart` 1065, `currency` 813, `recommendation` 661, `shipping` 150, `quote` 121, `email` 29, `payment` 29; `image-provider` 2682 + 215 `GET /status`, `ad` 236 + 72 `GET /metrics`, `checkout` 29 + 127 health checks. `orders`: 29 published, 29 received by each consumer. `postgresql` 3999 (`product-catalog` 3968, `accounting` 31), `redis` 1590 (`cart`), "no independent check". `flagd` left out: 4640 requests with a caller, its callers sent 1470 (not established where the rest come from). `no_target`: 647, of them 600 by host (`frontend-proxy` 495, `flagd` 61, `agent` 44), 47 unresolved (DNS). Entry: `frontend`, `frontend-proxy`. Store check passed before the read.
+- **C4 (window exclusion): met** (table above).
+- **C5:** shown on recorded and synthetic responses only, as expected; there is no damaged live store.
+- **C6 (map): met** on the C3 file, drawn over the crawl and handoff runs of the earlier map (not on a new crawl): load and rank in every component box (`flagd`: "load not counted"), callers in the database boxes, `accounting`, `fraud-detection` and `telemetry-docs` in the separate block.
+- **C7: not done.** The screenshot (`map_c3.png`) has not been answered by the operator.
+- **Demo config check (one crawl of `configs/otel-demo-shop.json`, `--no-state`): 0 blocked; my expectation was wrong in two places.** The guard says `off (allow_mutating is not false)`, not the words I wrote. The crawl has **no `Add To Cart` and no `Place Order` step**: `Add To Cart` was found twice and cut by the breadth limit. The only earlier run of this config (2026-12-06) has neither step; those steps on the map come from the handoff scenario. No handoff was run now.
+- Demo: 22 flags off; containers stopped by name, `tempo` exit 0; Docker Desktop stopped.
+- **Follow-up, not built (B5):** weighting blast by component load.
