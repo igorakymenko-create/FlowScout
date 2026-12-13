@@ -8075,3 +8075,26 @@ As expected: routes and `cart` exact, the exclusion takes out exactly batch B, n
 - **Demo config check (one crawl of `configs/otel-demo-shop.json`, `--no-state`): 0 blocked; my expectation was wrong in two places.** The guard says `off (allow_mutating is not false)`, not the words I wrote. The crawl has **no `Add To Cart` and no `Place Order` step**: `Add To Cart` was found twice and cut by the breadth limit. The only earlier run of this config (2026-12-06) has neither step; those steps on the map come from the handoff scenario. No handoff was run now.
 - Demo: 22 flags off; containers stopped by name, `tempo` exit 0; Docker Desktop stopped.
 - **Follow-up, not built (B5):** weighting blast by component load.
+
+## Plan item 16, before merge: the demo config reaches Add To Cart and Place Order (expectations)
+
+The review did not accept "expected in vain", rightly: both steps were on
+every earlier map. Why the check run missed them: those maps were drawn from
+**two** runs, a crawl and a `handoff` scenario, and I compared the committed
+config's crawl with an earlier crawl only. Run headers of the pair behind the
+map of C3 (commit 59571fa): crawl with depth 3, breadth 6, 30 states, 40 flows,
+`collapse_link_clusters`: Add To Cart in 3 flows, Place Order in none (cut by
+the breadth limit); `handoff` with the two scripted steps and
+`api_wait_ms: 15000`: one flow each. The committed config had 12 states, 12
+flows, no link clusters and no `handoff` section, so neither step was reachable.
+The crawler has never reached Place Order on its own on this shop (see
+"later links of a cluster wait"); the scenario is how it is reached.
+
+Change (`configs/otel-demo-shop.json` only): the crawl limits and
+`collapse_link_clusters` of that crawl, `api_wait_ms: 15000`, and the
+`handoff` section with the same two steps.
+
+Expected, on the demo, both commands with `--no-state`:
+- `crawl`: Add To Cart in at least one flow, Place Order in none, 0 blocked.
+- `handoff`: two flows, Add To Cart and Place Order, neither blocked nor
+  ending in an error.

@@ -4,9 +4,11 @@
   "limits": {
     "max_depth": 3,
     "max_breadth_per_state": 6,
-    "max_states": 12,
-    "max_flows": 12
+    "max_states": 30,
+    "max_flows": 40,
+    "api_wait_ms": 15000
   },
+  "collapse_link_clusters": true,
   "allow_mutating": true,
   "allowed_domains": [
     "localhost"
@@ -15,5 +17,19 @@
     "enabled": false
   },
   "record_api_calls": true,
-  "otel_propagation": true
+  "otel_propagation": true,
+  "handoff": {
+    "steps": [
+      {
+        "seed_url": "http://localhost:8080/product/OLJCESPC7Z",
+        "action": "Add To Cart",
+        "capture_session": "cart"
+      },
+      {
+        "seed_url": "http://localhost:8080/cart",
+        "storage_state": "{cart}",
+        "action": "Place Order"
+      }
+    ]
+  }
 }
