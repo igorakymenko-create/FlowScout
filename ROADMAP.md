@@ -8425,3 +8425,20 @@ The rule and its limitation are accepted.
 4. The demo baseline is rebased as a separate step AFTER this branch: it differs since `826c3c5` changed the demo config on purpose, and known differences on every demo run hide new ones. Not part of this branch.
 
 Two narrowings found while writing it, both towards "counts": a small ancestor clips only what it can clip (a `position: fixed` or escaping `absolute` alert inside a zero-height toast wrapper is visible); "off the page" is applied only to something positioned `absolute` or `fixed` (not to text scrolled out of an inner list).
+
+**Code (`de7ed21`): 1337 tests; 22 mutations of the rule, all killed.** A test found a hole in the first version: an alert inside a closed `<details>` still has client rects, so "rendered" is now asked with `checkVisibility()`. One earlier "killed" was void (a test was red at the time) and the whole list was run again on the green suite.
+
+**Offline recomputation, before any live run.** For every stored run the old fingerprint of every state was first reproduced (1834 of `amfit`, 585, 43, 12 of the others: none failed), then computed without the `alert:` texts. **Assumption:** every recorded text is one nobody saw; all of them are page names.
+
+| Config | Stored runs | Fingerprints changed | States merged |
+|---|---|---|---|
+| `amfit` | 39 | 1277 of 1834 | 63 over all runs; `base20` 64 -> 63, `base22` 65 -> 63 |
+| `saucedemo` | 27 | 0 | 0 |
+| `the-internet` | 7 | 0 | 0 |
+| `orangehrm-demo` | 6 | 0 | 0 |
+
+As predicted: `amfit` 63 states (the `/en/generator` pair, which expanded no flow; in `base22` also the `/ua/contact` pair, whose second state carried the 4 extra flows), the others unchanged.
+
+**`amfit` verification run: expectations, written BEFORE it.** Code of `de7ed21` (this text only on top), `--state-readonly`, `projects/amfit/` hashed and copied: **63 states, 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0 missing**, no `alert:` with a page title or heading in any step's `validation_errors`, blocked third-party pings only, the project folder unchanged.
+
+**Planned after this branch, separately:** rebase the demo's baseline (`otel-demo-shop`), which differs since `826c3c5` changed its config on purpose.
