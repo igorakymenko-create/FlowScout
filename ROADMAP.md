@@ -8296,8 +8296,19 @@ plus `services.entry.gateway`.
   new box swallowed its click.
 - The group is at the bottom of the drawing, below the services column: on the
   demo a reader has to scroll to it. The third key finding names its services.
-- The demo's `tempo` was started to read the window and ended `Exited (137)` on
-  `docker stop -t 120` (killed, not a clean stop; earlier stops gave 0). Nothing
-  was being written to it; its store was not checked afterwards.
+- The demo's `tempo` was started to read the window and ended `Exited (137)`
+  (a kill is the usual end of `docker stop` for it, see the demo notes). I did not
+  run `check_store.py` after that start, as those notes require; run at the next
+  start (2026-12-13): **store OK**, the known window counts as recorded, the C3
+  window reads the same as `c3c.json` (only the build fields differ). That stop
+  ended 137 too.
 - The code hash differs from `main`: a verification run of `amfit` is due after
   the merge.
+
+### Igor's review of `map_c7`: decisions, written BEFORE the code (2026-12-13)
+
+1. The table of unreached components under the map goes; its two sentences that are not a duplicate (nothing here says "unused"; which kinds the file could not count) stay.
+2. Every queue edge the traffic file knows is drawn: producer → queue and queue → consumer (a line of the queue's colour, with a legend entry). A producer that no crawled step reaches gets a box in the group. The same rule for database calls the file knows and no footprint has. Selecting a queue keeps its consumers lit.
+3. Every service box with no database and no queue says `no database or queue calls seen` (not only `telemetry-docs`). Not said when the file did not count databases or queues, left a whole one out, or left this service out of one.
+4. Entry services say `entry` where the others say their rank; the others are ranked among non-entry services. The gateway keeps its "all browser traffic" mark, a second entry service needs no mark beside the word `entry`.
+5. A button, off by default, draws lines from the "used by every page" services to every step **with backend data** (a grey step has no footprint to draw from). The panel says a failure here **can** affect every step, and that only a fault test shows what it does: the word asked for was "affects", and nothing measured shows that (`image-provider` failing would not stop a button).
