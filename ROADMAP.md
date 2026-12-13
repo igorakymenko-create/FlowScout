@@ -8325,3 +8325,15 @@ A reader added the box of `product-catalog` (3969 requests it received) to
 `accounting`'s 31 and missed one of the database's 3999: the box of a database
 counts calls made to it (3968 + 31). Why the two numbers of `product-catalog`
 differ by one was not looked into.
+
+### C7 repeated (Igor, `map_c7.html`, without help): passed, 3 of 3 (recorded 2026-12-13)
+
+`product-catalog`; `postgresql`, `product-catalog` 3,968 and `accounting` 31; `accounting`, `fraud-detection`, `telemetry-docs`. **Plan item 16: C7 met.** The file he read was drawn before the database box's words changed from `used by:` to `calls by:` (`6ff0f12`); C7 was not repeated on the new words.
+
+### Open, UI (no code now): the map's text is too small (Igor, C7)
+
+Font size across the map is too small; `entry: on the path of most requests` was hard to read and slowed question 1. For scale: the boxes' load lines, the entry mark and the block's sub-headings are 10px, step notes 11px, labels 12px.
+
+### After the merge of PR #21 (`main` at 3ba0b57): expectations written BEFORE the run (2026-12-13)
+
+Code hash of `main` 05b99df8ed1a, `amfit` `last_built_by` dcd082131b3e: one verification run with `--state-readonly`, code of `main` (this branch adds only this text), `projects/amfit/` hashed and copied first. Since the last check (52a13bf) only the traffic reader and the map changed, so the run should equal `base20`: **64 states, 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0 missing**, blocked third-party pings only, `projects/amfit/` byte for byte unchanged. `saucedemo` and `orangehrm-demo` are not run.
