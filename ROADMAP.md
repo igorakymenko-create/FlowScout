@@ -8098,3 +8098,30 @@ Expected, on the demo, both commands with `--no-state`:
 - `crawl`: Add To Cart in at least one flow, Place Order in none, 0 blocked.
 - `handoff`: two flows, Add To Cart and Place Order, neither blocked nor
   ending in an error.
+
+**First run at 826c3c5: both steps appear, but no order was placed.** Crawl: 10
+states, 40 flows, Add To Cart in 2 flows, Place Order in none, guard blocked 0
+requests (21 flows carry the status `blocked`: replay errors and the depth
+limit, a different thing). `handoff`: two flows, both `unique`, step outcome
+`ok`, 0 checkpoints, and **no `POST /api/checkout`**: none in the run file, no
+`PlaceOrder` span in the trace store. Three runs in a row. So "the step is on
+the map" and "0 blocked" were both true while the order did not happen.
+
+Cause, seen in the browser: before clicking a submit button FlowScout fills
+the form, and it **overwrites the shop's own prefilled, valid card number and
+CVV** with its dummy strings. The browser's format check then refuses to submit
+(`invalid` events on `creditCardNumber` and `creditCardCvv`, no request), and
+the step is recorded as `ok` with nothing said. The code of 59571fa, whose
+handoff placed orders on 10 December, fails in the same way today, so this is
+not a regression of the branch; why the card fields were not overwritten then
+is **not established**.
+
+Change (config only): `credentials` with `creditCardNumber` and
+`creditCardCvv` set to the demo's published test card (the form's own default,
+not a secret). Expected, both commands with `--no-state`: `handoff` places the
+order (`POST /api/checkout` 200 on Place Order, one `PlaceOrder` span); `crawl`
+as before (Add To Cart yes, Place Order no, 0 requests blocked).
+
+**Open, not fixed here (a change of behaviour for every project, needs a
+design):** the form filler replaces values the page had already filled in, and
+a submit that the browser's validation stops is recorded as `ok`.

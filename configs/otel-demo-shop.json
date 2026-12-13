@@ -9,6 +9,10 @@
     "api_wait_ms": 15000
   },
   "collapse_link_clusters": true,
+  "credentials": {
+    "creditCardNumber": "4432-8015-6152-0454",
+    "creditCardCvv": "672"
+  },
   "allow_mutating": true,
   "allowed_domains": [
     "localhost"
