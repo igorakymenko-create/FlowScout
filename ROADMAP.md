@@ -8337,3 +8337,12 @@ Font size across the map is too small; `entry: on the path of most requests` was
 ### After the merge of PR #21 (`main` at 3ba0b57): expectations written BEFORE the run (2026-12-13)
 
 Code hash of `main` 05b99df8ed1a, `amfit` `last_built_by` dcd082131b3e: one verification run with `--state-readonly`, code of `main` (this branch adds only this text), `projects/amfit/` hashed and copied first. Since the last check (52a13bf) only the traffic reader and the map changed, so the run should equal `base20`: **64 states, 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0 missing**, blocked third-party pings only, `projects/amfit/` byte for byte unchanged. `saucedemo` and `orangehrm-demo` are not run.
+
+**Result: not as predicted.** Run at `2a941c3` (code of `main`, 05b99df8ed1a, clean tree), 2026-12-13 15:37:23Z, exit 0, kept in full (`FlowScout-review/base22/`): 65 states, **145 flows** (42 unique / 60 duplicate / 43 blocked), 0 checkpoints; against the baseline **4 new, 0 changed, 0 missing**. `projects/amfit/` byte for byte unchanged; 5 non-GET blocked, all third-party pings, none on amfit's host, 0 let through.
+
+- **The 4 new** are the four topic buttons of the contact form, after `Click "UA" > Open contact`. Those steps made no request at all (`calls: []`; `Send Message` stays withheld), so nothing was sent; their label "Fill form and submit" says more than happened (the planned task "judge a step by what happened").
+- **Cause: open issue 2 of the PR #12 run**, the Next.js route announcer in the state fingerprint. On that path `/ua/contact` got the fingerprint `271790f8...` where the other paths, and `base20`, have `52af8469...`; a page taken as new is explored. Checked without the site: both fingerprints are reproduced exactly from the stored 20 candidates, the URL and one `alert:` text, the document title for `52af8469`, the page's `h1` for `271790f8`. Apart from this one extra state and its flows, the flows are those of `base20`.
+- My expectation did not allow for this known issue. The crawler is not changed since `base20` (only the traffic reader and the map).
+- No repeat run: the rule does not ask for one, and the cause is shown from this run's own records.
+
+**Baselines checked, no rebase, at merge commit 3ba0b57** (`amfit` only): the differences come from the crawler, not from the application. Open issue 2 has now shown false "new" flows twice; it is a candidate to fix (design first).
