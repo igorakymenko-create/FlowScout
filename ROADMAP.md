@@ -8281,3 +8281,23 @@ Key findings were not used.
 - **Not changed, a risk for question 1:** `frontend-proxy` still says `1st of 14 services` in its box; the rank counts entry services.
 
 **Expected from the repeat of C7:** 1: `product-catalog`; 2: `postgresql`, used by `product-catalog` and `accounting`; 3: `accounting`, `fraud-detection`, `telemetry-docs`.
+
+**Built (2026-12-12), checked on the C3 data; C7 not repeated yet.** Commits
+`0150ac8`, `9cc8181`, `813aa43`; 1289 tests; 23 mutations of the new branches,
+all killed. Files for the operator: `map_c7.html`, `map_c7.png`
+(`FlowScout-review/c7-repeat/`), drawn from the same two runs as `map_c3b` and
+`c3c.json`: the C3 window read again from the same store, every count the same,
+plus `services.entry.gateway`.
+
+- Two defects of the first build, seen only on the screenshot of real data and
+  fixed with a test each: the group's frame was filled and hid `accounting`'s
+  line to `postgresql`; a selection dimmed the boxes of the "every page" block
+  but not the words in them. A browser test also found that the words inside a
+  new box swallowed its click.
+- The group is at the bottom of the drawing, below the services column: on the
+  demo a reader has to scroll to it. The third key finding names its services.
+- The demo's `tempo` was started to read the window and ended `Exited (137)` on
+  `docker stop -t 120` (killed, not a clean stop; earlier stops gave 0). Nothing
+  was being written to it; its store was not checked afterwards.
+- The code hash differs from `main`: a verification run of `amfit` is due after
+  the merge.
