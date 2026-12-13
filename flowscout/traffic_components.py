@@ -278,8 +278,32 @@ def _operation_name(name: str) -> str:
 
 # ---------------------------------------------------------------- services
 
+def parentless(backend, pieces: list, per_name: Counter) -> Counter | None:
+    """The server spans with no parent span, by the SERVICE_BY groups. None when they and the spans with a parent do not
+    add up to all of them: then no sentence may say which requests had a caller."""
+    try:
+        roots = grouped(backend, "{kind=server && nestedSetParent<0}", SERVICE_BY, pieces)
+        others = grouped(backend, "{kind=server && nestedSetParent>=0}", SERVICE_BY, pieces)
+    except TrafficError:
+        return None
+    return roots if roots + others == per_name else None
+
+
+def _with_caller(called: int, orphans: Counter | None, verb: str = "") -> str:
+    """The counted requests in words. `orphans`: {span name: spans with no parent} of the counted ones, or None."""
+    if orphans is None:
+        return f"{called} requests (how many of them have a parent span could not be established)"
+    without = sum(orphans.values())
+    if not without:
+        return f"{called} {verb}with a caller"
+    most, n = max(sorted(orphans.items()), key=lambda item: item[1])
+    share = "mostly " if 2 * n > without else "the most: "
+    return (f"{called} requests: {called - without} with a caller, {without} without a parent span "
+            f"({share}{_operation_name(most)}: {n})")
+
+
 def services_section(sample: Sample, per_name: Counter, client: Counter, handles: set, entry: set,
-                     tolerance: float) -> dict:
+                     tolerance: float, roots: Counter | None = None) -> dict:
     """`per_name`: (service, library, span name) -> server spans; `client`: (caller, library, target) -> client spans;
     `handles`: the services with server spans (the application's request handlers)."""
     learnt: dict = {}                                    # service -> keys; a key two services share tells nothing
@@ -307,6 +331,12 @@ def services_section(sample: Sample, per_name: Counter, client: Counter, handles
         no_caller = sum(n for (s, lib, name), n in per_name.items() if s == service and lib not in skip and name in lonely)
         keys = learnt.get(service, set())
         callers = sorted({k[0] for k in keys})
+        orphans = None
+        if roots is not None:           # those of the operations already shown apart are not said twice
+            orphans = Counter()
+            for (s, lib, name), n in roots.items():
+                if s == service and lib not in skip and name not in lonely:
+                    orphans[name] += n
         if callers and not any(c in handles for c in callers):
             entries.add(service)
         row = {"service": service, "count": count}
@@ -321,7 +351,8 @@ def services_section(sample: Sample, per_name: Counter, client: Counter, handles
             shared = sorted(k for k in keys if owners[k] > 1)
             seen = sum(client[k] for k in keys)
             if not keys:
-                excluded.append({"service": service, "why": f"{called} requests have a caller, but the sampled traces show "
+                what = _with_caller(called, orphans) if orphans != Counter() else f"{called} requests have a caller"
+                excluded.append({"service": service, "why": f"{what}, but the sampled traces show "
                                                             "no client span that sends them, so nothing checks the count"})
                 continue
             if shared:
@@ -329,10 +360,11 @@ def services_section(sample: Sample, per_name: Counter, client: Counter, handles
                                                             "goes to more than one service"})
                 continue
             if _differs(called, seen, tolerance):
-                excluded.append({"service": service, "why": f"{called} requests with a caller, but its callers "
+                what = _with_caller(called, orphans, "requests ")
+                excluded.append({"service": service, "why": f"{what}, but its callers "
                                                             f"({', '.join(callers)}) sent {seen}"})
                 continue
-            row["check"] = f"{called} with a caller, {seen} sent by {', '.join(callers)}"
+            row["check"] = f"{_with_caller(called, orphans)}, {seen} sent by {', '.join(callers)}"
         rows.append(row)
     rows.sort(key=lambda r: (-r["count"], r["service"]))
     return {"query": "; ".join([_query("{kind=server}", SERVICE_BY), _query("{kind=client}", CALL_BY)]),
@@ -497,9 +529,12 @@ def read_components(backend, pieces: list, kinds: tuple, entry: set, tolerance: 
 
     def services() -> dict:
         client, targetless = attribute_targets(backend, pieces, grouped(backend, "{kind=client}", CALL_BY, pieces))
-        section = services_section(sample, per_name, client, handles, entry, tolerance)
+        section = services_section(sample, per_name, client, handles, entry, tolerance,
+                                   parentless(backend, pieces, per_name))
         section["query"] += "; " + _query("{kind=client && resource.service.name=CALLER && instrumentation:name=LIBRARY}",
                                           HOST_BY)
+        section["query"] += "; " + "; ".join(_query(f"{{kind=server && nestedSetParent{c}}}", SERVICE_BY)
+                                             for c in ("<0", ">=0"))
         section["no_target"] = targetless
         return section
 

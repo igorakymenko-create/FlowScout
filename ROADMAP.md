@@ -8166,6 +8166,77 @@ the `otel-demo-shop` state will differ, because the config crawls more.
   multi-step replay downloads more. A candidate, not a finding. Temporary folders
   of other sessions were not searched.
 
+## Plan item 16, before merge: "with a caller" is said only of spans that have a parent (expectations)
+
+The review: "4640 requests with a caller" is false for `flagd`, 3110 of them
+have no parent span. Change of **wording only**: what is counted, compared,
+left out or passed stays as it is. The split comes from two grouped counts,
+`{kind=server && nestedSetParent<0}` (no parent span) and
+`... nestedSetParent>=0` (a parent span id), which must add up to all server
+spans; if they do not, the sentence says the split could not be established.
+Checked in the store before writing this: roots, `>0` and `=0` add up in two
+windows, and the `=0` spans looked at all carry a parent id. Spans of the
+operations already shown apart (health checks) are not counted again.
+
+Expected on the stored C3 window: every count, check and exclusion identical;
+one sentence changes, `flagd`'s: about 1534 with a caller, 3110 without a
+parent span, mostly `ResolveBoolean` (3106). The tool names the operation, not
+the flag or `product-catalog`: those came from reading child spans and the
+demo's source, and are not a general rule.
+
+**Result: met for counts, not quite for "one sentence".** The stored C3 window
+re-read: every count, check, exclusion, database and queue row identical.
+`flagd` now reads "4644 requests: 1534 with a caller, 3110 without a parent span
+(mostly flagd.evaluation.v2.Service/ResolveBoolean: 3106), but its callers
+(cart, frontend-proxy, payment) sent 1471". The list and the sum differ from the
+first read (ad, cart, fraud-detection, frontend-proxy, payment; 1470): which
+callers are known **depends on which traces the sample got**, so a caller with
+one request (`ad`, `fraud-detection`) can be seen in one read and not in the
+next. That is how the method works, not this change; I had not seen it before.
+The number of requests is now the whole count (4644, it was written as 4640 with
+a caller). The map redrawn from it shows the same picture as `map_c3.png`.
+Tests: 4 new (5 cases), 12 mutations killed; the recorded real answers
+re-recorded, their only differences are this sentence and the query text. A
+first mutation run was void (one new test was red from a wrong expectation of
+mine) and was repeated on a green suite.
+
+### 19 of 36 crawl flows `blocked`: not new
+
+Same crawl limits (depth 3, breadth 6, 40 flows, link clusters), earlier demo
+runs: 50, 45, 47, 28, 47, 45, 38 and 56 % blocked (the last is the crawl behind
+the C3 map, 20 of 36). Now 53 % (19 of 36: 17 replay errors, 2 depth limit) and
+52 % (21 of 40). Within the earlier range, and the same kind: replay errors
+first.
+
+### Did the earlier Place Order steps really order? Yes
+
+The false `ok` was looked for in every saved run of this work (flows, blast and
+rerun files). Rerun files of the fault experiments: the step ran 28 times, all
+with `POST /api/checkout` (23 x 200, 5 x 422). It did not run twice, both
+already reported as such: `valkey-cart` stopped (button not found) and
+`product-catalog` stopped on the scenario (step not reached). Scenario and blast
+reference runs: 29 x 200, 2 x 422, 1 x 500 (the known `kafka` accident), 8 with
+the request sent and no answer inside the wait (7 and 8 December, the short
+wait already recorded). The only runs with no request are the three of today.
+**No earlier conclusion about checkout faults is affected.** Why the same code
+did not overwrite the card fields on 8 to 10 December and does so today is still
+not established.
+
+### `net::ERR_NO_BUFFER_SPACE`: closed as a one-off
+
+1 of 38 saved `amfit` runs, the first guarded run was clean. Closed by the
+reviewer; watch for it in later runs.
+
+## Planned: judge a step by what happened, and stop overwriting prefilled values
+
+A separate task, **design before code**. Two faults found on the demo's order
+form: (1) the form filler replaces values the page had already filled in, here a
+valid card number and CVV; (2) a submit that the browser's validation stops is
+recorded as `ok`. The outcome of a step must be judged by what happened
+(navigation, request, validation state), not by the click having been made. It
+changes behaviour for every project, so the design has to say what happens to
+saved baselines.
+
 ### After the merge of PR #20 (`main` at 52a13bf): expectations written BEFORE the run (2026-12-12)
 
 PR #20 was merged at `445fac7`. The last commit of that branch, `10c1395` (the

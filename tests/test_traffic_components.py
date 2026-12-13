@@ -45,6 +45,8 @@ class FakeShop:
     def _matches(self, s, condition):
         if condition.startswith("("):
             return any(self._matches(s, c) for c in condition[1:-1].split(" || "))
+        if condition.startswith("nestedSetParent"):               # -1 is a span with no parent span id
+            return {"nestedSetParent<0": not s["parent"], "nestedSetParent>=0": bool(s["parent"])}[condition]
         name, op, value = re.fullmatch(r"([\w.:]+)\s?(!=|=~|=)\s?(.+)", condition).groups()
         have = self._have(s, name)
         if value == "nil":
@@ -169,6 +171,46 @@ def test_a_service_whose_callers_disagree_is_left_out_not_approximated():
     assert {"service": "cart", "why": f"{N} requests with a caller, but its callers (web) sent {N + 10}"} \
         in doc["services"]["excluded"]
     assert rows(doc["services"])["web"]["count"] == N                      # the others are unaffected
+
+
+def _orphans(n, name="CartService/Get", service="cart"):
+    return [span(service, f"o{i}", f"{i}o", "", T0 + i * 5, name=name) for i in range(n)]
+
+
+def test_requests_without_a_parent_span_are_never_said_to_have_a_caller():
+    """An operation with parented and parentless spans is not one of the operations shown apart, so the whole count was
+    said to have a caller."""
+    adds = [span("cart", f"a{i}", f"{i}a", "", T0 + i * 5, name="CartService/Add") for i in range(4)]
+    doc = FakeShop(shop() + _orphans(30) + adds).read()
+    why = next(e["why"] for e in doc["services"]["excluded"] if e["service"] == "cart")
+    # CartService/Add is too rare for the sample to show that nothing calls it: it is counted here too
+    assert why == (f"{N + 34} requests: {N} with a caller, 34 without a parent span (mostly CartService/Get: 30), "
+                   f"but its callers (web) sent {N}")
+    few = rows(FakeShop(shop() + _orphans(1)).read()["services"])["cart"]
+    assert few["check"] == (f"{N + 1} requests: {N} with a caller, 1 without a parent span "
+                            f"(mostly CartService/Get: 1), {N} sent by web")
+    assert few["no_caller"] == {"count": N, "operations": ["grpc.health.v1.Health/Check"]}   # said once, apart
+
+
+def test_no_operation_is_called_the_main_one_without_a_majority():
+    check = rows(FakeShop(shop() + _orphans(1) + _orphans(1, "CartService/Add")).read()["services"])["cart"]["check"]
+    assert "(the most: CartService/" in check and "mostly" not in check
+
+
+@pytest.mark.parametrize("fault", ["lost", "refused"])
+def test_a_split_that_cannot_be_established_claims_no_caller(fault):
+    class Broken(FakeShop):
+        def get(self, path, params):
+            out = super().get(path, params)
+            if path == "/api/metrics/query" and "nestedSetParent<0" in params["q"]:
+                if fault == "refused":
+                    raise traffic.TrafficError("no")
+                out["series"] = out["series"][1:]
+            return out
+    services = Broken(shop()).read()["services"]
+    assert rows(services)["cart"]["check"] == (f"{N} requests (how many of them have a parent span could not be "
+                                              f"established), {N} sent by web")
+    assert rows(services)["cart"]["count"] == 2 * N                       # the counting itself is untouched
 
 
 def test_a_difference_within_the_tolerance_is_accepted():
