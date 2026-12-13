@@ -8125,3 +8125,43 @@ as before (Add To Cart yes, Place Order no, 0 requests blocked).
 **Open, not fixed here (a change of behaviour for every project, needs a
 design):** the form filler replaces values the page had already filled in, and
 a submit that the browser's validation stops is recorded as `ok`.
+
+**Result at c34d654: met.** Both commands with `--no-state`, 22 flags off.
+`crawl`: 8 states, 36 flows, Add To Cart in 2 flows, Place Order in none, guard
+blocked 0 requests (19 flows carry the flow status `blocked`: replay errors and
+the depth limit). `handoff`: two `unique` flows, no checkpoint,
+`POST /api/checkout` 200, one `PlaceOrder` span in the trace store. The
+committed config has no `otel_backend`, so these runs carry no backend
+footprint and a map drawn from them has no components: C7 stays on the
+`map_c3.png` already sent, which shows both steps. The next run compared with
+the `otel-demo-shop` state will differ, because the config crawls more.
+
+### Open items of the review, looked into (C3 window, stored traces)
+
+- **`flagd`: the browser traffic is not what is missing.** The browser reaches
+  flagd through `frontend-proxy` (Envoy cluster `flagservice`): 410 client spans,
+  205 `EventStream` and 205 `ResolveAll`. The caller check **already counts
+  them** (`frontend-proxy` is among the callers in its 1470). The gap is 3110
+  server spans with **no parent span**, 3106 of them `ResolveBoolean`, 3105
+  asking the flag `productCatalogFailure`: `product-catalog` evaluates that flag
+  (its source) and appears to send neither a client span nor a trace context
+  (inferred from the flag key, not seen on the wire). **A wording fault of ours
+  follows:** "4640 requests with a caller" is wrong for them. The no-caller rule
+  is per operation name, so an operation with both parented and parentless spans
+  counts all of them as having a caller. Open, not fixed: judging per span is a
+  change of the rule and needs a design.
+- **Redis, the extra reads: identified.** `GET
+  otel-demo:cart:valkey-memory-pressure`, 144 in the 12 minutes (12 a minute),
+  parentless: `cart`'s own background read of its recovery key
+  (`ValkeyMemoryPressure.cs`).
+- **`net::ERR_NO_BUFFER_SPACE` in the first `amfit` run: cause not
+  established.** Searched the project, `FlowScout-review` and this session's
+  work folder (4511 files): the only run with it is that one. Of 38 saved
+  `amfit` runs, 35 had no guard and none shows it; 3 had the blocking guard and
+  one shows it (the first guarded `amfit` run, 12 December 05:49Z, was clean).
+  Handler read for leaks: every request ends in `abort` or `continue_` (this
+  config has no `otel_propagation`, so no `route.fetch`), and each replay closes
+  its context in a `finally`; **no leak path found**. One documented change the
+  guard does bring: Playwright disables the HTTP cache while routing is on, so a
+  multi-step replay downloads more. A candidate, not a finding. Temporary folders
+  of other sessions were not searched.
