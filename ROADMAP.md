@@ -8712,3 +8712,80 @@ One run more, stated before it: the card number forced to `not-a-card` through
 `credentials` gives `rejected` naming the field, no `POST /api/checkout`, exit 1.
 **Met:** "rejected by the browser: credit_card_number; no request was sent",
 9 fields kept, a checkpoint, exit 1. This is the case recorded as `ok` before.
+
+## Review of `judge-step`: values in data, the exit code for `blocked`, flows a replay drops (2026-12-13)
+
+Pushed as it was (17689cc) for the PR; merge waits for these.
+
+### Are labels part of flow identity?
+
+No. Identity is persona + end `url_pattern` + the signatures of mutating and choice actions; `content_hash` is the
+signature sequence. Signatures come from the element, never from the label. One indirect path exists: semantic
+dedup (tier 2) embeds the labels and may demote a flow that ends on a **different** URL, which would take that
+identity out of the unique set.
+
+**Predicted baseline shifts from the label change, written before any run:**
+
+| Config | Semantic dedup | Prediction |
+|---|---|---|
+| `the-internet` | off | 0 new / 0 changed / 0 missing |
+| `orangehrm-demo` | on, nothing merged by tier 2 | no shift from labels |
+| `saucedemo` | on, 4 flows merged by tier 2 | no shift expected; a tier-2 merge of a borderline pair is the only way |
+| `amfit` | on, 3 flows merged by tier 2 | the same |
+
+(`saucedemo` and `orangehrm-demo` differ from their baselines on `main` already; that is the next task.)
+`state.json` keeps each flow's `summary` (labels): old values stay there until a run records over it.
+
+### Labels
+
+Field names only, everywhere (`describe_action` no longer has a mode with values); choice options read from the form
+follow the same rule.
+
+### Found on the way, larger than the labels: `flows.json` embeds the config, credentials included
+
+`RunResult.to_json` writes `config` as it is, so every saved run holds the passwords and card numbers of its config
+in plain text. Not fixed here: `rerun`, `footprint` and the web UI's resume read those values back from
+`flows.json`, so removing them changes how a replay gets them. **Design, waiting for the reviewer:**
+
+- `flows.json` keeps the credential key names, with the values replaced by a marker; it records the path of the
+  config file it came from (`config_file`, a path, nothing else).
+- `rerun` and the other commands that drive a browser from a saved run read the values from that file, or from
+  `--config`; with neither, they stop with a message naming the keys that are missing. Never a silent synthetic value.
+- The web UI keeps the values in memory for the runs it started; after a restart it asks for the config again.
+- Old `flows.json` files still work: values present in them are used, with a note that the file holds secrets.
+- Open for the reviewer: a value the **page** shows back (a user name in a welcome banner, a GET form's query in a
+  URL, an `alert()`) reaches titles, URLs and messages. Proposed: replace every `password` and card value in all
+  written text; for logins only in URLs, dialogs and validation messages, because a short login ("Admin") is also
+  a menu label.
+
+`tests/test_no_values.py` checks everything a crawl and a handoff write **except** that `config` block, and pins the
+block itself with a strict `xfail`, which starts failing the day it is fixed. It does not cover a page that echoes
+a value.
+
+`report.html` printed `personas[].credentials` in its footer (only the top-level `credentials` was left out). Fixed.
+
+### `handoff` exit codes
+
+`rejected` 1 (as before), `blocked` 4 (was 0); 2 and 3 keep their meaning. In `README.md`.
+Still 0, and the scenario did not finish either: a step with **no effect**, and a step that failed with an error
+(an older behaviour). Not changed without a word from the reviewer.
+
+### Flows a replay cannot follow
+
+`rerun.json` has `cut_short`: every unique flow of the reference run with a step judged `rejected`, `blocked` or
+`no-effect`, in the replay set or not, with the step, the reason, how many steps are not replayed and, for a
+handoff, the scenario steps that never ran. `verify.json` carries the list and both commands print it.
+
+### Accepted limitations, recorded
+
+- `rejected` by the server needs **all** answered non-GET requests to be 4xx/5xx: one 2xx among them reads as `ok`.
+- A success message with `role="alert"` and no request at all reads as `rejected`.
+- A purely visual change with no request and no text or field change reads as `no-effect`.
+
+### Open (in addition to the list above)
+
+- OrangeHRM: "Click Login" replays on the `<h5>Login` heading instead of the button.
+- `tests/test_step_effect.py::test_a_slow_answer_is_never_no_effect[600-...]` failed once (the start page of the
+  local server did not load, `_run_path` returned nothing) and passed on the rerun.
+- Next task, after the merge: `saucedemo` and `orangehrm-demo` diverge from their baselines on `main`: triage every
+  difference, then rebase with reasons.

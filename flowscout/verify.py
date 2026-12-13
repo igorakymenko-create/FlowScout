@@ -361,6 +361,7 @@ def verify(controls: list[dict], fault: dict) -> dict:
                     "impacts": {p: {i: sum(1 for f in flows if f["prediction"] == p and f["impact"] == i) for i in IMPACTS}
                                 for p in ("touched", "unknown", "negative")}},
         "flows": flows,
+        "cut_short": fault.get("cut_short") or [],      # reference flows no run of this experiment could follow
     }
 
 
@@ -393,4 +394,5 @@ def render(doc: dict) -> list[str]:
                        + (f" | {len(f['cascade_steps'])} later step(s) not reached: its cascade" if f["cascade_steps"] else ""))
         elif f["verdict"] == "unknown":
             out.append(f"  flow {f['flow_id']}: unknown - {f['why_undetermined']}")
+    out += [f"  {line}" for line in rerun_mod.cut_short_lines(doc.get("cut_short") or [])]
     return out

@@ -918,20 +918,21 @@ def classify_menu_kind(el_meta: dict) -> str | None:
     return None
 
 
-def describe_action(el_meta: dict, fill_summary: dict | None, kept: int = 0, names_only: bool = False) -> str:
+def describe_action(el_meta: dict, fill_summary: dict | None, kept: int = 0) -> str:
     """Human-readable description of an interaction, for the flow report.
     Raw element text alone ("Sauce Labs Backpack", "Open Menu") reads as
     ambiguous -- readers can't tell if that's a link being followed, a
     button being pressed, or a form being submitted. Name the verb, and
-    for form submissions, name what was actually filled in (masking
-    passwords) so e.g. login steps show which account was used."""
+    for form submissions, name the fields that were filled or chosen --
+    never their values: a label goes into every report and state file, and
+    what was typed can be a password or a card number."""
     if el_meta.get("tag") == "direct-nav":
         return f'Open URL directly: "{el_meta.get("text") or el_meta["href"]}"'
     text = el_meta.get("text") or el_meta.get("dataTest") or el_meta.get("id") or el_meta.get("tag", "element")
     if fill_summary is not None:
         parts = []
         if fill_summary:
-            parts.append(", ".join(k if names_only else f'{k}="{v}"' for k, v in fill_summary.items()))
+            parts.append(", ".join(fill_summary))
         if kept:
             parts.append(f"{kept} field{'s' if kept > 1 else ''} kept as the page had them")
         if parts:

@@ -2448,7 +2448,7 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
 def _record_handoff_step(t: Transition, result: "PathResult") -> None:
     meta = json.loads(t.replay_meta) if t.replay_meta else {}
     if result.fill_summary is not None:
-        t.action_label = describe_action(meta, result.fill_summary, result.fields_kept, names_only=True)
+        t.action_label = describe_action(meta, result.fill_summary, result.fields_kept)
         t.form_fields = list(result.fill_summary)
     _apply_verdict(t, result)
     t.response_status = result.response_status
@@ -2458,10 +2458,11 @@ def _record_handoff_step(t: Transition, result: "PathResult") -> None:
     t.opened_new_page = result.opened_new_page
 
 
-def rejected_handoff_steps(run: RunResult) -> list[str]:
-    """The details of the scenario's steps that were rejected: what makes a plain `handoff` exit non-zero."""
+def handoff_stops(run: RunResult, verdict: str) -> list[str]:
+    """The details of the scenario's steps that ended it with `verdict`: what makes a plain `handoff` exit
+    non-zero (cli.HANDOFF_EXIT)."""
     return [c.detail for c in run.checkpoints
-            if c.message.endswith("the step did not happen (rejected); the scenario stops here")]
+            if c.message.endswith(f"the step did not happen ({verdict}); the scenario stops here")]
 
 
 def run_handoff_scenario(config: dict) -> RunResult:

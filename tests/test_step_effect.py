@@ -287,14 +287,14 @@ def _scenario(url, path, **config):
 
 @pytest.mark.parametrize("path,outcome", [("/browser", "rejected"), ("/nothing", "no-effect")])
 def test_a_handoff_stops_at_a_step_that_did_not_happen(url, path, outcome):
-    from flowscout.crawler import rejected_handoff_steps, run_handoff_scenario
+    from flowscout.crawler import handoff_stops, run_handoff_scenario
     run = run_handoff_scenario(_scenario(url, path))
     assert len(run.flows) == 1
     step = run.flows[0].transitions[-1]
     assert step.outcome == outcome and step.form_fields and step.detail
     assert [c.message for c in run.checkpoints if "did not happen" in c.message] == [
         f"handoff step 1/2: the step did not happen ({outcome}); the scenario stops here"]
-    assert bool(rejected_handoff_steps(run)) == (outcome == "rejected")
+    assert bool(handoff_stops(run, outcome)) and not handoff_stops(run, "blocked")
 
 
 def test_a_handoff_step_records_field_names_and_validation_errors_and_no_values(url):

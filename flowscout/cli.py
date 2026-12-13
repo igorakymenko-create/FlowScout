@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import blast, build_info, codegen, heat, project_state, rerun, state_rebase
 from .change_detection import detect_changes
-from .crawler import crawl, rejected_handoff_steps, run_footprint_pass, run_handoff_scenario
+from .crawler import crawl, handoff_stops, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from . import run_notes
@@ -135,17 +135,23 @@ def cmd_crawl(args) -> None:
     _finish_run(run, args)
 
 
+# A plain `handoff` whose scenario a judged step cut short: its exit code says which way. 2 is a usage error and
+# 3 a run that did not finish or never reached the application, as everywhere in this CLI.
+HANDOFF_EXIT = {"rejected": 1, "blocked": 4}
+
+
 def cmd_handoff(args) -> None:
     _one_state_mode(args)
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     print(f"[flowscout] running handoff scenario ({len(config['handoff']['steps'])} step(s)) ...", file=sys.stderr)
     run = run_handoff_scenario(config)
     _finish_run(run, args)
-    rejected = rejected_handoff_steps(run)
-    if rejected:
-        for detail in rejected:
-            print(f"[flowscout] handoff: a step was not carried out: {detail}", file=sys.stderr)
-        sys.exit(1)         # reports were written; a CI job must not read a rejected step as a passed scenario
+    for verdict, code in HANDOFF_EXIT.items():
+        stops = handoff_stops(run, verdict)
+        for detail in stops:
+            print(f"[flowscout] handoff: a step was not carried out ({verdict}): {detail}", file=sys.stderr)
+        if stops:
+            sys.exit(code)  # reports were written; a CI job must not read a cut-short scenario as a passed one
 
 
 def cmd_gap(args) -> None:
@@ -456,6 +462,8 @@ def cmd_rerun(args) -> None:
           + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) + f" -> {out / 'rerun.json'}", file=sys.stderr)
     for note in doc["notes"]:
         print(f"[flowscout] rerun: note: {note}", file=sys.stderr)
+    for line in rerun.cut_short_lines(doc["cut_short"]):
+        print(f"[flowscout] rerun: {line}", file=sys.stderr)
     print(f"[flowscout] rerun: footprint: {doc['otel_status']}", file=sys.stderr)
     if doc["run_status"] != "complete":
         print(f"[flowscout] rerun: {doc['run_status']}", file=sys.stderr)

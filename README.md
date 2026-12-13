@@ -272,6 +272,16 @@ Open `runs/demo/report.html` when it finishes — every flow the crawler
 actually found, each one matched against those 10 test cases and
 marked covered, partially covered, or a gap.
 
+## `handoff` exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | The command ran. A scenario step that had no effect, or that failed, is a checkpoint in the report and does not change the code |
+| 1 | A step was **rejected** (by the browser, the page or the server): the scenario stopped there |
+| 2 | Usage error |
+| 3 | The run did not finish, or never reached the application |
+| 4 | A step was **blocked** by the network guard: the scenario stopped there |
+
 ## Baseline and check runs (`--no-state`)
 
 Every `crawl` / `handoff` is compared with the previous runs of the same
