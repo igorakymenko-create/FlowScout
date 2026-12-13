@@ -762,8 +762,44 @@ _DISCOVER_JS = r"""
             || el.getAttribute('placeholder') || el.tagName;
         validationSignals.push('invalid-field:' + name);
     }
+    // An alert nobody can SEE carries no page state: it speaks to a screen reader (a router's announcer holds the
+    // document title, a heading or nothing, depending on how and when the page was reached, which made one page two
+    // states). Not seen: not rendered, visibility hidden, opacity 0, clipped to nothing, 1 px or less with its
+    // overflow hidden, or wholly off the page to the left or above -- on the element or an ancestor, through shadow
+    // roots. Below the fold is seen. Anything that cannot be measured counts, as before.
+    function up(el) { return el.parentElement || (el.getRootNode && el.getRootNode().host) || null; }
+    function clippedAway(st) {
+        const rect = /^rect\(([^)]*)\)$/.exec(st.clip || '');
+        if (rect) {
+            const [t, r, b, l] = rect[1].split(/[ ,]+/).map(parseFloat);
+            if (r - l <= 1 || b - t <= 1) return true;
+        }
+        return /^(inset\((50|[6-9]\d|100)%|circle\(0(px|%)?[ )])/.test(st.clipPath || '');
+    }
+    function seen(alert) {
+        try {
+            const own = getComputedStyle(alert);
+            if (own.visibility !== 'visible') return false;
+            if (own.display !== 'contents' && !alert.checkVisibility()) return false;     // also a closed <details>
+            let fixed = false, escaping = false, outOfFlow = false;
+            for (let el = alert; el && el !== document.body && el !== document.documentElement; el = up(el)) {
+                const st = getComputedStyle(el);
+                if (st.display === 'none' || st.opacity === '0' || clippedAway(st)) return false;
+                if (escaping && st.position !== 'static') escaping = false;      // the containing block is reached
+                if (!fixed && !escaping && st.display !== 'contents' && st.overflow !== 'visible') {
+                    const box = el.getBoundingClientRect();
+                    if (box.width <= 1 || box.height <= 1) return false;
+                }
+                fixed = fixed || st.position === 'fixed';
+                escaping = escaping || st.position === 'absolute';
+                outOfFlow = outOfFlow || st.position === 'fixed' || st.position === 'absolute';
+            }
+            const box = alert.getBoundingClientRect();
+            return !(outOfFlow && (box.right + window.scrollX <= 0 || box.bottom + window.scrollY <= 0));
+        } catch (e) { return true; }
+    }
     for (const el of queryAllDeep(document, '[role="alert"]')) {
-        const msg = fullErrorText(el.innerText || '');
+        const msg = seen(el) ? fullErrorText(el.innerText || el.textContent || '') : '';
         if (msg) validationSignals.push('alert:' + msg);
     }
     // :user-invalid (NOT plain :invalid) -- verified live: :invalid
@@ -1307,6 +1343,36 @@ def structural_form_risk(el: dict, allowed=None) -> str:
     return f"a button of a form that may send data (it does not say method=get), not named by the allow-list{named}"
 
 
+# The stable wait watches the URL, the title and the number of controls: an alert animating in changes none of them,
+# and measured half way it has no size yet. Only the finite animations of alerts that hold a text are waited for.
+_ALERTS_APPEARED_JS = r"""
+(maxWait) => {
+    const alerts = [];
+    const walk = root => {
+        for (const el of root.querySelectorAll('*')) {
+            if (el.getAttribute('role') === 'alert' && el.textContent.trim()) alerts.push(el);
+            if (el.shadowRoot) walk(el.shadowRoot);
+        }
+    };
+    walk(document);
+    if (!alerts.length) return;
+    return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const running = [];
+        for (let el of alerts) {
+            for (; el; el = el.parentElement || el.getRootNode().host) {
+                for (const a of el.getAnimations()) {
+                    const end = a.effect ? a.effect.getComputedTiming().endTime : Infinity;
+                    if (end !== Infinity) running.push(a.finished.catch(() => {}));
+                }
+            }
+        }
+        Promise.race([Promise.all(running), new Promise(r => setTimeout(r, maxWait))]).then(done);
+    })));
+}
+"""
+ALERT_APPEAR_MS = 1500
+
+
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                          exclude_patterns: list[str] | None = None,
                          excursion_domains: list[str] | None = None, block_forms: bool = False, form_allowed=None
@@ -1377,6 +1443,10 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     validation_signals: list[str] = []
     captcha_signals: list[str] = []
     for frame in page.frames:
+        try:
+            frame.evaluate(_ALERTS_APPEARED_JS, ALERT_APPEAR_MS)
+        except Exception:
+            pass  # the wait is a courtesy: the frame is still read below
         try:
             payload = frame.evaluate(_DISCOVER_JS)
         except Exception:
