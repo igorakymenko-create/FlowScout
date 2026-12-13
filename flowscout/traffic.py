@@ -525,6 +525,8 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
         sections, missing = traffic_components.read_components(
             backend, pieces, opts.kinds, {opts.service, *([gateway_name] if gateway_name else [])}, opts.tolerance)
         doc.update(sections)
+        if gateway_name and "services" in sections:
+            doc["services"]["entry"]["gateway"] = gateway_name      # the map says more of the gateway than of an entry service
         if missing:
             doc["kinds_missing"] = missing
     if applied:

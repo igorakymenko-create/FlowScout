@@ -8071,6 +8071,7 @@ As expected: routes and `cart` exact, the exclusion takes out exactly batch B, n
 - **C4 (window exclusion): met** (table above).
 - **C5:** shown on recorded and synthetic responses only, as expected; there is no damaged live store.
 - **C6 (map): met** on the C3 file, drawn over the crawl and handoff runs of the earlier map (not on a new crawl): load and rank in every component box (`flagd`: "load not counted"), callers in the database boxes, `accounting`, `fraud-detection` and `telemetry-docs` in the separate block.
+  *Correction (2026-12-12):* "the separate block" was an HTML table UNDER the map, outside the drawing. `accounting`, `fraud-detection` and `telemetry-docs` were not on the map itself, `accounting` had no line to `postgresql`, and "met" overstated what a reader sees. C7 showed it (below); they move onto the canvas.
 - **C7: not done.** The screenshot (`map_c3.png`) has not been answered by the operator.
 - **Demo config check (one crawl of `configs/otel-demo-shop.json`, `--no-state`): 0 blocked; my expectation was wrong in two places.** The guard says `off (allow_mutating is not false)`, not the words I wrote. The crawl has **no `Add To Cart` and no `Place Order` step**: `Add To Cart` was found twice and cut by the breadth limit. The only earlier run of this config (2026-12-06) has neither step; those steps on the map come from the handoff scenario. No handoff was run now.
 - Demo: 22 flags off; containers stopped by name, `tempo` exit 0; Docker Desktop stopped.
@@ -8165,3 +8166,162 @@ the `otel-demo-shop` state will differ, because the config crawls more.
   guard does bring: Playwright disables the HTTP cache while routing is on, so a
   multi-step replay downloads more. A candidate, not a finding. Temporary folders
   of other sessions were not searched.
+
+## Plan item 16, before merge: "with a caller" is said only of spans that have a parent (expectations)
+
+The review: "4640 requests with a caller" is false for `flagd`, 3110 of them
+have no parent span. Change of **wording only**: what is counted, compared,
+left out or passed stays as it is. The split comes from two grouped counts,
+`{kind=server && nestedSetParent<0}` (no parent span) and
+`... nestedSetParent>=0` (a parent span id), which must add up to all server
+spans; if they do not, the sentence says the split could not be established.
+Checked in the store before writing this: roots, `>0` and `=0` add up in two
+windows, and the `=0` spans looked at all carry a parent id. Spans of the
+operations already shown apart (health checks) are not counted again.
+
+Expected on the stored C3 window: every count, check and exclusion identical;
+one sentence changes, `flagd`'s: about 1534 with a caller, 3110 without a
+parent span, mostly `ResolveBoolean` (3106). The tool names the operation, not
+the flag or `product-catalog`: those came from reading child spans and the
+demo's source, and are not a general rule.
+
+**Result: met for counts, not quite for "one sentence".** The stored C3 window
+re-read: every count, check, exclusion, database and queue row identical.
+`flagd` now reads "4644 requests: 1534 with a caller, 3110 without a parent span
+(mostly flagd.evaluation.v2.Service/ResolveBoolean: 3106), but its callers
+(cart, frontend-proxy, payment) sent 1471". The list and the sum differ from the
+first read (ad, cart, fraud-detection, frontend-proxy, payment; 1470): which
+callers are known **depends on which traces the sample got**, so a caller with
+one request (`ad`, `fraud-detection`) can be seen in one read and not in the
+next. That is how the method works, not this change; I had not seen it before.
+The number of requests is now the whole count (4644, it was written as 4640 with
+a caller). The map redrawn from it shows the same picture as `map_c3.png`.
+Tests: 4 new (5 cases), 12 mutations killed; the recorded real answers
+re-recorded, their only differences are this sentence and the query text. A
+first mutation run was void (one new test was red from a wrong expectation of
+mine) and was repeated on a green suite.
+
+### 19 of 36 crawl flows `blocked`: not new
+
+Same crawl limits (depth 3, breadth 6, 40 flows, link clusters), earlier demo
+runs: 50, 45, 47, 28, 47, 45, 38 and 56 % blocked (the last is the crawl behind
+the C3 map, 20 of 36). Now 53 % (19 of 36: 17 replay errors, 2 depth limit) and
+52 % (21 of 40). Within the earlier range, and the same kind: replay errors
+first.
+
+### Did the earlier Place Order steps really order? Yes
+
+The false `ok` was looked for in every saved run of this work (flows, blast and
+rerun files). Rerun files of the fault experiments: the step ran 28 times, all
+with `POST /api/checkout` (23 x 200, 5 x 422). It did not run twice, both
+already reported as such: `valkey-cart` stopped (button not found) and
+`product-catalog` stopped on the scenario (step not reached). Scenario and blast
+reference runs: 29 x 200, 2 x 422, 1 x 500 (the known `kafka` accident), 8 with
+the request sent and no answer inside the wait (7 and 8 December, the short
+wait already recorded). The only runs with no request are the three of today.
+**No earlier conclusion about checkout faults is affected.** Why the same code
+did not overwrite the card fields on 8 to 10 December and does so today is still
+not established.
+
+### `net::ERR_NO_BUFFER_SPACE`: closed as a one-off
+
+1 of 38 saved `amfit` runs, the first guarded run was clean. Closed by the
+reviewer; watch for it in later runs.
+
+## Planned: judge a step by what happened, and stop overwriting prefilled values
+
+A separate task, **design before code**. Two faults found on the demo's order
+form: (1) the form filler replaces values the page had already filled in, here a
+valid card number and CVV; (2) a submit that the browser's validation stops is
+recorded as `ok`. The outcome of a step must be judged by what happened
+(navigation, request, validation state), not by the click having been made. It
+changes behaviour for every project, so the design has to say what happens to
+saved baselines.
+
+### After the merge of PR #20 (`main` at 52a13bf): expectations written BEFORE the run (2026-12-12)
+
+PR #20 was merged at `445fac7`. The last commit of that branch, `10c1395` (the
+map must not say "with a caller" of requests without a parent span), was made
+after the push and **is not in `main`**: `main` still prints the wrong sentence.
+It is merged into this branch (`map-reading`).
+
+Code hash of `main` 3488d392b8aa, `amfit` `last_built_by` dcd082131b3e: one
+verification run with `--state-readonly`, code of `main` (this branch adds only
+this text so far), `projects/` hashed and copied first. PR #20 changes the
+traffic reader, the map and the demo config, not the crawler, so the run should
+equal the last good one (`base18`, second run): **64 states, 141 flows (37
+unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0
+missing**, 0 non-GET with a 2xx, blocked third-party pings only, about 12
+minutes, `projects/amfit/` byte for byte unchanged. `saucedemo` and
+`orangehrm-demo` are not run.
+
+**Result: as expected.** Run at `1507251` (code of `main`, 3488d392b8aa, clean
+tree), started 2026-12-13 04:46:11Z, exit 0: 64 states, 141 flows (37 unique / 61
+duplicate / 43 blocked), 0 checkpoints, the same flows and statuses as `base18`
+run 2; **0 new, 0 changed, 0 missing**; 10 non-GET requests blocked, all
+third-party pings (`pagead2.googlesyndication.com`, `csp.withgoogle.com`), 0 let
+through; `projects/amfit/` byte for byte unchanged. **Baselines checked, no
+rebase, at merge commit 52a13bf** (`amfit` only).
+
+### C7 result (Igor, `map_c3b.html`, without help, 2026-12-12): failed, 0 of 3 fully correct
+
+1. Busiest service: answered `frontend-proxy` (expected `product-catalog`, the busiest after entry services). Clicking `frontend-proxy` showed no database and no step, and the map did not say why.
+2. Busiest database: `postgresql`, correct. Who uses it: "only `product-catalog`", read from where the thick line meets the "used by every page" block; `accounting` not found.
+3. Services with traffic and no crawled step: answered "none" (expected `accounting`, `fraud-detection`, `telemetry-docs`): they were only in the table under the map. Services in "used by every page" looked unconnected to any step.
+
+Key findings were not used.
+
+### Map after C7: decisions, written BEFORE the code (2026-12-12)
+
+- **A. Key findings** stay at the top under the title, made the most prominent block ("Key findings: the answers, read first"), and the three load answers come first. The service line reads `Busiest after entry services (frontend-proxy, frontend): product-catalog, N requests in M min.`; the rule that defines "entry" moves out of the sentence into the entry box's tooltip and panel.
+- **B. Entry.** The traffic file gets one new field, `services.entry.gateway` (the gateway the reader already determines). The map says `entry — all browser traffic passes through it` **only on the gateway, and only when every named request of the observed steps passed through it**; else `entry — the gateway`; any other entry service says `entry service`. Reason: `frontend` is an entry service and is on 38 of 42 named requests (images do not pass it), so the sentence would be false there. The block's old header "entry: every request passes through" was already false for the same reason and becomes "entry: on the path of most requests". The gateway's panel says why it has no line to a database and no step of its own.
+- **C. Database box:** `used by: product-catalog N, accounting M` in the box. In the block every service gets its own box and its database lines start at that box's edge.
+- **D. Canvas group** "Seen in production traffic — no crawled step reaches them", at the bottom of the drawing, across the services and databases columns, a dashed frame; boxes with load in words and a bar; `accounting` has its line to `postgresql`; selecting a database keeps its callers there lit. No consumer lines: the map draws none for any consumer; the box says what it reads from the queue. The table stays.
+- **E.** The block says these services serve every step, so no line leads from a single step to them.
+- **Not changed, a risk for question 1:** `frontend-proxy` still says `1st of 14 services` in its box; the rank counts entry services.
+
+**Expected from the repeat of C7:** 1: `product-catalog`; 2: `postgresql`, used by `product-catalog` and `accounting`; 3: `accounting`, `fraud-detection`, `telemetry-docs`.
+
+**Built (2026-12-12), checked on the C3 data; C7 not repeated yet.** Commits
+`0150ac8`, `9cc8181`, `813aa43`; 1289 tests; 23 mutations of the new branches,
+all killed. Files for the operator: `map_c7.html`, `map_c7.png`
+(`FlowScout-review/c7-repeat/`), drawn from the same two runs as `map_c3b` and
+`c3c.json`: the C3 window read again from the same store, every count the same,
+plus `services.entry.gateway`.
+
+- Two defects of the first build, seen only on the screenshot of real data and
+  fixed with a test each: the group's frame was filled and hid `accounting`'s
+  line to `postgresql`; a selection dimmed the boxes of the "every page" block
+  but not the words in them. A browser test also found that the words inside a
+  new box swallowed its click.
+- The group is at the bottom of the drawing, below the services column: on the
+  demo a reader has to scroll to it. The third key finding names its services.
+- The demo's `tempo` was started to read the window and ended `Exited (137)`
+  (a kill is the usual end of `docker stop` for it, see the demo notes). I did not
+  run `check_store.py` after that start, as those notes require; run at the next
+  start (2026-12-13): **store OK**, the known window counts as recorded, the C3
+  window reads the same as `c3c.json` (only the build fields differ). That stop
+  ended 137 too.
+- The code hash differs from `main`: a verification run of `amfit` is due after
+  the merge.
+
+### Igor's review of `map_c7`: decisions, written BEFORE the code (2026-12-13)
+
+1. The table of unreached components under the map goes; its two sentences that are not a duplicate (nothing here says "unused"; which kinds the file could not count) stay.
+2. Every queue edge the traffic file knows is drawn: producer → queue and queue → consumer (a line of the queue's colour, with a legend entry). A producer that no crawled step reaches gets a box in the group. The same rule for database calls the file knows and no footprint has. Selecting a queue keeps its consumers lit.
+3. Every service box with no database and no queue says `no database or queue calls seen` (not only `telemetry-docs`). Not said when the file did not count databases or queues, left a whole one out, or left this service out of one.
+4. Entry services say `entry` where the others say their rank; the others are ranked among non-entry services. The gateway keeps its "all browser traffic" mark, a second entry service needs no mark beside the word `entry`.
+5. A button, off by default, draws lines from the "used by every page" services to every step **with backend data** (a grey step has no footprint to draw from). The panel says a failure here **can** affect every step, and that only a fault test shows what it does: the word asked for was "affects", and nothing measured shows that (`image-provider` failing would not stop a button).
+
+**Built as decided** (`6d473f6`): 1298 tests; 26 mutations of the new branches,
+all killed (two survived the first pass: nothing covered a service that only
+reads a queue, and the note about an uncounted kind was asserted too weakly; a
+test each). `map_c7.html` / `.png` redrawn from the same inputs, buttons off.
+C7 on it is Igor's; not answered yet. After the merge: `amfit` verification run
+with `--state-readonly`.
+
+**The database box says `calls by:`, not `used by:`** (the words of the review).
+A reader added the box of `product-catalog` (3969 requests it received) to
+`accounting`'s 31 and missed one of the database's 3999: the box of a database
+counts calls made to it (3968 + 31). Why the two numbers of `product-catalog`
+differ by one was not looked into.

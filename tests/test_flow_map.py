@@ -89,8 +89,9 @@ def test_components_every_observed_step_touches_are_critical_and_drawn_without_l
     data = build()
     assert data["critical"] == {"entry": [], "business": [], "every": ["service:flagd", "service:frontend"]}     # no by_call: one group
     html = flow_map.render(data)
-    assert "used by every page" in html and "touched by every observed step" in html and "affects" not in html.split("<svg")[1].split("</svg>")[0]
-    assert not re.search(r'<path class="edge[^"]*" data-a="s\d+" data-b="service:(frontend|flagd)"', html)
+    assert "used by every page" in html and "these serve every step; their lines" in html and "affects" not in html.split("<svg")[1].split("</svg>")[0]
+    assert not re.search(r'<path class="edge(?! every)[^"]*" data-a="s\d+" data-b="service:(frontend|flagd)"', html)
+    assert re.search(r'<path class="edge every" data-a="s\d+" data-b="service:flagd"', html)
 
 
 def test_a_run_with_fewer_than_five_observed_steps_has_no_critical_block():
@@ -602,15 +603,15 @@ def test_a_critical_component_is_drawn_once_and_the_database_is_marked_in_its_co
     assert "critical: every page needs it" in html
     assert ">page assets</text>" in html and ">0/18</text>" not in html          # image-provider: reached by the page's own requests, not "0 of 18"
     assert html.count('data-comp="service:product-catalog"') == 1        # a critical service: the block row, no box in the column
-    assert "entry: every request passes through" in html and "business: every page needs it" in html
-    assert not re.search(r'<path class="edge[^"]*" data-a="s\d+" data-b="service:(frontend|product-catalog|gateway)"', html)
+    assert "entry: on the path of most requests" in html and "business: every page needs it" in html
+    assert not re.search(r'<path class="edge(?! every)[^"]*" data-a="s\d+" data-b="service:(frontend|product-catalog|gateway)"', html)
 
 
 def test_the_line_to_a_database_starts_at_the_row_of_its_critical_service():
     html = flow_map.render(flow_map.build([("r", split_run(), "d")]))
     edge = re.search(r'data-a="service:product-catalog" data-b="db:postgresql@pg:5432" d="M(\d+),(\d+(?:\.\d+)?) ', html)
     row = re.search(r'data-comp="service:product-catalog" x="\d+" y="(\d+)"', html)
-    assert edge and row and int(edge.group(1)) == flow_map.SVC_X + flow_map.SVC_W and float(edge.group(2)) == int(row.group(1)) - 4
+    assert edge and row and int(edge.group(1)) == flow_map.SVC_X + flow_map.SVC_W - 4 and float(edge.group(2)) == int(row.group(1)) - 4
 
 
 def test_selecting_follows_the_pairs_wherever_the_service_is_drawn():

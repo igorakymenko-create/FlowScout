@@ -211,8 +211,14 @@ verify quickly — it doesn't replace knowing what to point it at.
   metrics, or whose callers' spans do not add up to its requests, is left out (on
   the demo: `flagd`); a service called only from outside the application has nothing to be
   checked against. `map --heat` shows each component's load in words with its
-  rank, a neutral bar, the callers inside a database box, and a block for
-  traffic on no crawled route.
+  rank (entry services say "entry"; the rest are ranked among themselves), a
+  neutral bar, every caller with its count inside a database box, the gateway
+  marked, a line for every database call and for every queue from its producers
+  and to its readers, and, as a group of its own on the map, what has traffic and
+  no crawled step reaches. The lines from the steps to the services every page
+  uses are hidden until a button shows them. The busiest service after the entry
+  services, the busiest database and the unreached services are the first key
+  findings.
 - **Runs scripted multi-actor scenarios** (`flowscout handoff`, or the
   step-by-step builder in the local UI) for workflows no single
   autonomous persona can complete alone — an admin
