@@ -8312,3 +8312,10 @@ plus `services.entry.gateway`.
 3. Every service box with no database and no queue says `no database or queue calls seen` (not only `telemetry-docs`). Not said when the file did not count databases or queues, left a whole one out, or left this service out of one.
 4. Entry services say `entry` where the others say their rank; the others are ranked among non-entry services. The gateway keeps its "all browser traffic" mark, a second entry service needs no mark beside the word `entry`.
 5. A button, off by default, draws lines from the "used by every page" services to every step **with backend data** (a grey step has no footprint to draw from). The panel says a failure here **can** affect every step, and that only a fault test shows what it does: the word asked for was "affects", and nothing measured shows that (`image-provider` failing would not stop a button).
+
+**Built as decided** (`6d473f6`): 1298 tests; 26 mutations of the new branches,
+all killed (two survived the first pass: nothing covered a service that only
+reads a queue, and the note about an uncounted kind was asserted too weakly; a
+test each). `map_c7.html` / `.png` redrawn from the same inputs, buttons off.
+C7 on it is Igor's; not answered yet. After the merge: `amfit` verification run
+with `--state-readonly`.
