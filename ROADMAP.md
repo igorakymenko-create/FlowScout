@@ -8444,3 +8444,19 @@ As predicted: `amfit` 63 states (the `/en/generator` pair, which expanded no flo
 **Planned after this branch, separately:** rebase the demo's baseline (`otel-demo-shop`), which differs since `826c3c5` changed its config on purpose.
 
 **Result (2026-12-13 17:15:34Z, code of `264e986`, clean tree, exit 0, kept in `FlowScout-review/base23/`): as expected except one status.** 63 states, 141 flows, 0 checkpoints, **0 new, 0 changed, 0 missing**, no step carries any `validation_errors`, 2 non-GET blocked (third-party pings), `projects/amfit/` byte for byte unchanged. Statuses **37 unique / 62 duplicate / 42 blocked** (expected 37 / 61 / 43): one flow, `... > Open "Start Workout"` ending on `/en/generator`, was `blocked` in `base20` because it ended in the announcer's second copy of that page, taken as new at the depth limit; it now ends in the known state and is a duplicate. It follows from the merge I predicted; I had copied `base20`'s statuses. The only difference in flows from `base20`. No rebase.
+
+### After the merge of PR #23 (`main` at c168ccb, 2026-12-13)
+
+`main`'s code hash `d6f12aaa6ad9` **equals** that of the `amfit` run made on the branch at `264e986` (`base23`: 63 states, 141 flows, 0 new / 0 changed / 0 missing, project folder unchanged): **code hash unchanged by the merge, no new run; baselines checked, no rebase, at merge commit c168ccb** (`amfit`).
+
+### Demo baseline (`otel-demo-shop`): the rebase, plan and expectations written BEFORE the runs
+
+The state holds 2 identities, both plain navigation, from one crawl of 2026-12-06 with the old config (`max_states` 12, `max_flows` 12). Since then both the config (`826c3c5`, `c34d654`) and the crawler changed. To attribute each difference, not argue it:
+
+| Run | Config | Code | Its differences show |
+|---|---|---|---|
+| A | before `826c3c5` | `main` | against the state: what the CRAWLER changed since 12-06 (neither cause asked for) |
+| B1, B2 | current | `main` | the new baseline, and whether two runs agree |
+| C | current | `9e0d390` (before the announcer fix) | against B: what the announcer fix changed |
+
+All with `--state-readonly` (C: `--no-state`), 22 flags off, no load generator. **Expected:** A: 0 new / 0 changed / 0 missing; if not, the rebase stops and is reported. B against the state: 2 changed, 7 or so new, 0 missing (as the stored run at `c34d654`), from the config; B1 and B2 the same identities. C: the same identities as B, up to 2 more states. **Rebase only if** every difference is attributed to the config or the announcer fix and B1 and B2 agree. The source is a crawl only: `handoff` writes into the same state, and its two identities would then read as "missing" in every later crawl.
