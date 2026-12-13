@@ -193,7 +193,7 @@ def _observation(o) -> dict:
     return {"api_calls": o.api_calls, "api_calls_truncated": o.api_calls_truncated, "trace_ids": o.trace_ids,
             "trace_note": o.trace_note, "own_trace_id": o.own_trace_id, "response_status": o.response_status,
             "state_fp": o.state_fp, "url_pattern": o.url_pattern, "validation_errors": o.validation_errors,
-            "captcha_detected": o.captcha_detected, "state_note": o.state_note,
+            "captcha_detected": o.captcha_detected, "state_note": o.state_note, "outcome": o.verdict,
             "backend_footprint": None}
 
 

@@ -135,7 +135,7 @@ class Transition:
     action_norm_signature: str
     risk: Risk
     risk_reason: str = ""
-    outcome: str = "ok"       # ok | revisit | skipped | error | blocked
+    outcome: str = "ok"       # ok | revisit | skipped | error | blocked | rejected | no-effect
     detail: str = ""
     replay_meta: str = ""      # JSON descriptor of the element, used to relocate it on replay
     # Field NAMES only (e.g. "user-name", "password") when this step filled

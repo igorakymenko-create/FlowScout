@@ -123,6 +123,8 @@ def _flow_steps_html(flow, states: dict) -> str:
             outcome_note = f' <span class="step-note">→ back to an already-explored state{dest}</span>'
         elif t.outcome == "error":
             outcome_note = f' <span class="step-note step-error">→ error: {_esc(t.detail[:140])}</span>'
+        elif t.outcome in ("rejected", "no-effect") or (t.outcome == "blocked" and t.detail):
+            outcome_note = f' <span class="step-note step-error">→ {_esc(t.detail or t.outcome)}</span>'
         elif t.outcome == "blocked":
             # Set only by a CAPTCHA/challenge detection (crawler.py's
             # captcha_detected handling) -- the flow's own card already
@@ -135,6 +137,8 @@ def _flow_steps_html(flow, states: dict) -> str:
         # additive to whatever outcome_note already says, not a replacement.
         # A same-domain link landing on a 404/5xx was previously completely
         # invisible: same fingerprint shape as any other new page.
+        if t.outcome in ("ok", "revisit") and t.detail:          # an unanswered or failed submission
+            outcome_note += f' <span class="step-note">→ {_esc(t.detail)}</span>'
         if t.response_status is not None and t.response_status >= 400:
             outcome_note += (
                 f' <span class="step-note step-error">→ page returned HTTP {t.response_status}</span>'

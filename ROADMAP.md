@@ -8581,3 +8581,70 @@ baseline with `--state-readonly`, differences attributed before any rebase.
 1. Should a `handoff` with a `rejected` step also exit non-zero? Proposed: yes.
 2. `no-effect` can be legitimate (copy to clipboard). Report it, without a
    checkpoint in `crawl`? Proposed: yes.
+
+### Approved (2026-12-13), with these additions, and built
+
+(a) a submit the network guard stops is `blocked`; (b) `handoff` exits non-zero
+on `rejected` only in a plain run, a `rerun` records it and goes on; (c)
+`no-effect` means nothing observable within the stable-wait window and a slow
+answer is never that; (d) `no-effect` in a crawl is only shown; (e) `handoff`
+records validation errors and filled field names, no values.
+
+**Built** (`flowscout/step_effect.py`, the filler, both record paths). The
+window is `max(limits.stable_quiet_ms, 700)`, waited out also when the step wait
+is off. `verify` has a new signal, `outcome`: a step the controls carried out
+and the fault run `rejected`, `blocked` or `no-effect` is impact `broken`.
+
+**Choices not in the approved text, for the reviewer:**
+- `rejected` by the server needs every answered non-GET request to be 4xx/5xx;
+  one accepted request beside a failed one keeps `ok`.
+- A `handoff` stops at `blocked` too (the step did not happen), exit code 0.
+- Beacons and `ping` requests are not a submission. A third party's blocked
+  request is the step's `blocked` only when nothing else came of the click.
+- A crawl's label still shows typed values as before; a `handoff` step shows
+  names only. Semantic dedup ignores the "kept as the page had them" note.
+- A `rerun` does not replay past a reference step that is not `ok`/`revisit`
+  (unchanged code), so reference flows with a `rejected` step drop out of an
+  experiment.
+
+**Limits of the rules.** A success message with `role="alert"` and no request
+at all reads as `rejected`. A change that is only visual (a class, a colour)
+with no request reads as `no-effect`.
+
+**Existing tests.** Four tests of `test_form_detection.py` saw "the filler took
+this for a form" as the select moving to its second option. A filled select is
+now kept, so their probe names the select in `credentials`; their assertions are
+unchanged.
+
+**The earlier Place Order verdicts (addition b).** All 19 stored `verify.json`
+of this work were recomputed with the code of `main` and of this branch: 18
+recomputable (one lacks a control file), 96 flows, identical. A second pass put
+`rejected` on the 4 fault steps whose `POST /api/checkout` answered 422, as a
+new rerun would: still identical, the call itself already made them
+`changed`/`broken`.
+
+**Tests.** 54 in `tests/test_step_effect.py` (a local server; a fixture for ok,
+rejected by the browser, by the page, by 4xx/5xx, blocked, no-effect, slow answer
+and a late request). 45 mutations: 42 failed the tests at once, 3 survived (the
+wait for an answer with `record_api_calls` off, a Cancel button of a real form,
+the dedup note where it is used) and are now covered. The first full run of the
+suite had the 4 failures above; it was not committed red.
+
+### Verification runs: predictions written BEFORE the runs
+
+The `saucedemo`, `the-internet` and `orangehrm-demo` baselines are old and name
+no build, so a difference from the state can come from earlier crawler changes
+(as on the demo). Each project therefore gets, the same day: one run of this
+branch with `--state-readonly`, and one control run of `main` with
+`--state-readonly` from a copy of its project folder. Both are reported.
+
+| project | expected of the branch run |
+|---|---|
+| `amfit` | 0 new / 0 changed / 0 missing; 63 states, 141 flows (37 / 62 / 42) as `base23`; contact topic buttons marked `no-effect`; no step `rejected` |
+| `saucedemo` | the same identities and statuses as the `main` run (its forms start empty); no step `rejected` or `blocked` |
+| `the-internet` | the same identities and statuses as the `main` run |
+| `orangehrm-demo` | the same identities and statuses as the `main` run, if the public demo answers |
+
+A difference between the branch and `main` runs is investigated before anything
+else; the live sites change on their own, so a repeat of both is then recorded
+with it. Nothing is rebased.

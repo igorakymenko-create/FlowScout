@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import blast, build_info, codegen, heat, project_state, rerun, state_rebase
 from .change_detection import detect_changes
-from .crawler import crawl, run_footprint_pass, run_handoff_scenario
+from .crawler import crawl, rejected_handoff_steps, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from . import run_notes
@@ -141,6 +141,11 @@ def cmd_handoff(args) -> None:
     print(f"[flowscout] running handoff scenario ({len(config['handoff']['steps'])} step(s)) ...", file=sys.stderr)
     run = run_handoff_scenario(config)
     _finish_run(run, args)
+    rejected = rejected_handoff_steps(run)
+    if rejected:
+        for detail in rejected:
+            print(f"[flowscout] handoff: a step was not carried out: {detail}", file=sys.stderr)
+        sys.exit(1)         # reports were written; a CI job must not read a rejected step as a passed scenario
 
 
 def cmd_gap(args) -> None:
