@@ -8071,6 +8071,7 @@ As expected: routes and `cart` exact, the exclusion takes out exactly batch B, n
 - **C4 (window exclusion): met** (table above).
 - **C5:** shown on recorded and synthetic responses only, as expected; there is no damaged live store.
 - **C6 (map): met** on the C3 file, drawn over the crawl and handoff runs of the earlier map (not on a new crawl): load and rank in every component box (`flagd`: "load not counted"), callers in the database boxes, `accounting`, `fraud-detection` and `telemetry-docs` in the separate block.
+  *Correction (2026-12-12):* "the separate block" was an HTML table UNDER the map, outside the drawing. `accounting`, `fraud-detection` and `telemetry-docs` were not on the map itself, `accounting` had no line to `postgresql`, and "met" overstated what a reader sees. C7 showed it (below); they move onto the canvas.
 - **C7: not done.** The screenshot (`map_c3.png`) has not been answered by the operator.
 - **Demo config check (one crawl of `configs/otel-demo-shop.json`, `--no-state`): 0 blocked; my expectation was wrong in two places.** The guard says `off (allow_mutating is not false)`, not the words I wrote. The crawl has **no `Add To Cart` and no `Place Order` step**: `Add To Cart` was found twice and cut by the breadth limit. The only earlier run of this config (2026-12-06) has neither step; those steps on the map come from the handoff scenario. No handoff was run now.
 - Demo: 22 flags off; containers stopped by name, `tempo` exit 0; Docker Desktop stopped.
@@ -8261,3 +8262,22 @@ run 2; **0 new, 0 changed, 0 missing**; 10 non-GET requests blocked, all
 third-party pings (`pagead2.googlesyndication.com`, `csp.withgoogle.com`), 0 let
 through; `projects/amfit/` byte for byte unchanged. **Baselines checked, no
 rebase, at merge commit 52a13bf** (`amfit` only).
+
+### C7 result (Igor, `map_c3b.html`, without help, 2026-12-12): failed, 0 of 3 fully correct
+
+1. Busiest service: answered `frontend-proxy` (expected `product-catalog`, the busiest after entry services). Clicking `frontend-proxy` showed no database and no step, and the map did not say why.
+2. Busiest database: `postgresql`, correct. Who uses it: "only `product-catalog`", read from where the thick line meets the "used by every page" block; `accounting` not found.
+3. Services with traffic and no crawled step: answered "none" (expected `accounting`, `fraud-detection`, `telemetry-docs`): they were only in the table under the map. Services in "used by every page" looked unconnected to any step.
+
+Key findings were not used.
+
+### Map after C7: decisions, written BEFORE the code (2026-12-12)
+
+- **A. Key findings** stay at the top under the title, made the most prominent block ("Key findings: the answers, read first"), and the three load answers come first. The service line reads `Busiest after entry services (frontend-proxy, frontend): product-catalog, N requests in M min.`; the rule that defines "entry" moves out of the sentence into the entry box's tooltip and panel.
+- **B. Entry.** The traffic file gets one new field, `services.entry.gateway` (the gateway the reader already determines). The map says `entry — all browser traffic passes through it` **only on the gateway, and only when every named request of the observed steps passed through it**; else `entry — the gateway`; any other entry service says `entry service`. Reason: `frontend` is an entry service and is on 38 of 42 named requests (images do not pass it), so the sentence would be false there. The block's old header "entry: every request passes through" was already false for the same reason and becomes "entry: on the path of most requests". The gateway's panel says why it has no line to a database and no step of its own.
+- **C. Database box:** `used by: product-catalog N, accounting M` in the box. In the block every service gets its own box and its database lines start at that box's edge.
+- **D. Canvas group** "Seen in production traffic — no crawled step reaches them", at the bottom of the drawing, across the services and databases columns, a dashed frame; boxes with load in words and a bar; `accounting` has its line to `postgresql`; selecting a database keeps its callers there lit. No consumer lines: the map draws none for any consumer; the box says what it reads from the queue. The table stays.
+- **E.** The block says these services serve every step, so no line leads from a single step to them.
+- **Not changed, a risk for question 1:** `frontend-proxy` still says `1st of 14 services` in its box; the rank counts entry services.
+
+**Expected from the repeat of C7:** 1: `product-catalog`; 2: `postgresql`, used by `product-catalog` and `accounting`; 3: `accounting`, `fraud-detection`, `telemetry-docs`.
