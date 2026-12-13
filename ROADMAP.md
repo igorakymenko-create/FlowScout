@@ -8325,3 +8325,69 @@ A reader added the box of `product-catalog` (3969 requests it received) to
 `accounting`'s 31 and missed one of the database's 3999: the box of a database
 counts calls made to it (3968 + 31). Why the two numbers of `product-catalog`
 differ by one was not looked into.
+
+## Design: an alert nobody can see carries no page state (2026-12-13, no code yet)
+
+**Problem.** `actions.py` adds every non-empty `[role="alert"]` text (shadow DOM
+included) to the state fingerprint. Next.js keeps a screen-reader announcer with
+that role; what it holds (nothing, the document title, the page's `h1`) depends
+on how and when the page was reached. One page becomes two states, and twice the
+extra one was explored and reported as "new" flows (PR #12, PR #21 runs).
+
+**Measured.** On `https://amfit.net/ua` (GET only, anything else blocked) the
+announcer is `position: absolute`, 1x1 px, `clip: rect(0 0 0 0)`,
+`overflow: hidden`, `display: block`, `visibility: visible`; empty both after the
+load and after one client-side navigation. In 39 stored `amfit` runs there are 13
+distinct alert texts, all of them page names (title or heading); in the demo's
+runs only the page titles. **No stored run of any config holds a real validation
+message.** The demo's announcer element was not measured (same framework).
+
+**Rule.** A `role="alert"` element counts only when a sighted user could see its
+text. It does not count when it, or any ancestor (through shadow roots), is: not
+rendered (`display: none`); `visibility: hidden`; 1 px or less in width or height
+with its overflow hidden; clipped to nothing (`clip` / `clip-path`); or placed
+wholly left of or above the page. Below the fold is visible. Opacity is not
+looked at (a message fading in must count). If the check itself fails, the text
+counts, as today. No framework, tag name, id or text is named.
+
+**Why it carries no page state.** A state is what the user is looking at. Text
+made invisible on purpose is addressed to assistive technology and repeats or
+announces something; it is not a thing on the page that changed.
+
+**What still counts.** Every visible alert, whatever it says, also one that
+repeats the heading. `aria-invalid` fields and `:user-invalid` constraint
+failures, unchanged and with no visibility test. The same list feeds the step's
+`validation_errors`, so the report also stops calling a page title a validation
+error.
+
+**Limit (accepted or not: for the review).** A form that shows its error in a
+visible element WITHOUT the alert role and announces it only through a hidden
+alert, with no `aria-invalid`, would no longer get its own state. None seen.
+
+**Not chosen.** (a) Excluding `next-route-announcer` by name: one framework.
+(b) Excluding a text that equals the title, `h1` or path: the announcer can hold
+the previous page's name, which matches nothing, and a visible message equal to
+the heading would be lost. (c) Hidden AND equal to the page's name: the most
+cautious, but keeps (b)'s hole for a stale name.
+
+**Baselines, predicted before any run.** Identities are persona + end URL +
+changing actions and hold no fingerprint, so only a change in WHICH states are
+explored can move them.
+
+| Config | Prediction |
+|---|---|
+| `amfit` | Every fingerprint of a state with an announcer text changes. `/en/generator` reached by load and by click becomes one state; `/ua/contact` can no longer split. Against `base20`: 63 states (was 64), 141 flows, **0 new / 0 changed / 0 missing**, all 26 identities; `validation_errors` holds no page title. The merged state expanded no flow in the stored runs, so nothing hangs on it |
+| `saucedemo`, `the-internet`, `orangehrm-demo` | No alert in any stored run (27, 7 and 10 runs): fingerprints and flows unchanged. A visible alert they show later keeps counting |
+| `otel-demo-shop` | Announcer texts only; 0 to 2 states fewer where one page was split, no identity lost. Its baseline already differs since the config change of `826c3c5`, so 0/0/0 cannot be expected there and it is not run for this |
+
+No rebase expected anywhere. One thing outside baselines: `verify` compares
+`state_fp` and `validation_errors` between control and fault replays, so both
+must be made with the same build.
+
+**Acceptance.** (1) Offline: a fixture with the announcer's element as measured,
+holding the two recorded texts and nothing: one fingerprint for the three.
+(2) The same fixture after a rejected submit with a visible alert: another
+fingerprint; also for `aria-invalid`, an alert below the fold, and one equal to
+the heading. (3) One hidden case per condition of the rule. (4) Mutations of each
+condition. (5) `amfit` verification run with `--state-readonly`, expectations as
+in the table. The demo is not needed.
