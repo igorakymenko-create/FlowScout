@@ -221,6 +221,10 @@ def test_in_the_browser_the_new_boxes_do_not_overlap_and_follow_a_selection(page
     pg.click('.comp[data-comp="db:postgresql@pg:5432"]')
     assert not dimmed('.outbox[data-out="service:accounting"]') and not dimmed('.cbox[data-box="service:product-catalog"]')
     assert dimmed('.cbox[data-box="service:search"]') and "accounting" in pg.inner_text("#panel")
+    assert dimmed('.cwords[data-box="service:search"]') and not dimmed('.cwords[data-box="service:product-catalog"]')
+    on_top = """p => { p.scrollIntoView({block: 'center'}); const at = p.getPointAtLength(6), m = p.getScreenCTM();
+        return document.elementFromPoint(at.x * m.a + m.e, at.y * m.d + m.f) === p }"""
+    assert pg.eval_on_selector('.edge.pair[data-a="service:accounting"]', on_top)          # nothing covers the line
     pg.click('.cbox[data-box="service:frontend-proxy"]', position={"x": 190, "y": 4})
     assert dimmed('.outbox[data-out="service:accounting"]') and "It is the gateway" in pg.inner_text("#panel")
     assert not errors

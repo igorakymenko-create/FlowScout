@@ -1117,9 +1117,9 @@ def _critical_block(data, lay) -> str:
         if share and r["kind"] == "row":
             shown = "page assets" if share[0] == 0 and share[2] else f"{share[0]}/{share[1]}"       # reached only by the page's own requests
             parts.append(f'<text class="note" x="{x + SVC_W - 8}" y="{r["y"]}" text-anchor="end">{shown}</text>')
-        if r["kind"] == "row":
-            parts.append(_entry_svg(comp, x + 12, r["y"] + 3))
-            parts.append(_load_svg(comp, x + 12, r["y"] + 3 + _entry_height(comp), SVC_W - 24))
+        if r["kind"] == "row":                                   # in one group, so that a selection dims them with the box
+            parts.append(f'<g class="cwords" data-box="{_esc(cid)}">' + _entry_svg(comp, x + 12, r["y"] + 3)
+                         + _load_svg(comp, x + 12, r["y"] + 3 + _entry_height(comp), SVC_W - 24) + "</g>")
     parts.append(f'<title>Components every observed step touches ({sum(len(v) for v in data["critical"].values())}): '
                  f'candidates for a single point of failure. No lines are drawn from each step to them.</title></g>')
     return "".join(parts)
@@ -1384,7 +1384,7 @@ text.num{fill:#1f4fd8;font-weight:700;font-size:12px}
 .comp rect{fill:#fff;stroke:#35507c}.comp.db rect{fill:#f3f8ee;stroke:#5c7f3a}.comp.queue rect{fill:#fff6e6;stroke:#b36b00}.comp,.step,.entry-n{cursor:pointer}
 .comp.crit rect{fill:#fff7ed;stroke:#c2410c;stroke-width:2}text.crit-tag{fill:#9a3412;font-size:10px}
 .crit rect{fill:#fff7ed;stroke:#c2410c;stroke-width:2}.crit rect.cbox{fill:#fff;stroke:#35507c;stroke-width:1;cursor:pointer}text.entry-mark{font-size:10px;font-weight:600;fill:#9a3412}.crit text.load,.crit text.entry-mark,.crit text.note,.crit rect.loadbar{pointer-events:none}
-#unreached rect.frame{fill:#f7f7f9;stroke:#6a7385;stroke-width:1.5;stroke-dasharray:7 4}text.out-t{font-weight:600}.outbox rect{fill:#fff;stroke:#35507c}.outbox.db rect{fill:#f3f8ee;stroke:#5c7f3a}.outbox.queue rect{fill:#fff6e6;stroke:#b36b00}.outbox rect.loadbar{fill:#8b93a3;stroke:none}
+#unreached rect.frame{fill:none;stroke:#6a7385;stroke-width:1.5;stroke-dasharray:7 4}text.out-t{font-weight:600}.outbox rect{fill:#fff;stroke:#35507c}.outbox.db rect{fill:#f3f8ee;stroke:#5c7f3a}.outbox.queue rect{fill:#fff6e6;stroke:#b36b00}.outbox rect.loadbar{fill:#8b93a3;stroke:none}
 text.crit-t{font-weight:600;fill:#9a3412}text.crit-h{fill:#9a3412;font-size:10px;font-weight:600}
 text.entry-n{fill:#1d2330}text.entry-n:hover{text-decoration:underline}text.entry-n.ref{fill:#5c7f3a}
 .edge{fill:none;stroke:#5d6b82;opacity:.5;stroke-width:1.4}.edge.page{stroke:#c3cad6;opacity:.7}.edge.partial{stroke:#999;stroke-dasharray:5 4}.edge.direct{stroke:#8a6d3b;stroke-dasharray:2 3}
@@ -1424,7 +1424,7 @@ function dimTo(lit,comp){
   all('.comp').forEach(function(e){var c=e.getAttribute('data-comp');if(lit.comps.indexOf(c)<0)e.classList.add('dim');else if(c===comp)e.classList.add('sel')});
   all('.entry-n').forEach(function(e){var c=e.getAttribute('data-comp')||e.getAttribute('data-ref');if(lit.comps.indexOf(c)<0)e.classList.add('dim')});
   all('.fault').forEach(function(e){if(lit.comps.indexOf(e.getAttribute('data-fault'))<0)e.classList.add('dim')});
-  all('.cbox').forEach(function(e){if(lit.comps.indexOf(e.getAttribute('data-box'))<0)e.classList.add('dim')});
+  all('.cbox,.cwords').forEach(function(e){if(lit.comps.indexOf(e.getAttribute('data-box'))<0)e.classList.add('dim')});
   all('.outbox').forEach(function(e){if(lit.comps.indexOf(e.getAttribute('data-out'))<0)e.classList.add('dim')});
   all('.edge').forEach(function(e){var a=e.getAttribute('data-a'),b=e.getAttribute('data-b');
     var ok=(lit.steps.indexOf(a)>=0||lit.comps.indexOf(a)>=0)&&lit.comps.indexOf(b)>=0;e.classList.add(ok?'sel':'dim')});
