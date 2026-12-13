@@ -8696,3 +8696,19 @@ flow statuses and counts.
   button and goes ahead with the fields empty.
 - **`saucedemo`, `the-internet` and `orangehrm-demo` baselines predate the build
   stamp**; `saucedemo` and `orangehrm-demo` no longer match `main`.
+
+### Live check on the demo, the fault this started from (expectations, before the run)
+
+Not asked for in the acceptance. `handoff` of the committed config **without its
+`credentials`** (the case that failed), `--no-state`, 22 flags off. Expected: the
+Place Order step is `ok`, `POST /api/checkout` answered 200, its label says the
+fields were kept, exit code 0.
+
+**Result: met** (100e59d, store check OK, 22 flags off, demo stopped after).
+"Add To Cart" `ok` (1 field kept, `POST /api/cart` 200); "Place Order" `ok` with
+"10 fields kept as the page had them" and `POST /api/checkout` 200; exit 0.
+
+One run more, stated before it: the card number forced to `not-a-card` through
+`credentials` gives `rejected` naming the field, no `POST /api/checkout`, exit 1.
+**Met:** "rejected by the browser: credit_card_number; no request was sent",
+9 fields kept, a checkpoint, exit 1. This is the case recorded as `ok` before.
