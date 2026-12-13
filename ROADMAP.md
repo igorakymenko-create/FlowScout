@@ -8789,3 +8789,14 @@ handoff, the scenario steps that never ran. `verify.json` carries the list and b
   local server did not load, `_run_path` returned nothing) and passed on the rerun.
 - Next task, after the merge: `saucedemo` and `orangehrm-demo` diverge from their baselines on `main`: triage every
   difference, then rebase with reasons.
+
+### Scan of saved runs for `credentials` values (2026-12-13)
+
+Looked through the project folder, `FlowScout-review` and the session temp folders (not `.env*`): 268 files hold a
+value from some config's `credentials`, mostly run outputs in the temp folders. No real account or card among them:
+the logins and passwords are the ones the public test sites publish (they are in the tracked configs), one card
+number and CVV are the OpenTelemetry demo's own sample, the other "card number" is the invalid string used for the
+live check, and one address is on a reserved example domain. No label of a saved run holds a value that no config
+on disk explains. In the project folder outside configs and docs: five `state.json` (login in `summary`) and one
+old run under `runs/`. The list of files is in `D:\Games\Mod\FlowScout-review\credentials-scan.txt`. Nothing deleted:
+that and any rotation are Igor's decision.
