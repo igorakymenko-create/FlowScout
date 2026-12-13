@@ -276,11 +276,15 @@ marked covered, partially covered, or a gap.
 
 | Code | Meaning |
 |---|---|
-| 0 | The command ran. A scenario step that had no effect, or that failed, is a checkpoint in the report and does not change the code |
-| 1 | A step was **rejected** (by the browser, the page or the server): the scenario stopped there |
+| 0 | Every step of the scenario was carried out. What an `explore` crawl finds after a step does not change the code |
+| 1 | A step was **rejected** (by the browser, the page or the server). Also what an error before the scenario starts exits with (an unreadable config) |
 | 2 | Usage error |
-| 3 | The run did not finish, or never reached the application |
-| 4 | A step was **blocked** by the network guard: the scenario stopped there |
+| 3 | The run did not finish (the browser closed), or never reached the application |
+| 4 | A step was **blocked** by the network guard |
+| 5 | A step had **no effect** |
+| 6 | A step **errored**: its page or button was not found, `capture` or a captured session failed, an unknown persona, or an exception |
+
+With 1, 4, 5 and 6 the scenario stops at that step and the reports are written.
 
 ## Baseline and check runs (`--no-state`)
 

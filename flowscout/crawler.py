@@ -2458,13 +2458,6 @@ def _record_handoff_step(t: Transition, result: "PathResult") -> None:
     t.opened_new_page = result.opened_new_page
 
 
-def handoff_stops(run: RunResult, verdict: str) -> list[str]:
-    """The details of the scenario's steps that ended it with `verdict`: what makes a plain `handoff` exit
-    non-zero (cli.HANDOFF_EXIT)."""
-    return [c.detail for c in run.checkpoints
-            if c.message.endswith(f"the step did not happen ({verdict}); the scenario stops here")]
-
-
 def run_handoff_scenario(config: dict) -> RunResult:
     """Executes a scripted, multi-actor scenario -- `config["handoff"]
     ["steps"]`, an ORDERED list of steps, each performed as a named
@@ -2558,6 +2551,10 @@ def run_handoff_scenario(config: dict) -> RunResult:
     captured_values: dict[str, str] = {}
     captured_sessions: dict[str, dict] = {}
     next_flow_id = [1]
+    # Why the scenario ended before its last step, for the exit code (cli.HANDOFF_EXIT): "" when it did not.
+    # "error" until proven otherwise, so that a new way out of the loop cannot read as a finished scenario.
+    run.handoff_stop = "error"
+    where = "handoff"
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
@@ -2660,6 +2657,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
                         message=f"{where}: the step did not happen ({result.verdict}); the scenario stops here",
                         detail=result.verdict_detail,
                     ))
+                    run.handoff_stop = result.verdict
                     break
 
                 capture_cfg = step.get("capture")
@@ -2730,12 +2728,18 @@ def run_handoff_scenario(config: dict) -> RunResult:
                              max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
                              states_before, flows_before, False, {}, set(),
                              origin_note=f"{where}: continued exploring after the handoff")
+            else:
+                run.handoff_stop = ""
         except BrowserClosed as exc:
             run.run_status = str(exc)
-        except Exception:
+        except Exception as exc:
             if browser.is_connected():
-                raise
-            run.run_status = _browser_lost_message(run, "running a handoff step")
+                run.checkpoints.append(Checkpoint(
+                    kind="error", flow_id=None, state_fp=None, message=f"{where} failed",
+                    detail=f"{type(exc).__name__}: {str(exc)[:1200]}",
+                ))
+            else:
+                run.run_status = _browser_lost_message(run, "running a handoff step")
         finally:
             try:
                 _close_quietly(browser)

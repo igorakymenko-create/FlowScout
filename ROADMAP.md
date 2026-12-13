@@ -8766,9 +8766,15 @@ a value.
 
 ### `handoff` exit codes
 
-`rejected` 1 (as before), `blocked` 4 (was 0); 2 and 3 keep their meaning. In `README.md`.
-Still 0, and the scenario did not finish either: a step with **no effect**, and a step that failed with an error
-(an older behaviour). Not changed without a word from the reviewer.
+`rejected` 1 (as before), `blocked` 4 (was 0); 2 and 3 keep their meaning. Added after the review, before the
+merge: `no-effect` 5 and an **errored** step 6 (both were 0). All codes are in `README.md`. A plain handoff that did
+not reach its last step cannot exit 0: the code is decided by the step loop not running to its end, not by reading
+checkpoint messages. An exception inside a step used to leave as a traceback with code 1, the same as `rejected`;
+it is now recorded as a checkpoint, the reports are written and the code is 6. An error before the scenario starts
+(an unreadable config) still exits 1. 8 mutations of these branches, all caught.
+My mistake on the way: one new test broke the second browser context instead of the third, so it was red. The
+pre-commit hook refused the commit; the first mutation run had been made with that red test and proved nothing, and
+was made again after checking that the unmutated code passes.
 
 ### Flows a replay cannot follow
 
@@ -8785,8 +8791,8 @@ handoff, the scenario steps that never ran. `verify.json` carries the list and b
 ### Open (in addition to the list above)
 
 - OrangeHRM: "Click Login" replays on the `<h5>Login` heading instead of the button.
-- `tests/test_step_effect.py::test_a_slow_answer_is_never_no_effect[600-...]` failed once (the start page of the
-  local server did not load, `_run_path` returned nothing) and passed on the rerun.
+- **Watch:** `tests/test_step_effect.py::test_a_slow_answer_is_never_no_effect[600-...]` failed once (the start page
+  of the local server did not load, `_run_path` returned nothing) and passed on the rerun.
 - Next task, after the merge: `saucedemo` and `orangehrm-demo` diverge from their baselines on `main`: triage every
   difference, then rebase with reasons.
 
@@ -8800,3 +8806,18 @@ live check, and one address is on a reserved example domain. No label of a saved
 on disk explains. In the project folder outside configs and docs: five `state.json` (login in `summary`) and one
 old run under `runs/`. The list of files is in `D:\Games\Mod\FlowScout-review\credentials-scan.txt`. Nothing deleted:
 that and any rotation are Igor's decision.
+
+### The `flows.json` design is approved; next task, on a new branch from `main` (2026-12-13)
+
+After the merge of `judge-step`, before the `saucedemo` / `orangehrm-demo` baseline triage. With these additions:
+
+1. A config may reference environment variables (`${SITE_PASSWORD}`); a real site's secret lives only in the
+   environment or `.env.local`. `flows.json` stores the reference, never the resolved value.
+2. Say whether redaction applies only to stored output or also to the text the state fingerprint is computed from.
+   If the latter, predict the baseline shifts per config before any run.
+3. Test: no `credentials` value appears anywhere in run output (`flows.json`, reports, `state.json`, logs). The
+   strict `xfail` becomes a normal passing test.
+4. After the fix: the deferred verification runs (`amfit`, `saucedemo`, `the-internet`, `orangehrm-demo`) with
+   `--state-readonly`, predictions first.
+
+Credentials scan: no rotation needed (agreed). The temporary run folders are Igor's to clean.

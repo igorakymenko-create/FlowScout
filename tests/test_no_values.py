@@ -80,8 +80,8 @@ def test_flows_json_holds_no_credential_value(login_page, url, tmp_path, monkeyp
 
 # ------------------------------------------------------------------------- a handoff's exit codes
 
-def test_a_handoff_stopped_by_the_guard_exits_4_and_by_a_rejection_1():
-    assert cli.HANDOFF_EXIT == {"rejected": 1, "blocked": 4}
+def test_each_way_a_handoff_stops_has_its_own_code():
+    assert cli.HANDOFF_EXIT == {"rejected": 1, "blocked": 4, "no-effect": 5, "error": 6}
 
 
 @pytest.mark.parametrize("path,code", [("/other-host", 4), ("/422", 1)])

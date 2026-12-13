@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import blast, build_info, codegen, heat, project_state, rerun, state_rebase
 from .change_detection import detect_changes
-from .crawler import crawl, handoff_stops, run_footprint_pass, run_handoff_scenario
+from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from . import run_notes
@@ -135,9 +135,9 @@ def cmd_crawl(args) -> None:
     _finish_run(run, args)
 
 
-# A plain `handoff` whose scenario a judged step cut short: its exit code says which way. 2 is a usage error and
+# A plain `handoff` whose scenario did not reach its last step: the exit code says why. 2 is a usage error and
 # 3 a run that did not finish or never reached the application, as everywhere in this CLI.
-HANDOFF_EXIT = {"rejected": 1, "blocked": 4}
+HANDOFF_EXIT = {"rejected": 1, "blocked": 4, "no-effect": 5, "error": 6}
 
 
 def cmd_handoff(args) -> None:
@@ -146,12 +146,10 @@ def cmd_handoff(args) -> None:
     print(f"[flowscout] running handoff scenario ({len(config['handoff']['steps'])} step(s)) ...", file=sys.stderr)
     run = run_handoff_scenario(config)
     _finish_run(run, args)
-    for verdict, code in HANDOFF_EXIT.items():
-        stops = handoff_stops(run, verdict)
-        for detail in stops:
-            print(f"[flowscout] handoff: a step was not carried out ({verdict}): {detail}", file=sys.stderr)
-        if stops:
-            sys.exit(code)  # reports were written; a CI job must not read a cut-short scenario as a passed one
+    if run.handoff_stop:
+        why = next((f"{c.message}: {c.detail}" for c in reversed(run.checkpoints) if c.kind == "error"), "")
+        print(f"[flowscout] handoff: the scenario did not finish ({run.handoff_stop}) {why[:400]}", file=sys.stderr)
+        sys.exit(HANDOFF_EXIT[run.handoff_stop])  # reports were written; a CI job must not read it as passed
 
 
 def cmd_gap(args) -> None:

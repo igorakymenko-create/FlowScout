@@ -287,14 +287,14 @@ def _scenario(url, path, **config):
 
 @pytest.mark.parametrize("path,outcome", [("/browser", "rejected"), ("/nothing", "no-effect")])
 def test_a_handoff_stops_at_a_step_that_did_not_happen(url, path, outcome):
-    from flowscout.crawler import handoff_stops, run_handoff_scenario
+    from flowscout.crawler import run_handoff_scenario
     run = run_handoff_scenario(_scenario(url, path))
     assert len(run.flows) == 1
     step = run.flows[0].transitions[-1]
     assert step.outcome == outcome and step.form_fields and step.detail
     assert [c.message for c in run.checkpoints if "did not happen" in c.message] == [
         f"handoff step 1/2: the step did not happen ({outcome}); the scenario stops here"]
-    assert bool(handoff_stops(run, outcome)) and not handoff_stops(run, "blocked")
+    assert run.handoff_stop == outcome
 
 
 def test_a_handoff_step_records_field_names_and_validation_errors_and_no_values(url):
@@ -306,8 +306,8 @@ def test_a_handoff_step_records_field_names_and_validation_errors_and_no_values(
     assert "secret-word" not in json.dumps([step.action_label, step.validation_errors, step.detail])
 
 
-@pytest.mark.parametrize("path,code", [("/422", 1), ("/nothing", 0), ("/ok", 0)])
-def test_a_plain_handoff_exits_non_zero_only_on_a_rejected_step(url, tmp_path, monkeypatch, path, code):
+@pytest.mark.parametrize("path,code", [("/422", 1), ("/nothing", 5), ("/ok", 0)])
+def test_a_plain_handoff_exits_with_the_code_of_what_stopped_it(url, tmp_path, monkeypatch, path, code):
     from flowscout import cli
     monkeypatch.chdir(tmp_path)
     cfg = tmp_path / "c.json"
