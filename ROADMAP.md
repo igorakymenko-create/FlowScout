@@ -8648,3 +8648,51 @@ branch with `--state-readonly`, and one control run of `main` with
 A difference between the branch and `main` runs is investigated before anything
 else; the live sites change on their own, so a repeat of both is then recorded
 with it. Nothing is rebased.
+
+**Results (2026-12-13, 18:50-19:30Z).** Branch at 100e59d (code `22ae3adf8848`),
+control `main` (`d6f12aaa6ad9`), all `--state-readonly`, the four project folders
+byte for byte unchanged (copies in `FlowScout-review/judge/projects.before`). In
+all four projects the branch and `main` runs have the same identities, contents,
+flow statuses and counts.
+
+| project | states / flows | new / changed / missing against the state, both runs | prediction |
+|---|---|---|---|
+| `amfit` | 63 / 141 (37 / 62 / 42) | 0 / 0 / 0 | met, except `no-effect` |
+| `saucedemo` | 19 / 59 | 9 / 0 / 9 | met |
+| `the-internet` | 7 / 25 | 0 / 0 / 0 | met |
+| `orangehrm-demo` | 2 / 3 | 0 / 0 / 6 | identities met; one `no-effect` not predicted |
+
+- **`amfit`: my `no-effect` prediction was wrong.** The topic-button "Fill form
+  and submit" steps existed only under the extra announcer state, gone since
+  PR #23; neither run has one. So `amfit` did not exercise the new rules at all,
+  and neither did `the-internet`. They were exercised by `saucedemo` (59 login
+  steps, all `ok`) and `orangehrm-demo` (two steps). No kept field occurred in
+  any run.
+- **`orangehrm-demo`: the one `no-effect` is right, and shows an older fault.**
+  "Click Login" replays as `get_by_text("Login")`, first match: the page's
+  `<h5>` heading, not the button. Nothing is sent. `main` records it as
+  `revisit` (reproduced with a probe).
+- **`saucedemo` 9 / 9 and `orangehrm-demo` 6 missing are not from this change**
+  (`main` shows the same). Not analysed further: the `saucedemo` state's steps
+  still show the sort select being typed over (fixed in c984e88) and today's
+  crawl walks "Dynamic Catalog" pages; the missing `orangehrm` flows are behind
+  a login that today's run does not get through. Both baselines are stale.
+- Blocked requests in `amfit` were third-party pings only (1 and 4).
+
+**Nothing was rebased.**
+
+### Open, found on the way (not fixed)
+
+- **A crawl of a page with random content does not reproduce itself** (the demo's
+  recommendations), and a small `max_flows` budget makes one newly working
+  control move the whole crawl. A crawler weakness, not only the demo's.
+- **Quantity options are not selected on replay** (`get_by_text("6")`, "Element
+  is not a `<select>` element").
+- **4449c19 changed what the demo crawl does and no baseline check followed it.**
+- **A button replayed by text can hit a heading with the same words**
+  (OrangeHRM "Login").
+- **A step taken before the page has rendered types nothing:** OrangeHRM shows no
+  inputs 200 ms after `load`, when the filler runs; the click then waits for the
+  button and goes ahead with the fields empty.
+- **`saucedemo`, `the-internet` and `orangehrm-demo` baselines predate the build
+  stamp**; `saucedemo` and `orangehrm-demo` no longer match `main`.
