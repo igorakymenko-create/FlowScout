@@ -8182,3 +8182,11 @@ unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0
 missing**, 0 non-GET with a 2xx, blocked third-party pings only, about 12
 minutes, `projects/amfit/` byte for byte unchanged. `saucedemo` and
 `orangehrm-demo` are not run.
+
+**Result: as expected.** Run at `1507251` (code of `main`, 3488d392b8aa, clean
+tree), started 2026-12-13 04:46:11Z, exit 0: 64 states, 141 flows (37 unique / 61
+duplicate / 43 blocked), 0 checkpoints, the same flows and statuses as `base18`
+run 2; **0 new, 0 changed, 0 missing**; 10 non-GET requests blocked, all
+third-party pings (`pagead2.googlesyndication.com`, `csp.withgoogle.com`), 0 let
+through; `projects/amfit/` byte for byte unchanged. **Baselines checked, no
+rebase, at merge commit 52a13bf** (`amfit` only).
