@@ -488,7 +488,7 @@ def _run(monkeypatch, tmp_path, fake, *extra, env=None):
     out = tmp_path / "heat.json"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("sys.argv", ["flowscout", "traffic", "--from", "2026-12-10T10:00:00Z", "--to", "2026-12-10T10:10:00Z",
-                                     "--traffic", "load generator", "--out", str(out), *extra])
+                                     "--traffic", "load generator", "--out", str(out), "--kinds", "routes", *extra])
     cli.main()
     return out
 

@@ -8001,3 +8001,167 @@ Predicted differences from the previous run (64 states, 142 flows, 37 unique / 6
 - **Repeat, written before it:** same code and command, to cover the subtree the first run did not explore. Expected: 141 flows, 64 states, 0 new, 0 changed, 0 missing. The first run stays recorded whatever the second shows.
 
 **Repeat run: as predicted (19:04:42Z to 19:16:13Z).** 64 states (the same 64), 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints; against the previous good run the only difference is the `Click "Sign In"` flow; against the baseline **0 new, 0 changed, 0 missing**. 0 non-GET with a 2xx; blocked: 8 third-party pings, nothing on amfit's host; `projects/` byte-identical. **No rebase at merge commit c473dc7 (PR #18); `amfit` only** (`saucedemo` and `orangehrm-demo` were not run).
+
+### After the merge of PR #19 (`main` at 2224688, 2026-12-12)
+
+PR #19 changes only `ROADMAP.md`: **code hash unchanged at merge commit 2224688**, no run.
+
+### Plan item 16: counting and map built, checked on recorded demo data only (2026-12-12)
+
+Built: sections `services`, `databases`, `queues` in the traffic file (`--kinds`, all by default) and their load on the map. Data: the stored demo window 2026-12-11 14:04–14:12Z (load generator, all flags off), Tempo 3.0.0; tests replay real answers of 14:04–14:06Z. **The live checks C2, C3, C4 have NOT been run**, the screenshot has not been shown to the operator.
+
+| Read from the window | Result |
+|---|---|
+| services | 14 of 15 counted; 12 agree with their callers **exactly**; `frontend-proxy` is called only from outside, `telemetry-docs` by nothing: no check for those two |
+| `flagd` | **left out**: `load-generator` calls it (1 call in the sample) with a client span that names no target (only `http.url`), the same key it calls `frontend-proxy` with, so the metrics cannot tell the two apart |
+| `image-provider` | cause of 143/2071 found: `GET /status`, no parent span; the other 1928 equal what `frontend-proxy` sent. The rule was not changed |
+| databases | `postgresql@astronomy-db` 2,657 (`product-catalog` 2,644, `accounting` 13), `redis@valkey-cart:6379` 1,032 (`cart`) |
+| queues | `orders`: 12 published, 12 received by `accounting`, 12 by `fraud-detection` |
+
+Differences from the design and the expectations:
+- **Entry services:** the first wording ("no request-handling service calls it") made `telemetry-docs`, which nothing calls, an entry service. Now: the counted service, its gateway, and services whose callers are all outside the application.
+- **"Busiest after the entry services" is `product-catalog`** (2,644), not `flagd` as expected when the objection was made, because `flagd` is not counted; the finding says so.
+- **Group-by limit:** Tempo 3.0.0 accepts at most 5 attributes, so old attribute names and batch sizes are asked by second queries.
+- Found on the first real read: a full trace reaches beyond the period, so the sample held 14 database spans of `accounting` against 13 counted. Only spans inside the counted pieces are learnt from now.
+
+**Open question:** `flagd` could be counted if client spans without a target were attributed by the host of `http.url` (one regex query per callee, as the route check does). That is an extension of the rule, not made without the reviewer's answer.
+
+### Plan item 16, rule change: a client span that names no target is attributed by host (2026-12-12), written BEFORE the code
+
+Approved by the reviewer with four conditions. **Rule, for every service:** a client span with no `rpc.service`, `upstream_cluster` or `server.address` is attributed to the host of its `url.full`, else `http.url`. Which service a host belongs to is learnt from full traces as for any other target; no name matching, no special case. The metrics only **group** (by the three target attributes and the two URL attributes, one query per calling service and library that has such spans); nothing is filtered on an attribute. **Sum:** for each such caller, the spans without a target in the second grouping must equal those in the first, or the services section is refused; resolved by host plus unresolved (no URL, or no host in it) equals all of them, and the unresolved remainder is written in the file and printed. Only host names leave the backend answer: no path, query or credentials.
+
+**Expectations on the stored window (14:04-14:12Z), before the real run:**
+- The **12 exact caller matches stay exactly as they are**: `frontend` 4933, `product-catalog` 2644, `image-provider` 1928 (+143), `cart` 698, `currency` 506, `recommendation` 441, `ad` 173 (+48), `shipping` 93, `checkout` 12 (+78), `quote` 81, `email` 12, `payment` 12. If one moves: stop and report.
+- `flagd`: the shared-key refusal goes away. I expect it to **stay left out** all the same, because its callers' spans seen in the sample do not add up to its server spans (in 14:04-14:06Z, 753 against 241 before this change).
+- `frontend-proxy`: unchanged (7135, called from outside only, no check); the file will show how many spans `load-generator` sent to it by host.
+
+**Result on the stored window (2026-12-12): as expected.** The 12 exact matches, the databases, the queues and the routes are identical to the run before the change. `no_target`: 409 client spans, 375 attributed by host, 34 unresolved (`frontend`'s DNS spans, which have no URL). `load-generator` by host: `frontend-proxy` 303 (of its 7135 server spans; still no check, as called from outside), `flagd` 48, `agent` 24. `flagd` is **still left out**, now for a plain reason: 3081 requests with a caller, its callers (`cart`, `frontend-proxy`, `load-generator`, `payment`) sent 1021; where the rest come from is **not established**. 14 mutants on the new branches, all killed (two survived first; a test was added). One choice beyond the conditions: when the URL grouping reaches the backend's series limit (URLs with ids), that caller's spans stay unresolved with the reason written, instead of the whole services section being lost.
+
+### Plan item 16, live checks C2-C4 on the final rule: expectations written BEFORE the run (2026-12-12)
+
+The C2, C3 and C4 expectations above stand unchanged. Added by the final rule and by what the stored window showed: in C2 (generator off) there are no `load-generator` spans, so `no_target` holds only DNS or similar unresolved spans, if any; `flagd` is left out or shows only its own stream traffic in every run; in C3 `load-generator` appears in `no_target` with hosts `frontend-proxy`, `flagd` and `agent`, `flagd` stays left out, and `ad` and `checkout` differ from their callers only by the health-check line. Demo config, checked on the first crawl of the live demo: guard mode `allow`, 0 blocked, the Add To Cart and Place Order steps present with 2xx.
+
+**Calibration (2026-12-12, 23:39:59-23:40:01Z, 10 add-to-cart, load generator off, 22 flags off, code of 15300dc):** `m` = 2 (`cart` handles `AddItem` and `GetCart`), `k` = 4 (Redis calls of `cart` in each of the 10 traces). Outside those traces 5 more Redis `GET` calls, taken to be the client's own at first connection (not established). On the way up `checkout` and `product-catalog` spun at their 20 MiB memory limit and failed health checks; restarted by name, then healthy.
+
+**Main run, expected numbers:** batch A of 200 add-to-cart, a pause, batch B of 200. Read of A alone: `frontend-proxy` 200, `frontend` 200, `cart` 400, `redis@valkey-cart` from `cart` 800, no queue messages, no `postgresql` calls from a business request, other services only health / `/metrics` lines, `flagd` left out or its own stream only. C4: the period over A and B read with B excluded gives the same `cart` and Redis numbers as A alone; without the exclusion, `cart` 800 and Redis 1600.
+
+**C2 and C4, first reads (2026-12-12, code of 15300dc; batch A 23:41:54-23:42:37Z, batch B 23:44:08-23:44:51Z, 200 of 200 answered in each).**
+
+| Read | `/api/cart` | `cart` | Redis from `cart` | `frontend`, `frontend-proxy` |
+|---|---|---|---|---|
+| A alone | 200 | 400 | 818 | 201 |
+| A and B, B excluded | 200 | 400 | 836 | 203 |
+| A and B | 400 | 800 | 1648 | 404 |
+
+As expected: routes and `cart` exact, the exclusion takes out exactly batch B, no queue messages, no `postgresql` calls. Not as expected, or not foreseen:
+- **Redis above 800/1600:** by statement `HGET` 400, `HMSET` 200, `EXPIRE` 200 per batch (4 per request, exact); the rest is `GET`, 12 a minute whatever the load. So the calibration's guess "at first connection" was **wrong**; what sends them is not established.
+- **`/` requests** (1, 3, 4): the demo collector probing `frontend-proxy` (`Go-http-client`). Real background, not extra load.
+- **`flagd` was counted** (221, 242, 456, all sent by `cart`), not left out: with the generator off `cart` is its only caller. My expectation was wrong.
+- **`ad` left out in the B-excluded read** ("17 of its 18 server spans"): **a bug**. The period is searched in slices of equal whole seconds and the remainder at the end is never searched. It errs on the side of refusing, not of a wrong count.
+- **The "no caller" line takes real requests too:** `frontend-proxy`'s 201 are all there, because my load script sends no telemetry. The rule text says "health checks, metrics scrapes", which is too narrow.
+
+**After the fix (72817c1), the same three windows re-read from the same store:** identical numbers, except that `ad` is now counted in the B-excluded read (18). The slicing fix is also in the route sample of `traffic.py`; it changes what the sample sees, not how anything is counted. The `no_caller` rule text now says that requests of clients without telemetry land there too.
+
+**C3 window:** 2026-12-12T23:58:00Z to 2026-12-13T00:10:00Z, load generator on since 23:50Z, no test run or other work of mine on the machine's demo inside it, 22 flags off.
+
+### Plan item 16, live checks: results (2026-12-13, code of 72817c1 for C3)
+
+- **C2 (known load): met, with the differences recorded above.** `cart` = 200 x 2, its business Redis calls = 200 x 4, no queue messages, no `postgresql`; `flagd` counted (my expectation was wrong).
+- **C3 (normal load, 12 minutes): met.** 14 services counted. Every one with callers agrees with them **exactly**: `frontend` 7339, `product-catalog` 3969, `cart` 1065, `currency` 813, `recommendation` 661, `shipping` 150, `quote` 121, `email` 29, `payment` 29; `image-provider` 2682 + 215 `GET /status`, `ad` 236 + 72 `GET /metrics`, `checkout` 29 + 127 health checks. `orders`: 29 published, 29 received by each consumer. `postgresql` 3999 (`product-catalog` 3968, `accounting` 31), `redis` 1590 (`cart`), "no independent check". `flagd` left out: 4640 requests with a caller, its callers sent 1470 (not established where the rest come from). `no_target`: 647, of them 600 by host (`frontend-proxy` 495, `flagd` 61, `agent` 44), 47 unresolved (DNS). Entry: `frontend`, `frontend-proxy`. Store check passed before the read.
+- **C4 (window exclusion): met** (table above).
+- **C5:** shown on recorded and synthetic responses only, as expected; there is no damaged live store.
+- **C6 (map): met** on the C3 file, drawn over the crawl and handoff runs of the earlier map (not on a new crawl): load and rank in every component box (`flagd`: "load not counted"), callers in the database boxes, `accounting`, `fraud-detection` and `telemetry-docs` in the separate block.
+- **C7: not done.** The screenshot (`map_c3.png`) has not been answered by the operator.
+- **Demo config check (one crawl of `configs/otel-demo-shop.json`, `--no-state`): 0 blocked; my expectation was wrong in two places.** The guard says `off (allow_mutating is not false)`, not the words I wrote. The crawl has **no `Add To Cart` and no `Place Order` step**: `Add To Cart` was found twice and cut by the breadth limit. The only earlier run of this config (2026-12-06) has neither step; those steps on the map come from the handoff scenario. No handoff was run now.
+- Demo: 22 flags off; containers stopped by name, `tempo` exit 0; Docker Desktop stopped.
+- **Follow-up, not built (B5):** weighting blast by component load.
+
+## Plan item 16, before merge: the demo config reaches Add To Cart and Place Order (expectations)
+
+The review did not accept "expected in vain", rightly: both steps were on
+every earlier map. Why the check run missed them: those maps were drawn from
+**two** runs, a crawl and a `handoff` scenario, and I compared the committed
+config's crawl with an earlier crawl only. Run headers of the pair behind the
+map of C3 (commit 59571fa): crawl with depth 3, breadth 6, 30 states, 40 flows,
+`collapse_link_clusters`: Add To Cart in 3 flows, Place Order in none (cut by
+the breadth limit); `handoff` with the two scripted steps and
+`api_wait_ms: 15000`: one flow each. The committed config had 12 states, 12
+flows, no link clusters and no `handoff` section, so neither step was reachable.
+The crawler has never reached Place Order on its own on this shop (see
+"later links of a cluster wait"); the scenario is how it is reached.
+
+Change (`configs/otel-demo-shop.json` only): the crawl limits and
+`collapse_link_clusters` of that crawl, `api_wait_ms: 15000`, and the
+`handoff` section with the same two steps.
+
+Expected, on the demo, both commands with `--no-state`:
+- `crawl`: Add To Cart in at least one flow, Place Order in none, 0 blocked.
+- `handoff`: two flows, Add To Cart and Place Order, neither blocked nor
+  ending in an error.
+
+**First run at 826c3c5: both steps appear, but no order was placed.** Crawl: 10
+states, 40 flows, Add To Cart in 2 flows, Place Order in none, guard blocked 0
+requests (21 flows carry the status `blocked`: replay errors and the depth
+limit, a different thing). `handoff`: two flows, both `unique`, step outcome
+`ok`, 0 checkpoints, and **no `POST /api/checkout`**: none in the run file, no
+`PlaceOrder` span in the trace store. Three runs in a row. So "the step is on
+the map" and "0 blocked" were both true while the order did not happen.
+
+Cause, seen in the browser: before clicking a submit button FlowScout fills
+the form, and it **overwrites the shop's own prefilled, valid card number and
+CVV** with its dummy strings. The browser's format check then refuses to submit
+(`invalid` events on `creditCardNumber` and `creditCardCvv`, no request), and
+the step is recorded as `ok` with nothing said. The code of 59571fa, whose
+handoff placed orders on 10 December, fails in the same way today, so this is
+not a regression of the branch; why the card fields were not overwritten then
+is **not established**.
+
+Change (config only): `credentials` with `creditCardNumber` and
+`creditCardCvv` set to the demo's published test card (the form's own default,
+not a secret). Expected, both commands with `--no-state`: `handoff` places the
+order (`POST /api/checkout` 200 on Place Order, one `PlaceOrder` span); `crawl`
+as before (Add To Cart yes, Place Order no, 0 requests blocked).
+
+**Open, not fixed here (a change of behaviour for every project, needs a
+design):** the form filler replaces values the page had already filled in, and
+a submit that the browser's validation stops is recorded as `ok`.
+
+**Result at c34d654: met.** Both commands with `--no-state`, 22 flags off.
+`crawl`: 8 states, 36 flows, Add To Cart in 2 flows, Place Order in none, guard
+blocked 0 requests (19 flows carry the flow status `blocked`: replay errors and
+the depth limit). `handoff`: two `unique` flows, no checkpoint,
+`POST /api/checkout` 200, one `PlaceOrder` span in the trace store. The
+committed config has no `otel_backend`, so these runs carry no backend
+footprint and a map drawn from them has no components: C7 stays on the
+`map_c3.png` already sent, which shows both steps. The next run compared with
+the `otel-demo-shop` state will differ, because the config crawls more.
+
+### Open items of the review, looked into (C3 window, stored traces)
+
+- **`flagd`: the browser traffic is not what is missing.** The browser reaches
+  flagd through `frontend-proxy` (Envoy cluster `flagservice`): 410 client spans,
+  205 `EventStream` and 205 `ResolveAll`. The caller check **already counts
+  them** (`frontend-proxy` is among the callers in its 1470). The gap is 3110
+  server spans with **no parent span**, 3106 of them `ResolveBoolean`, 3105
+  asking the flag `productCatalogFailure`: `product-catalog` evaluates that flag
+  (its source) and appears to send neither a client span nor a trace context
+  (inferred from the flag key, not seen on the wire). **A wording fault of ours
+  follows:** "4640 requests with a caller" is wrong for them. The no-caller rule
+  is per operation name, so an operation with both parented and parentless spans
+  counts all of them as having a caller. Open, not fixed: judging per span is a
+  change of the rule and needs a design.
+- **Redis, the extra reads: identified.** `GET
+  otel-demo:cart:valkey-memory-pressure`, 144 in the 12 minutes (12 a minute),
+  parentless: `cart`'s own background read of its recovery key
+  (`ValkeyMemoryPressure.cs`).
+- **`net::ERR_NO_BUFFER_SPACE` in the first `amfit` run: cause not
+  established.** Searched the project, `FlowScout-review` and this session's
+  work folder (4511 files): the only run with it is that one. Of 38 saved
+  `amfit` runs, 35 had no guard and none shows it; 3 had the blocking guard and
+  one shows it (the first guarded `amfit` run, 12 December 05:49Z, was clean).
+  Handler read for leaks: every request ends in `abort` or `continue_` (this
+  config has no `otel_propagation`, so no `route.fetch`), and each replay closes
+  its context in a `finally`; **no leak path found**. One documented change the
+  guard does bring: Playwright disables the HTTP cache while routing is on, so a
+  multi-step replay downloads more. A candidate, not a finding. Temporary folders
+  of other sessions were not searched.

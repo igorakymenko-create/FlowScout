@@ -1,0 +1,481 @@
+"""Load of services, databases and queues (plan item 16): each count is established, or left out with its reason.
+
+`FakeShop` answers the queries over spans whose right answers are known. `traffic_tempo_components.json.gz` holds the
+answers of a real Tempo 3.0.0 (the OpenTelemetry demo, 2026-12-11 14:04-14:06Z), reduced to the fields the reader looks
+at."""
+import gzip
+import json
+import re
+import urllib.parse
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from flowscout import cli, heat, traffic
+from flowscout import traffic_components as tc
+from flowscout.otel import backend_from_config
+
+T0 = traffic.epoch("2026-12-10T10:00:00Z")
+CFG = backend_from_config({"kind": "tempo", "url": "http://tempo:3200"})
+FIXTURE = Path(__file__).parent / "fixtures" / "traffic_tempo_components.json.gz"
+N = 120                                      # requests of the synthetic shop: the route reading needs 100 server spans
+
+
+@pytest.fixture(autouse=True)
+def _clock(monkeypatch):
+    monkeypatch.setattr(traffic.time, "time", lambda: traffic.epoch("2026-12-20T00:00:00Z"))
+
+
+def span(service, trace, sid, parent, start, kind="server", name="op", library=None, language="go", **attrs):
+    return {"service": service, "library": library or f"{service}-{kind}", "trace": trace, "id": sid, "parent": parent,
+            "start": start, "kind": kind, "name": name, "language": language,
+            "attrs": {k.replace("__", "."): v for k, v in attrs.items()}}
+
+
+class FakeShop:
+    def __init__(self, spans):
+        self.spans = spans
+
+    def _have(self, s, name):
+        own = {"resource.service.name": s["service"], "instrumentation:name": s["library"], "name": s["name"],
+               "kind": s["kind"], "resource.telemetry.sdk.language": s["language"]}
+        return own[name] if name in own else s["attrs"].get(name.removeprefix("span."))
+
+    def _matches(self, s, condition):
+        if condition.startswith("("):
+            return any(self._matches(s, c) for c in condition[1:-1].split(" || "))
+        name, op, value = re.fullmatch(r"([\w.:]+)\s?(!=|=~|=)\s?(.+)", condition).groups()
+        have = self._have(s, name)
+        if value == "nil":
+            return (have is None) == (op == "=")
+        if have is None:
+            return False
+        value = value[1:-1] if value.startswith('"') else value
+        return {"=": have == value, "!=": have != value, "=~": bool(re.search(value, have))}[op]
+
+    def _select(self, q, start, end):
+        body = q[q.index("{") + 1:q.index("}")]
+        return [s for s in self.spans
+                if start <= s["start"] < end and all(self._matches(s, c) for c in body.split(" && ") if c)]
+
+    def get(self, path, params):
+        if path == "/api/status/buildinfo":
+            return {"version": "v3.0.0"}
+        if path == "/api/search":
+            found = self._select(params["q"], params["start"], params["end"])
+            return {"traces": [{"traceID": t} for t in list(dict.fromkeys(s["trace"] for s in found))[: params["limit"]]]}
+        if path.startswith("/api/traces/"):
+            trace = path.rsplit("/", 1)[1]
+            text = lambda v: {"stringValue": v}  # noqa: E731
+            return {"batches": [
+                {"resource": {"attributes": [{"key": "service.name", "value": text(s["service"])},
+                                             {"key": "telemetry.sdk.language", "value": text(s["language"])}]},
+                 "scopeSpans": [{"scope": {"name": s["library"]}, "spans": [
+                     {"spanId": s["id"], "parentSpanId": s["parent"], "name": s["name"],
+                      "kind": "SPAN_KIND_" + s["kind"].upper(), "startTimeUnixNano": str(int(s["start"] * 1e9)),
+                      "attributes": [{"key": k, "value": text(str(v))} for k, v in s["attrs"].items()]}]}]}
+                for s in self.spans if s["trace"] == trace]}
+        if path == "/api/metrics/query_range":
+            series = [{"timestampMs": str(t * 1000), "value": n} for t in range(params["start"], params["end"] + 1, 60)
+                      if (n := len(self._select(params["q"], t - 60, t)))]
+            return {"series": [{"labels": [], "samples": series}] if series else []}
+        q = params["q"]
+        by = q.split(" by (", 1)[1].rstrip(")").split(", ") if " by (" in q else []
+        assert len(by) <= 5, "Tempo refuses more than 5 group-by attributes"
+        groups = Counter(tuple(self._have(s, a) if self._have(s, a) is not None else "nil" for a in by)
+                         for s in self._select(q, params["start"], params["end"]))
+        return {"series": [{"labels": [{"key": a, "value": {"stringValue": str(v)}} for a, v in zip(by, k)], "value": n}
+                           for k, n in groups.items()]}
+
+    def read(self, **kw):
+        kw.setdefault("start", T0)
+        kw.setdefault("end", T0 + 600)
+        kw.setdefault("service", "web")
+        kw.setdefault("traffic", "load")
+        kw.setdefault("no_gateway_check", True)
+        kw.setdefault("kinds", tc.KINDS)
+        return traffic.read(traffic.Tempo(CFG, self.get), traffic.Options(**kw))[0]
+
+
+def shop(n=N):
+    """gateway -> web -> cart -> redis, one health check of cart, and an order published and consumed, per request."""
+    out = []
+    for i in range(n):
+        t, at = f"t{i}", T0 + i * 600 // n
+        out += [
+            span("load", t, f"{i}l", "", at, "client", "GET"),
+            span("gateway", t, f"{i}g", f"{i}l", at, name="GET"),
+            span("gateway", t, f"{i}gc", f"{i}g", at, "client", upstream_cluster="web"),
+            span("web", t, f"{i}w", f"{i}gc", at, name="GET /api/cart", http__request__method="GET",
+                 http__route="/api/cart"),
+            span("web", t, f"{i}wc", f"{i}w", at, "client", rpc__service="CartService"),
+            span("cart", t, f"{i}c", f"{i}wc", at, name="CartService/Get"),
+            span("cart", t, f"{i}r", f"{i}c", at, "client", db__system="redis", server__address="valkey",
+                 server__port="6379"),
+            span("cart", t, f"{i}p", f"{i}c", at, "producer", messaging__system="kafka",
+                 messaging__destination__name="orders", messaging__operation="publish"),
+            span("books", t, f"{i}b", f"{i}p", at, "consumer", messaging__system="kafka",
+                 messaging__destination__name="orders", messaging__operation="receive"),
+            span("cart", f"h{i}", f"{i}h", "", at, name="grpc.health.v1.Health/Check"),
+        ]
+    return out
+
+
+def rows(section, key="service"):
+    return {r[key]: r for r in section["rows"]}
+
+
+def test_services_are_counted_once_and_checked_against_their_callers():
+    doc = FakeShop(shop()).read()
+    got = rows(doc["services"])
+    assert {s: r["count"] for s, r in got.items()} == {"gateway": N, "web": N, "cart": 2 * N}
+    assert got["cart"]["no_caller"] == {"count": N, "operations": ["grpc.health.v1.Health/Check"]}
+    assert got["cart"]["check"] == f"{N} with a caller, {N} sent by web"
+    assert got["web"]["check"] == f"{N} with a caller, {N} sent by gateway"
+    assert got["gateway"]["check"].startswith("no independent check: called from outside")
+    assert doc["services"]["entry"]["services"] == ["gateway", "web"]        # web: the service whose routes are counted
+    assert doc["services"]["excluded"] == [] and "no parent span" in doc["services"]["no_caller_rule"]
+
+
+def test_a_service_nothing_calls_is_not_an_entry_service():
+    spans = shop() + [span("docs", f"d{i}", f"d{i}", "", T0 + i * 5, name="GET") for i in range(N)]
+    services = FakeShop(spans).read()["services"]
+    assert "docs" not in services["entry"]["services"]
+    assert rows(services)["docs"]["check"] == "nothing called it in the sampled traces"
+
+
+def test_databases_and_queues():
+    doc = FakeShop(shop()).read()
+    assert doc["databases"]["rows"] == [{"unit": "db:redis@valkey:6379", "count": N, "callers": {"cart": N}}]
+    assert doc["databases"]["check"].startswith("no independent check")
+    assert doc["queues"]["rows"] == [{"unit": "queue:kafka:orders", "published": {"cart": N},
+                                      "consumed": {"books": N}, "count": N}]
+
+
+def test_only_the_asked_kinds_are_written_and_heat_reads_the_file(tmp_path):
+    doc = FakeShop(shop()).read(kinds=("databases",))
+    assert "databases" in doc and "services" not in doc and "queues" not in doc
+    path = tmp_path / "h.json"
+    path.write_text(json.dumps(FakeShop(shop()).read()))
+    assert [(r.route, r.count) for r in heat.load_heat_file(path).rows] == [("/api/cart", N)]
+
+
+def test_a_service_whose_callers_disagree_is_left_out_not_approximated():
+    spans = shop() + [span("web", f"x{i}", f"{i}x", "", T0 + i * 7, "client", rpc__service="CartService")
+                      for i in range(10)]
+    doc = FakeShop(spans).read()
+    assert "cart" not in rows(doc["services"])
+    assert {"service": "cart", "why": f"{N} requests with a caller, but its callers (web) sent {N + 10}"} \
+        in doc["services"]["excluded"]
+    assert rows(doc["services"])["web"]["count"] == N                      # the others are unaffected
+
+
+def test_a_difference_within_the_tolerance_is_accepted():
+    spans = shop() + [span("web", "x1", "x1", "", T0 + 5, "client", rpc__service="CartService")]
+    assert rows(FakeShop(spans).read()["services"])["cart"]["check"] == f"{N} with a caller, {N + 1} sent by web"
+
+
+def test_callers_that_cannot_be_told_apart_are_said_so():
+    spans = shop()
+    for s in spans:
+        if s["id"].endswith("gc"):
+            s["attrs"] = {}
+    for i in range(N):
+        spans += [span("gateway", f"t{i}", f"{i}gc2", f"{i}g", T0 + i, "client"),
+                  span("other", f"t{i}", f"{i}o", f"{i}gc2", T0 + i)]
+    why = {e["service"]: e["why"] for e in FakeShop(spans).read()["services"]["excluded"]}
+    assert "goes to more than one service" in why["web"] and "goes to more than one service" in why["other"]
+
+
+def _urls(spans, host="web", key="http.url"):
+    """The gateway names no target, only a URL; `load` of `other` goes through the same library."""
+    for s in spans:
+        if s["id"].endswith("gc"):
+            s["attrs"] = {key: f"http://user:secret@{host}:8080/api/cart?token=secret"}
+    for i in range(N):
+        spans += [span("gateway", f"t{i}", f"{i}gc2", f"{i}g", T0 + i * 5, "client", **{key.replace(".", "__"): "http://other/x"}),
+                  span("other", f"t{i}", f"{i}o", f"{i}gc2", T0 + i * 5)]
+    return spans
+
+
+@pytest.mark.parametrize("key", ["http.url", "url.full"])
+def test_a_client_span_without_a_target_is_attributed_by_host(key):
+    services = FakeShop(_urls(shop(), key=key)).read()["services"]
+    assert rows(services)["web"]["check"] == f"{N} with a caller, {N} sent by gateway"
+    assert rows(services)["other"]["check"] == f"{N} with a caller, {N} sent by gateway"
+    assert services["excluded"] == []
+    bare = services["no_target"]
+    assert (bare["total"], bare["resolved"], bare["unresolved"]) == (3 * N, 2 * N, N)       # `load` has no URL
+    assert bare["by_caller"] == [
+        {"caller": "gateway", "library": "gateway-client", "hosts": {"other": N, "web": N}, "unresolved": 0},
+        {"caller": "load", "library": "load-client", "hosts": {}, "unresolved": N}]
+    assert "secret" not in json.dumps(services) and "/api/cart" not in json.dumps(services)
+
+
+def test_what_has_no_host_is_shown_as_unresolved_not_dropped():
+    spans = _urls(shop())
+    spans += [span("gateway", f"u{i}", f"u{i}", "", T0 + i * 9, "client", **extra)
+              for i, extra in enumerate([{}, {"http__url": "/relative"}, {"http__url": "http://[bad"}])]
+    bare = FakeShop(spans).read()["services"]["no_target"]
+    assert (bare["total"], bare["resolved"], bare["unresolved"]) == (3 * N + 3, 2 * N, N + 3)
+    assert bare["by_caller"][0]["unresolved"] == 3
+
+
+def test_a_span_without_a_library_name_stays_unresolved():
+    spans = _urls(shop()) + [dict(span("gateway", "n", "n", "", T0 + 5, "client", http__url="http://web/"), library="")]
+    bare = FakeShop(spans).read()["services"]["no_target"]
+    assert bare["by_caller"][0] == {"caller": "gateway", "library": "", "hosts": {}, "unresolved": 1}
+
+
+def test_one_library_with_and_without_targets_and_a_callee_reached_without_one():
+    spans = shop()
+    for s in spans:
+        if s["id"].endswith("gc"):
+            s["attrs"] = {}                      # web is still reached: by spans that say nothing about their target
+    spans += [span("gateway", f"t{i}", f"{i}gx", f"{i}g", T0 + i * 5, "client", server__address="elsewhere")
+              for i in range(N)]
+    services = FakeShop(spans).read()["services"]
+    assert rows(services)["web"]["check"] == f"{N} with a caller, {N} sent by gateway"
+    assert services["no_target"]["total"] == 2 * N == services["no_target"]["unresolved"]      # gateway and load
+
+
+def test_host_grouping_that_does_not_add_up_refuses_the_services():
+    class LosesOne(FakeShop):                  # the same span is lost with and without grouping: only the sum shows it
+        def _select(self, q, start, end):
+            found = super()._select(q, start, end)
+            return found[1:] if 'instrumentation:name="gateway-client"' in q else found
+    doc = LosesOne(_urls(shop())).read()
+    assert "services" not in doc and "in the other" in doc["kinds_missing"]["services"]
+
+
+def test_a_host_grouping_at_the_series_limit_is_left_unresolved(monkeypatch):
+    class Cut(FakeShop):
+        def get(self, path, params):
+            out = super().get(path, params)
+            if path == "/api/metrics/query" and "span.http.url" in params["q"]:
+                out["series"] = out["series"] * traffic.SERIES_LIMIT
+            return out
+    services = Cut(_urls(shop())).read()["services"]
+    row = services["no_target"]["by_caller"][0]
+    assert row["unresolved"] == 2 * N and row["hosts"] == {} and "series" in row["why"]
+    assert {e["service"] for e in services["excluded"]} >= {"web", "other"}
+
+
+def test_a_library_that_only_nests_is_not_counted_and_a_mixed_one_refuses_its_service():
+    nested = [span("cart", f"t{i}", f"{i}n", f"{i}c", T0 + i, library="framework", name="handler") for i in range(N)]
+    doc = FakeShop(shop() + nested).read()
+    assert rows(doc["services"])["cart"]["count"] == 2 * N
+    mixed = shop()
+    mixed += [span("cart", f"t{i}", f"{i}n", f"{i}c", T0 + i, library="cart-server", name="handler") for i in range(N)]
+    doc = FakeShop(mixed).read()
+    assert "both outer and nested" in {e["service"]: e["why"] for e in doc["services"]["excluded"]}["cart"]
+
+
+def test_a_database_span_around_another_is_one_call():
+    """The demo has no ORM-over-driver nesting: the case is synthetic."""
+    spans = shop()
+    for s in spans:
+        if s["id"].endswith("r"):
+            s["library"] = "orm"
+    spans += [span("cart", f"t{i}", f"{i}rr", f"{i}r", T0 + i, "client", library="driver", db__system="redis",
+                   server__address="valkey", server__port="6379") for i in range(N)]
+    doc = FakeShop(spans).read()
+    assert rows(doc["databases"], "unit")["db:redis@valkey:6379"]["count"] == N
+    assert doc["databases"]["libraries_left_out"] == {"cart": ["driver"]}
+
+
+def test_a_database_library_outer_and_nested_refuses_the_unit():
+    spans = shop() + [span("cart", f"t{i}", f"{i}rr", f"{i}r", T0 + i, "client", library="cart-client",
+                           db__system="redis", server__address="valkey", server__port="6379") for i in range(N)]
+    doc = FakeShop(spans).read()
+    assert doc["databases"]["rows"] == []
+    assert {e.get("unit") for e in doc["databases"]["excluded"]} >= {"db:redis@valkey:6379"}
+
+
+def test_a_rare_service_needs_all_of_its_spans_in_the_sample():
+    class FewSearched(FakeShop):                       # the search finds only a part of the traces of the rare service
+        def get(self, path, params):
+            out = super().get(path, params)
+            if path == "/api/search" and '"cart"' in params["q"]:
+                out["traces"] = out["traces"][:1]
+            return out
+    assert rows(FakeShop(shop(5) + _filler()).read()["services"])["cart"]["count"] == 10      # 5 traces hold them all
+    doc = FewSearched(shop(20) + _filler()).read()
+    why = {e["service"]: e["why"] for e in doc["services"]["excluded"]}
+    assert "at least 30 traces, or all of the spans" in why["cart"]
+
+
+def _filler():
+    """Enough other requests of `web` for the route reading, which needs its own sample."""
+    return [s for i in range(120) for s in (
+        span("web", f"f{i}", f"f{i}", "", T0 + i * 5, name="GET /", http__request__method="GET", http__route="/"),)]
+
+
+@pytest.mark.parametrize("a, b, slices", [(0, 148, 5), (10, 100, 6), (0, 3, 6), (5, 6, 1)])
+def test_search_windows_leave_no_second_of_the_period_unsearched(a, b, slices):
+    cut = traffic.search_slices(a, b, slices)
+    assert cut[0][0] == a and cut[-1][1] == b and len(cut) <= slices
+    assert all(x < y for x, y in cut) and all(one[1] == two[0] for one, two in zip(cut, cut[1:]))
+
+
+def test_a_rare_span_in_the_last_seconds_is_in_the_sample():
+    spans = shop() + _filler()
+    spans.append(span("rare", "r", "r", "", T0 + 598, name="GET /metrics"))
+    assert rows(FakeShop(spans).read(end=T0 + 599)["services"])["rare"]["count"] == 1
+
+
+def test_spans_outside_the_counted_pieces_are_not_compared_with_the_counts():
+    """A trace fetched for the period reaches beyond it: those spans are not in the metric counts either."""
+    spans = shop(10) + _filler()
+    spans += [span("cart", "t0", "late", "0c", T0 + 700, "client", db__system="redis", server__address="valkey",
+                   server__port="6379")]
+    assert rows(FakeShop(spans).read()["databases"], "unit")["db:redis@valkey:6379"]["count"] == 10
+
+
+def test_consumed_counts_process_spans_over_receive_and_refuses_batches_and_shortfalls():
+    process = [span("books", f"t{i}", f"{i}bp", f"{i}b", T0 + i, "consumer", messaging__system="kafka",
+                    messaging__destination__name="orders", messaging__operation="process") for i in range(N - 1)]
+    doc = FakeShop(shop() + process).read()
+    assert doc["queues"]["rows"][0]["consumed"] == {"books": N - 1}       # process, not receive + process
+    short = [s for s in shop() if not (s["service"] == "books" and int(s["id"][:-1]) < 5)]
+    queues = FakeShop(short).read()["queues"]
+    assert queues["rows"][0]["consumed"] == {}
+    assert queues["excluded"] == [{"unit": "queue:kafka:orders", "service": "books",
+                                   "why": f"it received {N - 5}, {N} were published"}]
+    spans = shop()
+    for s in spans:
+        if s["service"] == "books":
+            s["attrs"]["messaging.batch.message_count"] = "3"
+    assert "batch" in FakeShop(spans).read()["queues"]["excluded"][0]["why"]
+
+
+def test_old_attribute_names_are_read():
+    spans = shop()
+    for s in spans:
+        a = s["attrs"]
+        if "server.address" in a:
+            a["net.peer.name"], a["net.peer.port"] = a.pop("server.address"), a.pop("server.port")
+        if "messaging.destination.name" in a:
+            a["messaging.destination"] = a.pop("messaging.destination.name")
+    doc = FakeShop(spans).read()
+    assert doc["databases"]["rows"][0]["unit"] == "db:redis@valkey:6379"
+    assert doc["queues"]["rows"][0]["unit"] == "queue:kafka:orders"
+
+
+def test_a_copy_of_any_services_span_refuses_the_whole_file():
+    spans = shop()
+    spans += [dict(s) for s in spans if s["id"].endswith("r")]
+    with pytest.raises(traffic.TrafficError, match="stored more than once"):
+        FakeShop(spans).read()
+
+
+def test_groups_that_do_not_add_up_refuse_that_kind_only():
+    class Loses(FakeShop):
+        def get(self, path, params):
+            out = super().get(path, params)
+            if path == "/api/metrics/query" and "span.db.system" in params["q"]:
+                for s in out["series"][:1]:
+                    s["value"] -= 1
+            return out
+    with pytest.raises(traffic.TrafficError, match="when grouped"):
+        Loses(shop()).read()                              # the database services cannot even be listed
+    class LosesQueues(FakeShop):
+        def get(self, path, params):
+            out = super().get(path, params)
+            if path == "/api/metrics/query" and "span.messaging.destination.name" in params["q"]:
+                out["series"][0]["value"] -= 1
+            return out
+    doc = LosesQueues(shop()).read()
+    assert "queues" not in doc and "when grouped" in doc["kinds_missing"]["queues"]
+    assert doc["services"]["rows"] and doc["databases"]["rows"]
+
+
+def test_an_excluded_window_lowers_every_kind():
+    window = traffic.Window(T0, T0 + 100, "operator")     # the first 20 of the 120 requests
+    doc = FakeShop(shop()).read(windows=[window], pad_s=0)
+    assert rows(doc["services"])["cart"]["count"] == 2 * (N - 20)
+    assert doc["databases"]["rows"][0]["count"] == N - 20
+    assert doc["queues"]["rows"][0]["count"] == N - 20
+
+
+def test_browser_spans_are_not_a_service():
+    spans = shop() + [span("page", f"t{i}", f"{i}pg", "", T0 + i, name="x", language="webjs") for i in range(N)]
+    services = FakeShop(spans).read()["services"]
+    assert "page" not in rows(services) and "page" not in rows(services, "service") | rows({"rows": services["excluded"]})
+
+
+def test_operation_names_in_the_file_carry_no_values():
+    assert tc._operation_name("GET /users/48213?token=abc") == "GET /users/{id}"
+    assert "abc" not in tc._operation_name("fetch?token=abc")
+
+
+def test_the_real_answers_of_a_tempo_give_the_recorded_sections():
+    recorded = json.loads(gzip.decompress(FIXTURE.read_bytes()))
+    backend = traffic.Tempo(CFG, lambda path, params: recorded["responses"][
+        path + "?" + urllib.parse.urlencode(sorted(params.items()))])
+    doc, _ = traffic.read(backend, traffic.Options(service="frontend", start=traffic.epoch(recorded["from"]),
+                                                   end=traffic.epoch(recorded["to"]), traffic="demo load generator",
+                                                   kinds=tc.KINDS))
+    for kind in ("routes", *tc.KINDS):
+        assert doc[kind] == recorded["expected"][kind], kind
+    services = rows(doc["services"])
+    assert services["image-provider"]["no_caller"]["operations"] == ["GET /status"]
+    assert services["ad"]["no_caller"]["operations"] == ["GET /metrics"]
+    assert "flagd" in {e["service"] for e in doc["services"]["excluded"]}
+    load = [r for r in doc["services"]["no_target"]["by_caller"] if r["caller"] == "load-generator"]
+    assert set(load[0]["hosts"]) == {"agent", "flagd", "frontend-proxy"} and load[0]["unresolved"] == 0
+    units = rows(doc["databases"], "unit")
+    assert set(units) == {"db:postgresql@astronomy-db", "db:redis@valkey-cart:6379"}
+    assert set(units["db:postgresql@astronomy-db"]["callers"]) == {"accounting", "product-catalog"}
+    assert set(doc["queues"]["rows"][0]["consumed"]) == {"accounting", "fraud-detection"}
+
+
+def test_the_recorded_answers_hold_only_the_fields_the_reader_uses():
+    recorded = json.loads(gzip.decompress(FIXTURE.read_bytes()))
+    keys = set()
+    for path, doc in recorded["responses"].items():
+        for rs in doc.get("batches") or []:
+            keys |= {a["key"] for a in rs["resource"]["attributes"]}
+            for sc in rs["scopeSpans"]:
+                for s in sc["spans"]:
+                    keys |= {a["key"] for a in s.get("attributes") or []}
+                    for a in s.get("attributes") or []:
+                        if a["key"] in ("url.full", "http.url"):
+                            assert re.fullmatch(r"(https?://[\w.-]+/)?", a["value"]["stringValue"]), a
+        for series in doc.get("series") or []:
+            for label in series["labels"]:
+                if label["key"] in ("span.url.full", "span.http.url"):
+                    assert re.fullmatch(r"(https?://[\w.-]+/|nil)?", label["value"].get("stringValue", "")), label
+    assert keys <= {"service.name", "telemetry.sdk.language", "rpc.service", "upstream_cluster", "server.address",
+                    "db.system", "db.system.name", "url.full", "http.url"}
+
+
+def test_the_command_says_what_was_attributed_by_host(monkeypatch, tmp_path, capsys):
+    fake = FakeShop(_urls(shop()))
+    monkeypatch.setattr(traffic.Tempo, "_http", lambda self, path, params: fake.get(path, params))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["flowscout", "traffic", "--url", "http://tempo:3200", "--service", "web",
+                                     "--no-gateway-check", "--from", "2026-12-10T10:00:00Z", "--to",
+                                     "2026-12-10T10:10:00Z", "--traffic", "load", "--out", "h.json"])
+    cli.main()
+    assert f"{3 * N} client spans name no target: {2 * N} attributed by URL host, {N} unresolved" in capsys.readouterr().err
+
+
+def test_the_command_counts_every_kind_by_default_and_refuses_an_unknown_one(monkeypatch, tmp_path, capsys):
+    fake = FakeShop(shop())
+    monkeypatch.setattr(traffic.Tempo, "_http", lambda self, path, params: fake.get(path, params))
+    monkeypatch.chdir(tmp_path)
+    base = ["flowscout", "traffic", "--url", "http://tempo:3200", "--service", "web", "--no-gateway-check",
+            "--from", "2026-12-10T10:00:00Z", "--to", "2026-12-10T10:10:00Z", "--traffic", "load", "--out", "h.json"]
+    monkeypatch.setattr("sys.argv", base)
+    cli.main()
+    assert set(tc.KINDS) <= set(json.loads((tmp_path / "h.json").read_text()))
+    assert "databases: 1 counted" in capsys.readouterr().err
+    monkeypatch.setattr("sys.argv", base[:-1] + ["other.json", "--kinds", "routes,caches"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert not (tmp_path / "other.json").exists() and "caches" in capsys.readouterr().err
+    monkeypatch.setattr("sys.argv", base[:-1] + ["r.json", "--kinds", "routes"])
+    cli.main()
+    assert not set(tc.KINDS) & set(json.loads((tmp_path / "r.json").read_text()))
