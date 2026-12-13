@@ -5,7 +5,7 @@ import re
 import pytest
 
 from flowscout import flow_map, heat, map_load
-from tests.test_flow_map import build as build_plain, fixture_run
+from tests.test_flow_map import build as build_plain, fixture_run, page, split_run  # noqa: F401
 
 LOAD = {
     "services": {
@@ -48,8 +48,7 @@ def test_every_component_says_its_load_and_rank_in_words(tmp_path):
     got = lines(build(tmp_path))
     assert got["service:frontend"] == ["5,210 requests in 20 min", "1st of 3 services"]       # the excluded window is not time
     assert got["service:cart"] == ["40 requests in 20 min", "2nd of 3 services"]               # equal counts share a rank
-    assert got["db:redis@v:6379"] == ["1,000 calls in 20 min", "1st of 2 databases", "from cart: 990",
-                                      "from accounting: 10"]
+    assert got["db:redis@v:6379"] == ["1,000 calls in 20 min", "1st of 2 databases", "used by: cart 990, accounting 10"]
     assert got["queue:kafka:orders"] == ["12 messages in 20 min", "to accounting: 12"]
 
 
@@ -67,8 +66,9 @@ def test_what_was_not_counted_is_said_never_left_blank(tmp_path):
 
 def test_traffic_on_no_crawled_route_has_its_own_block(tmp_path):
     data = build(tmp_path)
-    assert data["load"]["outside"] == [{"id": "service:accounting", "text":
-                                        "40 requests in 20 min; 10 calls to redis@v:6379; 12 messages from kafka:orders"}]
+    (found,) = data["load"]["outside"]
+    assert (found["id"], found["text"]) == (
+        "service:accounting", "40 requests in 20 min; 10 calls to redis@v:6379; 12 messages from kafka:orders")
     html = flow_map.render(data)
     assert "Seen in production traffic, not on any crawled route" in html and "10 calls to redis@v:6379" in html
     assert 'data-comp="service:accounting"' not in html
@@ -76,10 +76,10 @@ def test_traffic_on_no_crawled_route_has_its_own_block(tmp_path):
 
 def test_key_findings_name_the_busiest_after_the_entry_services_and_the_busiest_database(tmp_path):
     found = " ".join(build(tmp_path)["findings"])
-    assert "Busiest service after the entry services (frontend: the rule): cart, accounting, 40 requests" in found
+    assert "Busiest after entry services (frontend): cart, accounting, 40 requests in 20 min." in found
     assert "Not counted, so it may be busier: flagd." in found
     assert "Busiest database: redis@v:6379, 1,000 calls in 20 min, from cart 990, accounting 10." in found
-    assert "1 service with production traffic on no crawled route: accounting." in found
+    assert "1 service with production traffic that no crawled step reaches: accounting." in found
 
 
 def test_lines_to_databases_and_queues_have_three_widths_with_their_numbers_in_the_legend(tmp_path):
@@ -117,3 +117,111 @@ def test_a_file_without_the_sections_draws_the_map_as_before(tmp_path):
 def test_a_malformed_section_is_refused(tmp_path, bad):
     with pytest.raises(heat.HeatFileError, match="must be an object"):
         heat.load_heat_file(heat_file(tmp_path, sections=bad))
+
+
+GATEWAY = {**LOAD, "services": {**LOAD["services"],
+                                "entry": {"services": ["frontend", "frontend-proxy"], "gateway": "frontend-proxy",
+                                          "rule": "the rule"}}}
+
+
+def split(tmp_path, sections=GATEWAY, **kw):
+    return flow_map.build([("r", split_run(), "d")], heat_file=heat_file(tmp_path, sections=sections, **kw))
+
+
+def svg(data):
+    return flow_map.render(data).split("<svg")[1].split("</svg>")[0]
+
+
+def test_services_no_step_reaches_are_drawn_on_the_map_with_their_lines(tmp_path):
+    data = build(tmp_path)
+    drawn = svg(data)
+    group = drawn.split('<g id="unreached">')[1]
+    assert flow_map._esc(flow_map.OUT_TITLE) in group and flow_map._esc(flow_map.OUT_NOTE) in group and 'data-out="service:accounting"' in group
+    for line in ("40 requests in 20 min", "10 calls to redis@v:6379", "12 messages from"):
+        assert f">{line}" in group, line
+    assert re.search(r'class="edge pair w1" data-a="service:accounting" data-b="db:redis@v:6379"', drawn)
+    assert 'id="unreached"' not in svg(build(tmp_path, sections={"services": {
+        **LOAD["services"], "rows": [r for r in LOAD["services"]["rows"] if r["service"] != "accounting"]}}))
+
+
+def test_selecting_a_database_keeps_the_caller_no_step_reaches_and_names_it(tmp_path):
+    data = build(tmp_path)
+    assert "service:accounting" in data["lit"]["db:redis@v:6379"]["comps"]
+    assert data["panel"]["db:redis@v:6379"]["used_by"] == ["service:accounting", "service:cart"]
+    assert "used by service(s): accounting, cart" in flow_map.render(data)
+
+
+def test_a_database_box_lists_every_caller_with_its_count(tmp_path):
+    many = json.loads(json.dumps(LOAD))
+    many["databases"]["rows"][0]["callers"] = {"cart": 2644, "accounting": 13, "product-catalog": 7, "recommendation": 1}
+    said = lines(build(tmp_path, sections=many))["db:redis@v:6379"][2:]
+    assert " ".join(said) == "used by: cart 2,644, accounting 13, product-catalog 7, recommendation 1"
+    assert len(said) > 1 and all(len(x) <= map_load.STORE_CHARS for x in said)
+    drawn = svg(build(tmp_path, sections=many))
+    assert all(f">{x}</text>" in drawn for x in said)
+
+
+def test_the_busiest_service_is_the_first_finding_and_names_the_gateway_first(tmp_path):
+    found = split(tmp_path)["findings"]
+    assert found[0].startswith("Busiest after entry services (frontend-proxy, frontend): cart, accounting, 40 requests in 20 min.")
+    assert "the rule" not in found[0] and found[1].startswith("Busiest database:")
+    assert any(f.startswith("Most frequent action") or "production number" in f for f in found[3:])
+
+
+def test_the_gateway_says_all_browser_traffic_and_why_it_has_no_line(tmp_path):
+    data = split(tmp_path)
+    marks = {c["id"]: c["entry"] for c in data["components"]}
+    assert marks["service:frontend-proxy"] == ["entry — all browser traffic", "passes through it"]
+    assert marks["service:frontend"] == ["entry service"] and marks["service:search"] == []
+    panel = data["panel"]["service:frontend-proxy"]
+    assert panel["why"][0].startswith("It is the gateway: the requests of every step pass through it")
+    assert panel["why"][1].startswith("No call from it to a database or queue was seen")
+    assert panel["entry_rule"] == "the rule" and data["panel"]["service:frontend"]["why"] == []
+    drawn = svg(data)
+    assert ">entry — all browser traffic</text>" in drawn and ">entry service</text>" in drawn
+
+
+def test_a_gateway_that_not_every_request_passes_is_not_said_to_carry_all_traffic(tmp_path):
+    other = {**LOAD, "services": {**LOAD["services"], "entry": {"services": ["gateway"], "gateway": "gateway", "rule": "r"}}}
+    data = split(tmp_path, sections=other)
+    assert data["shares"]["service:gateway"][:2] == [12, 18]
+    assert data["panel"]["service:gateway"]["entry"] == "entry — the gateway"
+    assert "all browser traffic" not in flow_map.render(data).split("<svg")[1].split("</svg>")[0]
+
+
+def test_what_was_not_counted_is_not_said_to_be_absent_from_the_gateway(tmp_path):
+    data = split(tmp_path, sections={"services": GATEWAY["services"]}, kinds_missing={"databases": "lost", "queues": "lost"})
+    assert [w.split(":")[0] for w in data["panel"]["service:frontend-proxy"]["why"]] == ["It is the gateway"]
+    called = json.loads(json.dumps(GATEWAY))
+    called["databases"]["rows"][0]["callers"]["frontend-proxy"] = 1
+    assert len(split(tmp_path, sections=called)["panel"]["service:frontend-proxy"]["why"]) == 1
+
+
+def test_in_the_browser_the_new_boxes_do_not_overlap_and_follow_a_selection(page, tmp_path):
+    out = tmp_path / "m.html"
+    flow_map.write(out, [("r", split_run(), "d")], heat_file=heat_file(tmp_path, sections={
+        **GATEWAY, "databases": {**LOAD["databases"], "rows": [{"unit": "db:postgresql@pg:5432", "count": 50,
+                                                                "callers": {"product-catalog": 40, "accounting": 10}}]}}))
+    pg = page[0].context.browser.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(out.as_uri())
+    box = "els => els.map(e => { const b = e.getBBox(); return [b.x, b.y, b.x + b.width, b.y + b.height] })"
+    for selector in (".cbox", ".outbox rect:not(.loadbar)"):
+        rects = sorted(pg.eval_on_selector_all(selector, box), key=lambda r: (r[0], r[1]))
+        assert rects and all(b[1] >= a[3] for a, b in zip(rects, rects[1:]) if a[0] == b[0]), (selector, rects)
+    frame = pg.eval_on_selector_all("#unreached rect.frame", box)[0]
+    for inner in pg.eval_on_selector_all("#unreached text, .outbox rect", box):
+        assert frame[0] <= inner[0] and inner[2] <= frame[2] and frame[1] <= inner[1] and inner[3] <= frame[3] + 1, inner
+    others = pg.eval_on_selector_all(".comp rect:not(.loadbar)", box)
+    assert all(r[3] <= frame[1] for r in others)
+    words = pg.eval_on_selector_all(".cbox", box), pg.eval_on_selector_all("#critical text.entry-mark, #critical text.load", box)
+    assert all(any(c[0] <= t[0] and t[2] <= c[2] and c[1] <= t[1] and t[3] <= c[3] + 1 for c in words[0]) for t in words[1])
+    dimmed = lambda q: "dim" in pg.get_attribute(q, "class")                          # noqa: E731
+    pg.click('.comp[data-comp="db:postgresql@pg:5432"]')
+    assert not dimmed('.outbox[data-out="service:accounting"]') and not dimmed('.cbox[data-box="service:product-catalog"]')
+    assert dimmed('.cbox[data-box="service:search"]') and "accounting" in pg.inner_text("#panel")
+    pg.click('.cbox[data-box="service:frontend-proxy"]', position={"x": 190, "y": 4})
+    assert dimmed('.outbox[data-out="service:accounting"]') and "It is the gateway" in pg.inner_text("#panel")
+    assert not errors
+    pg.close()

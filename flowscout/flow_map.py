@@ -414,9 +414,11 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                                       {c["id"] for c in data["components"]})
         for c in data["components"]:
             c["load"] = data["load"]["components"][c["id"]]
+    for c in data["components"]:
+        c["entry"] = _entry_lines(data, c["id"])
     data["lit"] = {c["id"]: connected(data, c["id"]) for c in data["components"]}
     data["panel"] = {c["id"]: _panel(data, c["id"]) for c in data["components"]}
-    data["findings"] = _findings(data, has_heat) + (data["load"]["findings"] if data["load"] else [])
+    data["findings"] = (data["load"]["findings"] if data["load"] else []) + _findings(data, has_heat)
     return data
 
 
@@ -682,6 +684,44 @@ def _services_of_store(data, store: str) -> list[str]:
     return sorted({s for s, t in data["pairs"] if t == store})
 
 
+def _users_of_store(data, store: str) -> list[str]:
+    """Those of the footprints and those the traffic file alone knows (a service no crawled step reaches)."""
+    load = data.get("load")
+    counted = {s for s, t in load["edges"] if t == store} if load else set()
+    return sorted({*_services_of_store(data, store), *counted})
+
+
+def _is_gateway(data, comp: str) -> bool:
+    entry = data["load"]["entry"] if data.get("load") else {}
+    return bool(entry.get("gateway")) and comp == f"service:{entry['gateway']}"
+
+
+def _entry_lines(data, comp: str) -> list[str]:
+    """What the box of an entry service says. "All browser traffic" is said of the gateway only, and only when every
+    named request of the observed steps passed through it."""
+    entry = data["load"]["entry"] if data.get("load") else {}
+    if _is_gateway(data, comp):
+        share = data["shares"].get(comp)
+        if share and share[1] and share[0] == share[1]:
+            return ["entry — all browser traffic", "passes through it"]
+        return ["entry — the gateway"]
+    return ["entry service"] if comp.split(":", 1)[1] in entry.get("services", ()) and comp.startswith("service:") else []
+
+
+def _why(data, comp: str) -> list[str]:
+    """For the gateway: why no line goes from it to a database and none from a single step to it."""
+    if not _is_gateway(data, comp):
+        return []
+    out = []
+    if any(c["id"] == comp and c["critical"] for c in data["components"]):
+        out.append("It is the gateway: the requests of every step pass through it, so it belongs to no single step "
+                   "and no line leads to it from one.")
+    counted = {"db", "queue"} - {k.split(":")[0].rstrip("s") for k in data["load"]["missing"]}
+    if counted == {"db", "queue"} and not any(s == comp for s, _ in [*data["pairs"], *data["load"]["edges"]]):
+        out.append("No call from it to a database or queue was seen, so no line goes from it to one.")
+    return out
+
+
 def connected(data: dict, comp: str) -> dict:
     """What lights up when `comp` is selected; everything else dims, components included. One rule for every component,
     critical ones too (they are only drawn differently):
@@ -698,7 +738,7 @@ def connected(data: dict, comp: str) -> dict:
         lit_comps |= {t for s, t in data["pairs"] if s == comp}
     else:
         services = _services_of_store(data, comp)
-        lit_comps |= set(services)
+        lit_comps |= set(_users_of_store(data, comp))
         for sid, s in steps.items():
             if any(sv in s["components"] for sv in services) or (s["pairs"] is None and comp in s["components"]):
                 lit_steps.add(sid)
@@ -733,7 +773,9 @@ def _panel(data: dict, comp: str) -> dict:
     c = by_id[comp]
     return {"component": comp, "critical": c["critical"], "tier": c["tier"], "rows": rows,
             "observed": data["observed_steps"], "no_data": data["no_backend_data"], "share": data["shares"].get(comp),
-            "uses": sorted(t for s, t in data["pairs"] if s == comp), "used_by": _services_of_store(data, comp) if c["kind"] != "service" else [],
+            "uses": sorted(t for s, t in data["pairs"] if s == comp), "used_by": _users_of_store(data, comp) if c["kind"] != "service" else [],
+            "why": _why(data, comp), "entry": " ".join(c["entry"]),
+            "entry_rule": data["load"]["entry"].get("rule", "") if c["entry"] else "",
             "via": [{"call": k, "steps": n} for k, n in sorted(via.items(), key=lambda kv: (-kv[1], kv[0]))][:6],
             "shared": [{"call": e["call"], "count": e["count"], "used_by": e["shared_by"]}
                        for e in sorted(shared.values(), key=lambda e: (-e["count"], e["call"]))],   # a set's order differs per process
@@ -751,7 +793,9 @@ def _row_height(step) -> int:
     return base + LINE * bool(step["same_api"]) + LINE * bool(step["tests"])
 
 
-CRIT_GROUPS = (("entry", "entry: every request passes through"), ("business", "business: every page needs it"),
+CRIT_HEAD = ("these serve every step, so no line", "leads to them from a single step:",
+             "possible single points of failure")
+CRIT_GROUPS = (("entry", "entry: on the path of most requests"), ("business", "business: every page needs it"),
                ("every", "all of them (no per-call data to tell them apart)"))
 
 
@@ -792,7 +836,7 @@ def _layout(data: dict) -> dict:
     services.sort(key=bary)
     stores.sort(key=bary)
     tested = {x["component"] for x in data["experiments"]}
-    rows, crit_y, cy = [], {}, 112
+    rows, crit_y, cy = [], {}, 125
     for tier, head in CRIT_GROUPS:
         ids = data["critical"][tier]
         if not ids:
@@ -806,7 +850,8 @@ def _layout(data: dict) -> dict:
             crit_y[cid] = cy - 4
             cy += 17 + (MARK + 4 if marked else 0)
             if cid.startswith("service:"):
-                cy += _load_height(next(c for c in data["components"] if c["id"] == cid))
+                c = next(c for c in data["components"] if c["id"] == cid)
+                cy += _load_height(c) + _entry_height(c) + 6
         cy += 6
     crit_h = (cy - 52) if rows else 0
     svc_y0 = 52 + crit_h + 24 if rows else 70
@@ -819,7 +864,21 @@ def _layout(data: dict) -> dict:
         store_y[c["id"]] = ty
         ty += _comp_height(c, c["id"] in tested) + GAP
     bottom = max(height_steps, sy + 20, ty + 20)
-    return {"pos": pos, "heat_pos": heat_pos, "centre": centre, "pages_y": pages_y, "svc_y": svc_y, "store_y": store_y,
+    out_y, out_frame = {}, None
+    outside = data["load"]["outside"] if data["load"] else []
+    if outside:                                                 # its own group, below both columns of components
+        top = max(sy, ty) + 12
+        oy, ost = top + 46, top + 46
+        for x in outside:
+            if x["id"].startswith("service:"):
+                out_y[x["id"]] = oy
+                oy += _out_height(x) + GAP
+            else:
+                out_y[x["id"]] = ost
+                ost += _out_height(x) + GAP
+        out_frame = (top, max(oy, ost) - top - GAP + 10)
+        bottom = max(bottom, top + out_frame[1])
+    return {"out_y": out_y, "out_frame": out_frame, "pos": pos, "heat_pos": heat_pos, "centre": centre, "pages_y": pages_y, "svc_y": svc_y, "store_y": store_y,
             "crit_rows": rows, "crit_h": crit_h, "crit_y": crit_y, "height": bottom + 30, "services": services, "stores": stores}
 
 
@@ -873,7 +932,7 @@ def _edges(data, lay) -> list[str]:
         if store not in store_y:
             continue
         if service in lay["crit_y"]:
-            x1, y1 = SVC_X + SVC_W, lay["crit_y"][service]
+            x1, y1 = SVC_X + SVC_W - 4, lay["crit_y"][service]                 # the edge of the service's own box
         elif service in svc_y:
             x1, y1 = SVC_X + SVC_W, svc_y[service] + 12
         else:
@@ -883,6 +942,12 @@ def _edges(data, lay) -> list[str]:
         said = f': {n:,} {load["when"]}' if n is not None else ""
         out.append(f'<path class="edge pair{width}" data-a="{_esc(service)}" data-b="{_esc(store)}" d="{_curve(x1, y1, STORE_X, store_y[store] + 12)}">'
                    f'<title>{_esc(service)} → {_esc(store)}{_esc(said)}</title></path>')
+    every_y = {**lay["out_y"], **store_y}
+    for (service, store), n in sorted(load["edges"].items()) if load else ():        # from a service no step reaches
+        if service in lay["out_y"] and store in every_y:
+            out.append(f'<path class="edge pair w{map_load.edge_step(n, busiest)}" data-a="{_esc(service)}" data-b="{_esc(store)}" '
+                       f'd="{_curve(SVC_X + SVC_W, lay["out_y"][service] + 12, STORE_X, every_y[store] + 12)}">'
+                       f'<title>{_esc(service)} → {_esc(store)}: {n:,} {_esc(load["when"])}</title></path>')
     return out
 
 
@@ -917,6 +982,7 @@ def render(data: dict, title: str = "") -> str:
         out.append(_comp_node(data, c, SVC_X, lay["svc_y"][c["id"]], SVC_W))
     for c in lay["stores"]:
         out.append(_comp_node(data, c, STORE_X, lay["store_y"][c["id"]], STORE_W))
+    out.append(_outside_group(data, lay))
     out.append("</g>")
     out.append('<g id="faults">' + "".join(_fault_markers(data, lay)) + "</g>")
     out.append("</svg></div>")
@@ -1010,7 +1076,7 @@ def _fault_markers(data, lay) -> list[str]:
             row = next((r for r in lay["crit_rows"] if r.get("comp") == cid and r["kind"] == "row"), None)
             if row is None:
                 continue
-            below = _load_height(comps[cid])
+            below = _load_height(comps[cid]) + _entry_height(comps[cid])
             box = (ENTRY_X + 4, row["y"] - 14, SVC_W - 8, 19 + MARK + below)
             tx, ty = ENTRY_X + 10, row["y"] + 16 + below
         out.append(f'<g class="fault" data-fault="{_esc(cid)}"><rect x="{box[0]}" y="{box[1]}" width="{box[2]}" height="{box[3]}" rx="5"/>'
@@ -1025,8 +1091,7 @@ def _critical_block(data, lay) -> str:
     x, shares = ENTRY_X, data["shares"]
     parts = [f'<g class="crit" id="critical"><rect x="{x}" y="52" width="{SVC_W}" height="{lay["crit_h"]}" rx="4"/>',
              f'<text class="crit-t" x="{x + 8}" y="68">used by every page</text>',
-             f'<text class="note" x="{x + 8}" y="81">touched by every observed step:</text>',
-             f'<text class="note" x="{x + 8}" y="94">possible single points of failure</text>']
+             *[f'<text class="note" x="{x + 8}" y="{81 + 13 * i}">{_esc(line)}</text>' for i, line in enumerate(CRIT_HEAD)]]
     for r in lay["crit_rows"]:
         if r["kind"] == "head":
             parts.append(f'<text class="crit-h" x="{x + 8}" y="{r["y"]}">{_esc(r["text"])}</text>')
@@ -1043,13 +1108,18 @@ def _critical_block(data, lay) -> str:
         comp = next(c for c in data["components"] if c["id"] == cid)
         for line in (comp.get("load") or {}).get("detail", []):
             tip += chr(10) + line
+        if r["kind"] == "row":
+            tall = 19 + _entry_height(comp) + _load_height(comp) + (MARK if any(e["component"] == cid for e in data["experiments"]) else 0)
+            parts.append(f'<rect class="cbox" data-box="{_esc(cid)}" x="{x + 4}" y="{r["y"] - 14}" width="{SVC_W - 8}" '
+                         f'height="{tall}" rx="4"><title>{_esc(tip)}</title></rect>')
         parts.append(f'<text class="entry-n{" ref" if r["kind"] == "ref" else ""}" {attr}="{_esc(cid)}" x="{x + 12}" y="{r["y"]}">'
                      f'{_esc(name if r["kind"] == "row" else name + " ↦")}<title>{_esc(tip)}</title></text>')
         if share and r["kind"] == "row":
             shown = "page assets" if share[0] == 0 and share[2] else f"{share[0]}/{share[1]}"       # reached only by the page's own requests
             parts.append(f'<text class="note" x="{x + SVC_W - 8}" y="{r["y"]}" text-anchor="end">{shown}</text>')
         if r["kind"] == "row":
-            parts.append(_load_svg(comp, x + 12, r["y"] + 3, SVC_W - 24))
+            parts.append(_entry_svg(comp, x + 12, r["y"] + 3))
+            parts.append(_load_svg(comp, x + 12, r["y"] + 3 + _entry_height(comp), SVC_W - 24))
     parts.append(f'<title>Components every observed step touches ({sum(len(v) for v in data["critical"].values())}): '
                  f'candidates for a single point of failure. No lines are drawn from each step to them.</title></g>')
     return "".join(parts)
@@ -1073,8 +1143,17 @@ def _load_svg(c, x: int, y: int, w: int) -> str:
     return "".join(out)
 
 
+def _entry_height(c) -> int:
+    return LOAD_LINE * len(c.get("entry") or ())
+
+
+def _entry_svg(c, x: int, y: int) -> str:
+    return "".join(f'<text class="entry-mark" x="{x}" y="{y + LOAD_LINE * (i + 1) - 2}">{_esc(line)}</text>'
+                   for i, line in enumerate(c.get("entry") or ()))
+
+
 def _comp_height(c, tested: bool = False) -> int:
-    return ROW - 2 + (10 if c["kind"] == "queue" or c["critical"] else 0) + (MARK if tested else 0) + _load_height(c)
+    return ROW - 2 + (10 if c["kind"] == "queue" or c["critical"] else 0) + (MARK if tested else 0) + _entry_height(c) + _load_height(c)
 
 
 def _comp_node(data, c, x, y, w) -> str:
@@ -1084,7 +1163,7 @@ def _comp_node(data, c, x, y, w) -> str:
         if b and c["id"] in b:
             e = b[c["id"]]
             blast_lines.append(f'{label}: touched by {e["touched"]} flow(s), unknown {e["unknown"]}, not touched {e["untouched"]}')
-    users = _services_of_store(data, c["id"]) if c["kind"] != "service" else []
+    users = _users_of_store(data, c["id"]) if c["kind"] != "service" else []
     tip = [c["id"]] + ([f"used by service(s): {', '.join(u.split(':', 1)[1] for u in users)}"] if users else []) + \
           (["critical: in the footprint of every observed step"] if c["critical"] else []) + \
           [f"touched by {len(c['steps'])} step(s)"] + blast_lines + _fault_label(data, c["id"]) + \
@@ -1097,9 +1176,37 @@ def _comp_node(data, c, x, y, w) -> str:
         out.append(f'<text class="crit-tag" x="{x + 8}" y="{y + 32}">critical: every page needs it</text>')
     if queue:
         out.append(f'<text class="blind" x="{x + 8}" y="{y + 33}">consumers in separate traces, not in the footprint</text>')
-    out.append(_load_svg(c, x + 8, y + 22 + (16 if queue or crit else 0), w - 16))
+    top = y + 22 + (16 if queue or crit else 0)
+    out.append(_entry_svg(c, x + 8, top) + _load_svg(c, x + 8, top + _entry_height(c), w - 16))
     out.append(f'<title>{_esc(chr(10).join(tip))}</title></g>')
     return "".join(out)
+
+
+OUT_TITLE = "Seen in production traffic — no crawled step reaches them"
+OUT_NOTE = "no step's trace holds them; a queue's consumer runs in a separate trace"
+
+
+def _out_height(x: dict) -> int:
+    return 22 + LOAD_LINE * len(x["lines"]) + (BAR if x["share"] is not None else 0) + 6
+
+
+def _outside_group(data: dict, lay: dict) -> str:
+    """What the traffic file has and no crawled step reaches, drawn on the map as a group of its own."""
+    if not lay["out_frame"]:
+        return ""
+    top, tall = lay["out_frame"]
+    parts = [f'<g id="unreached"><rect class="frame" x="{SVC_X - 10}" y="{top}" width="{STORE_X + STORE_W - SVC_X + 16}" '
+             f'height="{tall}" rx="6"/><text class="out-t" x="{SVC_X}" y="{top + 18}">{_esc(OUT_TITLE)}</text>'
+             f'<text class="note" x="{SVC_X}" y="{top + 33}">{_esc(OUT_NOTE)}</text>']
+    for x in data["load"]["outside"]:
+        kind, name = x["id"].split(":", 1)
+        left, w = (SVC_X, SVC_W) if kind == "service" else (STORE_X, STORE_W)
+        y = lay["out_y"][x["id"]]
+        parts.append(f'<g class="outbox {kind}" data-out="{_esc(x["id"])}"><rect x="{left}" y="{y}" width="{w}" '
+                     f'height="{_out_height(x)}" rx="4"/><text x="{left + 8}" y="{y + 16}">{_esc(name)}</text>'
+                     + _load_svg({"load": x}, left + 8, y + 22, w - 16)
+                     + f'<title>{_esc(x["id"] + chr(10) + x["text"])}</title></g>')
+    return "".join(parts) + "</g>"
 
 
 def _action_text(action: dict) -> str:
@@ -1185,7 +1292,7 @@ def _header(data) -> str:
     if rc["blocked_flows"]:
         extra.append(f'{rc["blocked_flows"]} crawler flow(s) were blocked and are not drawn')
     return (f'<h1>{_esc(data["app"])}</h1><div class="start">{_esc(data["start_url"])}</div>'
-            '<div class="findings"><h2>Key findings</h2><ul>' + "".join(f"<li>{_esc(f)}</li>" for f in data["findings"]) + "</ul></div>"
+            '<div class="findings"><h2>Key findings: the answers, read first</h2><ul>' + "".join(f"<li>{_esc(f)}</li>" for f in data["findings"]) + "</ul></div>"
             + "".join(f'<div class="numbers">{_esc(line)}</div>' for line in dict.fromkeys(_numbers_line(r["heat"]) for r in runs))
             + f'<div class="routesline"><b>routes: {rc["total"]} ({rc["crawler"]} found by the crawler, {rc["scenario"]} from scenarios)</b>'
             + (f' <span class="hint">· {_esc("; ".join(extra))}</span>' if extra else "") + "</div>"
@@ -1250,7 +1357,7 @@ body{font:13px/1.4 system-ui,sans-serif;margin:16px;color:#1d2330;background:#ff
 h1{font-size:28px;margin:0}h2{font-size:14px;margin:14px 0 6px}.start{color:#586174;margin:2px 0 6px;font-size:13px}
 .routesline{margin:4px 0}
 .numbers{margin:4px 0;font-size:12px;color:#586174}.legend-tests{font-size:12px;margin-top:3px}
-.findings{border:1px solid #35507c;border-radius:6px;padding:6px 14px;margin:8px 0;max-width:1100px;font-size:15px}.findings h2{margin:2px 0 4px}.findings ul{margin:0;padding-left:18px}.findings li{margin:3px 0}
+.findings{border:2px solid #1f4fd8;border-left-width:10px;background:#eef3ff;border-radius:6px;padding:10px 18px;margin:10px 0;max-width:1100px;font-size:17px}.findings h2{font-size:19px;margin:0 0 6px}.findings ul{margin:0;padding-left:20px}.findings li{margin:5px 0}
 details.runs{margin:4px 0 8px}details.runs summary{cursor:pointer;color:#586174;font-size:12px}
 table.hdr{border-collapse:collapse;margin:4px 0 8px}table.hdr td,table.hdr th{border:1px solid #cfd5df;padding:3px 8px;text-align:left;font-size:12px}
 .legend{margin:6px 0}.lg{margin-right:14px;font-size:12px}.sw{display:inline-block;width:22px;height:10px;vertical-align:middle;margin-right:4px}
@@ -1276,7 +1383,9 @@ text.num{fill:#1f4fd8;font-weight:700;font-size:12px}
 .step rect.box{fill:#e8f0fe;stroke:#5b7bd5}.step rect.stripe{fill:none}.step.grey rect.box{fill:#ececec;stroke:#aaa}.step.grey text.lbl{fill:#666}.step.nodata rect.box{fill:#f4f1e8;stroke:#c9b87a;stroke-dasharray:4 3}
 .comp rect{fill:#fff;stroke:#35507c}.comp.db rect{fill:#f3f8ee;stroke:#5c7f3a}.comp.queue rect{fill:#fff6e6;stroke:#b36b00}.comp,.step,.entry-n{cursor:pointer}
 .comp.crit rect{fill:#fff7ed;stroke:#c2410c;stroke-width:2}text.crit-tag{fill:#9a3412;font-size:10px}
-.crit rect{fill:#fff7ed;stroke:#c2410c;stroke-width:2}text.crit-t{font-weight:600;fill:#9a3412}text.crit-h{fill:#9a3412;font-size:10px;font-weight:600}
+.crit rect{fill:#fff7ed;stroke:#c2410c;stroke-width:2}.crit rect.cbox{fill:#fff;stroke:#35507c;stroke-width:1;cursor:pointer}text.entry-mark{font-size:10px;font-weight:600;fill:#9a3412}.crit text.load,.crit text.entry-mark,.crit text.note,.crit rect.loadbar{pointer-events:none}
+#unreached rect.frame{fill:#f7f7f9;stroke:#6a7385;stroke-width:1.5;stroke-dasharray:7 4}text.out-t{font-weight:600}.outbox rect{fill:#fff;stroke:#35507c}.outbox.db rect{fill:#f3f8ee;stroke:#5c7f3a}.outbox.queue rect{fill:#fff6e6;stroke:#b36b00}.outbox rect.loadbar{fill:#8b93a3;stroke:none}
+text.crit-t{font-weight:600;fill:#9a3412}text.crit-h{fill:#9a3412;font-size:10px;font-weight:600}
 text.entry-n{fill:#1d2330}text.entry-n:hover{text-decoration:underline}text.entry-n.ref{fill:#5c7f3a}
 .edge{fill:none;stroke:#5d6b82;opacity:.5;stroke-width:1.4}.edge.page{stroke:#c3cad6;opacity:.7}.edge.partial{stroke:#999;stroke-dasharray:5 4}.edge.direct{stroke:#8a6d3b;stroke-dasharray:2 3}
 .edge.pair{stroke:#35507c;opacity:.6;stroke-width:1.8}.edge.pair.w1{stroke-width:1}.edge.pair.w2{stroke-width:3}.edge.pair.w3{stroke-width:5.5}
@@ -1315,6 +1424,8 @@ function dimTo(lit,comp){
   all('.comp').forEach(function(e){var c=e.getAttribute('data-comp');if(lit.comps.indexOf(c)<0)e.classList.add('dim');else if(c===comp)e.classList.add('sel')});
   all('.entry-n').forEach(function(e){var c=e.getAttribute('data-comp')||e.getAttribute('data-ref');if(lit.comps.indexOf(c)<0)e.classList.add('dim')});
   all('.fault').forEach(function(e){if(lit.comps.indexOf(e.getAttribute('data-fault'))<0)e.classList.add('dim')});
+  all('.cbox').forEach(function(e){if(lit.comps.indexOf(e.getAttribute('data-box'))<0)e.classList.add('dim')});
+  all('.outbox').forEach(function(e){if(lit.comps.indexOf(e.getAttribute('data-out'))<0)e.classList.add('dim')});
   all('.edge').forEach(function(e){var a=e.getAttribute('data-a'),b=e.getAttribute('data-b');
     var ok=(lit.steps.indexOf(a)>=0||lit.comps.indexOf(a)>=0)&&lit.comps.indexOf(b)>=0;e.classList.add(ok?'sel':'dim')});
 }
@@ -1327,12 +1438,14 @@ function stepsTable(p){
 }
 function panelHtml(comp){
   var p=D.panel[comp],h='<h2>'+esc(comp)+'</h2>';
+  if(p.entry)h+='<p><b>'+esc(p.entry)+'</b><br><span class="hint">"entry": '+esc(p.entry_rule)+'</span></p>';
+  p.why.forEach(function(s){h+='<p>'+esc(s)+'</p>'});
   if(p.load.length)h+='<div class="sh">'+p.load.map(function(s,i){return i?esc(s):'<b>'+esc(s)+'</b>'}).join('<br>')+'</div>';
   var short=function(c){return esc(c.split(':').slice(1).join(':'))};
   var tests=p.tests.map(function(s){return '<p><b>'+esc(s)+'</b></p>'}).join('');
   if(p.critical){
     h+='<div class="crit-line"><b>touched by all '+p.observed+' observed steps</b> — a single point of failure candidate ('+(p.tests.length?'tested, below':'not tested')+')'+(p.no_data?' <span class="hint">('+p.no_data+' more steps have no data)</span>':'')+'</div>';
-    if(p.tier==='entry'||p.tier==='business')h+='<p class="hint">'+(p.tier==='entry'?'entry: every request passes through it':'business: every page needs it, through the page\\'s own calls')+(p.share?(p.share[0]===0&&p.share[2]?' (no named request; the page\\'s own requests, such as assets, in '+p.share[2]+' of '+p.share[3]+' steps)':' ('+p.share[0]+' of '+p.share[1]+' named requests)'):'')+'</p>';
+    if(p.tier==='entry'||p.tier==='business')h+='<p class="hint">'+(p.tier==='entry'?'entry: on the path of most requests':'business: every page needs it, through the page\\'s own calls')+(p.share?(p.share[0]===0&&p.share[2]?' (no named request; the page\\'s own requests, such as assets, in '+p.share[2]+' of '+p.share[3]+' steps)':' ('+p.share[0]+' of '+p.share[1]+' named requests)'):'')+'</p>';
     h+=tests||'<p><b>not tested</b> — only a fault experiment shows what breaks.</p>';
     if(p.uses.length)h+='<p>uses: '+p.uses.map(short).join(', ')+'</p>';
     if(p.used_by.length)h+='<p>used by: '+p.used_by.map(short).join(', ')+'</p>';
@@ -1375,6 +1488,7 @@ function pickRoute(id){
   panel.innerHTML=routeHtml(r);
 }
 all('.comp').forEach(function(e){e.addEventListener('click',function(){pick(e.getAttribute('data-comp'))})});
+all('.cbox').forEach(function(e){e.addEventListener('click',function(){pick(e.getAttribute('data-box'))})});
 all('.entry-n').forEach(function(e){e.addEventListener('click',function(){pick(e.getAttribute('data-comp')||e.getAttribute('data-ref'))})});
 all('.route').forEach(function(e){e.addEventListener('click',function(){pickRoute(e.getAttribute('data-route'))})});
 all('.step').forEach(function(e){var g=D.comp_to_group[e.getAttribute('data-step')];if(!g)return;

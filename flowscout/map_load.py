@@ -8,6 +8,7 @@ from .heat import parse_time
 SECTIONS = ("services", "databases", "queues")
 EDGE_SHARES = (0.1, 0.5)            # of the busiest drawn service -> store pair: thin below the first, thick above the second
 NOT_COUNTED = "load not counted"
+SERVICE_CHARS, STORE_CHARS = 36, 38          # characters of one line in a box of the services / the databases column
 
 
 def _minutes(period_from: str, period_to: str, excluded: list) -> int | None:
@@ -30,6 +31,23 @@ def _count(n: int, word: str) -> str:
 
 def _short(component: str) -> str:
     return component.split(":", 1)[1]
+
+
+def _wrap(words: list, width: int) -> list:
+    """The words joined by spaces into lines of at most `width` (a longer word stands alone)."""
+    lines: list = []
+    for word in words:
+        if lines and len(lines[-1]) + 1 + len(word) <= width:
+            lines[-1] += " " + word
+        else:
+            lines.append(word)
+    return lines
+
+
+def _used_by(callers: list) -> list:
+    """Every caller of a database with its count, as text for the box: `used by: a 2,644, b 13`."""
+    items = [f"{s} {n:,}" + ("," if i < len(callers) - 1 else "") for i, (s, n) in enumerate(callers)]
+    return _wrap(["used by:", *items], STORE_CHARS)
 
 
 def _ranked(rows: list, key: str, prefix: str) -> dict:
@@ -57,8 +75,7 @@ def build(sections: dict, missing: dict, when: str, component_ids: set) -> dict:
     for cid, (row, rank, of) in _ranked(databases["rows"], "unit", "").items():
         said = f"{_count(row['count'], 'call')} {when}"
         callers = sorted(row["callers"].items(), key=lambda kv: (-kv[1], kv[0]))
-        comps[cid] = {"lines": [said, f"{_ordinal(rank)} of {of} databases",
-                                *[f"from {s}: {n:,}" for s, n in callers]],
+        comps[cid] = {"lines": [said, f"{_ordinal(rank)} of {of} databases", *_used_by(callers)],
                       "share": row["count"] / top,
                       "detail": [f"received {said} — {_ordinal(rank)} of {of} databases counted",
                                  *[f"from {s}: {n:,}" for s, n in callers], databases.get("check", "")]}
@@ -117,8 +134,11 @@ def build(sections: dict, missing: dict, when: str, component_ids: set) -> dict:
             used.setdefault("service:" + service, []).append(f"{_count(n, 'message')} from {_short(row['unit'])}")
     outside = []
     for cid in sorted((set(comps) | set(used)) - component_ids):
-        said = list(comps[cid]["lines"][:1]) if cid in comps else []
-        outside.append({"id": cid, "text": "; ".join(said + used.get(cid, []))})
+        load = comps.get(cid, {"lines": [], "share": None})
+        said = list(load["lines"][:1])
+        width = SERVICE_CHARS if cid.startswith("service:") else STORE_CHARS
+        lines = [x for line in load["lines"] + used.get(cid, []) for x in _wrap(line.split(" "), width)]
+        outside.append({"id": cid, "text": "; ".join(said + used.get(cid, [])), "lines": lines, "share": load["share"]})
 
     return {"components": comps, "edges": edges, "outside": outside, "when": when,
             "entry": (services.get("entry") or {}), "missing": dict(missing),
@@ -128,12 +148,13 @@ def build(sections: dict, missing: dict, when: str, component_ids: set) -> dict:
 def _findings(services: dict, databases: dict, outside: list, when: str) -> list[str]:
     out = []
     entry = set((services.get("entry") or {}).get("services") or [])
+    gateway = (services.get("entry") or {}).get("gateway")
     after = [r for r in services["rows"] if r["service"] not in entry]
     if after:
         most = max(r["count"] for r in after)
         names = ", ".join(r["service"] for r in after if r["count"] == most)
-        text = (f"Busiest service after the entry services ({', '.join(sorted(entry))}: "
-                f"{(services.get('entry') or {}).get('rule', '')}): {names}, {_count(most, 'request')} {when}.")
+        first = ", ".join(sorted(entry, key=lambda s: (s != gateway, s)))          # the gateway first
+        text = f"Busiest after entry services ({first}): {names}, {_count(most, 'request')} {when}."
         uncounted = [e["service"] for e in services.get("excluded", []) if "service" in e]
         if uncounted:
             text += f" Not counted, so it may be busier: {', '.join(uncounted)}."
@@ -148,7 +169,8 @@ def _findings(services: dict, databases: dict, outside: list, when: str) -> list
         out.append(text)
     names = [_short(x["id"]) for x in outside if x["id"].startswith("service:")]
     if names:
-        out.append(f"{_count(len(names), 'service')} with production traffic on no crawled route: {', '.join(names)}.")
+        out.append(f"{_count(len(names), 'service')} with production traffic that no crawled step reaches: "
+                   f"{', '.join(names)}.")
     return out
 
 

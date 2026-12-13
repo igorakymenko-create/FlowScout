@@ -521,3 +521,13 @@ def test_the_command_counts_every_kind_by_default_and_refuses_an_unknown_one(mon
     monkeypatch.setattr("sys.argv", base[:-1] + ["r.json", "--kinds", "routes"])
     cli.main()
     assert not set(tc.KINDS) & set(json.loads((tmp_path / "r.json").read_text()))
+
+
+def test_the_services_section_names_the_gateway_only_when_one_was_checked_against():
+    spans = shop()
+    for s in spans:
+        if s["service"] == "gateway" and s["kind"] == "server":
+            s["attrs"].update({"http.url": "http://shop/api/cart", "http.request.method": "GET"})
+    doc = FakeShop(spans).read(no_gateway_check=False)
+    assert doc["services"]["entry"]["gateway"] == "gateway"
+    assert "gateway" not in FakeShop(shop()).read()["services"]["entry"]
