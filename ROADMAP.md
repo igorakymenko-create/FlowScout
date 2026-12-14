@@ -9262,3 +9262,56 @@ the check needs; budgets 30 / 30, breadth 12 so the side menu is not crowded out
 merges; then amfit: byte copy of `state.json`, `state rebase --apply` from `flows-click/amfit`, `--state-readonly`
 from `main`, expected 0 / 0 / 0; and the code-hash line for the merge commit. amfit is not applied before the merge,
 or `main` would report the new identity as missing.
+
+## After the merge of `baseline-triage` (merge commit aff70df, 2026-12-14)
+
+Code hash on `main` 3104835bc714. **Baseline rebased at merge commit aff70df:** amfit, from `flows-click/amfit`
+(byte copy first; 26 kept, 1 new, 0 dropped, 0 orphaned). **Verification from `main` with `--state-readonly`:** amfit
+(62 states / 141 flows), saucedemo (20 / 60) and the-internet (7 / 25): 0 new / 0 changed / 0 missing each, project
+folders byte-unchanged. **Baselines checked, no rebase:** saucedemo, the-internet. orangehrm-demo (login check):
+PASS. The `otel-demo-*`, fixture and accept projects were not checked (their applications were not started).
+
+## Design, for review (no code): what makes two crawls of an unchanged site differ (2026-12-14)
+
+Three separate causes; separate changes, in this order.
+
+### 1. The state depends on where the page is scrolled
+
+**Measured on amfit:** the "occluded" question is 65 px tall with 17 px of it still on screen, all under a `sticky`
+header 65 px high; scrolled to the middle of the screen it is reachable. The occlusion test takes the centre of the
+visible sliver, finds the header, and drops the control from the candidates, so from the signatures. The 7-8 states of
+`/en/faq` differ from each other only by which one question was in that position.
+
+**Change:** when a control is covered at the current scroll and the cover is `fixed` or `sticky` (not a full-page
+blocking overlay, and not an ancestor of the control), scroll the control to the middle, test again, put the scroll
+back. One function for discovery and for the check before a click (the replay check has the same blind spot). Still
+covered: occluded, as now.
+**Operator sees:** fewer states and flows on pages with a pinned header or bar; no "occluded" entries for controls
+that only sat under it. Fingerprints change on such pages, so their baselines are retaken once.
+**Predictions:** amfit: one state per FAQ page and language, and fewer states in total; identities are by end page and
+choices, so no prediction of loss, every dropped or new one to be named. saucedemo, the-internet: no change.
+**Tests:** a fixture with a sticky header and a button under it (candidate either way, same fingerprint at two scroll
+positions); a menu panel and a modal stay "occluded"; mutations.
+
+### 2. Content the site fills by itself
+
+Records, random blocks, other visitors' names: they become candidates, take `max_breadth_per_state` places and enter
+the fingerprint.
+**Change:** the operator names regions in the config, `"data_regions": ["css selector", ...]`. Controls inside are
+listed in the report as "in a data region, not explored", are not clicked and are not part of the fingerprint. Named
+by hand, never guessed: a guess would hide real controls silently. A selector that matches nothing is reported.
+**Limit:** it helps where the data sits in regions that can be named (a feed, a widget). On a shared public demo the
+data is in names, lists and tables across pages; orangehrm-demo stays a login check unless two runs with regions named
+actually reproduce, which is the acceptance for it.
+
+### 3. Which flows fit into the budget depends on the order of the walk
+
+saucedemo exhausts `max_flows` 60 in every run with 7 states queued; a change anywhere can swap which flows are in.
+**Change (first step, honesty only):** when a run stopped at `max_flows` or `max_states`, the change report says so
+beside "new" and "missing", and marks a missing identity whose end page is among the states left queued or never
+opened as "not explored in this run" rather than "missing". No change to the walk.
+**Not proposed yet:** an order-independent walk (breadth-first): larger, and every baseline would move.
+**Open:** why the order changed since September. Finding it is about 7 crawls of 10 minutes (bisect); only if wanted.
+
+**Questions for the reviewer:** (a) the order 1, 3, 2? (I would take 3 second: small, and it protects the reading of
+every other change.) (b) `data_regions` by selector, as above? (c) the September bisect: wanted or not?
