@@ -337,6 +337,7 @@ class PathResult(NamedTuple):
     verdict: str = ""
     verdict_detail: str = ""
     fields_kept: int = 0
+    located: dict | None = None
 
 
 @dataclass
@@ -352,6 +353,7 @@ class StepObservation:
     trace_note: str = ""
     own_trace_id: str = ""
     response_status: int | None = None
+    located: dict | None = None
     # The state the step left the page in (read only in step-log mode, on a throwaway run so
     # no checkpoint of the discovery lands anywhere): the fourth thing `verify` compares.
     state_fp: str = ""
@@ -367,6 +369,7 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     """Copy what _run_path observed on its FINAL step (API calls, trace
     ids) onto the Transition that step was. One place, so a new observed
     field can't be forgotten at one of the several call sites."""
+    t.located = result.located
     t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
     t.injected_trace_id = result.injected_trace_id
@@ -662,7 +665,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                         label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
                         api_calls=outcome.api_calls, api_calls_truncated=outcome.api_calls_truncated,
                         trace_ids=outcome.trace_ids, trace_note=outcome.trace_note,
-                        own_trace_id=outcome.own_trace_id, response_status=outcome.response_status)
+                        own_trace_id=outcome.own_trace_id, response_status=outcome.response_status,
+                        located=outcome.located)
                     try:                # on a throwaway run: a discovery checkpoint must not land in the caller's
                         scratch = RunResult(project=run.project, start_url=run.start_url, config=run.config)
                         found = _discover_state(page, config["allowed_domains"], scratch)
@@ -734,7 +738,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             external_domain=external_domain, api_calls=last_api_calls,
             api_calls_truncated=last_api_calls_truncated, trace_ids=last_trace_ids,
             trace_note=last_trace_note, injected_trace_id=last_own_trace_id, blocked_requests=last_blocked,
-            verdict=verdict, verdict_detail=verdict_detail, fields_kept=last_fields_kept)
+            verdict=verdict, verdict_detail=verdict_detail, fields_kept=last_fields_kept,
+            located=last_outcome.located if last_outcome is not None else None)
     finally:
         try:
             context.close()

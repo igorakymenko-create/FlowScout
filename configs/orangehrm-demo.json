@@ -5,11 +5,20 @@
     "username": "Admin",
     "password": "admin123"
   },
+  "login_check": {
+    "submit": "Login",
+    "reached": [
+      "/web/index.php/dashboard/index",
+      "/web/index.php/admin/viewSystemUsers",
+      "/web/index.php/pim/viewEmployeeList",
+      "/web/index.php/leave/viewLeaveList"
+    ]
+  },
   "limits": {
     "max_depth": 2,
-    "max_states": 15,
-    "max_flows": 15,
-    "max_breadth_per_state": 8
+    "max_states": 30,
+    "max_flows": 30,
+    "max_breadth_per_state": 12
   },
   "allow_mutating": false,
   "allowed_domains": [

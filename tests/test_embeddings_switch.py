@@ -74,7 +74,7 @@ def test_a_key_alone_sends_nothing(sent, config):
     semantic_dedup.apply_semantic_dedup(run)
     gap = analyse(run)
     assert sent == []
-    assert "off in this config" in run.semantic_dedup_status and "embeddings are off" in gap.status
+    assert "off in this config" in run.semantic_dedup_status and "not compared (embeddings off)" in gap.status
     assert run.embeddings == {"enabled": False}
 
 
@@ -158,3 +158,38 @@ def test_a_tcms_upload_in_the_web_ui_is_part_of_the_record_of_the_run(sent, tmp_
     runs.run_gap_analysis("r1", str(tmp_path / "t.csv"))
     saved = json.loads((tmp_path / "r1" / "flows.json").read_text(encoding="utf-8"))
     assert sent and saved["embeddings"]["texts_sent"] == len(sent)
+
+
+def test_what_was_not_compared_is_never_shown_as_absent(sent, tmp_path, monkeypatch):
+    run = make_run({})
+    gap = analyse(run)
+    assert [x.status for x in gap.tcms_coverage] == ["not_compared"]
+    assert [x.status for x in gap.flow_coverage] == ["not_compared", "not_compared"]
+    assert not any(m["covered"] or m["compared"] for x in gap.flow_coverage for m in x.action_matches)
+    s = gap.summary()
+    assert (s["flows_not_compared"], s["tcms_not_compared"], s["tcms_covered"]) == (2, 1, 0)
+    assert s["flows_gap"] is None and s["flows_partial"] is None and s["tcms_not_found"] is None
+    assert "undocumented" not in gap.status and "not found" not in gap.status
+    html = render_html(run, gap)
+    section = html[html.index("<h2>Gap analysis</h2>"):html.index("<h2>Flows</h2>") if html.index("<h2>Flows</h2>") >
+                   html.index("<h2>Gap analysis</h2>") else None]
+    assert "not compared (embeddings off)" in section and "T1" in section
+    for claim in ("no matching test", "not found in the", "Every discovered flow", "Every test case"):
+        assert claim not in section
+
+
+def test_a_compared_run_still_counts_gaps_and_tests_not_found(sent):
+    gap = analyse(make_run(dict(ON)))
+    s = gap.summary()
+    assert s["flows_not_compared"] == 0 and s["tcms_not_compared"] == 0
+    assert isinstance(s["flows_gap"], int) and isinstance(s["tcms_not_found"], int) and "not compared" not in gap.status
+
+
+def test_codegen_and_rebase_say_that_nothing_was_compared(sent, tmp_path, monkeypatch):
+    from flowscout import codegen, state_rebase
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "t.csv").write_text("ID,Title\nT1,Save the form\n", encoding="utf-8")
+    flows, note = codegen.select_candidate_flows(make_run({}), "t.csv", 0.74, approved_only=False)
+    assert len(flows) == 2 and "could not be compared" in note and "uncovered" not in note
+    matches, warning = state_rebase.tcms_matches_for(make_run({}), [TcmsItem("T1", "Save the form")], 0.74)
+    assert matches == {} and "not compared" in warning and sent == []

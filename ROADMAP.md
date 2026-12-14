@@ -9031,3 +9031,234 @@ below it; caught by the count (12 instead of 13) and redone.
 local `amfit` stay on. Expected at the next saucedemo run, not measured: the 4 semantic merges are lost (16 unique
 instead of 12) and, as computed from the d91d939 run, each of those flows shares its identity with a unique one, so no
 new identity appears. It goes into the baseline triage.
+
+## After the merge of `flows-no-secrets`: baselines, the saucedemo triage, the heading click (2026-12-13)
+
+**Embeddings off: "not compared", never a gap or "not found"** (first commit of `baseline-triage`). The fault was wider
+than "not found": the report also said "0 flows with no matching test" and, over empty lists, "Every test case
+matched". Now flows and test cases are `not_compared`, their counts are null, the report has its own section for it,
+`codegen` drafts them and says they could not be compared, `state rebase` says it had no comparison to go by.
+16 tests, 10 mutations, all killed.
+
+**Verification from `main` at merge commit 055a469** (code hash `11336252f575`, differs from `amfit`'s
+`last_built_by`), `--state-readonly`, project folders byte unchanged: amfit 0/0/0, the-internet 0/0/0, saucedemo 9 new
+/ 9 missing, orangehrm-demo 6 missing, each as predicted and equal to the last branch runs; two saucedemo runs
+identical (16 unique, 9 identities). **Baselines checked, no rebase, at merge commit 055a469.**
+
+### saucedemo: why none of the 9 identities match
+
+**The settings, not the site and not the crawler.** The baseline was recorded on 2026-09-19 by a run from the web UI
+with `max_depth` 10 / `max_breadth_per_state` 10; `configs/saucedemo.json` has had 6 / 8 since the first commit. The run
+is still in `runs/`. **Today's code with that run's settings reproduces all 9 identities** (6 with the same
+`content_hash`), and 16 more. The 3 with another path (10 steps instead of 9): today the 60-flow cap is reached before
+the menu's close button is clicked from that state, so the same result is kept by the path through "All Items". Which
+change since September moved the walk order was not pinned down.
+
+**Found by it: with the committed config saucedemo never reaches checkout** (depth 6: 0 flows with `checkout`; 11 at
+10 / 10). A baseline taken with `configs/saucedemo.json` as it is would protect no checkout flow. **Not rebased: which
+settings the baseline is taken with is the reviewer's / operator's choice.** Recommendation: 10 / 10 in the config.
+
+**Dry run of the rebase at 10 / 10** (`state rebase --from-run`, no `--apply`, `state.json` unchanged): two runs identical
+(20 states, 60 flows, 30 unique, 25 identities); the new baseline would keep the 9 stored identities and add 16;
+0 dropped, 0 orphaned. The old state kept no limits or personas, so the tool says the scope cannot be compared.
+
+### The heading click (design, no code yet)
+
+One item: the OrangeHRM "Login" click, the web smoke's `<h1>Sign in</h1>`, and any button located by its text.
+`build_locator` ends in `get_by_text(value).first` and ignores the recorded tag, so a heading above the button takes the
+click. Probed: on the OrangeHRM login page today resolves to the `<h5>`.
+
+- Replay: among the elements with that text, take the nearest ancestor-or-self **of the recorded tag**.
+- For generic tags (`div`, `span`, `li`) the tag is not enough (a wrapper matches too): at discovery record **which** of
+  those matches the element is (`textIndex` in `replay_meta`) and use it. A run saved without it takes the first.
+- Nothing found with that tag: the step errors as "not found". No fall back to the untagged lookup.
+- `codegen`'s locator does the same, so a drafted test clicks what the crawl clicked.
+- Signatures, fingerprints and identities are not touched; only which element a replay clicks.
+
+**What the operator sees:** steps that were `no-effect` or `revisit` on a heading start doing something; pages behind
+them appear as new flows against a baseline.
+
+**Acceptance, written before the code:** (1) a fixture with a heading and a button of the same text clicks the button
+(also: a `<span>` inside the button, `input[type=submit]`, a `div[role=button]` under a same-text title); (2)
+orangehrm-demo: the crawler fills the login, the POST is the one already in `network_guard.allow`, the dashboard and
+pages behind it are back; the old identities need not all match (the demo's data, such as the signed-in user's name,
+changes); (3) saucedemo, the-internet, amfit: no shift expected, not measured; a difference is investigated and recorded.
+
+**Seen while probing, a separate fault, not fixed:** a label upper-cased by CSS is recorded as it looks and is then not
+found on replay.
+
+## saucedemo rebase at 10 / 10 (approved 2026-12-14): expectations before the runs
+
+`configs/saucedemo.json` raised to `max_depth` 10 / `max_breadth_per_state` 10 (`max_flows` stays 60). Two `--no-state`
+runs from a clean checkout of `main` (055a469) with that file: identical identities, content hashes and state
+fingerprints; 20 states, 60 flows, 25 identities, the same as the two runs of 2026-12-13; flows through checkout among
+them. Dry run: 9 kept, 16 new, 0 dropped, 0 orphaned. After the operator's confirmation: byte copy of `state.json`,
+`--apply`, then `--state-readonly`: 0 / 0 / 0.
+
+**Open, recorded with it:** which change since September moved the walk order (3 of the 9 flows are kept by a path one
+step longer); and the result depends on the 60-flow budget, which every run at these settings exhausts (7 states left
+queued), so a change anywhere in the walk can change which flows fit.
+
+**Results (2026-12-14, `main` 055a469, code 11336252f575).** Two runs: 20 states, 60 flows, 30 unique, 25 identities
+each; identities, content hashes and state fingerprints identical between them and with the runs of 2026-12-13. Each
+stopped at `max_flows` 60 with 7 states queued (37 actions never tried). Checkout is in: 9 identities pass through a
+checkout page, 3 reach `checkout-complete`; the shortest is `6e10aa00582a1b71`, 9 steps: login, menu, "Dynamic
+Catalog", "Lazy Load", menu, cart, "Checkout", "Continue" (form), "Finish". Dry run of the second: 9 kept, 16 new,
+25 in the new baseline, 0 dropped, 0 orphaned, "SCOPE UNKNOWN" (the old state kept no limits or personas; this run is
+wider, 10 / 10 against the 10 / 10 of the web run that wrote it). `state.json` unchanged (sha256 fe0b01360b757d4e).
+**Waiting for the operator's confirmation; nothing applied.**
+
+**Own mistake in getting there.** A crawl prints one line until it ends and these take about 10 minutes. I read the
+silence and a near-zero CPU counter as a hang and stopped a first run after 10 minutes; the second attempt, with a
+repeating `faulthandler` stack dump added, was killed by that dump (segmentation fault). A run with its path replays
+logged showed steady progress, about 10 s a replay at depth 8-10. Neither aborted attempt wrote a run folder.
+
+## Clicking what was recorded, not what shows the same words (approved 2026-12-14)
+
+For an element known only by its text (no data-test, id, href, alt, aria-label or title to go by): (a) its accessible
+role and name, the role now recorded at discovery; (b) the elements with that text narrowed to the recorded tag, the
+element itself or the one the text sits inside; (c) by position, only when several of that kind show the text: the one
+recorded at discovery (`textIndex`), and the step says "positional, fragile" in the report and in the drafted test.
+Nothing of that kind: "not found". The text alone is no longer enough anywhere. `codegen` writes the lookup the run
+used; `rerun` looks up the same way as the crawl. Signatures, fingerprints and identities are not touched.
+
+**Old recordings.** Without a role (every run saved before this): the tag decides, position 0 of several. Without a
+tag: refused, "recorded without its element kind -- crawl again", in replay and in the drafted test. No version has
+saved a step without its tag (it is in the first commit), so only a hand-edited file can be in that case. An older
+FlowScout cannot load a run saved by this one (`located` is a new field of a step), as with earlier additions.
+
+**Limits.** A different element whose accessible name is exactly the visible text of the recorded one (an
+`aria-label` elsewhere) is taken by (a). Position is a count on the page, and moves when such an element is added.
+A label upper-cased by CSS is still not found.
+
+**Predictions, written before measuring** (`--state-readonly`, project folders byte copied first): amfit and
+the-internet 0 new / 0 missing / 0 changed. saucedemo: the same 25 identities as the two runs from `main` (every
+control it clicks has a data-test or id, or is a link). orangehrm-demo: the login succeeds, the only POST let through
+is the one already listed, the dashboard and pages behind it are found; its 2 present identities may or may not stay
+the same, the 6 missing may not all come back under the same identities (the demo's data changes).
+
+**A red test once, not reproduced (2026-12-14).** The first commit of this step was refused by the hook:
+`test_the_allow_list_gives_a_login_like_form_back_and_only_that_one`, no POST reached the server at all. The tree had
+this click change in it. Since: green alone, 0 failures in 8 repeats of its crawl, 0 in 36 under three parallel loops,
+and the suite up to that file in the hook's order 771 passed. **Cause not found**, and the change is not ruled out: it
+adds a wait and a role lookup before that click. The test now prints what became of the step and the run's checkpoints,
+so a second failure names its cause.
+The second attempt was refused too, by a stub result in a trace test that had no `located` (fixed); the allow-list test passed in that run.
+
+**Measured (2026-12-14, `baseline-triage` at 803e235, `--state-readonly`, project folders byte-unchanged).**
+- the-internet: as predicted. 7 states, 25 flows; identities, content hashes and fingerprints those of `main`; 0 / 0 / 0.
+- saucedemo: as predicted. 20 / 60, the same 25 identities as the runs from `main`, content and fingerprints equal
+  (against the old state: 16 new, 3 changed, 0 missing: the rebase not yet applied).
+- **amfit: the prediction failed.** 62 states / 141 flows (`main`: 63 / 141); 1 new identity (`3628b10077440026`,
+  "About Project" > "FAQ" > a question > "RU"), 0 missing, 0 changed. **Caused by this change, not by the site.** The
+  same five steps replayed twice with each code: `main` ends at `scrollY` 746, the branch at 451, every time. `main`
+  clicked the text inside the button, the branch clicks the button itself, the page scrolls differently to bring it
+  into view, and a different FAQ question ends up under the header, is reported "occluded" and drops out of the
+  state's signatures. One state (`ee35df951cdd60d8`, present in all 7 earlier amfit runs) is no longer produced.
+  The weakness is older: **a state's fingerprint depends on where the page is scrolled.** Not changed here: it needs its
+  own design. 53 steps found by text: 45 by role, 8 by tag, 0 positional.
+- orangehrm-demo: the crawl signs in (9 `POST /auth/validate` let through, the only request listed) and reaches
+  dashboard, Performance, Admin, PIM, Leave. 9 states, 11 flows. Against the old state: 0 new, 2 changed, 5 missing.
+  Of the 5: two are in the run but end truncated at `max_depth` 2 ("Pending Self Review", "PIM"), which the comparison
+  does not count; "Manage Reviews" is not reached; the two "Candidate to Interview" flows have no widget on today's
+  dashboard. Limits belong to the rebase step.
+- **Found by reaching those pages, older code, not fixed:** an element whose `id` starts with a digit is replayed as
+  `#4F28JGFD`, which is not a valid CSS selector, and the step errors (one user name button on the dashboard).
+
+**For the reviewer before merge:** accept the amfit identity (a rebase of amfit would add it), or require the click to
+scroll as before first.
+
+## Reviewer's decisions (2026-12-14) and what follows
+
+**saucedemo rebased** from the second run from `main` (both conditions checked first: identical identities; checkout
+among the 25). Byte copy taken; `--apply`: 9 kept, 16 new, 0 dropped, 0 orphaned. Then `--state-readonly` from `main` (055a469): 20 states, 60 flows, 0 new / 0 changed / 0
+missing, project folder byte-unchanged.
+
+**amfit: the new identity is accepted, the old scroll is not restored.** Reason: the click now lands on the recorded
+button instead of the text inside it, so the page scrolls to another position, and another question ends up under the
+header. Dry run from the measured run (`flows-click/amfit`, 803e235): 26 kept, **1 new, 0 dropped, 0 orphaned**, as
+expected; `state.json` unchanged. Waiting for the operator's confirmation to apply.
+
+**Separate task, design first: what makes two runs of an unchanged site differ.**
+1. A state's fingerprint depends on where the page is scrolled: what lies under a fixed header is "occluded" and
+   drops out of the signatures (amfit, above).
+2. Content blocks the site fills at random.
+3. Which flows fit into the 60-flow budget depends on the order of the walk (saucedemo: 7 states left queued every
+   run; the order changed since September for a reason not found).
+
+**Flaky guard test:** watch item, as recorded above (it failed on the safe side: nothing was sent).
+
+**An id that `#id` cannot spell** (OrangeHRM `#4F28JGFD`): replay and the drafted test now match it as `[id="..."]`
+unless it is a plain CSS identifier; the drafted form-fill's guess by field name did the same thing and is fixed too.
+
+### orangehrm-demo limits: expectations before the run
+
+The old baseline was not taken through the login: it started from a saved `storage_state` at depth 2 (see "Secondary
+limitation" and the OrangeHRM notes above), and it holds two-step flows from the dashboard. Signing in costs one step,
+so the same reach needs `max_depth` 3; `max_states` / `max_flows` go from 15 to 40 so they do not become the next
+cut. One `--no-state` run at 3 / 40 / 40 on 1bb6d63. **Expected:** "Pending Self Review" > "Manage Reviews" is found;
+the "PIM" flow is found; both "Candidate to Interview" flows stay absent (no widget today); the `#id` error is gone.
+
+**Result at 3 / 40 / 40** (`flows-rebase/orangehrm-1`): 28 states, 40 flows, 12 unique; 5 of the 8 old identities
+present. "PIM" and the user-menu flow are back, and "Candidate to Interview" > "Vacancies" through "Recruitment".
+"Pending Self Review" and "Manage Reviews" are in the run but end truncated at depth 3 (not counted); "Candidate to
+Interview" alone is absent. `max_flows` 40 was reached (2 states queued). Three step errors: one replay in which the
+login page had not rendered within the timeout; one `div` whose only "text" is an image's alt ("profile picture",
+never findable by text, older code); one link timeout.
+
+One more run, to see whether depth brings the two truncated flows back. **Expected** at 4 / 80 / 100: both, as
+complete flows.
+
+**Result at 4 / 80 / 100** (`flows-rebase/orangehrm-d4`, 17 min): 44 states, 82 flows, 22 identities (32 unique
+flows), no budget reached. **7 of the 8 old identities present**, as predicted the two truncated ones are complete
+again. Two step errors, both on user-name buttons the demo had filled with random text, gone by the replay. (The repository config
+was set to 4 / 80 / 100 here; see below, it is 3 / 80 / 100 now.)
+
+**The five differences of the first measurement, each explained:**
+
+| old flow | why it was missing | kind |
+|---|---|---|
+| "manda user" > "PIM" | ended at the depth limit: signing in costs a step the old stored session did not | config |
+| "Candidate to Interview" > "Vacancies" | same | config |
+| "Pending Self Review" | same, needs depth 4 to have a path that ends there | config |
+| "Pending Self Review" > "Manage Reviews" | same | config |
+| "Candidate to Interview" | no such widget on today's dashboard | site (demo data) |
+
+Dry run: 7 kept, 15 new, 1 dropped (the widget flow, no operator decision on it), 0 orphaned, "SCOPE UNKNOWN";
+`state.json` unchanged. A second run is being made to check that the identities reproduce before anything is applied.
+
+**The second run did not reproduce the first** (`orangehrm-d4-2`, same config and code): 47 states, 89 flows, **15
+identities against 22** (10 only in the first, 3 only in the second, 3 more with other content), 13 step errors
+against 2 (checkbox rows and user names gone by the replay, page timeouts, one login page not rendered in time). It
+misses 3 of the old 8. At depth 4 the walk is inside lists of a public demo that other people edit. **Nothing applied;
+a baseline at these limits would report "missing" on every check.** Depth 3 is measured twice next (3 / 80 / 100, so
+no budget cuts it).
+
+**Depth 3 does not reproduce either** (`orangehrm-d3-1` / `-d3-2`, 3 / 80 / 100): **7 identities against 17** (none
+only in the first, 10 only in the second), 17 states against 30; step errors are checkboxes and a user name not found
+on replay. The second holds 7 of the old 8 ("Manage Reviews" ends at the limit). Which elements reach the first 8 of
+the dashboard (`max_breadth_per_state`) depends on records other visitors edit, so each run walks other branches.
+
+**orangehrm-demo is not rebased.** `state.json` unchanged (the 8 flows of the old record). Config: 3 / 80 / 100, the
+reach of the old record. A baseline on this site now would report "missing" and "new" on an unchanged build of the
+application; it belongs to the noise task above (content the site changes on its own). What does hold in all five
+runs: the crawl signs in and reaches the pages behind the login.
+
+## orangehrm-demo is a login check, not a baseline (reviewer, 2026-12-14)
+
+`checks/login_reached.py RUN --config configs/orangehrm-demo.json` passes when the sign-in form was submitted, left
+the sign-in page, and dashboard, Admin, PIM and Leave (side menu, no data behind the links) were reached after it;
+exit 1 fail, 2 not a result. A baseline only if the noise task gives a way to ignore data-dependent content (other
+visitors' records), and that task alone may not fix a shared public demo. The config goes back to `max_depth` 2 (all
+the check needs; budgets 30 / 30, breadth 12 so the side menu is not crowded out by dashboard widgets).
+
+**Expected, written before running it:** the seven saved runs: the six made with the click fix pass, the one from
+`main` (which never signed in) fails; one fresh live run at the new limits passes.
+
+**Result:** as predicted. The six runs with the fix pass, the run from `main` fails. Live at the new limits: 12 states,
+15 flows, 0 step errors, 148 s, PASS; `state.json` unchanged. 8 mutations of the check, all killed.
+
+**Order for what is left (operator, 2026-12-14):** push `baseline-triage` on the operator's go-ahead; the operator
+merges; then amfit: byte copy of `state.json`, `state rebase --apply` from `flows-click/amfit`, `--state-readonly`
+from `main`, expected 0 / 0 / 0; and the code-hash line for the merge commit. amfit is not applied before the merge,
+or `main` would report the new identity as missing.

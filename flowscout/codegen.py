@@ -33,9 +33,13 @@ def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: flo
     if tcms_path:
         tcms_items = load_tcms_csv(tcms_path)
         gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state)
-        gap_ids = {x.flow_id for x in gap.flow_coverage if x.status in ("gap", "partial")}
+        gap_ids = {x.flow_id for x in gap.flow_coverage if x.status in ("gap", "partial", "not_compared")}
         flows = [f for f in unique if f.id in gap_ids]
-        note = f"{len(flows)} of {len(unique)} unique flows are gap/partial (uncovered by {tcms_path})"
+        if any(x.status == "not_compared" for x in gap.flow_coverage):
+            note = (f"embeddings off: {len(flows)} of {len(unique)} unique flows could not be compared with {tcms_path} "
+                    "and are drafted anyway -- a test case may already cover any of them")
+        else:
+            note = f"{len(flows)} of {len(unique)} unique flows are gap/partial (uncovered by {tcms_path})"
     else:
         flows = unique
         note = f"no --tcms given: considering all {len(flows)} unique flows (no gap filter applied)"

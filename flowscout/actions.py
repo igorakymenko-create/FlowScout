@@ -205,6 +205,41 @@ _DISCOVER_JS = r"""
         return (raw || '').replace(/\s+/g, ' ').trim().slice(0, 500);
     }
 
+    // What a replay needs to find an element it can only know by its text (see _locate_by_text): the role it
+    // announces, and, when other elements of the same tag hold the same text, which one of them this is.
+    function replayRole(n) {
+        const explicit = (n.getAttribute('role') || '').trim().split(/\s+/)[0];
+        if (explicit) return explicit === 'presentation' || explicit === 'none' ? '' : explicit;
+        const tag = n.tagName.toLowerCase();
+        if (tag === 'button') return 'button';
+        if (tag === 'a') return n.hasAttribute('href') ? 'link' : '';
+        if (tag === 'input') return ['button', 'submit', 'reset', 'image'].includes(n.type) ? 'button' : '';
+        return '';
+    }
+
+    const spaced = s => (s || '').replace(/\s+/g, ' ').trim();
+    let textHolders = null;      // text -> the innermost elements holding exactly it, built on first use
+    function textIndex(n, text) {
+        if (!text) return 0;
+        if (!textHolders) {
+            textHolders = new Map();
+            const held = e => e.tagName === 'INPUT' ? spaced(e.value) : spaced(e.textContent);
+            for (const e of queryAllDeep(document, '*')) {
+                const t = held(e);
+                if (!t || t.length > 300 || Array.from(e.children).some(c => held(c) === t)) continue;
+                if (!textHolders.has(t)) textHolders.set(t, []);
+                textHolders.get(t).push(e);
+            }
+        }
+        const same = [];
+        for (const e of textHolders.get(spaced(text)) || []) {
+            const owner = e.closest(n.localName);
+            if (owner && !same.includes(owner) && owner.getClientRects().length
+                    && getComputedStyle(owner).visibility === 'visible') same.push(owner);
+        }
+        return Math.max(same.indexOf(n), 0);
+    }
+
     /*__CLOSEST_FORM_LIKE__*/
 
     // Real-world motivation: a live user question about a bank FAQ page
@@ -355,6 +390,8 @@ _DISCOVER_JS = r"""
             // need their own lookup (see build_locator), which must use
             // the untruncated value the page actually carries.
             textSource: pickedText[0],
+            role: replayRole(n),
+            textIndex: pickedText[0] === 'text' ? textIndex(n, fullFirstBlockText(pickedText[1]) || firstBlockText(pickedText[1])) : 0,
             textSourceValue: pickedText[0] === 'text' ? fullFirstBlockText(pickedText[1]) : String(pickedText[1]).slice(0, 300),
             type: (n.getAttribute('type') || '').toLowerCase(),
             inForm: !!closestFormLike(n), formKind: formKindOf(n), formTarget: formTargetOf(n),
@@ -440,6 +477,8 @@ _DISCOVER_JS = r"""
         const ariaDisabled = el.getAttribute('aria-disabled') === 'true'
             || DISABLED_RE.test(cls) || style.pointerEvents === 'none';
         return {
+            role: replayRole(el),
+            textIndex: textIndex(el, fullFirstBlockText(el.innerText || '') || firstBlockText(el.innerText || '')),
             tag: el.tagName.toLowerCase(),
             dataTest: el.getAttribute('data-test') || el.getAttribute('data-testid') || '',
             id: el.id || '',
@@ -1527,7 +1566,13 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     return candidates, occluded, unclassified, disabled, validation_signals, captcha_signals
 
 
-def build_locator(page, el_meta: dict):
+def build_locator(page, el_meta: dict, timeout_ms: int = 8000):
+    return locate(page, el_meta, timeout_ms)[0]
+
+
+def locate(page, el_meta: dict, timeout_ms: int = 8000):
+    """(locator, how). `how` is None unless the element had to be found by the text it shows (see
+    _locate_by_text); every other lookup is by an attribute the element carries."""
     scope = page
     frame_url = el_meta.get("frameUrl")
     if frame_url:
@@ -1543,9 +1588,9 @@ def build_locator(page, el_meta: dict):
         # rather than a silent wrong-frame match.
         scope = page.frame(url=frame_url) or page
     if el_meta.get("dataTest"):
-        return scope.locator(f'[data-test="{el_meta["dataTest"]}"]').first
+        return scope.locator(f'[data-test="{el_meta["dataTest"]}"]').first, None
     if el_meta.get("id") and not id_looks_generated(el_meta["id"]):
-        return scope.locator(f'#{el_meta["id"]}').first
+        return scope.locator(id_selector(el_meta["id"])).first, None
     if el_meta.get("tag") == "radio":
         # Structural (type+name+value), not text: radio labels are often
         # short and generic ("Yes", "Small") -- more likely to collide
@@ -1553,11 +1598,11 @@ def build_locator(page, el_meta: dict):
         # so this is tried before falling all the way to text.
         return scope.locator(
             f'input[type="radio"][name="{el_meta["radioGroup"]}"][value="{el_meta["radioValue"]}"]'
-        ).first
+        ).first, None
     if el_meta.get("tag") == "checkbox":
         return scope.locator(
             f'input[type="checkbox"][name="{el_meta["checkboxName"]}"][value="{el_meta["checkboxValue"]}"]'
-        ).first
+        ).first, None
     if el_meta.get("tag") in ("role-checkbox", "role-radio", "role-tab"):
         # No data-test/id (handled above already) -- fall back to
         # Playwright's own accessible-name resolution via get_by_role(),
@@ -1569,11 +1614,11 @@ def build_locator(page, el_meta: dict):
         # its aria-checked/data-state, which raw CSS never could have).
         role = {"role-checkbox": "checkbox", "role-radio": "radio", "role-tab": "tab"}[el_meta["tag"]]
         name = el_meta.get("roleAccessibleName") or el_meta.get("text") or ""
-        return scope.get_by_role(role, name=name, exact=True).first
+        return scope.get_by_role(role, name=name, exact=True).first, None
     if el_meta.get("tag") == "select" and el_meta.get("selectName"):
-        return _locate_named_select(scope, el_meta)
+        return _locate_named_select(scope, el_meta), None
     if el_meta.get("href"):
-        return scope.locator(f'{el_meta["tag"]}[href="{el_meta["href"]}"]').first
+        return scope.locator(f'{el_meta["tag"]}[href="{el_meta["href"]}"]').first, None
     source = el_meta.get("textSource")
     value = el_meta.get("textSourceValue") or el_meta["text"]
     tag = el_meta.get("tag") or "*"
@@ -1583,14 +1628,58 @@ def build_locator(page, el_meta: dict):
         # <a> around it (an <a> without href has no role at all, so
         # get_by_role("link") finds nothing -- checked live); a click on the
         # image reaches the control around it.
-        return scope.get_by_alt_text(value, exact=True).first
+        return scope.get_by_alt_text(value, exact=True).first, None
     if source == "aria-label":
-        return scope.locator(f'{tag}[aria-label={_css_string(value)}]').first
+        return scope.locator(f'{tag}[aria-label={_css_string(value)}]').first, None
     if source == "title":
-        return scope.locator(f'{tag}[title={_css_string(value)}]').first
-    # `value` is the full text when the recorded label was cut at 60 characters (an exact match on the cut label
-    # finds nothing), else the label itself; a run recorded before that was kept has only the label.
-    return scope.get_by_text(value, exact=True).first
+        return scope.locator(f'{tag}[title={_css_string(value)}]').first, None
+    return _locate_by_text(scope, el_meta, value, timeout_ms)
+
+
+def _locate_by_text(scope, el_meta: dict, value: str, timeout_ms: int):
+    """An element known only by the text it shows. In this order: its accessible role and name; then the elements
+    with that text narrowed to the recorded tag (the element itself or the one the text sits inside). Nothing of
+    that kind is "not found" -- the text alone is never enough: a heading with the words of a button would take
+    the click. Several of that kind: the position recorded at discovery, else the first, and the step is positional.
+
+    `value` is the full text when the recorded label was cut at 60 characters (an exact match on the cut label
+    finds nothing), else the label itself; a run recorded before that was kept has only the label."""
+    tag, role = el_meta.get("tag"), el_meta.get("role")
+    if not tag:
+        raise RuntimeError(f"not found: {value!r} was recorded without its element kind -- crawl again")
+    by_tag = scope.get_by_text(value, exact=True).locator(tag_step(tag))
+    by_role = scope.get_by_role(role, name=value, exact=True) if role else None
+    either = by_tag if by_role is None else by_role.or_(by_tag)
+    try:
+        either.locator("visible=true").first.wait_for(state="visible", timeout=timeout_ms)
+    except Exception:
+        pass        # what is there, if anything, is counted below
+    for by, found in (("role", by_role), ("tag", by_tag)):
+        if found is None:
+            continue
+        found = found.locator("visible=true")
+        matches = found.count()
+        if not matches:
+            continue
+        index = int(el_meta.get("textIndex") or 0)
+        index = index if index < matches else 0
+        how = {"by": by, "kind": role if by == "role" else tag, "matches": matches, "index": index}
+        return found.nth(index), how
+    raise RuntimeError(f"not found: no {role or tag} showing {value!r} (recorded tag <{tag}>)")
+
+
+def tag_step(tag: str) -> str:
+    """From an element holding a text to the nearest one of `tag`, itself included. By local name, so that an
+    element in another namespace (svg) is found as well."""
+    return f"xpath=ancestor-or-self::*[local-name()='{tag}'][1]"
+
+def id_selector(value: str) -> str:
+    """`#value` when the id can be written that way. An id that starts with a digit is not a valid selector
+    there (OrangeHRM: `#4F28JGFD`), and one with a dot or a colon means something else: those are matched as
+    the attribute."""
+    if re.fullmatch(r"-?[A-Za-z_][A-Za-z0-9_-]*", value):
+        return f"#{value}"
+    return f"[id={_css_string(value)}]"
 
 
 def _css_string(value: str) -> str:
@@ -1644,9 +1733,8 @@ def _closest_form_like_handle(page, el_meta: dict):
     Returns None if the target can't be located at all, or has no such
     container (a bare button with no nearby fields, correctly nothing
     to fill)."""
-    target = build_locator(page, el_meta)
     try:
-        target_handle = target.element_handle(timeout=2000)
+        target_handle = build_locator(page, el_meta, timeout_ms=2000).element_handle(timeout=2000)
     except Exception:
         return None
     if target_handle is None:
@@ -2113,6 +2201,7 @@ class ActionOutcome(NamedTuple):
     kept: dict | None = None
     effect: "Effect | None" = None
     validation_before: list | None = None
+    located: dict | None = None     # how the element was found when only its text could find it (locate)
 
 
 def _noop():
@@ -2461,7 +2550,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
                              page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
-    loc = build_locator(page, el_meta)
+    loc, located = locate(page, el_meta, timeout_ms)
     # Bounded occlusion recheck (Aug 2026), same grace period for both
     # branches below -- see _wait_until_unoccluded's own docstring for
     # why this exists and why it's capped well under timeout_ms.
@@ -2556,7 +2645,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
     return ActionOutcome(fill_summary, choice_state, holder["status"],
                          "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note,
-                         own_trace_id, kept or None, effect, validation_before)
+                         own_trace_id, kept or None, effect, validation_before, located)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

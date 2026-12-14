@@ -8,8 +8,8 @@
     "password": "secret_sauce"
   },
   "limits": {
-    "max_depth": 6,
-    "max_breadth_per_state": 8,
+    "max_depth": 10,
+    "max_breadth_per_state": 10,
     "max_states": 60,
     "max_flows": 60
   },

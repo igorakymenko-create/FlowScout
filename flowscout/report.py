@@ -144,6 +144,13 @@ def _flow_steps_html(flow, states: dict) -> str:
             outcome_note += (
                 f' <span class="step-note step-error">→ page returned HTTP {t.response_status}</span>'
             )
+        # Found by its text among several alike: the replay goes by position, which a change on the page moves.
+        located = getattr(t, "located", None)
+        if located and located.get("matches", 0) > 1:
+            outcome_note += (
+                f' <span class="step-note step-error">→ positional, fragile: {int(located["matches"])} '
+                f'&lt;{_esc(located["kind"])}&gt; show this text, #{int(located["index"]) + 1} is used</span>'
+            )
         # anchor_target_missing is known BEFORE the click (a fact about the
         # DOM at discovery time -- see ElementCandidate's own docstring),
         # unlike response_status above which only exists after. Same
@@ -436,6 +443,29 @@ def _change_report_html(changes: ChangeReport | None) -> str:
   {new_html}"""
 
 
+def _not_compared_html(gap: GapAnalysis, s: dict) -> str:
+    """Embeddings off: nothing was compared by meaning, so the section has no gap, no "not found" and no
+    "everything matched" -- only what was not compared, and what a person had confirmed."""
+    tests = "".join(f"""
+        <tr><td class="mono">{_esc(x.tcms_id)}</td><td>{_esc(x.tcms_title)}</td>
+        <td>{f'confirmed: flow #{x.matched_flow_id}' if x.status == "covered" else
+             '<span class="risk-chip risk-neutral">not compared (embeddings off)</span>'}</td></tr>"""
+                    for x in gap.tcms_coverage)
+    return f"""
+  <h2>Gap analysis</h2>
+  <p class="subhead">Compared against <span class="mono">{_esc(gap.tcms_source)}</span> — {_esc(gap.status)}</p>
+  <div class="metrics">
+    <div class="metric"><div class="num">{s['flows_not_compared']}</div><div class="lbl">flows not compared</div></div>
+    <div class="metric"><div class="num">{s['tcms_not_compared']}</div><div class="lbl">tests not compared</div></div>
+    <div class="metric"><div class="num">{s['flows_confirmed']}</div><div class="lbl">confirmed by operator</div></div>
+  </div>
+  <p class="subhead"><b>Embeddings are off, so flows and test cases were not compared by meaning.</b> This says nothing
+  about whether the application does what a test describes, or whether a flow has a test. To compare, set
+  <span class="mono">"embeddings": {{"enabled": true}}</span> in the config, with your own key, and crawl again.</p>
+  <div class="table-scroll"><table class="data-table"><thead><tr><th>ID</th><th>Title</th><th>Result</th></tr></thead>
+  <tbody>{tests}</tbody></table></div>"""
+
+
 def _gap_section_html(gap: GapAnalysis | None, run: RunResult) -> str:
     """Only rendered when a TCMS was actually supplied -- the section
     that makes FlowScout more than a fancy crawler: not just what the
@@ -449,6 +479,8 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult) -> str:
   <p class="subhead">Compared against <span class="mono">{_esc(gap.tcms_source)}</span> — {_esc(gap.status)}</p>"""
 
     s = gap.summary()
+    if s["flows_not_compared"] or s["tcms_not_compared"]:
+        return _not_compared_html(gap, s)
     flows_by_id = {f.id: f for f in run.flows}
     gap_flows = [x for x in gap.flow_coverage if x.status == "gap"]
     partial_flows = [x for x in gap.flow_coverage if x.status == "partial"]
@@ -929,7 +961,7 @@ def _heat_section_html(run: RunResult, gap: GapAnalysis | None) -> str:
         body = []
         for f in ph["flows"]:
             c = cov.get(f["flow_id"])
-            tcms = (f'{_esc(c.status)}' + (f' &rarr; {_esc(c.matched_tcms_id)}' if c.matched_tcms_id else "")) if c else "&ndash;"
+            tcms = (f'{_esc("not compared (embeddings off)" if c.status == "not_compared" else c.status)}' + (f' &rarr; {_esc(c.matched_tcms_id)}' if c.matched_tcms_id else "")) if c else "&ndash;"
             count = "&ndash;" if f["count"] is None else str(f["count"])
             rank = "&ndash;" if f["rank"] is None else str(f["rank"])
             hot = ' <b class="api-err">hot</b>' if f["hot"] else ""

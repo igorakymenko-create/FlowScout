@@ -469,7 +469,9 @@ def test_the_allow_list_gives_a_login_like_form_back_and_only_that_one(plain_sit
     host = base.split("//")[1]
     del SEEN[:]
     run = crawl(_crawl_config(base, network_guard={"allow": [{"method": "POST", "host": host, "path": "/contact"}]}))
-    assert ("POST", "/contact") in _non_get() and {e for e in _non_get()} == {("POST", "/contact")}
+    assert ("POST", "/contact") in _non_get() and {e for e in _non_get()} == {("POST", "/contact")}, (                  # once red with nothing sent: say what became of the step
+        [(t.action_label, t.outcome, t.detail, t.located) for f in run.flows for t in f.transitions],
+        [(c.kind, c.message, c.detail[:300]) for c in run.checkpoints])
     labels = [t.action_label for f in run.flows for t in f.transitions]
     assert any("Надіслати" in l for l in labels)                                          # the form was submitted
     assert any(s.title == "Sent" for s in run.states.values())                            # and the page behind it reached
