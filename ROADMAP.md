@@ -8822,3 +8822,212 @@ After the merge of `judge-step`, before the `saucedemo` / `orangehrm-demo` basel
    `--state-readonly`, predictions first.
 
 Credentials scan: no rotation needed (agreed). The temporary run folders are Igor's to clean.
+
+## `flows.json` and secrets (branch `flows-no-secrets`, 2026-12-13)
+
+### After the merge of PR #24 (`main` at 5777962)
+
+**Baseline verification run deferred** until the `flows.json` fix: every run made now would leave one more file with
+credentials. Code hash of `main` b183da9d39e6; only `amfit`'s baseline is stamped (dcd082131b3e, commit 52c6406), so
+it differs. The other three baselines predate the stamp.
+
+### The fingerprint question (addition 2)
+
+Redaction applies to **stored output only**. The state fingerprint is computed in memory from the live page text
+(`_discover_state`), and identity and `content_hash` from the live run. None of them sees a marker.
+
+**Predictions for the four verification runs, written before any code:** this change moves nothing: the same
+fingerprints, identities, content hashes and statuses. Against the baselines: `amfit` 0 new / 0 changed / 0 missing;
+`the-internet` 0/0/0; `saucedemo` as on `main` before (9 new / 9 missing, stale baseline); `orangehrm-demo` as before
+(6 missing). A live site can change on its own; semantic dedup on `amfit` and `saucedemo` compares label texts, which
+`judge-step` shortened.
+
+### How it is done, with two refinements of the approved design
+
+- A value is replaced by a **marker** that can be put back: the config's own `${SITE_PASSWORD}` when it was written
+  that way, else `${credentials.KEY}`. A command that replays a saved run (`rerun`, the UI's resume) or computes
+  identities from it (`state rebase`) reads the config named in `flows.json` (or `--config`) and restores the text
+  exactly; without the values it stops and names what is missing. Restoring is needed because a page can show a value
+  inside what a replay locates an element by.
+- **Which values are replaced where.** The approved text said: logins only in URLs, dialogs and messages. Test 3 says
+  no value anywhere. Rule taken: a value is replaced **everywhere** (as a whole word) when it has 6 characters or more
+  and is a password or card, or has 8 or more, or holds a digit or punctuation; a shorter one (`Admin`, a CVV) only in
+  URLs, dialogs, validation and error messages; one of 1-2 characters only in the config block. So a short plain
+  login shown in a title or a button stays. That is the one place test 3 does not reach.
+
+### Built (2026-12-13)
+
+`redaction.py` (markers, `${VAR}`), `run_loading.py` (`load_run` puts the text back). Every writer goes through the
+run's masker: `flows.json`, `report.html`, gap and change files, `rerun.json`, `blast.json`, `state.json`, test
+drafts, the console and the web UI's error messages. `rerun` and `state rebase` take `--config`. Not in the design,
+found while building:
+
+- **The embeddings provider received the live texts** (menu and button names, the page name from the URL's last
+  segment). Distinct values are now replaced before sending; short ones are not, so the texts dedup compares do not
+  change on the four configs.
+- A run saved earlier with values loses them when any command rewrites it.
+- A `blast.json` drawn from such an old run no longer matches it (the structure is hashed as written): draw it again.
+
+`tests/test_no_values.py` has the strict `xfail` turned into a passing test, with a page that shows the values back
+(title, URL, link, button, alert, message). 34 mutations of the new branches, all caught after 8 first survived; one of
+those showed code that did nothing, removed.
+
+### Verification runs at 8848cbe (code 7e0c4759b62d), `--state-readonly`, results
+
+One run per config, project folders byte for byte unchanged. Live sites, all reachable.
+
+| Config | States / flows (unique / duplicate / blocked) | Against the baseline, new / changed / missing | Predicted |
+|---|---|---|---|
+| `amfit` | 63 / 141 (37 / 62 / 42) | 0 / 0 / 0 | 0/0/0 |
+| `the-internet` | 7 / 25 (14 / 4 / 7) | 0 / 0 / 0 | 0/0/0 |
+| `saucedemo` | 19 / 59 (12 / 41 / 6) | 9 / 0 / 9 | 9 / 9 |
+| `orangehrm-demo` | 2 / 3 (2 / 1 / 0) | 0 / 0 / 6 | 6 missing |
+
+Against the runs of the same day on `judge-step` (100e59d): the same identities, content hashes and **all state
+fingerprints**. None of the values of the four configs appears in any output file or log; markers stand in their
+place. **Baselines checked, no rebase** (the two stale ones are the next task). No control run of `main` was made: it
+would have written the values again.
+
+On the way, both refused by the pre-commit hook: ten tests of `test_build_hash.py` pass an object without a `masker`
+(the readers now tolerate it); and the watched load failure appeared a **second time**, in another test
+(`test_a_filled_field_is_left_alone...`): the local start page did not load under the full suite. 215 loads in a loop
+without load did not reproduce it, the cause is not known. The test helper now prints the run's checkpoints when it
+happens.
+
+**Open:** `redaction.ACTIVE` grows by one masker per saved run read; in a long-lived web server that is a slow,
+unbounded list of duplicates.
+
+## Review of `flows-no-secrets` (2026-12-13): hashes, live rerun, web UI, embeddings
+
+### Placeholders, and the hashes beside them (item 1)
+
+The placeholder itself carries the key's place only (`${credentials.password}`, `|url` and the like for how the
+value was spelled there; the suffix says one thing about a value, that URL or JSON encoding changes it). **But the
+answer given before the code, "redaction applies to stored output only", was wrong in what it left out:** the state
+fingerprint, flow identity, `content_hash` and the trace `step_key` were hashes over the LIVE text. From a written run
+alone a CVV quoted in an error message was recovered from the state fingerprint (1000 guesses), and a password in a
+URL from the identity hash (a word list).
+
+**Fix:** every such hash is taken over the text **as written**, all placeholders collapsed to one token. Then a hash
+tells nothing the file does not already show.
+
+**Predicted shifts, before the code:** a hash changes only where a placeholder would stand in hashed text (a URL
+pattern, an element signature, a validation message). In today's verification runs placeholders stand in the config
+block only (`saucedemo`, `the-internet`, `orangehrm-demo`; `amfit` has none), so: **no shift on any of the four**,
+the same state fingerprints and identities.
+
+### Open items added by the review
+
+- The list of maskers in a long-lived web server.
+- The twice-seen load failure under the full suite. **Hypothesis, not established:** the same resource exhaustion as
+  `net::ERR_NO_BUFFER_SPACE` seen once on this machine under load.
+- A `blast.json` drawn from a run that holds secrets is rebuilt when needed.
+
+
+### Results (items 1-3)
+
+**Item 1, commit d91d939** (code hash `06e6862c369e`). 13 mutations of the hashing, all killed; two survived the first
+round and got tests (an element signature that holds a value; a config key renamed, which must not move an identity).
+The first commit attempt was refused: stubs of `flow_identity` / `content_hash` in three test files had the old
+signature (stubs updated, assertions unchanged); the suite then passed, 1454 tests.
+
+**Verification at d91d939, `--state-readonly`:** the prediction held. On all four configs the identities, content
+hashes and every state fingerprint equal those of the 8848cbe runs (saucedemo 19 states / 59 flows, the-internet 7/25,
+orangehrm-demo 2/3, amfit 63/141), against the states as before (saucedemo 9 new / 9 missing and orangehrm-demo
+6 missing: stale baselines), project folders byte unchanged, no value of 8 characters or more in the outputs.
+**Baselines checked, no rebase.**
+
+**Item 2, live demo, `handoff` with a card that is not the one the form is prefilled with** (`--no-state`, flags off
+before and after, demo stopped). The payment service logged `lastFourDigits: '1111'` (the configured card; the page's
+own ends in 0454) in the reference run and in the control replay, so the replay put the value back from the config.
+With `paymentFailure: 100%`: `verify` gives the order flow **confirmed / broken** (step 2 `rejected`). The one negative
+flow came out **unexpected / degraded**: on its first step nine product image requests had not finished in the fault
+run. Nothing connects that to the payment fault, and with one control run `verify` cannot tell it from the system's own
+variance; not re-run. No configured value in any of the eight output files.
+
+**Item 3, web UI, local three-page site with a sign-in form.** The loaded config shows `${SMOKE_PASSWORD}`; the report
+shows placeholders (URL patterns, state table, an alert quoting the card code) and no value; "Resume this flow" put the
+values back and found new flows; no browser error. After a server restart the same button is refused (400, the only
+console message). The refusal advised `--config`, which the page cannot give: **fixed**, it now asks for a new run.
+
+The message fix is commit 8749701 (code hash `fc5942759219`): covered by the unit test, the browser check was not repeated,
+and the verification runs above are at d91d939; that commit changes only this message.
+
+**Seen on the way, older than this branch, not fixed:**
+- a button without id is located by its text, and `<h1>Sign in</h1>` above a "Sign in" button takes the click: a
+  three-line reproduction of the open "Click Login hits a heading" item;
+- the runs list sorts epoch numbers of running runs together with ISO times of finished ones, so a running run is
+  listed last;
+- the resume summary can read "-1 still blocked".
+
+### Embeddings (item 4): answer only, no code
+
+Google Gemini, external (`generativelanguage.googleapis.com`, `batchEmbedContents`); used whenever `GEMINI_API_KEY`
+is set. Sent: for semantic dedup, each unique flow as "On <page>: <action label>" chains; for gap analysis the action
+and navigation texts, labels of skipped and never-walked controls, error messages and the TCMS titles and steps. Labels
+hold the page's own words (buttons, links, product names, options), so page texts of the crawled application leave the
+machine; configured credential values are replaced first, other personal data on a page is not. Today
+`semantic_dedup.enabled: false` stops dedup only, not gap analysis. A switch for both is proposed, not built.
+
+### Embeddings off by default, the user's own key (decision 2026-12-13): design and predictions, before the code
+
+- One switch, `"embeddings": {"enabled": true}`, for semantic dedup (tier 2) and gap analysis. Off unless the run's
+  config says so with a JSON `true`; a key in the environment alone never turns it on; a value that is not a JSON
+  boolean is a config error, not a guess. `semantic_dedup.enabled` stays as it is (dedup only, both tiers); the exact
+  state-convergence tier needs no service and runs with embeddings off.
+- On, but no key: `crawl`, `handoff` and every replay stop before the browser starts; `gap`, `codegen --tcms` and the
+  web upload stop before anything is sent. The message names the variable.
+- The switch is read from the run's own config, saved in `flows.json`: a run made with embeddings off never sends its
+  text later. Runs saved before this change have no switch, so they are off.
+- The run records the service and how many texts went to it (`flows.json`, report header, console).
+- Configs: `saucedemo` and `saucedemo_wide` (public practice site) set it on; `amfit` stays off; the others stay off.
+
+**Predicted shifts if a run is taken as today's verification runs were** (computed from those runs, no new run):
+
+| config | switch | prediction against the state |
+|---|---|---|
+| saucedemo | on | as today: 9 new / 9 missing (stale), 4 semantic merges |
+| amfit | off | 3 merges lost: **2 new** (flows 35 and 50 get identities of their own), 0 changed, 0 missing; unique 37 -> 40. The third (flow 60) shares its identity with a unique flow that stays last |
+| the-internet | off | no shift (its semantic dedup was already disabled) |
+| orangehrm-demo | off | no shift (0 merges); 6 missing as before (stale) |
+
+A baseline taken with embeddings on and checked with them off shows such flows as new: that is the switch, not the site.
+
+### Open after the review (recorded 2026-12-13)
+
+- The **unexpected / degraded** negative flow of the live rerun (product images did not load): a second control run is
+  needed before any conclusion.
+- **One item:** a button located by its text takes a heading with the same text. The three-line reproduction above and
+  "OrangeHRM: Click Login hits the `<h5>` heading" are very likely one root cause.
+- Web UI: a running run is listed at the bottom; the resume summary can say "-1 still blocked"; the list of maskers
+  still grows with different configs.
+- Possible future: a local embeddings provider as an alternative to the external one.
+
+**Built: commit e4df5fa (code hash `11336252f575`).** One correction to the design above: "every replay stops" is too wide. A
+`rerun` uses no embeddings and is not stopped; `crawl`, `handoff`, resume and the combination runs are. 13 tests,
+15 mutations of the new branches, all killed. The checkbox and the refusal without a key were checked in a browser.
+The first commit attempt was refused (a stand-in run in `test_change_detection` has no `embeddings` field; the console
+line now reads it with a default, as for `masker`); the suite then passed, 1467 tests. The handoff and live-demo checks
+of items 2-3 were not repeated after this commit.
+
+**Verification at e4df5fa, `--state-readonly`, project folders byte unchanged: every prediction held exactly.**
+saucedemo (on) 9 new / 9 missing, 4 semantic merges, 16 texts sent; amfit (off) **2 new** (flows 35 and 50), 0 changed,
+0 missing, 40 unique; the-internet no shift; orangehrm-demo 6 missing as before. Apart from amfit's two new identities,
+identities, content hashes and state fingerprints equal those of the d91d939 runs. **Baselines checked, no rebase.**
+Until Igor decides otherwise, amfit will report those 2 as new on every run: the switch, not the site.
+
+**amfit switched on (Igor, 2026-12-13: the site is his wife's and she agrees to its page texts going to the service).**
+Prediction before the run: against the state **0 new / 0 changed / 0 missing**, 3 semantic merges, 37 unique, the same
+identities and state fingerprints as the d91d939 run.
+
+**Result (`--state-readonly`, project folder byte unchanged): the prediction held exactly.** 0 new / 0 changed /
+0 missing, 37 unique, 3 semantic merges, 40 texts sent; identities, content hashes and all 63 state fingerprints equal
+those of the d91d939 run. **Baseline checked, no rebase.** `configs/amfit.json` is git-ignored, so the switch is local
+to this machine. The test of the shipped configs was first written to require it, which would have failed on a fresh
+clone (and `git add` refused the file); it now allows it to be absent. A first edit of that test also cut off the test
+below it; caught by the count (12 instead of 13) and redone.
+
+**saucedemo switched off (review, 2026-12-13), so the README quick start works without a key.** `saucedemo_wide` and the
+local `amfit` stay on. Expected at the next saucedemo run, not measured: the 4 semantic merges are lost (16 unique
+instead of 12) and, as computed from the d91d939 run, each of those flows shares its identity with a unique one, so no
+new identity appears. It goes into the baseline triage.

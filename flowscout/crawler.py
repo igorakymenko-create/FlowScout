@@ -32,6 +32,7 @@ from typing import NamedTuple
 from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
+from . import embeddings, redaction
 from .api_calls import ApiCallRecorder
 from . import otel
 from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
@@ -272,7 +273,7 @@ def _discover_state(page, allowed_domains, run: RunResult
     # pre-submit state, so the crawler read it as a plain revisit and
     # never explored past it. captcha_signals is deliberately NOT folded
     # in here -- see Transition.captcha_detected's own docstring.
-    fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config) + validation_signals)
+    fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config), run.masker, validation_signals)
     for o in occluded:
         run.skipped_candidates.append({
             "state_fp": fp, "label": o["label"], "reason": o["reason"], "risk": "n/a",
@@ -642,7 +643,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 if otel_propagation and observe and not run.run_id:
                     run.run_id = new_run_id()
                 injector = (TraceInjector(config.get("allowed_domains", []), run.run_id,
-                                          step_key(t.from_fp, t.action_norm_signature),
+                                          step_key(t.from_fp, t.action_norm_signature, run.masker),
                                           fetch_timeout_ms=action_timeout_ms,
                                           telemetry_paths=config.get("telemetry_paths"))
                             if otel_propagation and observe else None)
@@ -1477,6 +1478,8 @@ def crawl(config: dict) -> RunResult:
     api_wait_ms_from(config)
     stable_quiet_ms_from(config)
     parse_allow(config)                    # a network_guard entry that names too much stops the run here
+    embeddings.require(config)             # on without a key: said now, not after the crawl
+    config, env_refs = redaction.resolve_env(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -1532,6 +1535,8 @@ def crawl(config: dict) -> RunResult:
         personas = [{"name": "default", "credentials": config.get("credentials", {})}]
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
+    run.masker = redaction.from_config(config, env_refs)
+    run.embeddings = embeddings.record(config)
     _warn_if_start_url_not_allowed(run, config)
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -1770,6 +1775,7 @@ def resume_flow(run: RunResult, flow: Flow, limit_overrides: dict, credentials: 
     "trust what's already known, don't re-earn it" reasoning
     `_run_path()`'s own replay-from-root already runs on for every DFS
     step, just anchored at a later point instead of the root."""
+    embeddings.require(run.config)
     if not flow.resumable:
         raise ValueError(f"flow #{flow.id} is not resumable (status={flow.status.value}: {flow.dedup_reason})")
     node = run.states.get(flow.end_state_fp)
@@ -2068,6 +2074,7 @@ def explore_combination(run: RunResult, state_fp: str, candidate_indices: list[i
     control to set first/last is respected, the same way a real person
     filling in a form top-to-bottom would. Mutates `run` in place,
     exactly like resume_flow()."""
+    embeddings.require(run.config)
     node = run.states.get(state_fp)
     if node is None:
         raise ValueError(f"state {state_fp} not found in this run")
@@ -2152,6 +2159,7 @@ def explore_combinations_pairwise(run: RunResult, state_fp: str, limit_overrides
     -- so a caller (the web API, a report) can show not just "done" but
     HOW MUCH was covered and what each specific combination actually
     found, not just a final aggregate."""
+    embeddings.require(run.config)
     node = run.states.get(state_fp)
     if node is None:
         raise ValueError(f"state {state_fp} not found in this run")
@@ -2535,6 +2543,8 @@ def run_handoff_scenario(config: dict) -> RunResult:
     _choice_sampling_options(config)       # refused before any browser starts
     parse_allow(config)
     cluster_options(config)
+    embeddings.require(config)
+    config, env_refs = redaction.resolve_env(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -2546,6 +2556,8 @@ def run_handoff_scenario(config: dict) -> RunResult:
     creds_by_persona = {p.get("name", "default"): p.get("credentials", {}) for p in personas_cfg}
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
+    run.masker = redaction.from_config(config, env_refs)
+    run.embeddings = embeddings.record(config)
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     captured_values: dict[str, str] = {}

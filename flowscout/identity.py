@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import hashlib
 
+from . import redaction
 from .models import Flow, Risk, StateNode
 
 
@@ -74,16 +75,16 @@ def mutating_signature_set(flow: Flow) -> frozenset[str]:
                       if t.risk == Risk.MUTATING or t.is_choice)
 
 
-def content_hash(flow: Flow) -> str:
+def content_hash(flow: Flow, masker=None) -> str:
     """Hash of the flow's full normalized action sequence -- the thing
     that IS allowed to change under a stable identity. Two records with
     the same identity but a different content_hash means the *path*
     changed even though what the flow accomplishes didn't."""
-    seq = "|".join(t.action_norm_signature for t in flow.transitions)
+    seq = "|".join(redaction.hashed(t.action_norm_signature, masker) for t in flow.transitions)
     return hashlib.sha256(seq.encode("utf-8")).hexdigest()[:16]
 
 
-def flow_identity(flow: Flow, states: dict[str, StateNode]) -> str:
+def flow_identity(flow: Flow, states: dict[str, StateNode], masker=None) -> str:
     """Stable cross-run identity. See module docstring for why this
     anchor and not end_state_fp.
 
@@ -99,7 +100,8 @@ def flow_identity(flow: Flow, states: dict[str, StateNode]) -> str:
     end_state = states.get(flow.end_state_fp)
     url_pattern = end_state.url_pattern if end_state else "unknown"
     mutations = mutating_signature_set(flow)
-    raw = flow.persona + "|" + url_pattern + "|" + "|".join(sorted(mutations))
+    raw = (flow.persona + "|" + redaction.hashed(url_pattern, masker, True) + "|"
+           + "|".join(sorted(redaction.hashed(m, masker) for m in mutations)))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 

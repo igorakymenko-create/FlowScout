@@ -25,8 +25,8 @@ def _isolated_projects(tmp_path, monkeypatch):
     """Fake runs (identity and content hash stubbed), as in test_change_detection: what is tested is the build."""
     monkeypatch.setattr(project_state, "PROJECTS_DIR", tmp_path / "projects")
     for mod in (change_detection, project_state):
-        monkeypatch.setattr(mod, "flow_identity", lambda flow, states: f"id-{flow.id}")
-        monkeypatch.setattr(mod, "content_hash", lambda flow: f"hash-{flow.id}")
+        monkeypatch.setattr(mod, "flow_identity", lambda flow, states, masker=None: f"id-{flow.id}")
+        monkeypatch.setattr(mod, "content_hash", lambda flow, masker=None: f"hash-{flow.id}")
     monkeypatch.setattr(project_state, "mutating_signature_set", lambda flow: frozenset())
 
 

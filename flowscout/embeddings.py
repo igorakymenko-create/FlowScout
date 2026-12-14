@@ -47,11 +47,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.request
 
+from . import redaction
+
 DEFAULT_PROVIDER = "gemini"
+HOSTS = {"gemini": "generativelanguage.googleapis.com"}
 
 # Batching + retry-with-backoff (Aug 2026) -- added directly from a
 # real run hitting Gemini's free-tier "embed_content_free_tier_requests"
@@ -323,6 +327,60 @@ def provider_status() -> dict[str, dict]:
     }
 
 
+# The service is external: page texts of the crawled application leave the machine. So it is off unless the run's own
+# config says so -- a key in the environment alone turns nothing on -- and the key is the user's own.
+def enabled(config: dict) -> bool:
+    block = config.get("embeddings")
+    if block is None:
+        return False
+    value = block.get("enabled", False) if isinstance(block, dict) else None
+    if not isinstance(value, bool):             # "false" in quotes must not turn it on
+        raise redaction.ConfigError('"embeddings" must be {"enabled": true} or {"enabled": false}')
+    return value
+
+
+def require(config: dict) -> None:
+    """Before anything starts: a config that turns the service on needs a key for it."""
+    if not enabled(config):
+        return
+    provider = config.get("embeddings_provider") or DEFAULT_PROVIDER
+    status = provider_status().get(provider)
+    if status is None:
+        raise redaction.ConfigError(f'unknown embeddings_provider "{provider}" (known: {", ".join(provider_status())})')
+    if not status["configured"]:
+        raise redaction.ConfigError(
+            f'this config turns embeddings on ("embeddings": {{"enabled": true}}) but {status["key_env"]} is not set: '
+            'put your own key in .env.local or the environment, or set "enabled" to false')
+
+
+def record(config: dict) -> dict:
+    """What a run says about the service; `texts_sent` grows with every call."""
+    if not enabled(config):
+        return {"enabled": False}
+    provider = config.get("embeddings_provider") or DEFAULT_PROVIDER
+    return {"enabled": True, "service": provider, "host": HOSTS.get(provider, ""), "texts_sent": 0}
+
+
+def note_sent(run, count: int) -> None:
+    """Called BEFORE a request: the texts leave with it whether or not the answer is good."""
+    if not count:
+        return
+    if not run.embeddings.get("enabled"):
+        run.embeddings = record(run.config)
+    if not run.embeddings["texts_sent"]:
+        print(f"[flowscout] embeddings: sending page texts to {run.embeddings['service']} "
+              f"({run.embeddings['host']})", file=sys.stderr)
+    run.embeddings["texts_sent"] += count
+
+
+def describe(used: dict) -> str:
+    if not used:
+        return "not recorded (the run was saved before this was)"
+    if not used.get("enabled"):
+        return "off, no text was sent to an embeddings service"
+    return f"{used['service']} ({used['host']}), {used['texts_sent']} text(s) sent"
+
+
 def api_key_configured(provider: str | None = None) -> bool:
     return _resolve(provider)["configured"]()
 
@@ -332,7 +390,7 @@ def model_name(provider: str | None = None) -> str:
 
 
 def embed_text(text: str, task_type: str = "SEMANTIC_SIMILARITY", provider: str | None = None) -> list[float]:
-    return _resolve(provider)["embed"](text, task_type)
+    return _resolve(provider)["embed"](redaction.shown(text), task_type)
 
 
 def embed_texts_batch(texts: list[str], task_type: str = "SEMANTIC_SIMILARITY",
@@ -351,6 +409,7 @@ def embed_texts_batch(texts: list[str], task_type: str = "SEMANTIC_SIMILARITY",
     say) shouldn't need their own guard for it."""
     if not texts:
         return []
+    texts = [redaction.shown(t) for t in texts]          # an outside service: never a credential value
     resolved = _resolve(provider)
     batch_fn = resolved.get("embed_batch")
     if batch_fn is None:

@@ -168,6 +168,10 @@ async def create_run(request: Request):
     config.setdefault("allow_mutating", False)
     config.setdefault("allowed_domains", [])
     config.setdefault("embeddings_provider", embeddings.DEFAULT_PROVIDER)
+    try:
+        embeddings.require(config)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
     run_id = runs_module.start_run(config, tcms_path=tcms_path, gap_threshold=gap_threshold)
     return {"run_id": run_id}
 

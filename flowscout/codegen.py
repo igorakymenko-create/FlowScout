@@ -43,7 +43,7 @@ def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: flo
     if approved_only:
         before = len(flows)
         flows = [f for f in flows
-                 if (rec := state.flows.get(flow_identity(f, run.states))) and rec.approved_for_codegen]
+                 if (rec := state.flows.get(flow_identity(f, run.states, getattr(run, "masker", None)))) and rec.approved_for_codegen]
         note += f"; --approved-only: {len(flows)} of {before} approved (see 'flowscout confirm --approve')"
 
     return flows, note
@@ -58,8 +58,9 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, id_prefix: str = 
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cases = build_drafts(splits, run, id_prefix=id_prefix)
-    (out_dir / "drafts.md").write_text(render_markdown(cases, prefix, run), encoding="utf-8")
-    (out_dir / "drafts.csv").write_text(render_csv(cases), encoding="utf-8")
+    written = run.masker.text if run.masker is not None else str
+    (out_dir / "drafts.md").write_text(written(render_markdown(cases, prefix, run)), encoding="utf-8")
+    (out_dir / "drafts.csv").write_text(written(render_csv(cases)), encoding="utf-8")
 
     fragile_count = 0
     func_bodies = []
@@ -72,7 +73,7 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, id_prefix: str = 
         py_source = PYTEST_IMPORTS + "\n\n" + "\n\n".join(func_bodies)
     else:
         py_source = PYTEST_IMPORTS + "\n\n# No test-worthy flows in this batch -- nothing to generate.\n"
-    (out_dir / "test_flowscout_drafts.py").write_text(py_source, encoding="utf-8")
+    (out_dir / "test_flowscout_drafts.py").write_text(written(py_source), encoding="utf-8")
 
     return {
         "candidates": len(flows),

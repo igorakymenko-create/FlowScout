@@ -55,7 +55,7 @@ def build_drafts(splits: list[FlowSplit], run: RunResult, id_prefix: str = "TC-D
         cases.append(DraftCase(
             draft_id=f"{id_prefix}-{i}",
             title=title,
-            identity=flow_identity(s.flow, run.states),
+            identity=flow_identity(s.flow, run.states, getattr(run, "masker", None)),
             end_page=end_page,
             steps=[t.action_label for t in s.remainder],
             structural_check=f'Reaches "{end_page}" ({end_state.url_pattern if end_state else "?"}).',

@@ -12,6 +12,8 @@ import hashlib
 import re
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
+from . import redaction
+
 _NUMERIC = re.compile(r"^\d+$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 
@@ -66,8 +68,11 @@ def normalize_signature(sig: str) -> str:
     return _norm_token(sig)
 
 
-def state_fingerprint(url_pattern: str, candidate_signatures: list[str]) -> str:
-    payload = url_pattern + "|" + "|".join(sorted(candidate_signatures))
+def state_fingerprint(url_pattern: str, candidate_signatures: list[str], masker=None,
+                      validation_signals: list[str] = ()) -> str:
+    payload = redaction.hashed(url_pattern, masker, True) + "|" + "|".join(sorted(
+        [redaction.hashed(s, masker) for s in candidate_signatures]
+        + [redaction.hashed(s, masker, True) for s in validation_signals]))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
@@ -76,7 +81,7 @@ def human_page_label(url_pattern: str) -> str:
     shared by the HTML report (so a step can say *where* it happened)
     and semantic dedup (so a flow's embedding text captures page context,
     not just raw click labels)."""
-    path = urlsplit(url_pattern).path.strip("/")
+    path = urlsplit(redaction.shown(url_pattern, in_field=True)).path.strip("/")
     if not path:
         return "Start page"
     segment = re.sub(r"\.\w+$", "", path.split("/")[-1])

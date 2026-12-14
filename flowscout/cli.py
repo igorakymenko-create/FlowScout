@@ -6,7 +6,8 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import blast, build_info, codegen, heat, project_state, rerun, state_rebase
+from . import blast, build_info, codegen, embeddings, heat, project_state, redaction, rerun, state_rebase
+from .run_loading import load_run
 from .change_detection import detect_changes
 from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
@@ -21,7 +22,7 @@ from .tcms import load_tcms_csv
 def _run_gap_analysis(run: RunResult, tcms_path: str, threshold: float) -> GapAnalysis:
     tcms_items = load_tcms_csv(tcms_path)
     print(f"[flowscout] gap analysis: {len(tcms_items)} TCMS items from {tcms_path} ...", file=sys.stderr)
-    state = project_state.load(run.project, project_state.variant_of(run.config))
+    state = project_state.load(run.project, project_state.variant_of(run.config), run.masker)
     gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state)
     print(f"[flowscout] gap analysis: {gap.status}", file=sys.stderr)
     return gap
@@ -41,9 +42,9 @@ def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
             run.blast = None
     (out_dir / "flows.json").write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
     if gap is not None:
-        (out_dir / "gap_analysis.json").write_text(json.dumps(gap.to_json(), indent=2), encoding="utf-8")
+        (out_dir / "gap_analysis.json").write_text(json.dumps(run.masked(gap.to_json()), indent=2), encoding="utf-8")
     if changes is not None:
-        (out_dir / "change_report.json").write_text(json.dumps(changes.to_json(), indent=2), encoding="utf-8")
+        (out_dir / "change_report.json").write_text(json.dumps(run.masked(changes.to_json()), indent=2), encoding="utf-8")
     (out_dir / "report.html").write_text(render_html(run, gap, changes), encoding="utf-8")
     print(f"[flowscout] wrote {out_dir / 'flows.json'}"
           + (f", {out_dir / 'gap_analysis.json'}" if gap is not None else "")
@@ -63,6 +64,7 @@ def _finish_run(run: RunResult, args) -> None:
         print(f"[flowscout] {run.guard.report_line()}", file=sys.stderr)
 
     gap = _run_gap_analysis(run, args.tcms, args.gap_threshold) if args.tcms else None
+    print(f"[flowscout] external embeddings: {embeddings.describe(getattr(run, "embeddings", None))}", file=sys.stderr)
 
     # Must run before record_run() below overwrites what it would compare
     # against. Runs AFTER gap analysis (Aug 2026) so a brand-new flow that
@@ -133,6 +135,7 @@ def cmd_crawl(args) -> None:
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     print(f"[flowscout] crawling {config['start_url']} ...", file=sys.stderr)
     run = crawl(config)
+    run.config_file = args.config
     _finish_run(run, args)
 
 
@@ -151,6 +154,8 @@ def cmd_handoff(args) -> None:
             raise
         print(exc.code, file=sys.stderr)        # sys.exit("message") would leave with 1
         sys.exit(COULD_NOT_RUN)
+    except redaction.ConfigError:
+        raise                                   # main() says it without a traceback, with the same exit code
     except Exception as exc:                    # an uncaught exception would leave with 1 too
         traceback.print_exc()
         print(f"[flowscout] handoff: could not run: {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -162,6 +167,7 @@ def _handoff(args) -> None:
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     print(f"[flowscout] running handoff scenario ({len(config['handoff']['steps'])} step(s)) ...", file=sys.stderr)
     run = run_handoff_scenario(config)
+    run.config_file = args.config
     _finish_run(run, args)
     if run.handoff_stop:
         why = next((f"{c.message}: {c.detail}" for c in reversed(run.checkpoints) if c.kind == "error"), "")
@@ -171,7 +177,7 @@ def _handoff(args) -> None:
 
 def cmd_gap(args) -> None:
     flows_path = Path(args.run) / "flows.json"
-    run = RunResult.from_json(json.loads(flows_path.read_text(encoding="utf-8")))
+    run = load_run(args.run)
     gap = _run_gap_analysis(run, args.tcms, args.threshold)
     # No new crawl happened, so there's no fresh change_report to compute --
     # but if the original crawl already wrote one, regenerating report.html
@@ -194,7 +200,7 @@ def cmd_footprint(args) -> None:
         print("[flowscout] footprint: give --run DIR (a crawl) or --rerun FILE (a rerun.json)", file=sys.stderr)
         sys.exit(2)
     out = Path(args.out or args.run)
-    run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+    run = load_run(args.run)
     block = dict(run.config.get("otel_backend") or {})
     if not block:                 # checked BEFORE the overrides: --url/--wait alone do not make a backend
         print('[flowscout] this run has no "otel_backend" in its config', file=sys.stderr)
@@ -272,9 +278,9 @@ def cmd_heat(args) -> None:
     Reads two files, calls nothing, changes no flow."""
     known = []
     try:
-        run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+        run = load_run(args.run)
         for d in args.known_run or []:
-            other = RunResult.from_json(json.loads((Path(d) / "flows.json").read_text(encoding="utf-8")))
+            other = load_run(d)
             known.append((f"the run in {d}", heat.run_windows(other)))
         data = heat.load_heat_file(args.file)
         run.production_heat = heat.analyze(
@@ -383,7 +389,7 @@ def cmd_blast(args) -> None:
     name (an upper estimate; what a flow really needs is shown by a run with
     the component broken). Reads flows.json only: no browser, no network."""
     try:
-        run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+        run = load_run(args.run)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"[flowscout] blast: cannot read {args.run}/flows.json: {exc!r}", file=sys.stderr)
         sys.exit(2)
@@ -405,8 +411,8 @@ def cmd_blast(args) -> None:
     out = Path(args.out or args.run)
     if detail is not None:
         out.mkdir(parents=True, exist_ok=True)
-        (out / "blast.json").write_text(json.dumps({"format": blast.FORMAT, "run": str(args.run), "component": detail,
-                                                    "set": flow_set}, indent=2), encoding="utf-8")
+        (out / "blast.json").write_text(json.dumps(run.masked({"format": blast.FORMAT, "run": str(args.run), "component": detail,
+                                                    "set": flow_set}), indent=2), encoding="utf-8")
         neg = flow_set["negatives"]
         print(f"[flowscout] blast: {args.component}: touched {len(flow_set['touched'])}, unknown {len(flow_set['unknown'])}, "
               f"negatives {len(neg['flows'])} of {neg['requested']} asked (seed {neg['seed']}, "
@@ -422,7 +428,10 @@ def cmd_rerun(args) -> None:
     Records only: the verdicts are `verify`'s (Stage 5c). Mutating steps run only with --include-mutating."""
     from .actions import api_wait_ms_from
     try:
-        run = RunResult.from_json(json.loads((Path(args.run) / "flows.json").read_text(encoding="utf-8")))
+        run = load_run(args.run, config_path=args.config, require="rerun")
+    except redaction.MissingValues as exc:
+        print(f"[flowscout] {exc}", file=sys.stderr)
+        sys.exit(2)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"[flowscout] rerun: cannot read {args.run}/flows.json: {exc!r}", file=sys.stderr)
         sys.exit(2)
@@ -468,7 +477,7 @@ def cmd_rerun(args) -> None:
             browser.close()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "rerun.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    (out / "rerun.json").write_text(json.dumps(run.masked(doc), indent=2, ensure_ascii=False), encoding="utf-8")
     counts: dict[str, int] = {}
     for f in doc["flows"]:
         for st in f["steps"]:
@@ -548,9 +557,13 @@ def cmd_state_rebase(args) -> None:
     if not flows_path.exists():
         print(f"[flowscout] {flows_path} not found: --from-run takes the directory of a finished crawl", file=sys.stderr)
         sys.exit(2)
-    run = RunResult.from_json(json.loads(flows_path.read_text(encoding="utf-8")))
+    try:
+        run = load_run(args.from_run, config_path=args.config, require="state rebase")
+    except redaction.MissingValues as exc:
+        print(f"[flowscout] {exc}", file=sys.stderr)
+        sys.exit(2)
     variant = project_state.variant_of(run.config)
-    state = project_state.load(run.project, variant)
+    state = project_state.load(run.project, variant, run.masker)
     exists = project_state.state_path(run.project, variant).exists()
     matches, note = {}, ""
     if args.tcms:
@@ -601,7 +614,7 @@ def cmd_state_resolve(args) -> None:
 
 def cmd_codegen(args) -> None:
     flows_path = Path(args.run) / "flows.json"
-    run = RunResult.from_json(json.loads(flows_path.read_text(encoding="utf-8")))
+    run = load_run(args.run)
     flows, note = codegen.select_candidate_flows(
         run, args.tcms, args.threshold, approved_only=args.approved_only)
     print(f"[flowscout] codegen: {note}", file=sys.stderr)
@@ -755,6 +768,7 @@ def build_parser() -> argparse.ArgumentParser:
         "rerun", help="replay the flows a blast file selected and RECORD what every step did (no verdicts: "
                       "that is `verify`); a mutating step runs only with --include-mutating")
     p_rerun.add_argument("--run", required=True, help="the reference run the blast file was drawn from (contains flows.json)")
+    p_rerun.add_argument("--config", default="", help="where to take the credential values from, if not the file flows.json names")
     p_rerun.add_argument("--blast", required=True, help="blast.json written by `flowscout blast --component ...`")
     p_rerun.add_argument("--out", required=True, help="output directory (rerun.json)")
     p_rerun.add_argument("--label", required=True, choices=list(rerun.LABELS),
@@ -799,6 +813,7 @@ def build_parser() -> argparse.ArgumentParser:
         "rebase", help="make a finished run the new baseline, keeping TCMS links and approvals (plan only unless --apply)")
     p_rebase.add_argument("--from-run", required=True,
                           help="directory of the crawl to take the baseline from (take it with --no-state, read its report first)")
+    p_rebase.add_argument("--config", default="", help="where to take the credential values from, if not the file flows.json names")
     p_rebase.add_argument("--apply", action="store_true", help="write the baseline (the old file is copied byte for byte first)")
     p_rebase.add_argument("--tcms", help="TCMS CSV: lets gap analysis suggest where an orphaned TCMS link now belongs")
     p_rebase.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
@@ -849,6 +864,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class MaskedStream:
+    """The console without the credential values of whatever runs this process made or read."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text: str):
+        return self._stream.write(redaction.shown(text, in_field=True))
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
 def main(argv=None):
     try:
         load_dotenv(".env.local", ".env")  # e.g. GEMINI_API_KEY -- see .env.example
@@ -856,7 +884,16 @@ def main(argv=None):
         print(f"[flowscout] cannot read .env.local / .env: {type(exc).__name__}", file=sys.stderr)
         sys.exit(COULD_NOT_RUN)
     args = build_parser().parse_args(argv)
-    args.func(args)
+    redaction.ACTIVE.clear()
+    out, err = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = MaskedStream(out), MaskedStream(err)      # the console is run output too (CI keeps it)
+    try:
+        args.func(args)
+    except redaction.ConfigError as exc:        # the config cannot be used as written: a message, not a traceback
+        print(f"[flowscout] {exc}", file=sys.stderr)
+        sys.exit(COULD_NOT_RUN)
+    finally:
+        sys.stdout, sys.stderr = out, err
 
 
 if __name__ == "__main__":
