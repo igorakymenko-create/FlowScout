@@ -8950,6 +8950,9 @@ shows placeholders (URL patterns, state table, an alert quoting the card code) a
 values back and found new flows; no browser error. After a server restart the same button is refused (400, the only
 console message). The refusal advised `--config`, which the page cannot give: **fixed**, it now asks for a new run.
 
+The message fix is commit 8749701 (code hash `fc5942759219`): covered by the unit test, the browser check was not repeated,
+and the verification runs above are at d91d939; that commit changes only this message.
+
 **Seen on the way, older than this branch, not fixed:**
 - a button without id is located by its text, and `<h1>Sign in</h1>` above a "Sign in" button takes the click: a
   three-line reproduction of the open "Click Login hits a heading" item;
