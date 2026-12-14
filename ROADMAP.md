@@ -8968,3 +8968,37 @@ and navigation texts, labels of skipped and never-walked controls, error message
 hold the page's own words (buttons, links, product names, options), so page texts of the crawled application leave the
 machine; configured credential values are replaced first, other personal data on a page is not. Today
 `semantic_dedup.enabled: false` stops dedup only, not gap analysis. A switch for both is proposed, not built.
+
+### Embeddings off by default, the user's own key (decision 2026-12-13): design and predictions, before the code
+
+- One switch, `"embeddings": {"enabled": true}`, for semantic dedup (tier 2) and gap analysis. Off unless the run's
+  config says so with a JSON `true`; a key in the environment alone never turns it on; a value that is not a JSON
+  boolean is a config error, not a guess. `semantic_dedup.enabled` stays as it is (dedup only, both tiers); the exact
+  state-convergence tier needs no service and runs with embeddings off.
+- On, but no key: `crawl`, `handoff` and every replay stop before the browser starts; `gap`, `codegen --tcms` and the
+  web upload stop before anything is sent. The message names the variable.
+- The switch is read from the run's own config, saved in `flows.json`: a run made with embeddings off never sends its
+  text later. Runs saved before this change have no switch, so they are off.
+- The run records the service and how many texts went to it (`flows.json`, report header, console).
+- Configs: `saucedemo` and `saucedemo_wide` (public practice site) set it on; `amfit` stays off; the others stay off.
+
+**Predicted shifts if a run is taken as today's verification runs were** (computed from those runs, no new run):
+
+| config | switch | prediction against the state |
+|---|---|---|
+| saucedemo | on | as today: 9 new / 9 missing (stale), 4 semantic merges |
+| amfit | off | 3 merges lost: **2 new** (flows 35 and 50 get identities of their own), 0 changed, 0 missing; unique 37 -> 40. The third (flow 60) shares its identity with a unique flow that stays last |
+| the-internet | off | no shift (its semantic dedup was already disabled) |
+| orangehrm-demo | off | no shift (0 merges); 6 missing as before (stale) |
+
+A baseline taken with embeddings on and checked with them off shows such flows as new: that is the switch, not the site.
+
+### Open after the review (recorded 2026-12-13)
+
+- The **unexpected / degraded** negative flow of the live rerun (product images did not load): a second control run is
+  needed before any conclusion.
+- **One item:** a button located by its text takes a heading with the same text. The three-line reproduction above and
+  "OrangeHRM: Click Login hits the `<h5>` heading" are very likely one root cause.
+- Web UI: a running run is listed at the bottom; the resume summary can say "-1 still blocked"; the list of maskers
+  still grows with different configs.
+- Possible future: a local embeddings provider as an alternative to the external one.
