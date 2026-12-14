@@ -9190,3 +9190,56 @@ expected; `state.json` unchanged. Waiting for the operator's confirmation to app
 
 **An id that `#id` cannot spell** (OrangeHRM `#4F28JGFD`): replay and the drafted test now match it as `[id="..."]`
 unless it is a plain CSS identifier; the drafted form-fill's guess by field name did the same thing and is fixed too.
+
+### orangehrm-demo limits: expectations before the run
+
+The old baseline was not taken through the login: it started from a saved `storage_state` at depth 2 (see "Secondary
+limitation" and the OrangeHRM notes above), and it holds two-step flows from the dashboard. Signing in costs one step,
+so the same reach needs `max_depth` 3; `max_states` / `max_flows` go from 15 to 40 so they do not become the next
+cut. One `--no-state` run at 3 / 40 / 40 on 1bb6d63. **Expected:** "Pending Self Review" > "Manage Reviews" is found;
+the "PIM" flow is found; both "Candidate to Interview" flows stay absent (no widget today); the `#id` error is gone.
+
+**Result at 3 / 40 / 40** (`flows-rebase/orangehrm-1`): 28 states, 40 flows, 12 unique; 5 of the 8 old identities
+present. "PIM" and the user-menu flow are back, and "Candidate to Interview" > "Vacancies" through "Recruitment".
+"Pending Self Review" and "Manage Reviews" are in the run but end truncated at depth 3 (not counted); "Candidate to
+Interview" alone is absent. `max_flows` 40 was reached (2 states queued). Three step errors: one replay in which the
+login page had not rendered within the timeout; one `div` whose only "text" is an image's alt ("profile picture",
+never findable by text, older code); one link timeout.
+
+One more run, to see whether depth brings the two truncated flows back. **Expected** at 4 / 80 / 100: both, as
+complete flows.
+
+**Result at 4 / 80 / 100** (`flows-rebase/orangehrm-d4`, 17 min): 44 states, 82 flows, 22 identities (32 unique
+flows), no budget reached. **7 of the 8 old identities present**, as predicted the two truncated ones are complete
+again. Two step errors, both on user-name buttons the demo had filled with random text, gone by the replay. (The repository config
+was set to 4 / 80 / 100 here; see below, it is 3 / 80 / 100 now.)
+
+**The five differences of the first measurement, each explained:**
+
+| old flow | why it was missing | kind |
+|---|---|---|
+| "manda user" > "PIM" | ended at the depth limit: signing in costs a step the old stored session did not | config |
+| "Candidate to Interview" > "Vacancies" | same | config |
+| "Pending Self Review" | same, needs depth 4 to have a path that ends there | config |
+| "Pending Self Review" > "Manage Reviews" | same | config |
+| "Candidate to Interview" | no such widget on today's dashboard | site (demo data) |
+
+Dry run: 7 kept, 15 new, 1 dropped (the widget flow, no operator decision on it), 0 orphaned, "SCOPE UNKNOWN";
+`state.json` unchanged. A second run is being made to check that the identities reproduce before anything is applied.
+
+**The second run did not reproduce the first** (`orangehrm-d4-2`, same config and code): 47 states, 89 flows, **15
+identities against 22** (10 only in the first, 3 only in the second, 3 more with other content), 13 step errors
+against 2 (checkbox rows and user names gone by the replay, page timeouts, one login page not rendered in time). It
+misses 3 of the old 8. At depth 4 the walk is inside lists of a public demo that other people edit. **Nothing applied;
+a baseline at these limits would report "missing" on every check.** Depth 3 is measured twice next (3 / 80 / 100, so
+no budget cuts it).
+
+**Depth 3 does not reproduce either** (`orangehrm-d3-1` / `-d3-2`, 3 / 80 / 100): **7 identities against 17** (none
+only in the first, 10 only in the second), 17 states against 30; step errors are checkboxes and a user name not found
+on replay. The second holds 7 of the old 8 ("Manage Reviews" ends at the limit). Which elements reach the first 8 of
+the dashboard (`max_breadth_per_state`) depends on records other visitors edit, so each run walks other branches.
+
+**orangehrm-demo is not rebased.** `state.json` unchanged (the 8 flows of the old record). Config: 3 / 80 / 100, the
+reach of the old record. A baseline on this site now would report "missing" and "new" on an unchanged build of the
+application; it belongs to the noise task above (content the site changes on its own). What does hold in all five
+runs: the crawl signs in and reaches the pages behind the login.

@@ -6,9 +6,9 @@
     "password": "admin123"
   },
   "limits": {
-    "max_depth": 2,
-    "max_states": 15,
-    "max_flows": 15,
+    "max_depth": 3,
+    "max_states": 80,
+    "max_flows": 100,
     "max_breadth_per_state": 8
   },
   "allow_mutating": false,
