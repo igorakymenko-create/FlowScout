@@ -144,6 +144,13 @@ def _flow_steps_html(flow, states: dict) -> str:
             outcome_note += (
                 f' <span class="step-note step-error">→ page returned HTTP {t.response_status}</span>'
             )
+        # Found by its text among several alike: the replay goes by position, which a change on the page moves.
+        located = getattr(t, "located", None)
+        if located and located.get("matches", 0) > 1:
+            outcome_note += (
+                f' <span class="step-note step-error">→ positional, fragile: {int(located["matches"])} '
+                f'&lt;{_esc(located["kind"])}&gt; show this text, #{int(located["index"]) + 1} is used</span>'
+            )
         # anchor_target_missing is known BEFORE the click (a fact about the
         # DOM at discovery time -- see ElementCandidate's own docstring),
         # unlike response_status above which only exists after. Same

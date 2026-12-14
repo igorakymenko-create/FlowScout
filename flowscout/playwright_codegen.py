@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import re
 
+from .actions import tag_step
 from .identity import flow_identity
 from .models import RunResult, Transition
 from .shared_steps import FlowSplit
@@ -48,7 +49,20 @@ def _env_var(field_name: str) -> str:
     return f"FLOWSCOUT_{safe}"
 
 
-def _locator_expr(el_meta: dict) -> tuple[str, bool]:
+def _by_text_expr(el_meta: dict, value: str, located: dict | None) -> str:
+    """What actions.locate found the element by on the run being drafted from: the role and name, or the
+    text narrowed to the recorded tag. A run without that record takes the tag. Never the text alone."""
+    if located and located["by"] == "role":
+        found = f"page.get_by_role({json.dumps(located['kind'])}, name={json.dumps(value)}, exact=True)"
+    else:
+        step = tag_step(el_meta["tag"])
+        found = f"page.get_by_text({json.dumps(value)}, exact=True).locator({json.dumps(step)})"
+    if located and located.get("matches", 0) > 1:
+        return f"{found}.nth({int(located['index'])})"
+    return f"{found}.first"
+
+
+def _locator_expr(el_meta: dict, located: dict | None = None) -> tuple[str, bool]:
     """(python expression, is_fragile). Mirrors actions.build_locator's
     priority; text fallback is the one strategy flagged fragile."""
     if el_meta.get("dataTest"):
@@ -73,7 +87,9 @@ def _locator_expr(el_meta: dict) -> tuple[str, bool]:
     if source in ("aria-label", "title"):
         selector = f"{tag}[{source}={json.dumps(value)}]"
         return f"page.locator({json.dumps(selector)}).first", False
-    return f"page.get_by_text({json.dumps(value)}, exact=True).first", True      # the full text when the label was cut
+    if not el_meta.get("tag"):
+        return None, True
+    return _by_text_expr(el_meta, value, located), True      # `value`: the full text when the label was cut
 
 
 def _url_pattern_to_regex(pattern: str) -> str:
@@ -103,11 +119,18 @@ def _step_code(t: Transition, step_num: int) -> tuple[list[str], bool]:
             )
         lines.append("# NOTE: field selector guessed from name/id/placeholder -- verify it matches your form.")
 
-    expr, is_fragile = _locator_expr(el_meta)
+    located = getattr(t, "located", None)
+    expr, is_fragile = _locator_expr(el_meta, located)
+    if expr is None:
+        lines.append('raise AssertionError("not found: this step was recorded without its element kind -- crawl again")')
+        return lines, is_fragile
     if el_meta.get("tag") == "select":
         lines.append(f"{expr}.select_option(value={json.dumps(el_meta.get('selectValue', ''))})")
     else:
         lines.append(f"{expr}.click()")
+    if located and located.get("matches", 0) > 1:
+        lines.append(f"# NOTE: positional -- {int(located['matches'])} elements of this kind show this text; "
+                     f"#{int(located['index']) + 1} is used.")
     if is_fragile:
         lines.append("# NOTE: text-based locator -- fragile against i18n/content changes; "
                       "no data-test or id found for this element.")

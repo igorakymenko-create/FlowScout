@@ -397,6 +397,17 @@ The UI is a **local, single-operator tool by design** — no auth, no
 multi-tenant isolation, reads/writes files on the machine it runs on.
 It is not meant to be exposed on a public network; see `ROADMAP.md`.
 
+### How a replay finds what was clicked
+
+An element with a `data-test`, id, link target, `alt`, `aria-label` or title is
+found by it. One known only by the text it shows is found by its role and name
+(button "Login"), else by that text inside an element of the tag that was
+clicked. A heading with the same words is never clicked in its place; if nothing
+of that kind is there, the step fails as "not found". When several elements of
+the kind show the text, the replay takes the one at the recorded position, and
+the report and the drafted test mark the step "positional": adding such an
+element to the page can move the click.
+
 ## Verifying a baseline: `--state-readonly`
 
 `flowscout crawl --state-readonly` (also `handoff`) compares the run with the project baseline, writes the change

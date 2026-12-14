@@ -140,6 +140,10 @@ class Transition:
     outcome: str = "ok"       # ok | revisit | skipped | error | blocked | rejected | no-effect
     detail: str = ""
     replay_meta: str = ""      # JSON descriptor of the element, used to relocate it on replay
+    # Set when only the element's text could find it (actions.locate): {"by": "role"|"tag", "kind",
+    # "matches", "index"}. More than one match makes the step positional. None: found by an attribute,
+    # or a run saved before this was kept.
+    located: Optional[dict] = None
     # Field NAMES only (e.g. "user-name", "password") when this step filled
     # and submitted a form -- never values. action_label's own fill summary
     # masks password values for display and doesn't even store real ones for
