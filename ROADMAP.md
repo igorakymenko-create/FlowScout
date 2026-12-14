@@ -8854,3 +8854,20 @@ fingerprints, identities, content hashes and statuses. Against the baselines: `a
   and is a password or card, or has 8 or more, or holds a digit or punctuation; a shorter one (`Admin`, a CVV) only in
   URLs, dialogs, validation and error messages; one of 1-2 characters only in the config block. So a short plain
   login shown in a title or a button stays. That is the one place test 3 does not reach.
+
+### Built (2026-12-13)
+
+`redaction.py` (markers, `${VAR}`), `run_loading.py` (`load_run` puts the text back). Every writer goes through the
+run's masker: `flows.json`, `report.html`, gap and change files, `rerun.json`, `blast.json`, `state.json`, test
+drafts, the console and the web UI's error messages. `rerun` and `state rebase` take `--config`. Not in the design,
+found while building:
+
+- **The embeddings provider received the live texts** (menu and button names, the page name from the URL's last
+  segment). Distinct values are now replaced before sending; short ones are not, so the texts dedup compares do not
+  change on the four configs.
+- A run saved earlier with values loses them when any command rewrites it.
+- A `blast.json` drawn from such an old run no longer matches it (the structure is hashed as written): draw it again.
+
+`tests/test_no_values.py` has the strict `xfail` turned into a passing test, with a page that shows the values back
+(title, URL, link, button, alert, message). 34 mutations of the new branches, all caught after 8 first survived; one of
+those showed code that did nothing, removed.

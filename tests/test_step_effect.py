@@ -134,6 +134,7 @@ def submit(browser, url, path, credentials=None, **config):
     cfg = _config(url, **config)
     run = RunResult(project="it", start_url=cfg["start_url"], config=cfg)
     before = _run_path(browser, cfg, [_nav(url, path)], run, {})
+    assert before is not None, [(c.message, c.detail) for c in run.checkpoints]     # seen twice under the full suite
     click = _click()
     click.from_fp = before.fp
     result = _run_path(browser, cfg, [_nav(url, path), click], run, credentials or {})

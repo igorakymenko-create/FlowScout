@@ -1504,6 +1504,10 @@ def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeR
     # it to call) has nothing to POST a resume request to, so the
     # "Resume this flow" UI on BLOCKED cards is simply omitted rather
     # than rendered non-functional.
+    if run.masker is not None:          # the page is built from the document as it may be written
+        gap = gap and GapAnalysis.from_json(run.masked(gap.to_json()))
+        changes = changes and ChangeReport.from_json(run.masked(changes.to_json()))
+        run = RunResult.from_json(run.to_json())
     s = run.summary()
     flows_html = _flows_html(run, run_id)
     resume_all_html = _resume_all_box_html(run, run_id)

@@ -257,7 +257,7 @@ def apply_plan(plan: RebasePlan, state: ProjectState) -> Optional[Path]:
         shutil.copyfile(path, backup)
 
     now = project_state._now()
-    fresh = ProjectState(project=state.project or plan.project, variant=state.variant,
+    fresh = ProjectState(masker=state.masker, project=state.project or plan.project, variant=state.variant,
                          start_url=state.start_url or plan.start_url, baseline_built_by=plan.built_by,
                          last_built_by=plan.built_by, scope=plan.scope)
     carried = {**state.orphans, **state.flows}

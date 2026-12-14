@@ -24,6 +24,8 @@ from ..change_detection import detect_changes
 from ..crawler import crawl, explore_combination, explore_combinations_pairwise, resume_flow, run_handoff_scenario
 from ..gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from ..models import ChangeEvent, ChangeReport, GapAnalysis, RunResult
+from ..redaction import shown
+from ..run_loading import load_run
 from ..report import render_html
 from ..semantic_dedup import DEFAULT_THRESHOLD as SEMANTIC_DEDUP_THRESHOLD, apply_semantic_dedup
 from ..tcms import TcmsItem, load_tcms_csv
@@ -97,12 +99,12 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
             # load_tcms_csv() raising on a genuinely bad file.
             try:
                 tcms_items = load_tcms_csv(tcms_path)
-                state = project_state_module.load(run.project, project_state_module.variant_of(run.config))
+                state = project_state_module.load(run.project, project_state_module.variant_of(run.config), run.masker)
                 gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path,
                                     threshold=gap_threshold, project_state=state)
-                (out_dir / "gap_analysis.json").write_text(json.dumps(gap.to_json(), indent=2), encoding="utf-8")
+                (out_dir / "gap_analysis.json").write_text(json.dumps(run.masked(gap.to_json()), indent=2), encoding="utf-8")
             except Exception as exc:
-                handle.gap_error = str(exc)[:500]
+                handle.gap_error = shown(str(exc), True)[:500]
 
         # Must run before record_run() below overwrites what it compares
         # against. Runs AFTER gap analysis (Aug 2026) so a brand-new flow
@@ -115,7 +117,7 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
         stopped = run.run_status != "complete"
         changes = None if stopped else detect_changes(run, gap)
         if changes is not None:
-            (out_dir / "change_report.json").write_text(json.dumps(changes.to_json(), indent=2), encoding="utf-8")
+            (out_dir / "change_report.json").write_text(json.dumps(run.masked(changes.to_json()), indent=2), encoding="utf-8")
 
         (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id), encoding="utf-8")
         if not stopped:
@@ -124,7 +126,7 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
         handle.status = "done"
     except Exception as exc:
         handle.status = "error"
-        handle.error = f"{exc}\n\n{traceback.format_exc()[-2000:]}"
+        handle.error = shown(f"{exc}\n\n{traceback.format_exc()[-2000:]}", True)
     finally:
         handle.finished_at = time.time()
         if tcms_path:
@@ -133,6 +135,13 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
 
 def get_run_dir(run_id: str) -> Path:
     return RUNS_DIR / run_id
+
+
+def _load_run(run_id: str, require: str = "") -> RunResult:
+    """A saved run with its credential values put back from the config this server started it with. After a restart
+    the server no longer has it: a replay then asks for a new run."""
+    handle = _runs.get(run_id)
+    return load_run(get_run_dir(run_id), config=handle.config if handle else None, require=require)
 
 
 def get_handle(run_id: str) -> Optional[RunHandle]:
@@ -281,11 +290,11 @@ def run_gap_analysis(run_id: str, tcms_path: str, threshold: float = DEFAULT_THR
     flows_path = out_dir / "flows.json"
     if not flows_path.exists():
         raise FileNotFoundError(f"no completed run at {run_id}")
-    run = RunResult.from_json(json.loads(flows_path.read_text(encoding="utf-8")))
+    run = _load_run(run_id)
     tcms_items: list[TcmsItem] = load_tcms_csv(tcms_path)
-    state = project_state_module.load(run.project, project_state_module.variant_of(run.config))
+    state = project_state_module.load(run.project, project_state_module.variant_of(run.config), run.masker)
     gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state)
-    (out_dir / "gap_analysis.json").write_text(json.dumps(gap.to_json(), indent=2), encoding="utf-8")
+    (out_dir / "gap_analysis.json").write_text(json.dumps(run.masked(gap.to_json()), indent=2), encoding="utf-8")
     # Regenerating report.html here shouldn't silently drop a change-report
     # section the original crawl already produced.
     changes = _load_change_report(out_dir)
@@ -337,7 +346,7 @@ def resume_flow_in_run(run_id: str, flow_id: int, limit_overrides: dict) -> dict
     flows_path = out_dir / "flows.json"
     if not flows_path.exists():
         raise FileNotFoundError(f"no completed run at {run_id}")
-    run = RunResult.from_json(json.loads(flows_path.read_text(encoding="utf-8")))
+    run = _load_run(run_id, require="resume")
 
     flow = next((f for f in run.flows if f.id == flow_id), None)
     if flow is None:
@@ -409,7 +418,7 @@ def resume_all_blocked_in_run(run_id: str, depth_increment: int = 5,
     flows_path = out_dir / "flows.json"
     if not flows_path.exists():
         raise FileNotFoundError(f"no completed run at {run_id}")
-    run = RunResult.from_json(json.loads(flows_path.read_text(encoding="utf-8")))
+    run = _load_run(run_id, require="resume")
 
     before = run.summary()
     targets = [f for f in run.flows if f.resumable]
@@ -437,7 +446,7 @@ def resume_all_blocked_in_run(run_id: str, depth_increment: int = 5,
             # bug in this loop) shouldn't lose whatever the rest of the
             # batch already accomplished -- recorded per-flow instead
             # of aborting the whole run.
-            results.append({"flow_id": flow.id, "status": "error", "detail": str(exc)[:300]})
+            results.append({"flow_id": flow.id, "status": "error", "detail": shown(str(exc), True)[:300]})
         # Written after EACH flow, not only once at the end -- so a
         # crash or timeout partway through a large batch doesn't lose
         # whatever earlier flows in it already succeeded.
@@ -481,7 +490,7 @@ def explore_combination_in_run(run_id: str, state_fp: str, candidate_indices: li
     flows_path = out_dir / "flows.json"
     if not flows_path.exists():
         raise FileNotFoundError(f"no completed run at {run_id}")
-    run = RunResult.from_json(json.loads(flows_path.read_text(encoding="utf-8")))
+    run = _load_run(run_id, require="resume")
 
     node = run.states.get(state_fp)
     if node is None:
@@ -524,7 +533,7 @@ def explore_combinations_pairwise_in_run(run_id: str, state_fp: str, limit_overr
     flows_path = out_dir / "flows.json"
     if not flows_path.exists():
         raise FileNotFoundError(f"no completed run at {run_id}")
-    run = RunResult.from_json(json.loads(flows_path.read_text(encoding="utf-8")))
+    run = _load_run(run_id, require="resume")
 
     node = run.states.get(state_fp)
     if node is None:

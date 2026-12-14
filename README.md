@@ -354,6 +354,24 @@ example against the public saucedemo.com practice site):
 }
 ```
 
+### Credentials are not written down
+
+A value under `credentials` (also `personas[].credentials`, `payment_sandbox.fields`) is typed into the page and
+never written to a report, `flows.json`, `state.json`, a test draft or the console, nor sent to the embeddings
+provider. A marker stands in its place, and step labels name fields only. For a real site, do not put the secret
+in the config at all: name an environment variable (set in the shell or in `.env.local`).
+
+```json
+"credentials": { "user-name": "${SITE_USER}", "password": "${SITE_PASSWORD}" }
+```
+
+`rerun`, `state rebase` and the web UI's resume take the values from the config file `flows.json` names, or from
+`--config`; without them they stop and say which are missing.
+
+A short plain value (`Admin`, a CVV) is replaced only in URLs, dialogs and error messages, because it is also an
+ordinary word of the page; a value of one or two characters only in the config. Screens or titles that show such a
+value keep it.
+
 Then either:
 
 ```bash

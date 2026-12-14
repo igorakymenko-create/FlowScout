@@ -63,7 +63,7 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
     module docstring's "new events linked to gap analysis" note. Pass
     it in even though it means calling this *after* analyze_gaps() now,
     not before; recording project state still has to happen after both."""
-    prior = project_state_module.load(run.project, project_state_module.variant_of(run.config))
+    prior = project_state_module.load(run.project, project_state_module.variant_of(run.config), getattr(run, "masker", None))
     baseline = len(prior.flows) == 0
     now_build = getattr(run, "built_by", None) or build_info.describe(browser_version=getattr(run, "browser_version", ""))
     if not run.states:

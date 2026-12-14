@@ -137,6 +137,8 @@ class ProjectState:
     # silently: the operator resolves each (state resolve). They are NOT "missing" for change detection and never
     # match a TCMS case on their own.
     orphans: dict[str, FlowRecord] = field(default_factory=dict)
+    # Keeps credential values out of state.json (redaction.Masker); runtime only.
+    masker: object = field(default=None, repr=False, compare=False)
 
     def record_seen(self, identity: str, run_id: str, content_hash: str, summary: str,
                     persona: str = "", end_url_pattern: str = "", mutations=()) -> FlowRecord:
@@ -211,18 +213,21 @@ def state_path(project: str, variant: str = "") -> Path:
     return base / "variants" / _slugify(variant) / "state.json" if variant else base / "state.json"
 
 
-def load(project: str, variant: str = "") -> ProjectState:
+def load(project: str, variant: str = "", masker=None) -> ProjectState:
+    """`masker`: the run's, to read the text of a run's own values back and to keep them out when saving."""
     path = state_path(project, variant)
     if not path.exists():
-        return ProjectState(project=project, variant=variant)
+        return ProjectState(project=project, variant=variant, masker=masker)
     data = json.loads(path.read_text(encoding="utf-8"))
+    if masker is not None:
+        data = masker.unmask(data)
     flows = {k: FlowRecord(**v) for k, v in data.get("flows", {}).items()}
     orphans = {k: FlowRecord(**v) for k, v in data.get("orphans", {}).items()}
     return ProjectState(project=data.get("project", project), start_url=data.get("start_url", ""),
                          variant=data.get("variant", variant),
                          last_built_by=data.get("last_built_by") or data.get("built_by") or {},
                          baseline_built_by=data.get("baseline_built_by") or data.get("built_by") or {},
-                         scope=data.get("scope") or {}, flows=flows, orphans=orphans)
+                         scope=data.get("scope") or {}, flows=flows, orphans=orphans, masker=masker)
 
 
 def record_run(run: RunResult, run_id: str) -> ProjectState:
@@ -231,7 +236,7 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
     bookkeeping, no operator action required for this part. Duplicate
     and blocked flows aren't recorded: they don't represent something an
     operator would link to a test case or approve for codegen."""
-    state = load(run.project, variant_of(run.config))
+    state = load(run.project, variant_of(run.config), getattr(run, "masker", None))
     if not state.start_url:
         state.start_url = run.start_url
     now = getattr(run, "built_by", None) or build_info.describe(browser_version=getattr(run, "browser_version", ""))
@@ -264,4 +269,6 @@ def save(state: ProjectState) -> None:
         "flows": {k: asdict(v) for k, v in state.flows.items()},
         **({"orphans": {k: asdict(v) for k, v in state.orphans.items()}} if state.orphans else {}),
     }
+    if state.masker is not None:
+        data = state.masker.mask(data)
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")

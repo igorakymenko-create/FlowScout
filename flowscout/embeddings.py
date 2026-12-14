@@ -51,6 +51,8 @@ import time
 import urllib.error
 import urllib.request
 
+from . import redaction
+
 DEFAULT_PROVIDER = "gemini"
 
 # Batching + retry-with-backoff (Aug 2026) -- added directly from a
@@ -332,7 +334,7 @@ def model_name(provider: str | None = None) -> str:
 
 
 def embed_text(text: str, task_type: str = "SEMANTIC_SIMILARITY", provider: str | None = None) -> list[float]:
-    return _resolve(provider)["embed"](text, task_type)
+    return _resolve(provider)["embed"](redaction.shown(text), task_type)
 
 
 def embed_texts_batch(texts: list[str], task_type: str = "SEMANTIC_SIMILARITY",
@@ -351,6 +353,7 @@ def embed_texts_batch(texts: list[str], task_type: str = "SEMANTIC_SIMILARITY",
     say) shouldn't need their own guard for it."""
     if not texts:
         return []
+    texts = [redaction.shown(t) for t in texts]          # an outside service: never a credential value
     resolved = _resolve(provider)
     batch_fn = resolved.get("embed_batch")
     if batch_fn is None:

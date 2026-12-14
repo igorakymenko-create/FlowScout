@@ -207,6 +207,7 @@ def structure_hash(run) -> str:
             [t.from_fp, t.to_fp, t.action_norm_signature, t.action_label, t.replay_meta, t.outcome]
             for t in f.transitions]])
     flows.sort(key=lambda x: str(x[0]))
+    flows = run.masked(flows)          # as written: a run read back without its values has the same structure
     payload = json.dumps({"run_id": run.run_id or "", "flows": flows}, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 

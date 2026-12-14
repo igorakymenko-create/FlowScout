@@ -10,6 +10,8 @@ from dataclasses import dataclass, field, asdict
 from enum import Enum
 from typing import Optional
 
+from . import redaction
+
 
 class Risk(str, Enum):
     SAFE = "safe"
@@ -371,12 +373,24 @@ class RunResult:
     # `network_guard` below is what is written. {} = the run had no guard (a run saved before it existed).
     guard: object = field(default=None, repr=False, compare=False)
     network_guard: dict = field(default_factory=dict)
+    # Keeps credential values out of what is written (redaction.Masker); runtime only. None: there are none.
+    masker: object = field(default=None, repr=False, compare=False)
+    # The config file the run was made from, as it was given: where a replay takes the credential values from.
+    config_file: str = ""
+
+    def masked(self, doc):
+        """`doc` as it may be written."""
+        return self.masker.mask(doc) if self.masker is not None else doc
 
     def to_json(self) -> dict:
+        return self.masked(self._document())
+
+    def _document(self) -> dict:
         return {
             "project": self.project,
             "start_url": self.start_url,
             "config": self.config,
+            **({"config_file": self.config_file} if self.config_file else {}),
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "semantic_dedup_status": self.semantic_dedup_status,
@@ -403,6 +417,8 @@ class RunResult:
         lets the gap-analysis pass (and report re-renders) run against a
         completed crawl without re-crawling."""
         run = cls(project=d["project"], start_url=d["start_url"], config=d["config"])
+        run.config_file = d.get("config_file", "")
+        run.masker = redaction.from_config(d["config"])          # a run saved with values: rewriting it drops them
         run.started_at = d.get("started_at", "")
         run.finished_at = d.get("finished_at", "")
         run.semantic_dedup_status = d.get("semantic_dedup_status", "not run")

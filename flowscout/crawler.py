@@ -32,6 +32,7 @@ from typing import NamedTuple
 from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
+from . import redaction
 from .api_calls import ApiCallRecorder
 from . import otel
 from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
@@ -1477,6 +1478,7 @@ def crawl(config: dict) -> RunResult:
     api_wait_ms_from(config)
     stable_quiet_ms_from(config)
     parse_allow(config)                    # a network_guard entry that names too much stops the run here
+    config, env_refs = redaction.resolve_env(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -1532,6 +1534,7 @@ def crawl(config: dict) -> RunResult:
         personas = [{"name": "default", "credentials": config.get("credentials", {})}]
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
+    run.masker = redaction.from_config(config, env_refs)
     _warn_if_start_url_not_allowed(run, config)
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -2535,6 +2538,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     _choice_sampling_options(config)       # refused before any browser starts
     parse_allow(config)
     cluster_options(config)
+    config, env_refs = redaction.resolve_env(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -2546,6 +2550,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     creds_by_persona = {p.get("name", "default"): p.get("credentials", {}) for p in personas_cfg}
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
+    run.masker = redaction.from_config(config, env_refs)
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     captured_values: dict[str, str] = {}
