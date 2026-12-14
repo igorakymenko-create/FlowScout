@@ -9031,3 +9031,58 @@ below it; caught by the count (12 instead of 13) and redone.
 local `amfit` stay on. Expected at the next saucedemo run, not measured: the 4 semantic merges are lost (16 unique
 instead of 12) and, as computed from the d91d939 run, each of those flows shares its identity with a unique one, so no
 new identity appears. It goes into the baseline triage.
+
+## After the merge of `flows-no-secrets`: baselines, the saucedemo triage, the heading click (2026-12-13)
+
+**Embeddings off: "not compared", never a gap or "not found"** (first commit of `baseline-triage`). The fault was wider
+than "not found": the report also said "0 flows with no matching test" and, over empty lists, "Every test case
+matched". Now flows and test cases are `not_compared`, their counts are null, the report has its own section for it,
+`codegen` drafts them and says they could not be compared, `state rebase` says it had no comparison to go by.
+16 tests, 10 mutations, all killed.
+
+**Verification from `main` at merge commit 055a469** (code hash `11336252f575`, differs from `amfit`'s
+`last_built_by`), `--state-readonly`, project folders byte unchanged: amfit 0/0/0, the-internet 0/0/0, saucedemo 9 new
+/ 9 missing, orangehrm-demo 6 missing, each as predicted and equal to the last branch runs; two saucedemo runs
+identical (16 unique, 9 identities). **Baselines checked, no rebase, at merge commit 055a469.**
+
+### saucedemo: why none of the 9 identities match
+
+**The settings, not the site and not the crawler.** The baseline was recorded on 2026-09-19 by a run from the web UI
+with `max_depth` 10 / `max_breadth_per_state` 10; `configs/saucedemo.json` has had 6 / 8 since the first commit. The run
+is still in `runs/`. **Today's code with that run's settings reproduces all 9 identities** (6 with the same
+`content_hash`), and 16 more. The 3 with another path (10 steps instead of 9): today the 60-flow cap is reached before
+the menu's close button is clicked from that state, so the same result is kept by the path through "All Items". Which
+change since September moved the walk order was not pinned down.
+
+**Found by it: with the committed config saucedemo never reaches checkout** (depth 6: 0 flows with `checkout`; 11 at
+10 / 10). A baseline taken with `configs/saucedemo.json` as it is would protect no checkout flow. **Not rebased: which
+settings the baseline is taken with is the reviewer's / operator's choice.** Recommendation: 10 / 10 in the config.
+
+**Dry run of the rebase at 10 / 10** (`state rebase --from-run`, no `--apply`, `state.json` unchanged): two runs identical
+(20 states, 60 flows, 30 unique, 25 identities); the new baseline would keep the 9 stored identities and add 16;
+0 dropped, 0 orphaned. The old state kept no limits or personas, so the tool says the scope cannot be compared.
+
+### The heading click (design, no code yet)
+
+One item: the OrangeHRM "Login" click, the web smoke's `<h1>Sign in</h1>`, and any button located by its text.
+`build_locator` ends in `get_by_text(value).first` and ignores the recorded tag, so a heading above the button takes the
+click. Probed: on the OrangeHRM login page today resolves to the `<h5>`.
+
+- Replay: among the elements with that text, take the nearest ancestor-or-self **of the recorded tag**.
+- For generic tags (`div`, `span`, `li`) the tag is not enough (a wrapper matches too): at discovery record **which** of
+  those matches the element is (`textIndex` in `replay_meta`) and use it. A run saved without it takes the first.
+- Nothing found with that tag: the step errors as "not found". No fall back to the untagged lookup.
+- `codegen`'s locator does the same, so a drafted test clicks what the crawl clicked.
+- Signatures, fingerprints and identities are not touched; only which element a replay clicks.
+
+**What the operator sees:** steps that were `no-effect` or `revisit` on a heading start doing something; pages behind
+them appear as new flows against a baseline.
+
+**Acceptance, written before the code:** (1) a fixture with a heading and a button of the same text clicks the button
+(also: a `<span>` inside the button, `input[type=submit]`, a `div[role=button]` under a same-text title); (2)
+orangehrm-demo: the crawler fills the login, the POST is the one already in `network_guard.allow`, the dashboard and
+pages behind it are back; the old identities need not all match (the demo's data, such as the signed-in user's name,
+changes); (3) saucedemo, the-internet, amfit: no shift expected, not measured; a difference is investigated and recorded.
+
+**Seen while probing, a separate fault, not fixed:** a label upper-cased by CSS is recorded as it looks and is then not
+found on replay.
