@@ -9015,3 +9015,7 @@ saucedemo (on) 9 new / 9 missing, 4 semantic merges, 16 texts sent; amfit (off) 
 0 missing, 40 unique; the-internet no shift; orangehrm-demo 6 missing as before. Apart from amfit's two new identities,
 identities, content hashes and state fingerprints equal those of the d91d939 runs. **Baselines checked, no rebase.**
 Until Igor decides otherwise, amfit will report those 2 as new on every run: the switch, not the site.
+
+**amfit switched on (Igor, 2026-12-13: the site is his wife's and she agrees to its page texts going to the service).**
+Prediction before the run: against the state **0 new / 0 changed / 0 missing**, 3 semantic merges, 37 unique, the same
+identities and state fingerprints as the d91d939 run.
