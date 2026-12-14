@@ -9315,3 +9315,58 @@ opened as "not explored in this run" rather than "missing". No change to the wal
 
 **Questions for the reviewer:** (a) the order 1, 3, 2? (I would take 3 second: small, and it protects the reading of
 every other change.) (b) `data_regions` by selector, as above? (c) the September bisect: wanted or not?
+
+## Noise task: the reviewer's answers and the revised design (2026-12-14, no code yet)
+
+Order **3, 1, 2**. **The September change of crawl order: not investigated, superseded by the rebases.** Closed.
+
+### 3 (first). "Not reached: budget" is its own status
+
+A run stopped by `max_flows` or `max_states` proves nothing by absence, as a run with embeddings off proves nothing
+about test cases.
+- Every baseline identity such a run did not find is **`not_reached`**, never `missing`; `missing` is 0 by
+  construction in that run. "new" and "changed" stay, "new" with the note that it may be a flow that did not fit before.
+- Where: `change_report.json` (`not_reached`, and `missing` without them), the report's change section with the limit
+  that stopped the run and how to raise it, the console line. The state record is not touched.
+- `state rebase` from such a run would *drop* what it did not reach: the plan names those as not reached and says so.
+- `max_depth` is not included: it is the declared scope of a run, not a matter of order.
+- **Consequence to accept:** saucedemo stops at 60 flows in every run, so it could never report `missing`. Proposed
+  with it: raise its `max_flows` until the walk ends (7 states, 37 actions were left) and retake that baseline once.
+- Predictions: a fixture cut by `max_flows` with a baseline flow past the cut reports `not_reached`, not `missing`;
+  the same fixture uncut and with the flow removed reports `missing`. amfit, the-internet: see which of them stop at a
+  budget (the-internet does, `max_flows` 25) and say so.
+
+### 1. Scroll position
+
+**The question: viewport or the whole page?** The fingerprint takes **all visible controls of the page**. But
+"covered" is judged only for controls that are in view; the others are assumed reachable. So what drops out depends on
+where the page is scrolled, and the sticky header is one case. Measured on small pages:
+
+| page | where scrolled | result |
+|---|---|---|
+| button under a `sticky` header | top / header over it | candidate / dropped |
+| button permanently under an `absolute` panel | top / scrolled away | dropped / **candidate** |
+| button inside a box with its own scroll | any | dropped, never explored (scrolling the box reaches it) |
+
+**Design:** separate what the state *is* from what can be *clicked*.
+- **Fingerprint:** every visible control, covered or not, except behind a full-page overlay (that test does not depend
+  on position). Independent of scroll by construction.
+- **Clickable (explored or "occluded"):** a control found covered where the page stands is scrolled to the middle,
+  judged there and the scroll put back; the check before a click does the same. Still needed: without it the set that
+  is explored would still follow the scroll, and a control under a header could not be clicked.
+- Residual: a permanently covered control that happens to be off screen is listed as explorable and found covered at
+  the click, which is reported as covered, not as an error.
+- Cost: fingerprints change wherever something partially covers a control (pinned bars, open menus and popovers):
+  every baseline of such a site is retaken once. States that differed only in what a partial cover hid become one.
+- **Predictions:** amfit: one state per FAQ page and language. saucedemo: fingerprints of menu-open states change,
+  the 25 identities do not. the-internet: unchanged. Any other difference is investigated.
+
+### 2. Data regions: two separate settings, explicit selectors only
+
+- `"data_regions": ["sel"]`: controls inside are **left out of the fingerprint**. They are still explored and clicked.
+- `"no_click_regions": ["sel"]`: controls inside are **not clicked**, listed as skipped with that reason. It loses
+  coverage (a record opened from a dashboard list) and is never implied by the other one.
+- Both are reported with how many controls they took, and a selector that matches nothing is reported.
+- **Limit of the first alone:** controls in a data region still take `max_breadth_per_state` places, so the walk can
+  still vary. Proposed: they are explored after the other controls of their state, so they cannot crowd out the
+  stable ones. A shared public demo may stay out of reach either way.
