@@ -1262,7 +1262,7 @@ def test_a_fault_run_records_the_kind_it_is_told_and_nothing_else(tmp_path):
 
 
 def test_the_command_passes_the_fault_kind_on(tmp_path, monkeypatch, capsys):
-    run = make_run([step("A")])
+    run = make_run([step("A")], credentials={})       # a written run holds no values: with them, --config is needed
     ref = tmp_path / "ref"
     ref.mkdir()
     (ref / "flows.json").write_text(json.dumps(run.to_json()), encoding="utf-8")

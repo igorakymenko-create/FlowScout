@@ -234,7 +234,7 @@ def tcms_matches_for(run, items: list, threshold: float) -> tuple[dict, str]:
         gap = analyze_gaps(run, items, tcms_source="rebase", threshold=threshold, project_state=None)
     except Exception as exc:
         return {}, f"gap analysis was not available ({type(exc).__name__}: {exc}): candidates come from structure and text only"
-    by_flow = {f.id: flow_identity(f, run.states) for f in run.flows if f.status == FlowStatus.UNIQUE}
+    by_flow = {f.id: flow_identity(f, run.states, getattr(run, "masker", None)) for f in run.flows if f.status == FlowStatus.UNIQUE}
     out = {c.tcms_id: by_flow[c.matched_flow_id] for c in gap.tcms_coverage
            if c.status == "covered" and c.matched_flow_id in by_flow}
     return out, ""

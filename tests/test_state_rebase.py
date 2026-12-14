@@ -72,7 +72,7 @@ def flow(i, persona="default", end="s", mutations=(), status=None, label=None):
 
 
 def test_the_state_keeps_what_an_identity_is_made_of_and_the_scope(projects, monkeypatch):
-    monkeypatch.setattr(project_state, "flow_identity", lambda f, s: f"id-{f.id}")
+    monkeypatch.setattr(project_state, "flow_identity", lambda f, s, masker=None: f"id-{f.id}")
     run = SimpleNamespace(project="p", start_url="http://x/", built_by={},
                           config={"limits": {"max_flows": 7}, "personas": [{"name": "admin"}]},
                           states={"s": SimpleNamespace(url_pattern="/orders/*")}, flows=[flow(1, persona="admin")])

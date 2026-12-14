@@ -378,6 +378,12 @@ class RunResult:
     # The config file the run was made from, as it was given: where a replay takes the credential values from.
     config_file: str = ""
 
+    def __post_init__(self):
+        # Every run whose config holds values has a masker, the scratch runs of a replay included: hashes are taken
+        # over the masked text, so two runs of one config must mask alike. None: there is nothing to keep out.
+        if self.masker is None:
+            self.masker = redaction.from_config(self.config)
+
     def masked(self, doc):
         """`doc` as it may be written."""
         return self.masker.mask(doc) if self.masker is not None else doc
@@ -418,7 +424,6 @@ class RunResult:
         completed crawl without re-crawling."""
         run = cls(project=d["project"], start_url=d["start_url"], config=d["config"])
         run.config_file = d.get("config_file", "")
-        run.masker = redaction.from_config(d["config"])          # a run saved with values: rewriting it drops them
         run.started_at = d.get("started_at", "")
         run.finished_at = d.get("finished_at", "")
         run.semantic_dedup_status = d.get("semantic_dedup_status", "not run")

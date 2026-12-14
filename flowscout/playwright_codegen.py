@@ -141,7 +141,7 @@ def render_pytest(draft_id: str, split: FlowSplit, prefix: list[Transition], run
     body_indented = "\n".join(f"    {line}" if line else "" for line in body)
 
     func_name = f"test_{re.sub(r'[^a-z0-9]+', '_', draft_id.lower()).strip('_')}"
-    identity = flow_identity(split.flow, run.states)
+    identity = flow_identity(split.flow, run.states, getattr(run, "masker", None))
     func_def = f'''def {func_name}(page: Page):
     """FlowScout-generated draft ({draft_id}).
     Flow identity: {identity}

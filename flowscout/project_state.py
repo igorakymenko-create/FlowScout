@@ -100,7 +100,7 @@ def observations(run) -> list[Observation]:
             continue
         end = run.states.get(flow.end_state_fp)
         out.append(Observation(
-            identity=flow_identity(flow, run.states), content_hash=content_hash(flow),
+            identity=flow_identity(flow, run.states, getattr(run, "masker", None)), content_hash=content_hash(flow, getattr(run, "masker", None)),
             summary=" > ".join(t.action_label for t in flow.transitions)[:200], persona=flow.persona,
             end_url_pattern=end.url_pattern if end else "unknown", mutations=sorted(mutating_signature_set(flow))))
     return out

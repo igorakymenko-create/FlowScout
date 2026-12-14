@@ -43,7 +43,7 @@ def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: flo
     if approved_only:
         before = len(flows)
         flows = [f for f in flows
-                 if (rec := state.flows.get(flow_identity(f, run.states))) and rec.approved_for_codegen]
+                 if (rec := state.flows.get(flow_identity(f, run.states, getattr(run, "masker", None)))) and rec.approved_for_codegen]
         note += f"; --approved-only: {len(flows)} of {before} approved (see 'flowscout confirm --approve')"
 
     return flows, note

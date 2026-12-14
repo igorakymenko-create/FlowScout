@@ -40,6 +40,7 @@ import secrets
 import time
 from urllib.parse import urlsplit
 
+from . import redaction
 from .risk import domain_allowed
 from .telemetry_paths import as_pattern_list, is_telemetry_export
 
@@ -70,10 +71,10 @@ def new_run_id() -> str:
     return secrets.token_hex(8)
 
 
-def step_key(from_fp: str, signature: str) -> str:
+def step_key(from_fp: str, signature: str, masker=None) -> str:
     """A short, opaque, stable key for one step (state + action), so a
     backend trace can be tied back to a step without naming it."""
-    return hashlib.sha256(f"{from_fp}|{signature}".encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha256(f"{from_fp}|{redaction.hashed(signature, masker)}".encode("utf-8")).hexdigest()[:12]
 
 
 def format_traceparent(trace_id: str, span_id: str, sampled: bool = True) -> str:

@@ -68,8 +68,11 @@ def normalize_signature(sig: str) -> str:
     return _norm_token(sig)
 
 
-def state_fingerprint(url_pattern: str, candidate_signatures: list[str]) -> str:
-    payload = url_pattern + "|" + "|".join(sorted(candidate_signatures))
+def state_fingerprint(url_pattern: str, candidate_signatures: list[str], masker=None,
+                      validation_signals: list[str] = ()) -> str:
+    payload = redaction.hashed(url_pattern, masker, True) + "|" + "|".join(sorted(
+        [redaction.hashed(s, masker) for s in candidate_signatures]
+        + [redaction.hashed(s, masker, True) for s in validation_signals]))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 

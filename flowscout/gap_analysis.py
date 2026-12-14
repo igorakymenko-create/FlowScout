@@ -431,7 +431,7 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
                             flow_coverage=list(flow_coverage.values()))
 
     tcms_by_id = {t.id: t for t in tcms_items}
-    identities = {f.id: flow_identity(f, run.states) for f in unique_flows}
+    identities = {f.id: flow_identity(f, run.states, getattr(run, "masker", None)) for f in unique_flows}
     mutations = {f.id: sorted(mutating_signature_set(f)) for f in unique_flows}
 
     tcms_coverage: dict[str, TcmsCoverage] = {}

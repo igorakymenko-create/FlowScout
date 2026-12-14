@@ -273,7 +273,7 @@ def _discover_state(page, allowed_domains, run: RunResult
     # pre-submit state, so the crawler read it as a plain revisit and
     # never explored past it. captcha_signals is deliberately NOT folded
     # in here -- see Transition.captcha_detected's own docstring.
-    fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config) + validation_signals)
+    fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config), run.masker, validation_signals)
     for o in occluded:
         run.skipped_candidates.append({
             "state_fp": fp, "label": o["label"], "reason": o["reason"], "risk": "n/a",
@@ -643,7 +643,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 if otel_propagation and observe and not run.run_id:
                     run.run_id = new_run_id()
                 injector = (TraceInjector(config.get("allowed_domains", []), run.run_id,
-                                          step_key(t.from_fp, t.action_norm_signature),
+                                          step_key(t.from_fp, t.action_norm_signature, run.masker),
                                           fetch_timeout_ms=action_timeout_ms,
                                           telemetry_paths=config.get("telemetry_paths"))
                             if otel_propagation and observe else None)

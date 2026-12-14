@@ -93,8 +93,8 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
     unique_flows = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
     current: dict[str, tuple[str, int, str]] = {}
     for f in unique_flows:
-        ident = flow_identity(f, run.states)
-        chash = content_hash(f)
+        ident = flow_identity(f, run.states, getattr(run, "masker", None))
+        chash = content_hash(f, getattr(run, "masker", None))
         summary = " > ".join(t.action_label for t in f.transitions)[:200]
         current[ident] = (chash, f.id, summary)
 

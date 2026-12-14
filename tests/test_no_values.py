@@ -3,6 +3,7 @@ and every other place (the config in `flows.json`, URLs, messages, text the page
 marker that `run_loading.load_run` can turn back into the value."""
 import io
 import json
+import re
 
 import pytest
 
@@ -386,3 +387,75 @@ def test_a_value_elsewhere_in_the_config_is_replaced_too():
     masker = redaction.Masker({"credentials": {"password": PASSWORD}})
     written = masker.mask({"config": {"credentials": {"password": PASSWORD}, "start_url": f"http://t/?k={PASSWORD}"}})
     assert _leaks([("config", json.dumps(written))]) == []
+
+
+# ------------------------------------------------------------------------ nothing made from a value
+
+_QUOTES_CVV = ("await post('/api/ok'); document.querySelector('#out').innerHTML = "
+               "'<div role=alert>CVV ' + f.cvv.value + ' declined</div>';")
+_PIN_IN_URL = "await post('/api/ok'); history.pushState({}, '', '/c?pin=' + f.pin.value);"
+
+
+def _written_crawl(url, script, fields, creds):
+    from flowscout.crawler import crawl
+    from tests import test_step_effect as fx
+    fx.PAGES["/c"] = fx.form(script, fields)
+    try:
+        run = crawl(_config(url, start_url=url + "/c", allow_mutating=True, credentials=creds, otel_propagation=True))
+    finally:
+        del fx.PAGES["/c"]
+    return run
+
+
+@pytest.mark.parametrize("script,fields,key,values", [
+    (_QUOTES_CVV, '<input id="cvv" name="cvv">', "cvv", ("672", "109")),
+    (_PIN_IN_URL, '<input type="password" name="pin">', "pin", ("hunter2pass", "letmein99")),
+    # a button the page makes from the value: it is part of the element signatures the fingerprint is made of
+    ("await post('/api/ok'); document.querySelector('#out').innerHTML = `<button data-test='${f.user.value}'>Hi</button>`;",
+     '<input name="user">', "user", (LOGIN, "another.private.login")),
+])
+def test_what_is_written_does_not_depend_on_the_value_hashes_included(url, script, fields, key, values):
+    """Two runs that differ only in a value must write the same states, identities and content: a hash that differs
+    is a hash of the value, and a short value is found by trying."""
+    seen = []
+    for value in values:
+        run = _written_crawl(url, script, fields, {key: value})
+        doc = run.to_json()
+        text = json.dumps(doc["states"]) + json.dumps(doc["flows"])
+        assert "${credentials.%s}" % key in text                        # the page did show it back
+        assert set(re.findall(r"\$\{[^{}]*\}", text)) <= {"${credentials.%s}" % key, "${credentials.%s|url}" % key}
+        loaded = RunResult.from_json(doc)                               # the written run alone, no values
+        ids = sorted(identity.flow_identity(f, run.states, run.masker) for f in run.flows)
+        assert ids == sorted(identity.flow_identity(f, loaded.states) for f in loaded.flows)
+        assert sorted(identity.content_hash(f, run.masker) for f in run.flows) == sorted(
+            identity.content_hash(f) for f in loaded.flows)
+        seen.append((sorted(run.states), ids, sorted(identity.content_hash(f, run.masker) for f in run.flows)))
+    assert seen[0] == seen[1]
+
+
+def test_the_trace_step_key_is_not_made_from_a_value():
+    from flowscout.trace_propagation import step_key
+    keys = {step_key("fp", f"link-{value}", redaction.Masker({"credentials": {"user": value}}))
+            for value in (LOGIN, "another.private.login")}
+    assert len(keys) == 1
+
+
+def test_a_config_variable_is_named_in_the_config_block_and_the_place_in_the_text():
+    masker = redaction.Masker({"credentials": {"pin": PASSWORD}}, {"credentials.pin": "${SITE_PIN}"})
+    doc = masker.mask({"config": {"credentials": {"pin": PASSWORD}}, "detail": PASSWORD})
+    assert doc == {"config": {"credentials": {"pin": "${SITE_PIN}"}}, "detail": "${credentials.pin}"}
+    assert masker.unmask(doc)["detail"] == PASSWORD
+
+
+def test_the_list_of_maskers_does_not_grow_for_the_same_values():
+    redaction.ACTIVE.clear()
+    for _ in range(5):
+        redaction.Masker({"credentials": CREDENTIALS})
+    assert len(redaction.ACTIVE) == 1
+    redaction.ACTIVE.clear()
+
+
+def test_the_key_a_value_is_filed_under_does_not_move_a_hash():
+    from flowscout.fingerprint import state_fingerprint
+    a, b = (redaction.Masker({"credentials": {key: LOGIN}}) for key in ("user-name", "username"))
+    assert state_fingerprint(f"http://t/{LOGIN}", ["x"], a) == state_fingerprint(f"http://t/{LOGIN}", ["x"], b)

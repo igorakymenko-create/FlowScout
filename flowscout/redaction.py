@@ -17,6 +17,7 @@ from urllib.parse import quote, quote_plus
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _MARKER = re.compile(r"\$\{[^{}]*\}")
+_PLACED = re.compile(r"\$\{(?:credentials|personas|payment_sandbox)\.[^{}]*\}")       # a marker inside a run's text
 _SECRET_KEY = re.compile(r"pass|pwd|card|cvv|cvc|secret|token|(^|[_-])pin($|[_-])", re.I)
 
 # Where a short value is still replaced: the fields that hold a URL or what was said back.
@@ -99,14 +100,17 @@ class Masker:
             value = str(holder[key])
             if not value or _MARKER.fullmatch(value):
                 continue
-            base = refs.get(location) if _ENV_REF.fullmatch(refs.get(location) or "") else "${%s}" % location
-            self.markers[location] = base
+            base = "${%s}" % location                # in text: the place, never anything made from the value
+            as_written = refs.get(location) or ""
+            self.markers[location] = as_written if _ENV_REF.fullmatch(as_written) else base       # in the config block
+            self.restore[self.markers[location]] = value
             for tag, spelled in _variants(value):
                 marker = base[:-1] + tag + "}"
                 self.restore[marker] = spelled
                 self.spelled.setdefault(spelled, (marker, _scope(key, value)))
         self._patterns = {wide: self._pattern(wide) for wide in (False, True)}
-        ACTIVE.append(self)
+        if not any(other.restore == self.restore for other in ACTIVE):
+            ACTIVE.append(self)
 
     def _pattern(self, in_field: bool):
         wanted = ("all", "fields") if in_field else ("all",)
@@ -152,6 +156,15 @@ class Masker:
         if isinstance(obj, list):
             return [self.unmask(v) for v in obj]
         return obj
+
+
+def hashed(text: str, masker: "Masker | None" = None, in_field: bool = False) -> str:
+    """What a hash over page text is taken from: the text AS IT IS WRITTEN, its markers collapsed to one token. A hash
+    over the live text would let anyone with the written run try values until it matches (a CVV is 1000 tries).
+    Without a masker the text is a saved run's, already written."""
+    if masker is not None:
+        text = masker.text(text, in_field)
+    return _PLACED.sub("${}", text)
 
 
 def shown(text: str, in_field: bool = False) -> str:
