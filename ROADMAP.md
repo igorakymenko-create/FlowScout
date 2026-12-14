@@ -9086,3 +9086,61 @@ changes); (3) saucedemo, the-internet, amfit: no shift expected, not measured; a
 
 **Seen while probing, a separate fault, not fixed:** a label upper-cased by CSS is recorded as it looks and is then not
 found on replay.
+
+## saucedemo rebase at 10 / 10 (approved 2026-12-14): expectations before the runs
+
+`configs/saucedemo.json` raised to `max_depth` 10 / `max_breadth_per_state` 10 (`max_flows` stays 60). Two `--no-state`
+runs from a clean checkout of `main` (055a469) with that file: identical identities, content hashes and state
+fingerprints; 20 states, 60 flows, 25 identities, the same as the two runs of 2026-12-13; flows through checkout among
+them. Dry run: 9 kept, 16 new, 0 dropped, 0 orphaned. After the operator's confirmation: byte copy of `state.json`,
+`--apply`, then `--state-readonly`: 0 / 0 / 0.
+
+**Open, recorded with it:** which change since September moved the walk order (3 of the 9 flows are kept by a path one
+step longer); and the result depends on the 60-flow budget, which every run at these settings exhausts (7 states left
+queued), so a change anywhere in the walk can change which flows fit.
+
+**Results (2026-12-14, `main` 055a469, code 11336252f575).** Two runs: 20 states, 60 flows, 30 unique, 25 identities
+each; identities, content hashes and state fingerprints identical between them and with the runs of 2026-12-13. Each
+stopped at `max_flows` 60 with 7 states queued (37 actions never tried). Checkout is in: 9 identities pass through a
+checkout page, 3 reach `checkout-complete`; the shortest is `6e10aa00582a1b71`, 9 steps: login, menu, "Dynamic
+Catalog", "Lazy Load", menu, cart, "Checkout", "Continue" (form), "Finish". Dry run of the second: 9 kept, 16 new,
+25 in the new baseline, 0 dropped, 0 orphaned, "SCOPE UNKNOWN" (the old state kept no limits or personas; this run is
+wider, 10 / 10 against the 10 / 10 of the web run that wrote it). `state.json` unchanged (sha256 fe0b01360b757d4e).
+**Waiting for the operator's confirmation; nothing applied.**
+
+**Own mistake in getting there.** A crawl prints one line until it ends and these take about 10 minutes. I read the
+silence and a near-zero CPU counter as a hang and stopped a first run after 10 minutes; the second attempt, with a
+repeating `faulthandler` stack dump added, was killed by that dump (segmentation fault). A run with its path replays
+logged showed steady progress, about 10 s a replay at depth 8-10. Neither aborted attempt wrote a run folder.
+
+## Clicking what was recorded, not what shows the same words (approved 2026-12-14)
+
+For an element known only by its text (no data-test, id, href, alt, aria-label or title to go by): (a) its accessible
+role and name, the role now recorded at discovery; (b) the elements with that text narrowed to the recorded tag, the
+element itself or the one the text sits inside; (c) by position, only when several of that kind show the text: the one
+recorded at discovery (`textIndex`), and the step says "positional, fragile" in the report and in the drafted test.
+Nothing of that kind: "not found". The text alone is no longer enough anywhere. `codegen` writes the lookup the run
+used; `rerun` looks up the same way as the crawl. Signatures, fingerprints and identities are not touched.
+
+**Old recordings.** Without a role (every run saved before this): the tag decides, position 0 of several. Without a
+tag: refused, "recorded without its element kind -- crawl again", in replay and in the drafted test. No version has
+saved a step without its tag (it is in the first commit), so only a hand-edited file can be in that case. An older
+FlowScout cannot load a run saved by this one (`located` is a new field of a step), as with earlier additions.
+
+**Limits.** A different element whose accessible name is exactly the visible text of the recorded one (an
+`aria-label` elsewhere) is taken by (a). Position is a count on the page, and moves when such an element is added.
+A label upper-cased by CSS is still not found.
+
+**Predictions, written before measuring** (`--state-readonly`, project folders byte copied first): amfit and
+the-internet 0 new / 0 missing / 0 changed. saucedemo: the same 25 identities as the two runs from `main` (every
+control it clicks has a data-test or id, or is a link). orangehrm-demo: the login succeeds, the only POST let through
+is the one already listed, the dashboard and pages behind it are found; its 2 present identities may or may not stay
+the same, the 6 missing may not all come back under the same identities (the demo's data changes).
+
+**A red test once, not reproduced (2026-12-14).** The first commit of this step was refused by the hook:
+`test_the_allow_list_gives_a_login_like_form_back_and_only_that_one`, no POST reached the server at all. The tree had
+this click change in it. Since: green alone, 0 failures in 8 repeats of its crawl, 0 in 36 under three parallel loops,
+and the suite up to that file in the hook's order 771 passed. **Cause not found**, and the change is not ruled out: it
+adds a wait and a role lookup before that click. The test now prints what became of the step and the run's checkpoints,
+so a second failure names its cause.
+The second attempt was refused too, by a stub result in a trace test that had no `located` (fixed); the allow-list test passed in that run.
