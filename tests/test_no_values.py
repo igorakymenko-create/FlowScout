@@ -320,8 +320,9 @@ def test_the_web_ui_reads_a_run_back_with_the_values_it_still_has(tmp_path, monk
     monkeypatch.setattr(runs, "RUNS_DIR", tmp_path)
     (tmp_path / "r1").mkdir()
     _saved(tmp_path / "r1")
-    with pytest.raises(redaction.MissingValues):                        # the server was restarted
+    with pytest.raises(redaction.MissingValues) as refused:             # the server was restarted
         runs._load_run("r1", require="resume")
+    assert "start a new run" in str(refused.value) and "--config" not in str(refused.value)
     monkeypatch.setitem(runs._runs, "r1", runs.RunHandle(run_id="r1", config={"credentials": CREDENTIALS}))
     assert runs._load_run("r1", require="resume").config["credentials"] == CREDENTIALS
 
