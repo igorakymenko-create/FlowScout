@@ -9026,3 +9026,8 @@ those of the d91d939 run. **Baseline checked, no rebase.** `configs/amfit.json` 
 to this machine. The test of the shipped configs was first written to require it, which would have failed on a fresh
 clone (and `git add` refused the file); it now allows it to be absent. A first edit of that test also cut off the test
 below it; caught by the count (12 instead of 13) and redone.
+
+**saucedemo switched off (review, 2026-12-13), so the README quick start works without a key.** `saucedemo_wide` and the
+local `amfit` stay on. Expected at the next saucedemo run, not measured: the 4 semantic merges are lost (16 unique
+instead of 12) and, as computed from the d91d939 run, each of those flows shares its identity with a unique one, so no
+new identity appears. It goes into the baseline triage.

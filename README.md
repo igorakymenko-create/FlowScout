@@ -264,10 +264,11 @@ public practice site built for QA automation, plus a real 10-case TCMS
 export for it (`fixtures/tcms_saucedemo.csv`: login, add-to-cart,
 checkout, sort, logout, an invalid-login negative case, and more):
 
-This config turns [embeddings](#embeddings-off-by-default) on, so put your
-own `GEMINI_API_KEY` in `.env.local` first. Without a key, set
-`"embeddings": {"enabled": false}` in it: the crawl runs, and no test case is
-compared by meaning.
+No key is needed: this config leaves
+[embeddings](#embeddings-off-by-default) off, so the crawl runs entirely
+locally and the test cases are **not** compared by meaning (each one is listed
+as not found). To see them matched, put your own `GEMINI_API_KEY` in
+`.env.local` and set `"embeddings": {"enabled": true}` in the config.
 
 ```bash
 flowscout crawl --config configs/saucedemo.json --out runs/demo \
@@ -275,8 +276,8 @@ flowscout crawl --config configs/saucedemo.json --out runs/demo \
 ```
 
 Open `runs/demo/report.html` when it finishes — every flow the crawler
-actually found, each one matched against those 10 test cases and
-marked covered, partially covered, or a gap.
+actually found; with embeddings on, each one matched against those 10 test
+cases and marked covered, partially covered, or a gap.
 
 ## `handoff` exit codes
 

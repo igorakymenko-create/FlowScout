@@ -1,5 +1,5 @@
 {
-  "embeddings": {"enabled": true},
+  "embeddings": {"enabled": false},
   "project": "saucedemo",
   "start_url": "https://www.saucedemo.com/",
   "credentials": {
