@@ -9243,3 +9243,22 @@ the dashboard (`max_breadth_per_state`) depends on records other visitors edit, 
 reach of the old record. A baseline on this site now would report "missing" and "new" on an unchanged build of the
 application; it belongs to the noise task above (content the site changes on its own). What does hold in all five
 runs: the crawl signs in and reaches the pages behind the login.
+
+## orangehrm-demo is a login check, not a baseline (reviewer, 2026-12-14)
+
+`checks/login_reached.py RUN --config configs/orangehrm-demo.json` passes when the sign-in form was submitted, left
+the sign-in page, and dashboard, Admin, PIM and Leave (side menu, no data behind the links) were reached after it;
+exit 1 fail, 2 not a result. A baseline only if the noise task gives a way to ignore data-dependent content (other
+visitors' records), and that task alone may not fix a shared public demo. The config goes back to `max_depth` 2 (all
+the check needs; budgets 30 / 30, breadth 12 so the side menu is not crowded out by dashboard widgets).
+
+**Expected, written before running it:** the seven saved runs: the six made with the click fix pass, the one from
+`main` (which never signed in) fails; one fresh live run at the new limits passes.
+
+**Result:** as predicted. The six runs with the fix pass, the run from `main` fails. Live at the new limits: 12 states,
+15 flows, 0 step errors, 148 s, PASS; `state.json` unchanged. 8 mutations of the check, all killed.
+
+**Order for what is left (operator, 2026-12-14):** push `baseline-triage` on the operator's go-ahead; the operator
+merges; then amfit: byte copy of `state.json`, `state rebase --apply` from `flows-click/amfit`, `--state-readonly`
+from `main`, expected 0 / 0 / 0; and the code-hash line for the merge commit. amfit is not applied before the merge,
+or `main` would report the new identity as missing.

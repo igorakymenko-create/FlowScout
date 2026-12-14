@@ -414,6 +414,23 @@ element to the page can move the click.
 report (`state_recorded: false`) and records nothing: every file of `projects/<slug>/` stays byte for byte as it was.
 It cannot be combined with `--no-state` (which compares nothing).
 
+## A login check, where a baseline cannot hold
+
+Some sites change what a crawl finds by themselves: `configs/orangehrm-demo.json`
+points at a public demo that every visitor edits, and two runs of the same build
+list different flows. Such a site is checked, not baselined:
+
+```bash
+flowscout crawl --config configs/orangehrm-demo.json --out runs/orangehrm-check --no-state
+python checks/login_reached.py runs/orangehrm-check --config configs/orangehrm-demo.json
+```
+
+The config's `login_check` names the form's button and the pages that must be
+reached after signing in. Exit 0 is a pass, 1 a failure (the form was not
+submitted, the run stayed on the sign-in page, or a page was not reached), 2 no
+result (the start page was never read). Keep `--no-state`: this project's state
+is not a baseline.
+
 ## `allow_mutating: false` and the network guard
 
 With `"allow_mutating": false` nothing that can change data leaves the browser. This is enforced at the network, not
