@@ -142,11 +142,10 @@ def test_the_web_ui_refuses_to_start_a_run_it_could_not_finish(no_browser, tmp_p
     assert answer.status_code == 400 and "GEMINI_API_KEY" in answer.json()["detail"] and started == []
 
 
-def test_of_the_shipped_configs_only_the_practice_shop_turns_it_on():
+def test_of_the_shipped_configs_only_these_turn_it_on():
     on = {p.stem for p in (Path(__file__).parent.parent / "configs").glob("*.json")
           if embeddings.enabled(json.loads(p.read_text(encoding="utf-8")))}
-    assert {"saucedemo", "saucedemo_wide"} <= on and not on & {"amfit", "the-internet", "orangehrm-demo",
-                                                               "otel-demo-shop"}
+    assert on - {"amfit"} == {"saucedemo", "saucedemo_wide"}   # amfit.json is local (git-ignored), on by its owner
 
 
 def test_a_tcms_upload_in_the_web_ui_is_part_of_the_record_of_the_run(sent, tmp_path, monkeypatch):

@@ -9019,3 +9019,10 @@ Until Igor decides otherwise, amfit will report those 2 as new on every run: the
 **amfit switched on (Igor, 2026-12-13: the site is his wife's and she agrees to its page texts going to the service).**
 Prediction before the run: against the state **0 new / 0 changed / 0 missing**, 3 semantic merges, 37 unique, the same
 identities and state fingerprints as the d91d939 run.
+
+**Result (`--state-readonly`, project folder byte unchanged): the prediction held exactly.** 0 new / 0 changed /
+0 missing, 37 unique, 3 semantic merges, 40 texts sent; identities, content hashes and all 63 state fingerprints equal
+those of the d91d939 run. **Baseline checked, no rebase.** `configs/amfit.json` is git-ignored, so the switch is local
+to this machine. The test of the shipped configs was first written to require it, which would have failed on a fresh
+clone (and `git add` refused the file); it now allows it to be absent. A first edit of that test also cut off the test
+below it; caught by the count (12 instead of 13) and redone.
