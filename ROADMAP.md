@@ -9144,3 +9144,26 @@ and the suite up to that file in the hook's order 771 passed. **Cause not found*
 adds a wait and a role lookup before that click. The test now prints what became of the step and the run's checkpoints,
 so a second failure names its cause.
 The second attempt was refused too, by a stub result in a trace test that had no `located` (fixed); the allow-list test passed in that run.
+
+**Measured (2026-12-14, `baseline-triage` at 803e235, `--state-readonly`, project folders byte-unchanged).**
+- the-internet: as predicted. 7 states, 25 flows; identities, content hashes and fingerprints those of `main`; 0 / 0 / 0.
+- saucedemo: as predicted. 20 / 60, the same 25 identities as the runs from `main`, content and fingerprints equal
+  (against the old state: 16 new, 3 changed, 0 missing: the rebase not yet applied).
+- **amfit: the prediction failed.** 62 states / 141 flows (`main`: 63 / 141); 1 new identity (`3628b10077440026`,
+  "About Project" > "FAQ" > a question > "RU"), 0 missing, 0 changed. **Caused by this change, not by the site.** The
+  same five steps replayed twice with each code: `main` ends at `scrollY` 746, the branch at 451, every time. `main`
+  clicked the text inside the button, the branch clicks the button itself, the page scrolls differently to bring it
+  into view, and a different FAQ question ends up under the header, is reported "occluded" and drops out of the
+  state's signatures. One state (`ee35df951cdd60d8`, present in all 7 earlier amfit runs) is no longer produced.
+  The weakness is older: **a state's fingerprint depends on where the page is scrolled.** Not changed here: it needs its
+  own design. 53 steps found by text: 45 by role, 8 by tag, 0 positional.
+- orangehrm-demo: the crawl signs in (9 `POST /auth/validate` let through, the only request listed) and reaches
+  dashboard, Performance, Admin, PIM, Leave. 9 states, 11 flows. Against the old state: 0 new, 2 changed, 5 missing.
+  Of the 5: two are in the run but end truncated at `max_depth` 2 ("Pending Self Review", "PIM"), which the comparison
+  does not count; "Manage Reviews" is not reached; the two "Candidate to Interview" flows have no widget on today's
+  dashboard. Limits belong to the rebase step.
+- **Found by reaching those pages, older code, not fixed:** an element whose `id` starts with a digit is replayed as
+  `#4F28JGFD`, which is not a valid CSS selector, and the step errors (one user name button on the dashboard).
+
+**For the reviewer before merge:** accept the amfit identity (a rebase of amfit would add it), or require the click to
+scroll as before first.
