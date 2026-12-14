@@ -533,7 +533,7 @@ class FlowCoverage:
     TCMS item this flow might otherwise have satisfied was never really
     tested against the app's own behavior at all."""
     flow_id: int
-    status: str  # "covered" | "partial" | "gap" | "navigation" | "external"
+    status: str  # "covered" | "partial" | "gap" | "navigation" | "external" | "not_compared" (embeddings off)
     # Quick-glance single match: the highest-scoring entry in
     # action_matches below. For the common single-action flow this IS
     # the whole story; for a multi-action flow, check action_matches for
@@ -571,7 +571,7 @@ class TcmsCoverage:
     to look, not necessarily the only one that does."""
     tcms_id: str
     tcms_title: str
-    status: str  # "covered" | "not_found"
+    status: str  # "covered" | "not_found" | "not_compared" (embeddings off: never read it as not found)
     matched_flow_id: Optional[int]
     score: float
     confirmed: bool = False
@@ -635,7 +635,10 @@ class GapAnalysis:
 
     def summary(self) -> dict:
         overlaps = self.overlap_groups()
-        return {
+        not_compared_flows = sum(1 for x in self.flow_coverage if x.status == "not_compared")
+        not_compared_tests = sum(1 for x in self.tcms_coverage if x.status == "not_compared")
+        nothing_compared = bool(not_compared_flows or not_compared_tests)
+        out = {
             "tcms_overlap_groups": len(overlaps),
             "tcms_in_overlap_groups": sum(len(m) for _, m in overlaps),
             "flows_covered": sum(1 for x in self.flow_coverage if x.status == "covered"),
@@ -650,7 +653,14 @@ class GapAnalysis:
             "tcms_not_found_errored": sum(1 for x in self.tcms_coverage if x.diagnosis == "errored"),
             "tcms_not_found_discovered_not_walked": sum(
                 1 for x in self.tcms_coverage if x.diagnosis == "discovered_not_walked"),
+            "flows_not_compared": not_compared_flows,
+            "tcms_not_compared": not_compared_tests,
         }
+        if nothing_compared:                    # a count that was not taken is null, not 0
+            for key in ("flows_partial", "flows_gap", "tcms_not_found", "tcms_not_found_withheld",
+                        "tcms_not_found_errored", "tcms_not_found_discovered_not_walked"):
+                out[key] = None
+        return out
 
     def to_json(self) -> dict:
         return {

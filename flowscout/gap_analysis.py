@@ -491,16 +491,15 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
     nav_verdict: dict[int, tuple] = {}
     fuzzy_notes = []
 
-    if not (action_text or nav_text):
-        for t in remaining_tcms:
-            tcms_coverage[t.id] = TcmsCoverage(t.id, t.title, "not_found", None, 0.0)
-    elif not embeddings.enabled(run.config):
-        fuzzy_notes.append(f"{len(action_text)} action(s)/{len(nav_text)} nav flow(s) vs "
-                            f"{len(remaining_tcms)} test(s) not compared: embeddings are off in this config")
+    compared = embeddings.enabled(run.config)
+    if not compared:
         for sig in action_text:
-            action_verdict[sig] = ("gap", None, None, 0.0)
+            action_verdict[sig] = ("not_compared", None, None, 0.0)
         for fid in nav_text:
-            nav_verdict[fid] = ("gap", None, None, 0.0)
+            nav_verdict[fid] = ("not_compared", None, None, 0.0)
+        for t in remaining_tcms:
+            tcms_coverage[t.id] = TcmsCoverage(t.id, t.title, "not_compared", None, 0.0)
+    elif not (action_text or nav_text):
         for t in remaining_tcms:
             tcms_coverage[t.id] = TcmsCoverage(t.id, t.title, "not_found", None, 0.0)
     else:
@@ -554,9 +553,11 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
         for sig in mutations[f.id]:
             status, tid, title, score = action_verdict.get(sig, ("gap", None, None, 0.0))
             matches.append({"action": sig, "matched_tcms_id": tid, "matched_tcms_title": title,
-                             "score": score, "covered": status == "covered"})
+                             "score": score, "covered": status == "covered", "compared": compared})
         n_covered = sum(1 for m in matches if m["covered"])
-        if n_covered == len(matches):
+        if not compared:
+            flow_status = "not_compared"
+        elif n_covered == len(matches):
             flow_status = "covered"
         elif n_covered == 0:
             flow_status = "gap"
@@ -573,7 +574,7 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
     # Navigation flows with real content: single flow-level verdict, no
     # per-action decomposition (there's nothing to decompose).
     for fid, text in nav_text.items():
-        status, tid, title, score = nav_verdict.get(fid, ("gap", None, None, 0.0))
+        status, tid, title, score = nav_verdict.get(fid, ("gap" if compared else "not_compared", None, None, 0.0))
         flow_coverage[fid] = FlowCoverage(
             flow_id=fid, status=status, matched_tcms_id=tid, matched_tcms_title=title,
             score=score, identity=identities[fid], mutating_actions=[],
@@ -606,7 +607,13 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
         status += f", {len(external_flows)} on an approved excursion domain (excluded)"
     if fuzzy_note:
         status += f"; {fuzzy_note}"
-    status += f" — {gaps} flow(s) undocumented, {partial} partially covered, {not_found} test(s) not found in the app"
+    if compared:
+        status += f" — {gaps} flow(s) undocumented, {partial} partially covered, {not_found} test(s) not found in the app"
+    else:
+        unmatched_flows = sum(1 for x in flow_coverage_list if x.status == "not_compared")
+        unmatched_tests = sum(1 for x in tcms_coverage_list if x.status == "not_compared")
+        status += (f" — not compared (embeddings off): {unmatched_flows} flow(s), {unmatched_tests} test case(s); "
+                   "nothing is said about whether they match")
     if withheld_n or errored_n or undiscovered_n:
         status += (f" ({withheld_n} withheld by risk/limit policy, {errored_n} attempted and errored, "
                     f"{undiscovered_n} discovered but never tried)")

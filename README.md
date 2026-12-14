@@ -266,8 +266,8 @@ checkout, sort, logout, an invalid-login negative case, and more):
 
 No key is needed: this config leaves
 [embeddings](#embeddings-off-by-default) off, so the crawl runs entirely
-locally and the test cases are **not** compared by meaning (each one is listed
-as not found). To see them matched, put your own `GEMINI_API_KEY` in
+locally and the test cases are **not compared** by meaning (the report says so
+for each one). To see them matched, put your own `GEMINI_API_KEY` in
 `.env.local` and set `"embeddings": {"enabled": true}` in the config.
 
 ```bash
@@ -459,9 +459,9 @@ personal data shown on a page is not.
 
 **What is lost when off:** flows that mean the same but end in different states
 stay separate unique flows (against a baseline taken with embeddings on they can
-show up as new), and TCMS test cases are not matched by meaning: each one is
-reported as not found unless you have confirmed its link (confirmed links are
-kept). Structural and state-convergence dedup are local and always available.
+show up as new), and TCMS test cases are not matched by meaning: flows and test
+cases are reported as **not compared (embeddings off)**, never as gaps or as not
+found, and their counts are empty rather than zero (confirmed links are kept). Structural and state-convergence dedup are local and always available.
 
 The switch is read from the run's config, saved in `flows.json`: `gap`,
 `codegen --tcms` and the web upload on a run made with it off send nothing. The
