@@ -8922,3 +8922,46 @@ the same state fingerprints and identities.
 - The twice-seen load failure under the full suite. **Hypothesis, not established:** the same resource exhaustion as
   `net::ERR_NO_BUFFER_SPACE` seen once on this machine under load.
 - A `blast.json` drawn from a run that holds secrets is rebuilt when needed.
+
+
+### Results (items 1-3)
+
+**Item 1, commit d91d939** (code hash `06e6862c369e`). 13 mutations of the hashing, all killed; two survived the first
+round and got tests (an element signature that holds a value; a config key renamed, which must not move an identity).
+The first commit attempt was refused: stubs of `flow_identity` / `content_hash` in three test files had the old
+signature (stubs updated, assertions unchanged); the suite then passed, 1454 tests.
+
+**Verification at d91d939, `--state-readonly`:** the prediction held. On all four configs the identities, content
+hashes and every state fingerprint equal those of the 8848cbe runs (saucedemo 19 states / 59 flows, the-internet 7/25,
+orangehrm-demo 2/3, amfit 63/141), against the states as before (saucedemo 9 new / 9 missing and orangehrm-demo
+6 missing: stale baselines), project folders byte unchanged, no value of 8 characters or more in the outputs.
+**Baselines checked, no rebase.**
+
+**Item 2, live demo, `handoff` with a card that is not the one the form is prefilled with** (`--no-state`, flags off
+before and after, demo stopped). The payment service logged `lastFourDigits: '1111'` (the configured card; the page's
+own ends in 0454) in the reference run and in the control replay, so the replay put the value back from the config.
+With `paymentFailure: 100%`: `verify` gives the order flow **confirmed / broken** (step 2 `rejected`). The one negative
+flow came out **unexpected / degraded**: on its first step nine product image requests had not finished in the fault
+run. Nothing connects that to the payment fault, and with one control run `verify` cannot tell it from the system's own
+variance; not re-run. No configured value in any of the eight output files.
+
+**Item 3, web UI, local three-page site with a sign-in form.** The loaded config shows `${SMOKE_PASSWORD}`; the report
+shows placeholders (URL patterns, state table, an alert quoting the card code) and no value; "Resume this flow" put the
+values back and found new flows; no browser error. After a server restart the same button is refused (400, the only
+console message). The refusal advised `--config`, which the page cannot give: **fixed**, it now asks for a new run.
+
+**Seen on the way, older than this branch, not fixed:**
+- a button without id is located by its text, and `<h1>Sign in</h1>` above a "Sign in" button takes the click: a
+  three-line reproduction of the open "Click Login hits a heading" item;
+- the runs list sorts epoch numbers of running runs together with ISO times of finished ones, so a running run is
+  listed last;
+- the resume summary can read "-1 still blocked".
+
+### Embeddings (item 4): answer only, no code
+
+Google Gemini, external (`generativelanguage.googleapis.com`, `batchEmbedContents`); used whenever `GEMINI_API_KEY`
+is set. Sent: for semantic dedup, each unique flow as "On <page>: <action label>" chains; for gap analysis the action
+and navigation texts, labels of skipped and never-walked controls, error messages and the TCMS titles and steps. Labels
+hold the page's own words (buttons, links, product names, options), so page texts of the crawled application leave the
+machine; configured credential values are replaced first, other personal data on a page is not. Today
+`semantic_dedup.enabled: false` stops dedup only, not gap analysis. A switch for both is proposed, not built.
