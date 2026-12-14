@@ -8871,3 +8871,28 @@ found while building:
 `tests/test_no_values.py` has the strict `xfail` turned into a passing test, with a page that shows the values back
 (title, URL, link, button, alert, message). 34 mutations of the new branches, all caught after 8 first survived; one of
 those showed code that did nothing, removed.
+
+### Verification runs at 8848cbe (code 7e0c4759b62d), `--state-readonly`, results
+
+One run per config, project folders byte for byte unchanged. Live sites, all reachable.
+
+| Config | States / flows (unique / duplicate / blocked) | Against the baseline, new / changed / missing | Predicted |
+|---|---|---|---|
+| `amfit` | 63 / 141 (37 / 62 / 42) | 0 / 0 / 0 | 0/0/0 |
+| `the-internet` | 7 / 25 (14 / 4 / 7) | 0 / 0 / 0 | 0/0/0 |
+| `saucedemo` | 19 / 59 (12 / 41 / 6) | 9 / 0 / 9 | 9 / 9 |
+| `orangehrm-demo` | 2 / 3 (2 / 1 / 0) | 0 / 0 / 6 | 6 missing |
+
+Against the runs of the same day on `judge-step` (100e59d): the same identities, content hashes and **all state
+fingerprints**. None of the values of the four configs appears in any output file or log; markers stand in their
+place. **Baselines checked, no rebase** (the two stale ones are the next task). No control run of `main` was made: it
+would have written the values again.
+
+On the way, both refused by the pre-commit hook: ten tests of `test_build_hash.py` pass an object without a `masker`
+(the readers now tolerate it); and the watched load failure appeared a **second time**, in another test
+(`test_a_filled_field_is_left_alone...`): the local start page did not load under the full suite. 215 loads in a loop
+without load did not reproduce it, the cause is not known. The test helper now prints the run's checkpoints when it
+happens.
+
+**Open:** `redaction.ACTIVE` grows by one masker per saved run read; in a long-lived web server that is a slow,
+unbounded list of duplicates.
