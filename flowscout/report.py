@@ -5,6 +5,7 @@ import html
 import json
 from collections import Counter
 
+from . import embeddings
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .link_clusters import unstable_link_pages
@@ -1234,6 +1235,8 @@ def _run_envelope_html(run: RunResult) -> str:
     domains = cfg.get("allowed_domains") or []
     if domains:
         items.append(f'<span class="meta-item"><b>allowed domains</b> {_esc(", ".join(domains))}</span>')
+
+    items.append(f'<span class="meta-item"><b>external embeddings</b> {_esc(embeddings.describe(run.embeddings))}</span>')
 
     excludes = cfg.get("exclude_patterns") or []
     if excludes:

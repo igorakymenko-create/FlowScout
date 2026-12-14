@@ -36,8 +36,9 @@ verify quickly — it doesn't replace knowing what to point it at.
   something this crawler does for you.
 - **Dedupes** flows three ways: structural (same normalized action
   sequence), state-convergence (different paths landing on the same
-  application state), and — optionally, needs an embeddings API key —
-  semantic (different steps, same intent).
+  application state), and — optionally, with an external embeddings service
+  you turn on and your own API key, off by default — semantic (different
+  steps, same intent).
 - **Compares against your TCMS** (a CSV export from TestRail, Zephyr,
   Xray, qTest, or similar) and reports each flow as covered, partially
   covered, or a gap — plus which of your test cases the crawl never
@@ -263,6 +264,11 @@ public practice site built for QA automation, plus a real 10-case TCMS
 export for it (`fixtures/tcms_saucedemo.csv`: login, add-to-cart,
 checkout, sort, logout, an invalid-login negative case, and more):
 
+This config turns [embeddings](#embeddings-off-by-default) on, so put your
+own `GEMINI_API_KEY` in `.env.local` first. Without a key, set
+`"embeddings": {"enabled": false}` in it: the crawl runs, and no test case is
+compared by meaning.
+
 ```bash
 flowscout crawl --config configs/saucedemo.json --out runs/demo \
   --tcms fixtures/tcms_saucedemo.csv
@@ -424,31 +430,44 @@ through:
 The entries are for the whole run, not for one step. A login is a POST: either list its endpoint, or log in once and
 pass a `storage_state`.
 
-## Embeddings (optional)
+## Embeddings (off by default)
 
-Semantic dedup and TCMS gap-matching need a text-embeddings API call.
-Without a key, FlowScout still works — it just falls back to
-structural-only dedup and marks every TCMS item as unmatched instead of
-comparing by meaning. Copy `.env.example` to `.env.local` and set one
-provider's key:
+Semantic dedup and TCMS gap-matching compare texts by meaning through an
+**external** service. It is off unless the run's config says otherwise:
 
-```bash
-cp .env.example .env.local
-# then edit .env.local and set GEMINI_API_KEY=...
+```json
+"embeddings": { "enabled": true }
 ```
 
-Gemini is the only provider currently active — see `.env.example` and
-`flowscout/embeddings.py`'s module docstring for the full multi-provider
-story (OpenAI/Voyage AI support exists in the code but is paused,
-commented out, pending a working billing setup to verify it against a
-real API call).
+A key in the environment alone turns nothing on. The key is **your own**: copy
+`.env.example` to `.env.local` and set `GEMINI_API_KEY=...`. With the switch on
+and no key, the command stops before a browser starts.
 
-Embedding calls are batched (Gemini's `:batchEmbedContents`, up to 100
-texts per request) and retried once on a 429, honoring the wait time
-the API's own error names — found necessary on real runs: comparing
-many flows and TCMS items one-request-per-text hit the free tier's
-rate limit far faster than the actual comparison work would suggest
-(see `ROADMAP.md`).
+**To whom:** Google Gemini (`generativelanguage.googleapis.com`,
+`batchEmbedContents`), under the terms of your key. Gemini is the only provider
+active; OpenAI and Voyage AI support is in the code but paused, never verified
+against a real call.
+
+**What is sent:** for dedup, each unique flow as "On <page name>: <action
+label>" chains. For gap analysis, the action and navigation texts, labels of
+controls the crawl skipped or never reached, error messages, and the titles and
+steps of your TCMS export. Labels carry the application's own words (buttons,
+links, product names, options), so **page texts of the crawled application
+leave the machine**. Configured credential values are replaced first; other
+personal data shown on a page is not.
+
+**What is lost when off:** flows that mean the same but end in different states
+stay separate unique flows (against a baseline taken with embeddings on they can
+show up as new), and TCMS test cases are not matched by meaning: each one is
+reported as not found unless you have confirmed its link (confirmed links are
+kept). Structural and state-convergence dedup are local and always available.
+
+The switch is read from the run's config, saved in `flows.json`: `gap`,
+`codegen --tcms` and the web upload on a run made with it off send nothing. The
+report header says whether the service was used, which one, and how many texts
+went to it (`codegen --tcms` and `state rebase` do not rewrite the run; they
+say so on the console). `semantic_dedup.enabled: false` still turns off dedup
+alone.
 
 ## Project layout
 

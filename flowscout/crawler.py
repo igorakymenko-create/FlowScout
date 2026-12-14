@@ -32,7 +32,7 @@ from typing import NamedTuple
 from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
-from . import redaction
+from . import embeddings, redaction
 from .api_calls import ApiCallRecorder
 from . import otel
 from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
@@ -1478,6 +1478,7 @@ def crawl(config: dict) -> RunResult:
     api_wait_ms_from(config)
     stable_quiet_ms_from(config)
     parse_allow(config)                    # a network_guard entry that names too much stops the run here
+    embeddings.require(config)             # on without a key: said now, not after the crawl
     config, env_refs = redaction.resolve_env(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
@@ -1535,6 +1536,7 @@ def crawl(config: dict) -> RunResult:
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
     run.masker = redaction.from_config(config, env_refs)
+    run.embeddings = embeddings.record(config)
     _warn_if_start_url_not_allowed(run, config)
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -1773,6 +1775,7 @@ def resume_flow(run: RunResult, flow: Flow, limit_overrides: dict, credentials: 
     "trust what's already known, don't re-earn it" reasoning
     `_run_path()`'s own replay-from-root already runs on for every DFS
     step, just anchored at a later point instead of the root."""
+    embeddings.require(run.config)
     if not flow.resumable:
         raise ValueError(f"flow #{flow.id} is not resumable (status={flow.status.value}: {flow.dedup_reason})")
     node = run.states.get(flow.end_state_fp)
@@ -2071,6 +2074,7 @@ def explore_combination(run: RunResult, state_fp: str, candidate_indices: list[i
     control to set first/last is respected, the same way a real person
     filling in a form top-to-bottom would. Mutates `run` in place,
     exactly like resume_flow()."""
+    embeddings.require(run.config)
     node = run.states.get(state_fp)
     if node is None:
         raise ValueError(f"state {state_fp} not found in this run")
@@ -2155,6 +2159,7 @@ def explore_combinations_pairwise(run: RunResult, state_fp: str, limit_overrides
     -- so a caller (the web API, a report) can show not just "done" but
     HOW MUCH was covered and what each specific combination actually
     found, not just a final aggregate."""
+    embeddings.require(run.config)
     node = run.states.get(state_fp)
     if node is None:
         raise ValueError(f"state {state_fp} not found in this run")
@@ -2538,6 +2543,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     _choice_sampling_options(config)       # refused before any browser starts
     parse_allow(config)
     cluster_options(config)
+    embeddings.require(config)
     config, env_refs = redaction.resolve_env(config)
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
@@ -2551,6 +2557,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
     run.masker = redaction.from_config(config, env_refs)
+    run.embeddings = embeddings.record(config)
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     captured_values: dict[str, str] = {}

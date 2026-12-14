@@ -215,13 +215,17 @@ button.secondary {
 
     <h2>Embeddings provider <button type="button" class="icon-btn help-trigger" data-help="embeddings-provider" title="What this affects and what 'unverified' means">?</button></h2>
     <p class="hint">Used by both Semantic dedup and Gap analysis below — one choice for both, since a run only ever picks one provider. Only providers with a key set (see badges above — hover a "not set" one for exactly which env var and where) will actually work.</p>
+    <div class="check-row">
+      <input type="checkbox" id="f-embeddings">
+      <label for="f-embeddings">Use this external service: page texts of the crawled app are sent to it, with your own key</label>
+    </div>
     <label for="f-embeddings-provider">Provider</label>
     <select id="f-embeddings-provider"></select>
 
     <h2>Semantic dedup <button type="button" class="icon-btn help-trigger" data-help="semantic-dedup" title="What this merges and why">?</button></h2>
     <div class="check-row">
       <input type="checkbox" id="f-semantic" checked>
-      <label for="f-semantic">Enabled (needs an embeddings provider key, see above)</label>
+      <label for="f-semantic">Enabled (merging by meaning also needs the external service above)</label>
     </div>
     <label for="f-threshold">Similarity threshold</label>
     <input id="f-threshold" type="number" value="0.95" min="0" max="1" step="0.01">
@@ -411,6 +415,7 @@ const HELP_TOPICS = {
   'embeddings-provider': {
     title: 'Embeddings provider',
     body: `
+      <p><b>Off by default.</b> When on, texts of the crawled application (page names, button and link texts, error messages) and of your TCMS export are sent to the provider, with your own key. Configured credential values are replaced first; other personal data on a page is not.</p>
       <p>Both Semantic dedup and Gap analysis need a text-embeddings API call to compare flows/test cases by meaning, not just exact text. Gemini was the only option originally; OpenAI and Voyage AI (Anthropic's own recommended embeddings partner — Anthropic has no embeddings model of its own) were added so an operator without a Gemini key isn't stuck. <b>Gemini's integration is the one that's actually been exercised against real API calls, repeatedly, throughout this project's development. OpenAI's and Voyage's were built from each provider's documented API contract without a live key to test against — the ⚠ on their badge above means exactly that: verify with a real key before trusting the results, the same discipline every other feature here was held to.</b> The 0.95 (dedup) and 0.74 (gap analysis) thresholds were both measured empirically against Gemini's own similarity distribution; a different provider's embedding space won't necessarily cluster the same way at the same numbers.</p>
       <p><b>There is no field anywhere in this UI to type a key into</b> — deliberately, since a key like this should never pass through the browser/JS at all. Copy <code>.env.example</code> to <code>.env.local</code> in the project root, set that provider's line (e.g. <code>GEMINI_API_KEY=...</code> — hover a badge above for the exact name), and restart <code>flowscout serve</code>: it's a server-side env var, read once at process startup, so a key added while the server is already running won't show as "set" until it's restarted.</p>
     `,
@@ -419,7 +424,7 @@ const HELP_TOPICS = {
     title: 'Semantic dedup',
     body: `
       <h4>Enabled</h4>
-      <p>An extra pass after the crawl (needs a key for whichever provider is picked under Embeddings provider) that merges flows reading as the same thing even when their exact steps differ. On by default; the run still fully works without it — just structural + state-convergence dedup only, both free and always on regardless of this setting.</p>
+      <p>An extra pass after the crawl that merges flows reading as the same thing even when their exact steps differ. It runs only when the external embeddings service is turned on (off by default); without it the run fully works, with structural and state-convergence dedup, which need no service.</p>
       <h4>Similarity threshold</h4>
       <p>How similar two flows' embeddings must be (cosine, 0–1) before they're called duplicates. Higher = stricter, fewer merges. The 0.95 default was set by testing real flow pairs against Gemini during development, not picked blind — lower thresholds were shown to merge flows that don't even end in the same application state. Not re-verified for OpenAI/Voyage.</p>
     `,
@@ -914,6 +919,7 @@ function resetForm() {
   document.getElementById('f-seed-urls').value = '';
   document.getElementById('f-embeddings-provider').value = 'gemini';
   document.getElementById('f-semantic').checked = true;
+  document.getElementById('f-embeddings').checked = false;
   document.getElementById('f-threshold').value = 0.95;
   // File inputs can't be set programmatically (browser security) -- this
   // just clears whatever was previously chosen, same as every other field.
@@ -968,6 +974,7 @@ function fillForm(cfg) {
   document.getElementById('f-sitemap-url').value = cfg.sitemap_url || '';
   document.getElementById('f-seed-urls').value = (cfg.seed_urls || []).join(', ');
   document.getElementById('f-embeddings-provider').value = cfg.embeddings_provider || 'gemini';
+  document.getElementById('f-embeddings').checked = !!(cfg.embeddings && cfg.embeddings.enabled === true);
   const sem = cfg.semantic_dedup || {};
   document.getElementById('f-semantic').checked = sem.enabled !== false;
   document.getElementById('f-threshold').value = sem.threshold ?? 0.95;
@@ -1066,6 +1073,7 @@ function collectConfig() {
     sitemap_url: document.getElementById('f-sitemap-url').value.trim(),
     seed_urls: splitList(document.getElementById('f-seed-urls').value),
     embeddings_provider: document.getElementById('f-embeddings-provider').value || 'gemini',
+    embeddings: { enabled: document.getElementById('f-embeddings').checked },
     semantic_dedup: {
       enabled: document.getElementById('f-semantic').checked,
       threshold: Number(document.getElementById('f-threshold').value) || 0.95,

@@ -154,11 +154,10 @@ def apply_semantic_dedup(run: RunResult, threshold: float = DEFAULT_THRESHOLD) -
     _flatten_duplicate_chains(run)
     unique_flows = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
 
-    if not embeddings.api_key_configured(provider):
-        key_env = embeddings.provider_status()[provider or embeddings.DEFAULT_PROVIDER]["key_env"]
+    if not embeddings.enabled(run.config):
         run.semantic_dedup_status = (
             f"state convergence: {convergence_merged} merged (exact fingerprint match); "
-            f"semantic (embeddings): skipped, {key_env} not set"
+            f"semantic (embeddings): off in this config"
         )
         return
     if len(unique_flows) < 2:
@@ -180,6 +179,7 @@ def apply_semantic_dedup(run: RunResult, threshold: float = DEFAULT_THRESHOLD) -
         # representatives accumulated so far), just moves where the
         # embeddings themselves come from.
         flow_texts = [_flow_text(flow, run.states) for flow in unique_flows]
+        embeddings.note_sent(run, len(flow_texts))
         flow_vecs = embeddings.embed_texts_batch(flow_texts, provider=provider)
         for flow, vec in zip(unique_flows, flow_vecs):
             mutations = mutating_signature_set(flow)

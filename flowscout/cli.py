@@ -6,7 +6,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import blast, build_info, codegen, heat, project_state, redaction, rerun, state_rebase
+from . import blast, build_info, codegen, embeddings, heat, project_state, redaction, rerun, state_rebase
 from .run_loading import load_run
 from .change_detection import detect_changes
 from .crawler import crawl, run_footprint_pass, run_handoff_scenario
@@ -64,6 +64,7 @@ def _finish_run(run: RunResult, args) -> None:
         print(f"[flowscout] {run.guard.report_line()}", file=sys.stderr)
 
     gap = _run_gap_analysis(run, args.tcms, args.gap_threshold) if args.tcms else None
+    print(f"[flowscout] external embeddings: {embeddings.describe(getattr(run, "embeddings", None))}", file=sys.stderr)
 
     # Must run before record_run() below overwrites what it would compare
     # against. Runs AFTER gap analysis (Aug 2026) so a brand-new flow that
@@ -153,6 +154,8 @@ def cmd_handoff(args) -> None:
             raise
         print(exc.code, file=sys.stderr)        # sys.exit("message") would leave with 1
         sys.exit(COULD_NOT_RUN)
+    except redaction.ConfigError:
+        raise                                   # main() says it without a traceback, with the same exit code
     except Exception as exc:                    # an uncaught exception would leave with 1 too
         traceback.print_exc()
         print(f"[flowscout] handoff: could not run: {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -886,6 +889,9 @@ def main(argv=None):
     sys.stdout, sys.stderr = MaskedStream(out), MaskedStream(err)      # the console is run output too (CI keeps it)
     try:
         args.func(args)
+    except redaction.ConfigError as exc:        # the config cannot be used as written: a message, not a traceback
+        print(f"[flowscout] {exc}", file=sys.stderr)
+        sys.exit(COULD_NOT_RUN)
     finally:
         sys.stdout, sys.stderr = out, err
 

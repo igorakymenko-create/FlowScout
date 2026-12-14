@@ -222,7 +222,7 @@ def _nav_flow_text(flow: Flow, states: dict) -> str | None:
     return f"Ends on {end_page}. Actions taken: {'; '.join(nav)}."
 
 
-def _embed_dict(items: dict, provider: str | None) -> dict:
+def _embed_dict(run: RunResult, items: dict, provider: str | None) -> dict:
     """Batches a {key: text} mapping through embed_texts_batch(),
     preserving keys -- same result {k: embed_text(t) for k, t in
     items.items()} used to build one at a time, in far fewer HTTP
@@ -235,6 +235,7 @@ def _embed_dict(items: dict, provider: str | None) -> dict:
     if not items:
         return {}
     keys = list(items.keys())
+    embeddings.note_sent(run, len(keys))
     vecs = embeddings.embed_texts_batch([items[k] for k in keys], provider=provider)
     return dict(zip(keys, vecs))
 
@@ -319,7 +320,7 @@ def _diagnose_not_found(not_found: list[TcmsCoverage], tcms_by_id: dict[str, Tcm
     own threshold section) -- reuses `threshold` as a starting point,
     not a verified one for this comparison shape. Treat a `diagnosis` as
     informational, not as confidently scored as an action-pool match."""
-    if not not_found or not embeddings.api_key_configured(provider):
+    if not not_found or not embeddings.enabled(run.config):
         return
 
     # Dedupe by (label, reason) / message -- many skipped_candidates are
@@ -360,10 +361,10 @@ def _diagnose_not_found(not_found: list[TcmsCoverage], tcms_by_id: dict[str, Tcm
         return
 
     try:
-        skipped_vecs = _embed_dict(skipped_unique, provider)
-        error_vecs = _embed_dict({m: m for m in error_unique}, provider)
-        discovered_vecs = _embed_dict(discovered_unique, provider)
-        tcms_vecs = _embed_dict({tc.tcms_id: tcms_by_id[tc.tcms_id].text() for tc in not_found}, provider)
+        skipped_vecs = _embed_dict(run, skipped_unique, provider)
+        error_vecs = _embed_dict(run, {m: m for m in error_unique}, provider)
+        discovered_vecs = _embed_dict(run, discovered_unique, provider)
+        tcms_vecs = _embed_dict(run, {tc.tcms_id: tcms_by_id[tc.tcms_id].text() for tc in not_found}, provider)
     except EmbeddingsUnavailable:
         return  # diagnosis is a bonus on top of gap analysis, not worth failing the whole thing over
 
@@ -403,6 +404,7 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
     # inherits a number that was never measured for that provider's
     # similarity distribution.
     provider = run.config.get("embeddings_provider")
+    embeddings.require(run.config)
     unique_flows = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
 
     flow_coverage: dict[int, FlowCoverage] = {}
@@ -492,10 +494,9 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
     if not (action_text or nav_text):
         for t in remaining_tcms:
             tcms_coverage[t.id] = TcmsCoverage(t.id, t.title, "not_found", None, 0.0)
-    elif not embeddings.api_key_configured(provider):
-        key_env = embeddings.provider_status()[provider or embeddings.DEFAULT_PROVIDER]["key_env"]
+    elif not embeddings.enabled(run.config):
         fuzzy_notes.append(f"{len(action_text)} action(s)/{len(nav_text)} nav flow(s) vs "
-                            f"{len(remaining_tcms)} test(s) not compared: {key_env} not set")
+                            f"{len(remaining_tcms)} test(s) not compared: embeddings are off in this config")
         for sig in action_text:
             action_verdict[sig] = ("gap", None, None, 0.0)
         for fid in nav_text:
@@ -504,9 +505,9 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
             tcms_coverage[t.id] = TcmsCoverage(t.id, t.title, "not_found", None, 0.0)
     else:
         try:
-            action_vecs = _embed_dict(action_text, provider)
-            nav_vecs = _embed_dict(nav_text, provider)
-            tcms_vecs = _embed_dict({t.id: t.text() for t in remaining_tcms}, provider)
+            action_vecs = _embed_dict(run, action_text, provider)
+            nav_vecs = _embed_dict(run, nav_text, provider)
+            tcms_vecs = _embed_dict(run, {t.id: t.text() for t in remaining_tcms}, provider)
         except EmbeddingsUnavailable as exc:
             return GapAnalysis(tcms_source=tcms_source, threshold=threshold, status=f"error: {exc}")
 

@@ -105,6 +105,8 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
                 (out_dir / "gap_analysis.json").write_text(json.dumps(run.masked(gap.to_json()), indent=2), encoding="utf-8")
             except Exception as exc:
                 handle.gap_error = shown(str(exc), True)[:500]
+            # what the gap analysis sent is part of the run's record
+            (out_dir / "flows.json").write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
 
         # Must run before record_run() below overwrites what it compares
         # against. Runs AFTER gap analysis (Aug 2026) so a brand-new flow
@@ -298,6 +300,7 @@ def run_gap_analysis(run_id: str, tcms_path: str, threshold: float = DEFAULT_THR
     tcms_items: list[TcmsItem] = load_tcms_csv(tcms_path)
     state = project_state_module.load(run.project, project_state_module.variant_of(run.config), run.masker)
     gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state)
+    flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
     (out_dir / "gap_analysis.json").write_text(json.dumps(run.masked(gap.to_json()), indent=2), encoding="utf-8")
     # Regenerating report.html here shouldn't silently drop a change-report
     # section the original crawl already produced.

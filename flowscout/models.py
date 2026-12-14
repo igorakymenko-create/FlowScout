@@ -377,6 +377,8 @@ class RunResult:
     masker: object = field(default=None, repr=False, compare=False)
     # The config file the run was made from, as it was given: where a replay takes the credential values from.
     config_file: str = ""
+    # What this run sent to an embeddings service (embeddings.record); empty: saved before that was recorded.
+    embeddings: dict = field(default_factory=dict)
 
     def __post_init__(self):
         # Every run whose config holds values has a masker, the scratch runs of a replay included: hashes are taken
@@ -400,6 +402,7 @@ class RunResult:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "semantic_dedup_status": self.semantic_dedup_status,
+            **({"embeddings": self.embeddings} if self.embeddings else {}),
             **({"run_id": self.run_id} if self.run_id else {}),
             **({"otel_status": self.otel_status} if self.otel_status != "not run" else {}),
             **({"run_status": self.run_status} if self.run_status != "complete" else {}),
@@ -427,6 +430,7 @@ class RunResult:
         run.started_at = d.get("started_at", "")
         run.finished_at = d.get("finished_at", "")
         run.semantic_dedup_status = d.get("semantic_dedup_status", "not run")
+        run.embeddings = d.get("embeddings") or {}
         run.run_id = d.get("run_id", "")
         run.otel_status = d.get("otel_status", "not run")
         run.run_status = d.get("run_status", "complete")
