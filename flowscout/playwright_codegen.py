@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import re
 
-from .actions import tag_step
+from .actions import id_selector, tag_step
 from .identity import flow_identity
 from .models import RunResult, Transition
 from .shared_steps import FlowSplit
@@ -69,7 +69,7 @@ def _locator_expr(el_meta: dict, located: dict | None = None) -> tuple[str, bool
         selector = f'[data-test="{el_meta["dataTest"]}"]'
         return f"page.locator({json.dumps(selector)}).first", False
     if el_meta.get("id"):
-        selector = f'#{el_meta["id"]}'
+        selector = id_selector(el_meta["id"])
         return f"page.locator({json.dumps(selector)}).first", False
     if el_meta.get("tag") == "select" and el_meta.get("selectName"):
         selector = f'select[name={json.dumps(el_meta["selectName"])}]'
@@ -113,7 +113,7 @@ def _step_code(t: Transition, step_num: int) -> tuple[list[str], bool]:
             # candidates -- see actions.fill_enclosing_form) -- so match
             # whichever one is real via a CSS selector list rather than
             # guessing wrong.
-            guess = f'[name="{fname}"], #{fname}, [placeholder="{fname}"]'
+            guess = f'[name="{fname}"], {id_selector(fname)}, [placeholder="{fname}"]'
             lines.append(
                 f'page.fill({json.dumps(guess)}, os.environ.get({json.dumps(env)}, "TODO_SET_{env}"))'
             )

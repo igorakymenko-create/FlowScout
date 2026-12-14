@@ -157,6 +157,35 @@ def test_the_drafted_test_for_a_recording_without_a_tag_fails_and_says_why():
     assert "raise AssertionError" in code and "crawl again" in code and "get_by_text" not in code
 
 
+# an id that `#id` cannot spell: a leading digit is a syntax error, a dot would read as a class
+ODD_IDS = ["4F28JGFD", "user.name", "a:b", 'say"so', "plain-id_1"]
+
+
+@pytest.mark.parametrize("ident", ODD_IDS)
+def test_any_id_is_found_again_by_replay_and_by_the_drafted_test(pg, ident):
+    html = ("<title>t</title><button>other</button><button>Go</button><script>"
+            f"{{ const b = document.querySelectorAll('button')[1]; b.id = {json.dumps(ident)}; "
+            "b.onclick = () => document.title = 'hit' }</script>")
+    meta = {"tag": "button", "id": ident, "text": "gone"}          # only the id can find it
+    pg.set_content(html)
+    perform_action(pg, meta, {}, timeout_ms=2000)
+    assert pg.title() == "hit"
+    pg.set_content(html)
+    _run_line(pg, _code(meta))
+    assert pg.title() == "hit"
+
+
+def test_the_drafted_form_fill_is_a_valid_selector_for_a_field_named_with_a_digit(pg):
+    t = Transition(from_fp="a", to_fp="b", action_label="Submit", action_norm_signature="s", risk=Risk.SAFE,
+                   replay_meta=json.dumps({"tag": "button", "id": "go"}), form_fields=["2fa_code"])
+    code = "\n".join(_step_code(t, 1)[0])
+    fill = next(l for l in code.splitlines() if l.startswith("page.fill("))
+    pg.set_content("<input name='2fa_code'>")
+    pg.set_default_timeout(2000)
+    eval(fill, {"page": pg, "os": __import__("os")})
+    assert pg.input_value("input")
+
+
 class _Shop(BaseHTTPRequestHandler):
     PAGES = {
         "/": "<h1>Login</h1><button onclick=\"location='/in'\">Login</button>"

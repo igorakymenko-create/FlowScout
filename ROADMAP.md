@@ -9167,3 +9167,26 @@ The second attempt was refused too, by a stub result in a trace test that had no
 
 **For the reviewer before merge:** accept the amfit identity (a rebase of amfit would add it), or require the click to
 scroll as before first.
+
+## Reviewer's decisions (2026-12-14) and what follows
+
+**saucedemo rebased** from the second run from `main` (both conditions checked first: identical identities; checkout
+among the 25). Byte copy taken; `--apply`: 9 kept, 16 new, 0 dropped, 0 orphaned. Then `--state-readonly` from `main` (055a469): 20 states, 60 flows, 0 new / 0 changed / 0
+missing, project folder byte-unchanged.
+
+**amfit: the new identity is accepted, the old scroll is not restored.** Reason: the click now lands on the recorded
+button instead of the text inside it, so the page scrolls to another position, and another question ends up under the
+header. Dry run from the measured run (`flows-click/amfit`, 803e235): 26 kept, **1 new, 0 dropped, 0 orphaned**, as
+expected; `state.json` unchanged. Waiting for the operator's confirmation to apply.
+
+**Separate task, design first: what makes two runs of an unchanged site differ.**
+1. A state's fingerprint depends on where the page is scrolled: what lies under a fixed header is "occluded" and
+   drops out of the signatures (amfit, above).
+2. Content blocks the site fills at random.
+3. Which flows fit into the 60-flow budget depends on the order of the walk (saucedemo: 7 states left queued every
+   run; the order changed since September for a reason not found).
+
+**Flaky guard test:** watch item, as recorded above (it failed on the safe side: nothing was sent).
+
+**An id that `#id` cannot spell** (OrangeHRM `#4F28JGFD`): replay and the drafted test now match it as `[id="..."]`
+unless it is a plain CSS identifier; the drafted form-fill's guess by field name did the same thing and is fixed too.

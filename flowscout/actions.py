@@ -1590,7 +1590,7 @@ def locate(page, el_meta: dict, timeout_ms: int = 8000):
     if el_meta.get("dataTest"):
         return scope.locator(f'[data-test="{el_meta["dataTest"]}"]').first, None
     if el_meta.get("id") and not id_looks_generated(el_meta["id"]):
-        return scope.locator(f'#{el_meta["id"]}').first, None
+        return scope.locator(id_selector(el_meta["id"])).first, None
     if el_meta.get("tag") == "radio":
         # Structural (type+name+value), not text: radio labels are often
         # short and generic ("Yes", "Small") -- more likely to collide
@@ -1672,6 +1672,15 @@ def tag_step(tag: str) -> str:
     """From an element holding a text to the nearest one of `tag`, itself included. By local name, so that an
     element in another namespace (svg) is found as well."""
     return f"xpath=ancestor-or-self::*[local-name()='{tag}'][1]"
+
+def id_selector(value: str) -> str:
+    """`#value` when the id can be written that way. An id that starts with a digit is not a valid selector
+    there (OrangeHRM: `#4F28JGFD`), and one with a dot or a colon means something else: those are matched as
+    the attribute."""
+    if re.fullmatch(r"-?[A-Za-z_][A-Za-z0-9_-]*", value):
+        return f"#{value}"
+    return f"[id={_css_string(value)}]"
+
 
 def _css_string(value: str) -> str:
     return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
