@@ -8896,3 +8896,29 @@ happens.
 
 **Open:** `redaction.ACTIVE` grows by one masker per saved run read; in a long-lived web server that is a slow,
 unbounded list of duplicates.
+
+## Review of `flows-no-secrets` (2026-12-13): hashes, live rerun, web UI, embeddings
+
+### Placeholders, and the hashes beside them (item 1)
+
+The placeholder itself carries the key's place only (`${credentials.password}`, `|url` and the like for how the
+value was spelled there; the suffix says one thing about a value, that URL or JSON encoding changes it). **But the
+answer given before the code, "redaction applies to stored output only", was wrong in what it left out:** the state
+fingerprint, flow identity, `content_hash` and the trace `step_key` were hashes over the LIVE text. From a written run
+alone a CVV quoted in an error message was recovered from the state fingerprint (1000 guesses), and a password in a
+URL from the identity hash (a word list).
+
+**Fix:** every such hash is taken over the text **as written**, all placeholders collapsed to one token. Then a hash
+tells nothing the file does not already show.
+
+**Predicted shifts, before the code:** a hash changes only where a placeholder would stand in hashed text (a URL
+pattern, an element signature, a validation message). In today's verification runs placeholders stand in the config
+block only (`saucedemo`, `the-internet`, `orangehrm-demo`; `amfit` has none), so: **no shift on any of the four**,
+the same state fingerprints and identities.
+
+### Open items added by the review
+
+- The list of maskers in a long-lived web server.
+- The twice-seen load failure under the full suite. **Hypothesis, not established:** the same resource exhaustion as
+  `net::ERR_NO_BUFFER_SPACE` seen once on this machine under load.
+- A `blast.json` drawn from a run that holds secrets is rebuilt when needed.
