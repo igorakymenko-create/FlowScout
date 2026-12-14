@@ -9002,3 +9002,16 @@ A baseline taken with embeddings on and checked with them off shows such flows a
 - Web UI: a running run is listed at the bottom; the resume summary can say "-1 still blocked"; the list of maskers
   still grows with different configs.
 - Possible future: a local embeddings provider as an alternative to the external one.
+
+**Built: commit e4df5fa (code hash `11336252f575`).** One correction to the design above: "every replay stops" is too wide. A
+`rerun` uses no embeddings and is not stopped; `crawl`, `handoff`, resume and the combination runs are. 13 tests,
+15 mutations of the new branches, all killed. The checkbox and the refusal without a key were checked in a browser.
+The first commit attempt was refused (a stand-in run in `test_change_detection` has no `embeddings` field; the console
+line now reads it with a default, as for `masker`); the suite then passed, 1467 tests. The handoff and live-demo checks
+of items 2-3 were not repeated after this commit.
+
+**Verification at e4df5fa, `--state-readonly`, project folders byte unchanged: every prediction held exactly.**
+saucedemo (on) 9 new / 9 missing, 4 semantic merges, 16 texts sent; amfit (off) **2 new** (flows 35 and 50), 0 changed,
+0 missing, 40 unique; the-internet no shift; orangehrm-demo 6 missing as before. Apart from amfit's two new identities,
+identities, content hashes and state fingerprints equal those of the d91d939 runs. **Baselines checked, no rebase.**
+Until Igor decides otherwise, amfit will report those 2 as new on every run: the switch, not the site.
