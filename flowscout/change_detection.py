@@ -46,6 +46,7 @@ from urllib.parse import urlsplit
 from . import build_info
 from . import project_state as project_state_module
 from .identity import content_hash, flow_identity
+from .unreached import why_not_reached
 from .models import INCOMPLETE_RUN, ChangeEvent, ChangeReport, FlowStatus, GapAnalysis, RunResult
 
 
@@ -121,10 +122,13 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
     stops = run.budget_stops()
     for ident, prior_rec in prior.flows.items():
         if ident not in current:
+            # A walk a limit cut proves nothing by absence, as a run with embeddings off proves nothing about test
+            # cases: what it did not get to is not "missing". Whichever limit it was; unreached.py decides it from
+            # what the run itself recorded as withheld.
+            limit = why_not_reached(prior_rec, run)
             events.append(ChangeEvent(
-                # a walk a budget cut proves nothing by absence, as a run with embeddings off proves nothing about
-                # test cases: what it did not find is not "missing"
-                identity=ident, kind="not_reached" if stops else "missing", tcms_id=prior_rec.tcms_id, summary=prior_rec.last_seen_summary,
+                identity=ident, kind="not_reached" if limit else "missing", tcms_id=prior_rec.tcms_id,
+                summary=prior_rec.last_seen_summary, limit=limit,
             ))
 
     return ChangeReport(project=run.project, baseline=baseline, environment_mismatch=env_mismatch, events=events,

@@ -428,10 +428,21 @@ def _change_report_html(changes: ChangeReport | None) -> str:
   <p class="subhead">Seen before, not found this time. Not necessarily broken — see above.</p>
   {missing_html}"""
     if changes.incomplete:
-        rows = "".join(_event_row(e, "Not found by a run that was cut short: not checked.") for e in not_reached)
+        rows = "".join(_event_row(e, f"Not found by a run that was cut short ({_esc(e.limit)}): not checked.")
+                       for e in not_reached)
         missing_block = f"""
   <h3>Not reached: {len(not_reached)}</h3>
   <p class="flow-reason" style="color:var(--sem-destructive)">{_esc(changes.incomplete)}. Raise the limit to check them.</p>
+  {rows}"""
+    elif not_reached:
+        # Not a cut run, but a limit still kept it from some flows: absent there, not gone.
+        rows = "".join(_event_row(e, f"Not reached: the run did not take the step that leads here because of "
+                                     f"<b>{_esc(e.limit)}</b>. Not missing; raise the limit to check it.")
+                       for e in not_reached)
+        missing_block += f"""
+  <h3>Not reached: {len(not_reached)}</h3>
+  <p class="subhead">Seen before, not found this time because a limit kept the run from the step that leads
+  to them: they proved nothing by absence.</p>
   {rows}"""
 
     return f"""

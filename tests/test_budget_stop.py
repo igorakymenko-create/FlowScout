@@ -123,5 +123,6 @@ def test_the_command_says_it_and_counts_not_reached(site, tmp_path, monkeypatch,
 def test_a_rebase_from_a_cut_run_says_that_dropped_may_be_unreached(runs, baseline):
     plan = state_rebase.make_plan(baseline, runs["flows"], "runs/cut", allow_unknown_build=True)     # crawl() alone stamps no build
     text = plan.render()
-    assert plan.incomplete == "max_flows" and "INCOMPLETE RUN" in text and "not have been reached" in text
+    assert plan.incomplete == "max_flows" and "INCOMPLETE RUN" in text and "kept, not dropped" in text
+    assert plan.dropped == [] and len(plan.unreached) == len(baseline.flows) - len(plan.kept)
     assert "INCOMPLETE RUN" not in state_rebase.make_plan(baseline, runs["whole"], "runs/whole", allow_unknown_build=True).render()

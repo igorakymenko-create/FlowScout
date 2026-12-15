@@ -94,7 +94,9 @@ def _finish_run(run: RunResult, args) -> None:
         print(f"[flowscout] change detection: {cs['new']} new ({cs['new_matched']} already match a "
               f"test case), {cs['changed']} changed ({cs['changed_confirmed']} confirmed), "
               + (f"{cs['not_reached']} not reached ({cs['not_reached_confirmed']} confirmed)" if changes.incomplete
-                 else f"{cs['missing']} missing ({cs['missing_confirmed']} confirmed)")
+                 else f"{cs['missing']} missing ({cs['missing_confirmed']} confirmed)"
+                 + (f", {cs['not_reached']} not reached by a limit ({cs['not_reached_confirmed']} confirmed)"
+                    if cs["not_reached"] else ""))
               + (f" -- {changes.environment_mismatch}" if changes.environment_mismatch else ""), file=sys.stderr)
     if changes is not None and changes.builder_note:
         print(f"[flowscout] change detection: NOTE: {changes.builder_note}", file=sys.stderr)

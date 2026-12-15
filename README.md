@@ -421,6 +421,15 @@ report of it says so: "incomplete run — missing flows were not checked".
 Baseline flows it did not find are `not_reached`, never `missing`. Raise the limit
 until the walk ends on its own.
 
+A flow absent because of any other limit (`max_breadth_per_state`, `max_depth`,
+`max_states`, the excursion depth, the sampling of a long choice group, the repeat
+cap) is `not_reached` as well, named with the limit. It is decided from what the run
+recorded as withheld, not guessed: the baseline flow's steps are walked along what the
+run did, and the first step it did not take must have been withheld because of a
+limit. A flow the site no longer offers, or one withheld for another reason (a
+mutating action, an excluded pattern), stays `missing`. `state rebase` keeps what a
+run did not reach, with its TCMS link, instead of dropping it.
+
 ## What a state is, and what gets clicked
 
 A state is the page's address and the controls on it, wherever the page happens to

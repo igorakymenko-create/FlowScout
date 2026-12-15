@@ -9444,3 +9444,48 @@ in all, obstructed entries 14 → 0; all 25 saucedemo identities found once the 
 
 The 8 new saucedemo identities: none appears at limit 60 with the same code, so they are the walk that did not fit.
 `configs/saucedemo.json` `max_flows` 60 → 400 (the measured value; the baseline records limits). 874 s against 582 s.
+
+## Reviewer's answers after the measurements (2026-12-15)
+
+1. **saucedemo rebased** from `noise-2026-12-14/saucedemo-raised` (byte copy first, `projects/saucedemo/state.json.before-rebase-20261215T073402`;
+   25 kept, 8 new, 0 dropped). Verification run `--state-readonly`: see below.
+2. **`not_reached` for every limit, decided exactly.** Design, before code:
+   - The baseline record keeps the flow's steps (`steps`, the action labels, in full; the record's `last_seen_summary`
+     is cut at 200 characters and is used only for a record written before this).
+   - A baseline identity this run does not have is `not_reached` when walking its steps along what this run actually
+     did stops at a step that this run **withheld because of a limit**: start at the pages the run's flows start from;
+     a step whose (page, label) is an edge the run took moves the walk to the page it led to; the first step that is
+     not such an edge is looked up in `skipped_candidates` for that page. Reason "breadth limit exceeded"
+     (`max_breadth_per_state`), "max_depth limit reached" (`max_depth`), "max_states limit reached" (`max_states`),
+     "excursion depth limit" (`excursion_max_depth`), "choice group sampled" (`choice_group_limit`), "action-repeat cap"
+     (`max_action_repeat`) decide it; any other reason (a mutating action withheld, covered, excluded by pattern), or
+     no entry at all (the page no longer offers the action), leaves it `missing`.
+   - Pages are url patterns, so variants of one page count as one: a step taken from any of them is taken.
+   - `max_flows` / `max_states` stop the whole walk: as decided before, everything not found stays `not_reached`.
+   - A record with no `steps` and a summary cut at 200 is walked as far as the text goes; a decision past that point
+     is not made (stays `missing`), and the report says the baseline has no full path for it.
+   - `state rebase` keeps (does not drop and does not orphan) an identity that the run did not reach: its record, TCMS
+     link and approval as they were, listed as "kept, not reached" with the limit.
+3. **amfit** after (2): rebase keeping `/ru/faq`; 62 → 56 states and 141 → 126 flows explained.
+4. **the-internet**: raise `max_flows` until the walk ends, measure, rebase only if identities change.
+
+### (1) saucedemo, applied and checked (2026-12-15)
+
+`state rebase --apply` from `noise-2026-12-14/saucedemo-raised`: 25 kept, 8 new, 0 dropped, 0 orphaned; the old file
+byte for byte as `state.json.before-rebase-20261215T073402`. Check from the committed config (`max_flows` 400),
+`--state-readonly`: **0 new / 0 changed / 0 missing**, 21 states, 110 flows (46 unique, 64 duplicate, 0 blocked),
+ended on its own. (The line the run recorded for its own build says "uncommitted changes": the run started on a clean
+e665fb1 and I began editing for item (2) while it ran; the crawler's own files were not touched.)
+
+### (2) implemented
+
+`flowscout/unreached.py`; the record keeps `steps`; `ChangeEvent.limit`; the report names the limit in its own
+"Not reached" block (the "incomplete run" banner stays for `max_flows` / `max_states` only); the console counts
+"not reached by a limit"; `state rebase` keeps what the run did not reach ("kept, not reached in this run"), TCMS
+links and approvals as they were. **Found by the first test run:** with `max_depth` 1 the flows that end at the cut
+are BLOCKED (reason "Truncated: max_depth limit reached"), not unique, so identities the run did walk read as absent;
+the walk now also looks for a blocked flow with exactly those steps and takes the limit from its recorded reason.
+Not decided (stay `missing`): a block that is not a limit (challenge page, error, risk policy), the repeat cap when it
+is mixed with other withholding, a record with a summary cut at 200 characters and no `steps`, past the cut.
+13 + 1 tests (`tests/test_not_reached.py`, a fixture per limit, the negative cases: a page the site lost, an excluded
+pattern); 16 mutations, all killed. Two run stubs of other tests lacked `from_fp` (fixed).

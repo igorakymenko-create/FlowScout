@@ -722,7 +722,7 @@ class ChangeEvent:
     sources of run-to-run non-determinism on some targets -- see
     ROADMAP.md). The operator decides; the report states the fact."""
     identity: str
-    kind: str  # "new" | "changed" | "missing" | "not_reached" (not found by a run a budget cut)
+    kind: str  # "new" | "changed" | "missing" | "not_reached" (a limit kept the run from getting there)
     # For "changed"/"missing": populated when this identity has a
     # confirmed TCMS link from a PRIOR run (project_state, a human's own
     # `flowscout confirm`) -- a certain pairing. For "new" (Aug 2026):
@@ -736,6 +736,7 @@ class ChangeEvent:
     flow_id: Optional[int] = None       # this run's flow id -- absent for "missing"
     summary: str = ""                   # current (new/changed) or last-known (missing) step text
     previous_summary: str = ""          # only meaningful for "changed"
+    limit: str = ""                     # only for "not_reached": the limit that kept the run from getting there
 
 
 @dataclass
