@@ -9522,8 +9522,14 @@ rebase only if identities changed, every difference explained.
   site. Every `X > home` flow has the same identity (same end page, no mutations) and the record keeps the last of
   them, which with a longer walk is another one. **Noted, not changed:** an identity shared by many flows reads
   "changed" whenever the walk gets longer or shorter.
-- 0 missing. The other ~34 links of the home page are not reached for `max_breadth_per_state` 10 (declared scope;
+- 0 missing. Of the home page's 80 controls 10 are tried and 70 are withheld for `max_breadth_per_state` 10 (declared scope;
   recorded as withheld, no banner). The 6 old "Skip to content" step errors are 8 now (one per extra page); unchanged
   in kind.
 `configs/the-internet.json`: `max_states` 20 → 60, `max_flows` 25 → 200 (the measured values; the baseline records the
 limits).
+
+**Applied and checked.** `state rebase --apply` from `noise-2026-12-14/the-internet-raised` (byte copy first,
+`state.json.before-rebase-20261215T083143`; the old file had no scope recorded, so "SCOPE UNKNOWN" was said and I
+checked by hand that this run is wider, not narrower): 7 kept, 4 new, 0 dropped. Check `--state-readonly` from the
+committed config: **0 new / 0 changed / 0 missing**, 10 states, 34 flows, ended on its own. All three baselines
+(amfit, saucedemo, the-internet) are now taken by one build and check 0 / 0 / 0 (amfit with its one `not_reached`).
