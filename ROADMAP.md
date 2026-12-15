@@ -9415,3 +9415,32 @@ Before: amfit 62 states / 141 flows, 27 identities, 7 states of `/en/faq`; sauce
 - **the-internet:** same states, same flows, 0 / 0 / 0, now reported as incomplete.
 
 Any other difference is investigated before a rebase.
+
+### Result (measured on e0667f3, code d2b741a6a999, `--state-readonly`; project folders byte-unchanged)
+
+| run | states | flows | new | changed | missing | not reached | time |
+|---|---|---|---|---|---|---|---|
+| the-internet | 7 → 7 | 25 → 25 (cut) | 0 | 0 | 0 | 0 | 131 s |
+| amfit | 62 → 56 | 141 → 126 | 1 | 0 | 1 | 0 | 617 s |
+| saucedemo, limit 60 | 20 → 20 | 60 → 60 (cut) | 0 | 2 | 0 | 2 | 582 s |
+| saucedemo, limit 400 | 20 → 21 | 60 → 110, ended on its own | 8 | 6 | 0 | 0 | 874 s |
+
+**As predicted:** the-internet (same states and flows, same 6 old step errors); amfit's `/en/faq` 7 states → 1, 56
+in all, obstructed entries 14 → 0; all 25 saucedemo identities found once the walk ends; the two `not_reached` at 60.
+
+**Not predicted:**
+- **amfit, 1 missing (ends on `/ru/faq`) and 1 new (ends on `/ua/faq`).** Both come from `max_breadth_per_state` 8.
+  The eight clicks of `/en/faq` are its eight questions; "RU" was only ever clicked from the duplicate FAQ states,
+  which each had eight clicks of their own. And the order that puts site-wide navigation last counts over states
+  (on 80% of the others): without the 6 duplicates the "FAQ" link moved into the first eight on two `/ua` pages.
+  Both pages exist. A flow left out by the breadth limit is reported `missing`, not `not_reached`: breadth, like
+  depth, is the declared scope. **For the reviewer:** this is absence that proves nothing about the site either.
+- **saucedemo, `changed`.** Same end page and actions, another route: 2 at the same budget (item 1: 7 of 20
+  fingerprints differ, so the walk differs), 4 only with the raised limit (shorter routes found). The baseline's
+  source run is `flows-rebase/saucedemo-check` (25 of 25 hashes).
+- **saucedemo, obstructed entries 28 → 68 at 60, 103 with the whole walk.** All in states with the side menu open,
+  under the menu panel: footer links, "Back to products", "View details". True; they were assumed reachable only
+  because they were off screen (the step past the design above).
+
+The 8 new saucedemo identities: none appears at limit 60 with the same code, so they are the walk that did not fit.
+`configs/saucedemo.json` `max_flows` 60 → 400 (the measured value; the baseline records limits). 874 s against 582 s.

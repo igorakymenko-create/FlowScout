@@ -11,7 +11,7 @@
     "max_depth": 10,
     "max_breadth_per_state": 10,
     "max_states": 60,
-    "max_flows": 60
+    "max_flows": 400
   },
   "allow_mutating": true,
   "allowed_domains": ["www.saucedemo.com"],
