@@ -273,7 +273,8 @@ def _discover_state(page, allowed_domains, run: RunResult
     # pre-submit state, so the crawler read it as a plain revisit and
     # never explored past it. captcha_signals is deliberately NOT folded
     # in here -- see Transition.captcha_detected's own docstring.
-    fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config), run.masker, validation_signals)
+    fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config, occluded),
+                           run.masker, validation_signals)
     for o in occluded:
         run.skipped_candidates.append({
             "state_fp": fp, "label": o["label"], "reason": o["reason"], "risk": "n/a",

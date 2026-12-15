@@ -9384,3 +9384,34 @@ reads all of it. 12 mutations, all killed.
 
 The first commit attempt was refused by the hook: a second run stub (`tests/test_build_hash.py`) lacked
 `budget_stops`. I had fixed one stub and not searched for others.
+
+## Noise task: item 1 implemented (2026-12-14)
+
+The fingerprint takes every visible control, covered or not, except behind a full-page overlay. A control is clicked
+when it is uncovered where it stands, or else scrolled to the middle (every scroll position put back); the check
+before a click does the same and leaves it there. A covered control nothing can relocate counts in neither.
+
+**One step past the approved design:** controls that are off screen are centred and judged too, not assumed
+reachable. That removes the residual the design named (a permanently covered control out of view listed as
+explorable). What it does not remove: a control uncovered where it stands but under a fixed widget when centred is
+still judged by where the page is. And an off-screen control is now listed as obstructed where before it was tried.
+
+7 tests in `tests/test_scroll_independence.py`; 9 mutations, all killed. On the first run 4 of 11 survived: one
+restore line was redundant (removed: `<html>` / `<body>` are among the restored ancestors) and two tests did not
+reach their branch.
+
+### Predictions, written before measuring
+
+Before: amfit 62 states / 141 flows, 27 identities, 7 states of `/en/faq`; saucedemo 20 states / 60 flows (cut at
+`max_flows` 60), 25 identities; the-internet 7 / 25 (cut at `max_flows` 25), 7 identities.
+
+- **amfit:** `/en/faq` 7 states become 1, so 56 states in all; fewer flows. 27 identities, 0 new / 0 changed / 0
+  missing. A "changed" would mean the walk now reaches an identity by another path.
+- **saucedemo, limit still 60:** fingerprints of states with something partly covered change, so the state count may
+  move; reported as incomplete; no identity changes, though the cut may fall differently (then `not_reached`, not
+  `missing`).
+- **saucedemo, limit raised:** ends on its own; the 25 identities all found; more identities are new, all of them
+  from the walk that did not fit before.
+- **the-internet:** same states, same flows, 0 / 0 / 0, now reported as incomplete.
+
+Any other difference is investigated before a rebase.

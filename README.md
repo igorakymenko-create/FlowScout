@@ -421,6 +421,16 @@ report of it says so: "incomplete run — missing flows were not checked".
 Baseline flows it did not find are `not_reached`, never `missing`. Raise the limit
 until the walk ends on its own.
 
+## What a state is, and what gets clicked
+
+A state is the page's address and the controls on it, wherever the page happens to
+be scrolled. A control covered by something else (an open menu panel, a pinned bar)
+still counts; only a full-page overlay takes what is behind it out. Whether a
+control is **clicked** is a separate question: if it is covered where it stands, it
+is scrolled to the middle and judged there, and listed as obstructed only if it is
+still covered. Content that appears only after scrolling (lazy or infinite loading)
+is not covered by this.
+
 ## A login check, where a baseline cannot hold
 
 Some sites change what a crawl finds by themselves: `configs/orangehrm-demo.json`

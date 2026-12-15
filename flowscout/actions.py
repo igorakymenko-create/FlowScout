@@ -9,6 +9,7 @@ import json
 import re
 import time
 from typing import NamedTuple
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -304,6 +305,33 @@ _DISCOVER_JS = r"""
     }
     const blockingOverlay = findBlockingOverlay();
 
+    // Whether something else is drawn over `n` at the centre of its
+    // visible part. null: no part of it is on screen, so nothing can be
+    // told from here.
+    function coverAt(n) {
+        const r = n.getBoundingClientRect();
+        if (!(r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw)) return null;
+        const left = Math.max(r.left, 0), right = Math.min(r.right, vw);
+        const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, vh);
+        const atPoint = deepElementFromPoint((left + right) / 2, (top + bottom) / 2);
+        return {covered: !atPoint || !(n.contains(atPoint) || atPoint.contains(n)), atPoint};
+    }
+    // The same with `n` scrolled to the middle of the screen (and of any
+    // scrolling box around it), every scroll position put back afterwards.
+    // All in one task, so the page never paints or observes the move.
+    function coverAtCentre(n) {
+        const saved = [];     // the ancestors include <html> / <body>: the window's own scroll
+        for (let e = n; e; e = e.parentNode || e.host) {
+            if (e.nodeType === 1) saved.push([e, e.scrollLeft, e.scrollTop]);
+        }
+        n.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+        const found = coverAt(n);
+        for (const [e, left, top] of saved) {
+            if (e.scrollLeft !== left || e.scrollTop !== top) e.scrollTo({left, top, behavior: 'instant'});
+        }
+        return found;
+    }
+
     const candidates = nodes.filter(n => {
         const r = n.getBoundingClientRect();
         const style = getComputedStyle(n);
@@ -330,27 +358,19 @@ _DISCOVER_JS = r"""
         // still unclickable because something else (an open menu panel, a
         // modal backdrop) is stacked on top of it at its own coordinates --
         // e.g. saucedemo's hamburger button stays visible after the side
-        // menu opens, but the menu panel now covers it. Ask the browser what
-        // element actually sits at the candidate's own center point. Only
-        // meaningful for elements actually within the current viewport --
-        // elementFromPoint can't assess a point outside it, so below/above-
-        // fold elements are assumed not occluded (Playwright's own click
-        // will scroll to them and raise a real error if something's wrong).
-        const inViewport = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-        let occluded = false, atPoint = null;
-        if (inViewport) {
-            const left = Math.max(r.left, 0), right = Math.min(r.right, vw);
-            const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, vh);
-            const cx = (left + right) / 2, cy = (top + bottom) / 2;
-            atPoint = deepElementFromPoint(cx, cy);
-            occluded = !atPoint || !(n.contains(atPoint) || atPoint.contains(n));
-        }
-        // Applies regardless of inViewport above -- see
-        // findBlockingOverlay's own comment for why the on-screen-only
-        // check above can't catch this on its own.
-        if (blockingOverlay && !blockingOverlay.contains(n)) {
-            occluded = true;
-        }
+        // menu opens, but the menu panel now covers it. This decides only
+        // whether it is CLICKED: a covered control is still part of the
+        // state's fingerprint. Uncovered where it stands, or else scrolled
+        // to the middle (a sticky header over it, or a part of a scrolling
+        // box out of view, is no obstacle to a click) -- so the answer does
+        // not follow where the page happens to be scrolled.
+        const behindOverlay = !!(blockingOverlay && !blockingOverlay.contains(n));
+        let cover = coverAt(n);
+        if (!behindOverlay && (!cover || cover.covered)) cover = coverAtCentre(n) || cover;
+        const atPoint = cover ? cover.atPoint : null;
+        // Behind a full-page overlay nothing is reachable at any position
+        // -- see findBlockingOverlay's own comment.
+        const occluded = behindOverlay || !!(cover && cover.covered);
         // Extra signals for classifying *what kind* of menu a toggle opens
         // (hamburger / sidebar / dropdown / ...), since a lot of UI
         // libraries encode that in the id/class rather than ARIA. Where a
@@ -396,6 +416,7 @@ _DISCOVER_JS = r"""
             type: (n.getAttribute('type') || '').toLowerCase(),
             inForm: !!closestFormLike(n), formKind: formKindOf(n), formTarget: formTargetOf(n),
             occluded: occluded,
+            behindOverlay: behindOverlay,
             occludedBy: occluded
                 ? (atPoint ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60)
                             : (blockingOverlay ? 'a full-page overlay/modal (' + blockingOverlay.tagName + ')' : ''))
@@ -497,6 +518,7 @@ _DISCOVER_JS = r"""
             // above -- a div-as-button element behind an open modal is
             // just as unreachable as an <a>/<button> would be.
             occluded: !!(blockingOverlay && !blockingOverlay.contains(el)),
+            behindOverlay: !!(blockingOverlay && !blockingOverlay.contains(el)),
             occludedBy: (blockingOverlay && !blockingOverlay.contains(el))
                 ? ('a full-page overlay/modal (' + blockingOverlay.tagName + ')') : '',
             className: cls.slice(0, 120),
@@ -1322,12 +1344,19 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         return None, None
     seen.add(signature)
     label = el["text"] or el["dataTest"] or stable_id or el["tag"]
+    locatable = bool(el.get("dataTest") or stable_id or el.get("href") or el.get("text"))
     if el.get("occluded"):
-        return None, {
+        occ = {
             "label": describe_action(el, None),
             "reason": f"obstructed by another element ({el.get('occludedBy') or 'unknown'}) at click point",
         }
-    if not (el.get("dataTest") or stable_id or el.get("href") or el.get("text")):
+        # Covered is not clicked, but it is still on the page: it counts in
+        # the state's fingerprint (not behind a full-page overlay, where the
+        # page under it is out of play).
+        if locatable and not el.get("behindOverlay"):
+            occ["covered"] = SimpleNamespace(signature=signature, selector=json.dumps(el))
+        return None, occ
+    if not locatable:
         # build_locator()'s only remaining option for THIS element would be
         # page.get_by_text(el["text"], exact=True) with an EMPTY string --
         # found on a real crawl (alternateqa.com, an icon-only button with
@@ -1487,6 +1516,12 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     legacy_unclassified_raw: list[dict] = []
     validation_signals: list[str] = []
     captcha_signals: list[str] = []
+    scrolled_to = None
+    if len(page.frames) > 1:
+        try:
+            scrolled_to = page.evaluate("() => [window.scrollX, window.scrollY]")
+        except Exception:
+            pass
     for frame in page.frames:
         try:
             frame.evaluate(_ALERTS_APPEARED_JS, ALERT_APPEAR_MS)
@@ -1516,6 +1551,11 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
         if is_main:
             pool = payload["pool"]
             legacy_unclassified_raw = payload.get("legacyUnclassified", [])
+    if scrolled_to is not None:
+        try:
+            page.evaluate("([x, y]) => window.scrollTo({left: x, top: y, behavior: 'instant'})", scrolled_to)
+        except Exception:
+            pass
 
     unclassified: list[dict] = []
     promoted: list[tuple[dict, str, bool]] = []
@@ -2665,17 +2705,24 @@ _OCCLUSION_CHECK_JS = """(el) => {
         }
         return n;
     }
-    const r = el.getBoundingClientRect();
     const vw = window.innerWidth || document.documentElement.clientWidth;
     const vh = window.innerHeight || document.documentElement.clientHeight;
-    const inViewport = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-    if (!inViewport) return {occluded: false, blocker: ''};
-    const left = Math.max(r.left, 0), right = Math.min(r.right, vw);
-    const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, vh);
-    const cx = (left + right) / 2, cy = (top + bottom) / 2;
-    const atPoint = deepElementFromPoint(cx, cy);
-    const occluded = !atPoint || !(el.contains(atPoint) || atPoint.contains(el));
-    return {occluded, blocker: (occluded && atPoint) ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60) : ''};
+    function look() {
+        const r = el.getBoundingClientRect();
+        const inViewport = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+        if (!inViewport) return {occluded: false, blocker: ''};
+        const left = Math.max(r.left, 0), right = Math.min(r.right, vw);
+        const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, vh);
+        const atPoint = deepElementFromPoint((left + right) / 2, (top + bottom) / 2);
+        const occluded = !atPoint || !(el.contains(atPoint) || atPoint.contains(el));
+        return {occluded, blocker: (occluded && atPoint) ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60) : ''};
+    }
+    const first = look();
+    if (!first.occluded) return first;
+    // Under a sticky header, or out of a scrolling box's view: as at
+    // discovery, judged in the middle. Left there, so the click lands.
+    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    return look();
 }"""
 
 
