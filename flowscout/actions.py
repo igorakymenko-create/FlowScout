@@ -106,7 +106,25 @@ _CLOSEST_FORM_LIKE_FN_JS = r"""
 """
 
 _DISCOVER_JS = r"""
-() => {
+(regions) => {
+    // The operator's own regions (config: data_regions / no_click_regions, see regions.py): an element inside one
+    // carries the indexes of the selectors it is inside. A selector that is not valid CSS is skipped here and said
+    // so in regionStats.
+    function validSelectors(list) {
+        return (list || []).map(s => { try { document.querySelector(s); return s; } catch (e) { return null; } });
+    }
+    const dataSel = validSelectors((regions || {}).data), noClickSel = validSelectors((regions || {}).noClick);
+    function regionFlags(n) {
+        const out = {};
+        const inside = list => list.map((s, i) => (s && n.closest(s)) ? i : -1).filter(i => i >= 0);
+        const d = inside(dataSel), c = inside(noClickSel);
+        if (d.length) out.dataRegion = d;
+        if (c.length) out.noClick = c;
+        return out;
+    }
+    function regionStat(s) {
+        return s ? {matched: document.querySelectorAll(s).length} : {matched: 0, invalid: true};
+    }
     // Recurses into every OPEN shadow root under `root` (a document or
     // shadow root itself), collecting every element matching `selector`
     // at any depth -- plain document.querySelectorAll cannot see past a
@@ -393,6 +411,7 @@ _DISCOVER_JS = r"""
             ['alt', (n.querySelector('img[alt]') || {}).alt], ['title', n.getAttribute('title')],
         ].find(([, v]) => v) || ['text', ''];
         return {
+            ...regionFlags(n),
             tag: n.tagName.toLowerCase(),
             dataTest: n.getAttribute('data-test') || n.getAttribute('data-testid') || '',
             id: n.id || '',
@@ -498,6 +517,7 @@ _DISCOVER_JS = r"""
         const ariaDisabled = el.getAttribute('aria-disabled') === 'true'
             || DISABLED_RE.test(cls) || style.pointerEvents === 'none';
         return {
+            ...regionFlags(el),
             role: replayRole(el),
             textIndex: textIndex(el, fullFirstBlockText(el.innerText || '') || firstBlockText(el.innerText || '')),
             tag: el.tagName.toLowerCase(),
@@ -584,6 +604,7 @@ _DISCOVER_JS = r"""
                 type: 'select-option',
                 inForm: !!closestFormLike(s), formKind: formKindOf(s), formTarget: formTargetOf(s),
                 occluded: false, occludedBy: '',
+                ...regionFlags(s),
                 className: (s.className || '').toString().slice(0, 120),
                 ariaLabel: s.getAttribute('aria-label') || '',
                 ariaHasPopup: '', ariaExpandedSet: false,
@@ -673,6 +694,7 @@ _DISCOVER_JS = r"""
             type: 'radio-choice',
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
+            ...regionFlags(el),
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -701,6 +723,7 @@ _DISCOVER_JS = r"""
             type: 'checkbox-toggle',
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
+            ...regionFlags(el),
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -756,6 +779,7 @@ _DISCOVER_JS = r"""
             type: role === 'radio' ? 'role-radio-choice' : 'role-checkbox-toggle',
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
+            ...regionFlags(el),
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -800,6 +824,7 @@ _DISCOVER_JS = r"""
             type: 'role-tab-choice',
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
+            ...regionFlags(el),
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -933,6 +958,7 @@ _DISCOVER_JS = r"""
     return {
         candidates, pool, legacyUnclassified, selects, radios, checkboxes, roleControls,
         validationSignals, captchaSignals: Array.from(captchaSignals),
+        regionStats: {data: dataSel.map(regionStat), noClick: noClickSel.map(regionStat)},
     };
 }
 """
@@ -1354,7 +1380,7 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         # the state's fingerprint (not behind a full-page overlay, where the
         # page under it is out of play).
         if locatable and not el.get("behindOverlay"):
-            occ["covered"] = SimpleNamespace(signature=signature, selector=json.dumps(el))
+            occ["counted"] = SimpleNamespace(signature=signature, selector=json.dumps(el))
         return None, occ
     if not locatable:
         # build_locator()'s only remaining option for THIS element would be
@@ -1449,8 +1475,8 @@ ALERT_APPEAR_MS = 1500
 
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                          exclude_patterns: list[str] | None = None,
-                         excursion_domains: list[str] | None = None, block_forms: bool = False, form_allowed=None
-                         ) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
+                         excursion_domains: list[str] | None = None, block_forms: bool = False, form_allowed=None,
+                         regions=None) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
     """Returns (candidates, occluded, unclassified, disabled, validation_signals,
     captcha_signals). `excursion_domains` is passed straight through to
     every classify() call -- see its own docstring for what it does.
@@ -1528,11 +1554,13 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
         except Exception:
             pass  # the wait is a courtesy: the frame is still read below
         try:
-            payload = frame.evaluate(_DISCOVER_JS)
+            payload = frame.evaluate(_DISCOVER_JS, regions.js_arg() if regions is not None else None)
         except Exception:
             continue  # a torn-down or not-yet-loaded frame -- skip it, not fatal to the rest
         is_main = frame == page.main_frame
         frame_url = "" if is_main else frame.url
+        if regions is not None:
+            regions.note_matches(payload.get("regionStats"))
         for key in ("candidates", "selects", "radios", "checkboxes", "roleControls"):
             for el in payload.get(key, []):
                 if frame_url:
@@ -1582,6 +1610,20 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     for el, via, is_choice in formal + promoted:
         cand, occ = _build_candidate(el, via, current_domain, allowed_domains, exclude_patterns, seen,
                                       is_choice=is_choice, excursion_domains=excursion_domains)
+        if regions is not None and (cand is not None or occ is not None):
+            regions.note_control(el)
+        if el.get("dataRegion"):
+            # Its signature stays out of the state's fingerprint (a data region); it is still explored, last.
+            if cand is not None:
+                cand.in_data_region = True
+            if occ is not None:
+                occ.pop("counted", None)
+        if cand is not None and el.get("noClick"):
+            # Never clicked, but on the page: counts in the fingerprint like a covered control, unless it is data.
+            names = ", ".join(repr(regions.no_click[i]) for i in el["noClick"]) if regions is not None else ""
+            occluded.append({"label": describe_action(el, None), "reason": f"in a no_click_region ({names})",
+                             **({} if el.get("dataRegion") else {"counted": cand})})
+            continue
         if cand is not None:
             if block_forms and cand.risk == Risk.SAFE:
                 why = structural_form_risk(el, form_allowed)

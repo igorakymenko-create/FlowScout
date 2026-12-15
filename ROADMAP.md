@@ -9533,3 +9533,22 @@ limits).
 checked by hand that this run is wider, not narrower): 7 kept, 4 new, 0 dropped. Check `--state-readonly` from the
 committed config: **0 new / 0 changed / 0 missing**, 10 states, 34 flows, ended on its own. All three baselines
 (amfit, saucedemo, the-internet) are now taken by one build and check 0 / 0 / 0 (amfit with its one `not_reached`).
+
+## Noise task: item 2 done, `data_regions` and `no_click_regions` (2026-12-15)
+
+As designed and approved: two separate settings, explicit CSS selectors only (`flowscout/regions.py`).
+- `data_regions`: controls inside are out of the fingerprint, explored after all others of their state (the sort key
+  that comes before everything else, so they cannot take the breadth of the stable ones), and **still clicked**.
+- `no_click_regions`: controls inside are not clicked and are listed as skipped ("in a no_click_region ('sel')");
+  they stay in the fingerprint unless in a data region too. Never implied by the first.
+- A covered control in a data region is out of the fingerprint as well. Both settings reported with elements matched,
+  controls taken and states, in `flows.json` (`regions`), the report and the console; a selector that matched nothing in
+  the whole run, or is not valid CSS, is said so. A config value that is not a list of selectors is refused.
+- A config without these keys: nothing changes (no field in `flows.json`, same fingerprints, same order).
+16 tests (`tests/test_regions.py`: the two settings on a page, a whole crawl with a feed that changes at every
+request, breadth 3 with and without the region); 20 mutations, all killed (one survived on the first try: an
+invalid-selector condition made redundant by "matched nothing"; removed, and the report now says "invalid selector").
+**Not done, as said:** nothing guesses a region; orangehrm-demo stays a login check until two runs with regions named
+by hand reproduce (not tried: that needs the operator to name the regions).
+
+The first commit attempt of item 2 was refused by the hook: a run stub in `tests/test_change_detection.py` lacked `regions` (third time a stub missed a new run field; the others were `budget_stops`, `from_fp`).

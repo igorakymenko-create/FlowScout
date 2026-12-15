@@ -1139,6 +1139,28 @@ def _run_status_banner(run: RunResult) -> str:
     )
 
 
+def _regions_section(run: RunResult) -> str:
+    """What each selector of `data_regions` / `no_click_regions` did, and which matched nothing."""
+    if not run.regions:
+        return ""
+    from .regions import unmatched
+    labels = {"data_regions": "Data region (left out of the fingerprint, explored last)",
+              "no_click_regions": "No-click region (not clicked, listed as skipped)"}
+    rows = "".join(
+        f"<tr><td>{_esc(labels[kind])}</td><td class=\"mono\">{_esc(r['selector'])}</td><td>{'invalid selector' if r['invalid'] else r['matched']}</td>"
+        f"<td>{r['controls']}</td><td>{r['states']}</td></tr>"
+        for kind, items in run.regions.items() for r in items)
+    nothing = unmatched(run.regions)
+    warn = (f'<p class="flow-reason" style="color:var(--sem-destructive)">Matched nothing in this run (or not a valid '
+            f"selector): {', '.join(_esc(s) for s in nothing)}. Check the selector.</p>") if nothing else ""
+    return f"""
+  <h2>Regions named in the config</h2>
+  <p class="subhead">Chosen by hand, never guessed. Controls inside a data region are not part of the fingerprint and
+  are explored after all others; controls inside a no-click region are not clicked.</p>
+  {warn}
+  <div class="table-scroll"><table><tr><th>Setting</th><th>Selector</th><th>Elements matched</th><th>Controls</th><th>States</th></tr>{rows}</table></div>"""
+
+
 def _incomplete_banner(run: RunResult) -> str:
     """A walk that max_flows / max_states cut finished as a run, and looks like one: say at the top that
     what it does not show was not looked for."""
@@ -1819,6 +1841,7 @@ a {{ color: var(--accent); }}
   {heat_html}
   {blast_html}
   {gap_html}
+  {_regions_section(run)}
 
   <h2>Safety register</h2>
   <p class="subhead">Actions the crawler discovered but never clicked, and why. This is the audit trail proving the risk policy held for the whole run.</p>

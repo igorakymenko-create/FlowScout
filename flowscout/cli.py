@@ -58,6 +58,14 @@ def _finish_run(run: RunResult, args) -> None:
     print(f"[flowscout] done: {s['states_discovered']} states, {s['flows_total']} flows "
           f"({s['flows_unique']} unique / {s['flows_duplicate']} duplicate / {s['flows_blocked']} blocked), "
           f"{s['checkpoints']} checkpoints, {s['skipped_candidates']} actions withheld", file=sys.stderr)
+    if run.regions:
+        from .regions import unmatched
+        for kind, items in run.regions.items():
+            print(f"[flowscout] {kind}: " + "; ".join(f"{r['selector']!r} matched {r['matched']}, {r['controls']} controls "
+                                                       f"in {r['states']} states" for r in items), file=sys.stderr)
+        for name in unmatched(run.regions):
+            print(f"[flowscout] WARNING: region selector {name!r} matched nothing in this run (or is not a valid "
+                  "selector)", file=sys.stderr)
     if run.run_status != "complete":
         print(f"[flowscout] RUN DID NOT FINISH -- {run.run_status}", file=sys.stderr)
     if run.guard is not None and run.guard.report_line():

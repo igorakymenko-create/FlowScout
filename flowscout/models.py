@@ -50,6 +50,8 @@ class ElementCandidate:
     # collapsing into one (see identity.py's mutating_signature_set,
     # which this feeds alongside risk == MUTATING).
     is_choice: bool = False
+    # Inside a `data_regions` selector of the config (regions.py): not part of the state's fingerprint, explored last.
+    in_data_region: bool = False
     # True when this candidate's href is a fragment-only or same-document
     # link (e.g. "#topic-name") whose target -- an element with a matching
     # id or name attribute -- does NOT exist anywhere in the current DOM.
@@ -385,6 +387,9 @@ class RunResult:
     # `network_guard` below is what is written. {} = the run had no guard (a run saved before it existed).
     guard: object = field(default=None, repr=False, compare=False)
     network_guard: dict = field(default_factory=dict)
+    # What each selector of `data_regions` / `no_click_regions` did (regions.Regions.summary()): {} = none named.
+    regions: dict = field(default_factory=dict)
+    region_watch: object = field(default=None, repr=False, compare=False)       # runtime only
     # Keeps credential values out of what is written (redaction.Masker); runtime only. None: there are none.
     masker: object = field(default=None, repr=False, compare=False)
     # The config file the run was made from, as it was given: where a replay takes the credential values from.
@@ -429,6 +434,7 @@ class RunResult:
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
             "skipped_candidates": self.skipped_candidates,
+            **({"regions": self.regions} if self.regions else {}),
             "summary": self.summary(),
         }
 
@@ -453,6 +459,7 @@ class RunResult:
         run.network_guard = d.get("network_guard") or {}
         run.browser_version = d.get("browser_version") or ""
         run.skipped_candidates = d.get("skipped_candidates", [])
+        run.regions = d.get("regions") or {}
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --
             # every candidate a crawl actually found silently vanished from

@@ -99,9 +99,10 @@ def cluster_tail(candidates, config: dict) -> set[int]:
 
 def fingerprint_signatures(candidates, config: dict, occluded=()) -> list[str]:
     """The signatures a state's fingerprint is built from: what can be
-    clicked and what is on the page but covered (`occluded` entries that
-    carry it). Never changes `candidates` themselves."""
-    candidates = list(candidates) + [o["covered"] for o in occluded if o.get("covered")]
+    clicked and what is on the page but covered or not clicked (`occluded` entries that
+    carry it), without what is in a data region. Never changes `candidates` themselves."""
+    candidates = [c for c in candidates if not getattr(c, "in_data_region", False)] \
+        + [o["counted"] for o in occluded if o.get("counted")]
     enabled, min_size, _first = cluster_options(config)
     signatures = [c.signature for c in candidates]
     if not enabled:

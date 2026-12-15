@@ -440,6 +440,30 @@ is scrolled to the middle and judged there, and listed as obstructed only if it 
 still covered. Content that appears only after scrolling (lazy or infinite loading)
 is not covered by this.
 
+## Regions of a page that hold data
+
+A feed, other visitors' records, a block the site picks at random: such controls
+change from one visit to the next, take places of `max_breadth_per_state` and split
+one page into many states. Name them by hand, with CSS selectors (never guessed):
+
+```json
+"data_regions": ["#activity-feed", ".recommended"],
+"no_click_regions": ["table.records"]
+```
+
+The two settings are separate, and one does not imply the other.
+
+- `data_regions`: the controls inside stay **out of the fingerprint**, and are
+  explored **after every other control** of their state. They are still clicked
+  (a record opened from a list is still a flow).
+- `no_click_regions`: the controls inside are **not clicked**, and are listed as
+  skipped with that reason. They stay part of the fingerprint, unless they are in a
+  data region too. This loses coverage; say it only when you mean it.
+
+The report and the console say how many elements each selector matched and how many
+controls it took, and warn about a selector that matched nothing in the whole run (or
+is not valid CSS). Without these keys nothing changes.
+
 ## A login check, where a baseline cannot hold
 
 Some sites change what a crawl finds by themselves: `configs/orangehrm-demo.json`
