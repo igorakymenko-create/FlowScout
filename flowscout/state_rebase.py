@@ -28,7 +28,7 @@ from typing import Optional
 
 from . import project_state
 from .identity import flow_identity
-from .models import FlowStatus
+from .models import INCOMPLETE_RUN, FlowStatus
 from .project_state import FlowRecord, Observation, ProjectState
 
 TEXT_SIMILARITY_MIN = 0.6
@@ -62,6 +62,7 @@ class RebasePlan:
     dropped: list = field(default_factory=list)         # FlowRecord with no operator decision, not in the run
     orphaned: list = field(default_factory=list)        # OrphanPlan
     still_orphans: list = field(default_factory=list)   # FlowRecord
+    incomplete: str = ""                                # which budget cut the run, "" when none
 
     @property
     def refused(self) -> bool:
@@ -98,6 +99,9 @@ class RebasePlan:
             lines.append("    " + _orphan_line(o.record))
             lines += [f"        candidate {c['identity']}: {c['detail']} [{c['source']}]" for c in o.candidates] \
                 or ["        candidates: none"]
+        if self.incomplete and not self.refused:
+            lines.append(f"  {INCOMPLETE_RUN.upper()}: {self.incomplete}. What is listed as dropped or orphaned may "
+                         "only not have been reached.")
         if self.still_orphans:
             lines.append(f"  still orphans from before: {len(self.still_orphans)} (flowscout state orphans)")
         return "\n".join(lines)
@@ -127,7 +131,7 @@ def make_plan(state: ProjectState, run, run_dir: str, *, state_exists: bool = Tr
               allow_unknown_build: bool = False) -> RebasePlan:
     observations = project_state.observations(run)
     variant = project_state.variant_of(run.config)
-    plan = RebasePlan(project=run.project, variant=variant, run_dir=str(run_dir), run_id=Path(run_dir).name,
+    plan = RebasePlan(incomplete=" and ".join(run.budget_stops()), project=run.project, variant=variant, run_dir=str(run_dir), run_id=Path(run_dir).name,
                       built_by=getattr(run, "built_by", None) or {}, start_url=run.start_url,
                       scope=project_state.scope_of(run.config), n_states=len(run.states), observations=observations)
     _check_run(plan, state, run, state_exists, allow_other_start_url, allow_unknown_build)

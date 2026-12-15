@@ -321,6 +321,14 @@ class Flow:
         return [t.action_norm_signature for t in self.transitions]
 
 
+# The two limits that cut a walk by how far it got, not by what it was asked to cover (max_depth, breadth and
+# the excursion caps are scope). What the crawler writes when one of them stops it: budget_stops() reads it
+# back, also from a run saved before the two were named here.
+MAX_FLOWS_STOP = "Crawl stopped early: max_flows limit"
+MAX_STATES_SKIP = "max_states limit reached"
+INCOMPLETE_RUN = "incomplete run — missing flows were not checked"
+
+
 @dataclass
 class Checkpoint:
     kind: str   # blocked | error | ambiguous | warning
@@ -476,6 +484,15 @@ class RunResult:
         for c in d.get("checkpoints", []):
             run.checkpoints.append(Checkpoint(**c))
         return run
+
+    def budget_stops(self) -> list[str]:
+        """Which of max_flows / max_states cut this run, [] when the walk ended on its own."""
+        stops = []
+        if any(c.message.startswith(MAX_FLOWS_STOP) for c in self.checkpoints):
+            stops.append("max_flows")
+        if any(s.get("reason") == MAX_STATES_SKIP for s in self.skipped_candidates):
+            stops.append("max_states")
+        return stops
 
     def summary(self) -> dict:
         unique = sum(1 for f in self.flows if f.status == FlowStatus.UNIQUE)
@@ -705,7 +722,7 @@ class ChangeEvent:
     sources of run-to-run non-determinism on some targets -- see
     ROADMAP.md). The operator decides; the report states the fact."""
     identity: str
-    kind: str  # "new" | "changed" | "missing"
+    kind: str  # "new" | "changed" | "missing" | "not_reached" (not found by a run a budget cut)
     # For "changed"/"missing": populated when this identity has a
     # confirmed TCMS link from a PRIOR run (project_state, a human's own
     # `flowscout confirm`) -- a certain pairing. For "new" (Aug 2026):
@@ -743,6 +760,8 @@ class ChangeReport:
     restored_from_orphans: int = 0
     # False for a `--state-readonly` run: compared with the baseline, and nothing written into the project folder.
     state_recorded: bool = True
+    # Set when the run was cut by max_flows / max_states: what it did not find is "not_reached", never "missing".
+    incomplete: Optional[str] = None
 
     @classmethod
     def from_json(cls, data: dict) -> "ChangeReport":
@@ -754,15 +773,17 @@ class ChangeReport:
                    not_compared=data.get("not_compared"),
                    awaiting_resolution=int(data.get("awaiting_resolution") or 0),
                    restored_from_orphans=int(data.get("restored_from_orphans") or 0),
-                   state_recorded=data.get("state_recorded", True))
+                   state_recorded=data.get("state_recorded", True), incomplete=data.get("incomplete"))
 
     def summary(self) -> dict:
         return {
             "new": sum(1 for e in self.events if e.kind == "new"),
             "changed": sum(1 for e in self.events if e.kind == "changed"),
             "missing": sum(1 for e in self.events if e.kind == "missing"),
+            "not_reached": sum(1 for e in self.events if e.kind == "not_reached"),
             "changed_confirmed": sum(1 for e in self.events if e.kind == "changed" and e.tcms_id),
             "missing_confirmed": sum(1 for e in self.events if e.kind == "missing" and e.tcms_id),
+            "not_reached_confirmed": sum(1 for e in self.events if e.kind == "not_reached" and e.tcms_id),
             # A "new" event's tcms_id (Aug 2026) comes from THIS run's own
             # gap analysis, not a prior human confirmation the way
             # changed/missing's tcms_id does -- a fuzzy match, not a
@@ -774,6 +795,7 @@ class ChangeReport:
     def to_json(self) -> dict:
         return {
             "project": self.project,
+            "incomplete": self.incomplete,
             "baseline": self.baseline,
             "environment_mismatch": self.environment_mismatch,
             "builder_note": self.builder_note,

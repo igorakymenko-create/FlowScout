@@ -43,7 +43,7 @@ from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
 from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for
 from .models import (
-    Checkpoint, ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition,
+    MAX_FLOWS_STOP, MAX_STATES_SKIP, Checkpoint, ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition,
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
 from .step_effect import SubmitWatch, classify, redact
@@ -1079,7 +1079,7 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
             unexplored_actions = sum(len(f.order) - f.pos for f in stack)
             run.checkpoints.append(Checkpoint(
                 kind="blocked", flow_id=None, state_fp=None,
-                message=f"Crawl stopped early: max_flows limit ({max_flows}) reached"
+                message=f"{MAX_FLOWS_STOP} ({max_flows}) reached"
                         + (f" for persona '{persona_name}'" if show_persona_suffix else ""),
                 detail=f"{unexplored_states} state(s) were still queued for exploration, with "
                        f"{unexplored_actions} candidate action(s) never tried. Raise max_flows to "
@@ -1332,7 +1332,7 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
         if len(run.states) - states_before >= max_states:
             run.skipped_candidates.append({
                 "state_fp": frame.fp, "label": trial.action_label,
-                "reason": "max_states limit reached", "risk": candidate.risk.value,
+                "reason": MAX_STATES_SKIP, "risk": candidate.risk.value,
             })
             emit_flow(new_path, end_fp=new_fp, forced_status=FlowStatus.BLOCKED,
                       extra_reason="Truncated: max_states limit reached before this state could be explored")

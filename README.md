@@ -414,6 +414,13 @@ element to the page can move the click.
 report (`state_recorded: false`) and records nothing: every file of `projects/<slug>/` stays byte for byte as it was.
 It cannot be combined with `--no-state` (which compares nothing).
 
+## A run that a limit cut
+
+When `max_flows` or `max_states` stops the walk, the run is incomplete and every
+report of it says so: "incomplete run — missing flows were not checked".
+Baseline flows it did not find are `not_reached`, never `missing`. Raise the limit
+until the walk ends on its own.
+
 ## A login check, where a baseline cannot hold
 
 Some sites change what a crawl finds by themselves: `configs/orangehrm-demo.json`

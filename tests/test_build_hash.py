@@ -34,7 +34,7 @@ def make_run(flow_ids=(1, 2)):
     flows = [SimpleNamespace(id=i, status=FlowStatus.UNIQUE, persona="default", end_state_fp="s",
                              transitions=[SimpleNamespace(action_label=f"step {i}")]) for i in flow_ids]
     return SimpleNamespace(project="p", config={}, start_url="http://x.test/",
-                           states={"s": SimpleNamespace(url_pattern="/")}, flows=flows)
+                           states={"s": SimpleNamespace(url_pattern="/")}, flows=flows, budget_stops=lambda: [])
 
 
 def as_built_by(monkeypatch, **fields):

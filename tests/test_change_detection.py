@@ -20,7 +20,8 @@ def isolated(tmp_path, monkeypatch):
 
 def make_run(flow_ids=(1, 2), states=("s",), project="p"):
     flows = [SimpleNamespace(id=i, status=FlowStatus.UNIQUE, persona="default", end_state_fp="s", transitions=[SimpleNamespace(action_label=f"step {i}")]) for i in flow_ids]
-    return SimpleNamespace(project=project, config={}, guard=None, start_url="http://x.test/", states={name: SimpleNamespace(url_pattern="/") for name in states}, flows=flows)
+    return SimpleNamespace(project=project, config={}, guard=None, start_url="http://x.test/", states={name: SimpleNamespace(url_pattern="/") for name in states}, flows=flows,
+                           budget_stops=lambda: [])
 
 
 def as_built_by(monkeypatch, version="1.0", commit="aaa1111", dirty=False, **extra):

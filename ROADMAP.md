@@ -9370,3 +9370,17 @@ where the page is scrolled, and the sticky header is one case. Measured on small
 - **Limit of the first alone:** controls in a data region still take `max_breadth_per_state` places, so the walk can
   still vary. Proposed: they are explored after the other controls of their state, so they cannot crowd out the
   stable ones. A shared public demo may stay out of reach either way.
+
+## Noise task: item 3 done (2026-12-14)
+
+Branch `noise-budget-and-scroll`, from `main` at 98f5bc9 (**code hash unchanged at merge commit 98f5bc9**, a docs-only
+merge). A run cut by `max_flows` or `max_states` now says "incomplete run — missing flows were not checked" (console,
+top of the report, change section), and what it did not find is `not_reached`, never `missing`; a `state rebase` from
+it says that what it lists as dropped may only not have been reached. Read back from what a run already saves, so it
+holds for runs made before. The web UI's redrawn report had been dropping every note of the change report; it now
+reads all of it. 12 mutations, all killed.
+
+**Out of scope of this task (reviewer):** content that appears only after scrolling (lazy or infinite loading).
+
+The first commit attempt was refused by the hook: a second run stub (`tests/test_build_hash.py`) lacked
+`budget_stops`. I had fixed one stub and not searched for others.
