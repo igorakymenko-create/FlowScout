@@ -284,11 +284,7 @@ def _load_change_report(out_dir: Path) -> Optional[ChangeReport]:
     if not path.exists():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
-    return ChangeReport(
-        project=data["project"], baseline=data["baseline"],
-        environment_mismatch=data.get("environment_mismatch"),
-        events=[ChangeEvent(**e) for e in data.get("events", [])],
-    )
+    return ChangeReport.from_json(data)     # every field: a report drawn again must say what the first one said
 
 
 def run_gap_analysis(run_id: str, tcms_path: str, threshold: float = DEFAULT_THRESHOLD) -> GapAnalysis:

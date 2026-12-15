@@ -36,6 +36,7 @@ from . import embeddings, redaction
 from .api_calls import ApiCallRecorder
 from . import otel
 from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
+from .regions import Regions
 from .trace_propagation import TraceInjector, new_run_id, step_key
 from .actions import (api_wait_ms_from, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
                       _wait_for_render)
@@ -43,7 +44,7 @@ from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
 from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for
 from .models import (
-    Checkpoint, ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition,
+    MAX_FLOWS_STOP, MAX_STATES_SKIP, Checkpoint, ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition,
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
 from .step_effect import SubmitWatch, classify, redact
@@ -235,8 +236,14 @@ def _discover_state(page, allowed_domains, run: RunResult
     block_forms = blocking(run.config)
     _rg = run_guard_for(run, run.config)
     form_allowed = lambda method, url: not _rg.decide(True, method, url)[0]     # does the allow-list name it?
+    if run.region_watch is None and (run.config.get("data_regions") or run.config.get("no_click_regions")):
+        run.region_watch = Regions.from_config(run.config)
+    watch = run.region_watch
+    if watch is not None:
+        watch.begin()
     candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
-        page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed)
+        page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
+        regions=watch)
     if not candidates and not occluded and not unclassified:
         # Found literally nothing at all -- could be a genuinely empty
         # page, or a modern SPA whose own async data-fetch-then-render
@@ -263,8 +270,11 @@ def _discover_state(page, allowed_domains, run: RunResult
         # existed, and only a genuinely blank-so-far page pays this
         # cost, once.
         _wait_for_render(page)
+        if watch is not None:
+            watch.begin()
         candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
-            page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed)
+            page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
+            regions=watch)
     # validation_signals folded into the fingerprint itself (not just
     # reported afterward, like dialog_message/response_status are) --
     # see actions.py's discover_candidates docstring and Transition.
@@ -273,11 +283,15 @@ def _discover_state(page, allowed_domains, run: RunResult
     # pre-submit state, so the crawler read it as a plain revisit and
     # never explored past it. captcha_signals is deliberately NOT folded
     # in here -- see Transition.captcha_detected's own docstring.
-    fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config), run.masker, validation_signals)
+    fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config, occluded),
+                           run.masker, validation_signals)
     for o in occluded:
         run.skipped_candidates.append({
             "state_fp": fp, "label": o["label"], "reason": o["reason"], "risk": "n/a",
         })
+    if watch is not None:
+        watch.end(fp)
+        run.regions = watch.summary()
     return fp, url_pattern, raw_url, title, candidates, unclassified, disabled, validation_signals, captcha_signals, external_domain
 
 
@@ -961,6 +975,7 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
     nav_signatures = _ubiquitous_nav_signatures(node, run)
     tail = cluster_tail(node.candidates, run.config)      # empty unless collapse_link_clusters is on
     idxs.sort(key=lambda i: (
+        node.candidates[i].in_data_region,           # data regions (regions.py) after everything else, whatever else holds
         not node.candidates[i].is_choice and node.candidates[i].norm_signature in revisit_history,
         i in tail,
         node.candidates[i].norm_signature in nav_signatures,
@@ -1079,7 +1094,7 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
             unexplored_actions = sum(len(f.order) - f.pos for f in stack)
             run.checkpoints.append(Checkpoint(
                 kind="blocked", flow_id=None, state_fp=None,
-                message=f"Crawl stopped early: max_flows limit ({max_flows}) reached"
+                message=f"{MAX_FLOWS_STOP} ({max_flows}) reached"
                         + (f" for persona '{persona_name}'" if show_persona_suffix else ""),
                 detail=f"{unexplored_states} state(s) were still queued for exploration, with "
                        f"{unexplored_actions} candidate action(s) never tried. Raise max_flows to "
@@ -1332,7 +1347,7 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
         if len(run.states) - states_before >= max_states:
             run.skipped_candidates.append({
                 "state_fp": frame.fp, "label": trial.action_label,
-                "reason": "max_states limit reached", "risk": candidate.risk.value,
+                "reason": MAX_STATES_SKIP, "risk": candidate.risk.value,
             })
             emit_flow(new_path, end_fp=new_fp, forced_status=FlowStatus.BLOCKED,
                       extra_reason="Truncated: max_states limit reached before this state could be explored")

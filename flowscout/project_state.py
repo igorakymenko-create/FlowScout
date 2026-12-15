@@ -59,6 +59,9 @@ class FlowRecord:
     persona: str = ""
     end_url_pattern: str = ""
     mutations: list = field(default_factory=list)
+    # The flow's steps, every action label in order and in full (last_seen_summary is cut): what lets a later run
+    # tell "not reached because of a limit" from "gone" (unreached.py). Empty in a record written before they were kept.
+    steps: list = field(default_factory=list)
     # Set only on an orphan (see ProjectState.orphans): which run made it one, and when.
     orphaned_by: Optional[str] = None
     orphaned_at: Optional[str] = None
@@ -89,6 +92,7 @@ class Observation:
     persona: str
     end_url_pattern: str
     mutations: list
+    steps: list = field(default_factory=list)
 
 
 def observations(run) -> list[Observation]:
@@ -102,7 +106,8 @@ def observations(run) -> list[Observation]:
         out.append(Observation(
             identity=flow_identity(flow, run.states, getattr(run, "masker", None)), content_hash=content_hash(flow, getattr(run, "masker", None)),
             summary=" > ".join(t.action_label for t in flow.transitions)[:200], persona=flow.persona,
-            end_url_pattern=end.url_pattern if end else "unknown", mutations=sorted(mutating_signature_set(flow))))
+            end_url_pattern=end.url_pattern if end else "unknown", mutations=sorted(mutating_signature_set(flow)),
+            steps=[t.action_label for t in flow.transitions]))
     return out
 
 
@@ -141,7 +146,7 @@ class ProjectState:
     masker: object = field(default=None, repr=False, compare=False)
 
     def record_seen(self, identity: str, run_id: str, content_hash: str, summary: str,
-                    persona: str = "", end_url_pattern: str = "", mutations=()) -> FlowRecord:
+                    persona: str = "", end_url_pattern: str = "", mutations=(), steps=()) -> FlowRecord:
         rec = self.flows.get(identity)
         if rec is None:
             rec = FlowRecord(identity=identity)
@@ -152,6 +157,8 @@ class ProjectState:
         rec.last_seen_at = _now()
         if persona or end_url_pattern or mutations:
             rec.persona, rec.end_url_pattern, rec.mutations = persona, end_url_pattern, list(mutations)
+        if steps:
+            rec.steps = list(steps)
         return rec
 
     def confirm_tcms_link(self, identity: str, tcms_id: str) -> FlowRecord:
@@ -251,7 +258,7 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
             orphan.orphaned_by = orphan.orphaned_at = None
             orphan.candidates = []
             state.flows[o.identity] = orphan
-        state.record_seen(o.identity, run_id, o.content_hash, o.summary, o.persona, o.end_url_pattern, o.mutations)
+        state.record_seen(o.identity, run_id, o.content_hash, o.summary, o.persona, o.end_url_pattern, o.mutations, o.steps)
     save(state)
     return state
 

@@ -9370,3 +9370,185 @@ where the page is scrolled, and the sticky header is one case. Measured on small
 - **Limit of the first alone:** controls in a data region still take `max_breadth_per_state` places, so the walk can
   still vary. Proposed: they are explored after the other controls of their state, so they cannot crowd out the
   stable ones. A shared public demo may stay out of reach either way.
+
+## Noise task: item 3 done (2026-12-14)
+
+Branch `noise-budget-and-scroll`, from `main` at 98f5bc9 (**code hash unchanged at merge commit 98f5bc9**, a docs-only
+merge). A run cut by `max_flows` or `max_states` now says "incomplete run — missing flows were not checked" (console,
+top of the report, change section), and what it did not find is `not_reached`, never `missing`; a `state rebase` from
+it says that what it lists as dropped may only not have been reached. Read back from what a run already saves, so it
+holds for runs made before. The web UI's redrawn report had been dropping every note of the change report; it now
+reads all of it. 12 mutations, all killed.
+
+**Out of scope of this task (reviewer):** content that appears only after scrolling (lazy or infinite loading).
+
+The first commit attempt was refused by the hook: a second run stub (`tests/test_build_hash.py`) lacked
+`budget_stops`. I had fixed one stub and not searched for others.
+
+## Noise task: item 1 implemented (2026-12-14)
+
+The fingerprint takes every visible control, covered or not, except behind a full-page overlay. A control is clicked
+when it is uncovered where it stands, or else scrolled to the middle (every scroll position put back); the check
+before a click does the same and leaves it there. A covered control nothing can relocate counts in neither.
+
+**One step past the approved design:** controls that are off screen are centred and judged too, not assumed
+reachable. That removes the residual the design named (a permanently covered control out of view listed as
+explorable). What it does not remove: a control uncovered where it stands but under a fixed widget when centred is
+still judged by where the page is. And an off-screen control is now listed as obstructed where before it was tried.
+
+7 tests in `tests/test_scroll_independence.py`; 9 mutations, all killed. On the first run 4 of 11 survived: one
+restore line was redundant (removed: `<html>` / `<body>` are among the restored ancestors) and two tests did not
+reach their branch.
+
+### Predictions, written before measuring
+
+Before: amfit 62 states / 141 flows, 27 identities, 7 states of `/en/faq`; saucedemo 20 states / 60 flows (cut at
+`max_flows` 60), 25 identities; the-internet 7 / 25 (cut at `max_flows` 25), 7 identities.
+
+- **amfit:** `/en/faq` 7 states become 1, so 56 states in all; fewer flows. 27 identities, 0 new / 0 changed / 0
+  missing. A "changed" would mean the walk now reaches an identity by another path.
+- **saucedemo, limit still 60:** fingerprints of states with something partly covered change, so the state count may
+  move; reported as incomplete; no identity changes, though the cut may fall differently (then `not_reached`, not
+  `missing`).
+- **saucedemo, limit raised:** ends on its own; the 25 identities all found; more identities are new, all of them
+  from the walk that did not fit before.
+- **the-internet:** same states, same flows, 0 / 0 / 0, now reported as incomplete.
+
+Any other difference is investigated before a rebase.
+
+### Result (measured on e0667f3, code d2b741a6a999, `--state-readonly`; project folders byte-unchanged)
+
+| run | states | flows | new | changed | missing | not reached | time |
+|---|---|---|---|---|---|---|---|
+| the-internet | 7 → 7 | 25 → 25 (cut) | 0 | 0 | 0 | 0 | 131 s |
+| amfit | 62 → 56 | 141 → 126 | 1 | 0 | 1 | 0 | 617 s |
+| saucedemo, limit 60 | 20 → 20 | 60 → 60 (cut) | 0 | 2 | 0 | 2 | 582 s |
+| saucedemo, limit 400 | 20 → 21 | 60 → 110, ended on its own | 8 | 6 | 0 | 0 | 874 s |
+
+**As predicted:** the-internet (same states and flows, same 6 old step errors); amfit's `/en/faq` 7 states → 1, 56
+in all, obstructed entries 14 → 0; all 25 saucedemo identities found once the walk ends; the two `not_reached` at 60.
+
+**Not predicted:**
+- **amfit, 1 missing (ends on `/ru/faq`) and 1 new (ends on `/ua/faq`).** Both come from `max_breadth_per_state` 8.
+  The eight clicks of `/en/faq` are its eight questions; "RU" was only ever clicked from the duplicate FAQ states,
+  which each had eight clicks of their own. And the order that puts site-wide navigation last counts over states
+  (on 80% of the others): without the 6 duplicates the "FAQ" link moved into the first eight on two `/ua` pages.
+  Both pages exist. A flow left out by the breadth limit is reported `missing`, not `not_reached`: breadth, like
+  depth, is the declared scope. **For the reviewer:** this is absence that proves nothing about the site either.
+- **saucedemo, `changed`.** Same end page and actions, another route: 2 at the same budget (item 1: 7 of 20
+  fingerprints differ, so the walk differs), 4 only with the raised limit (shorter routes found). The baseline's
+  source run is `flows-rebase/saucedemo-check` (25 of 25 hashes).
+- **saucedemo, obstructed entries 28 → 68 at 60, 103 with the whole walk.** All in states with the side menu open,
+  under the menu panel: footer links, "Back to products", "View details". True; they were assumed reachable only
+  because they were off screen (the step past the design above).
+
+The 8 new saucedemo identities: none appears at limit 60 with the same code, so they are the walk that did not fit.
+`configs/saucedemo.json` `max_flows` 60 → 400 (the measured value; the baseline records limits). 874 s against 582 s.
+
+## Reviewer's answers after the measurements (2026-12-15)
+
+1. **saucedemo rebased** from `noise-2026-12-14/saucedemo-raised` (byte copy first, `projects/saucedemo/state.json.before-rebase-20261215T073402`;
+   25 kept, 8 new, 0 dropped). Verification run `--state-readonly`: see below.
+2. **`not_reached` for every limit, decided exactly.** Design, before code:
+   - The baseline record keeps the flow's steps (`steps`, the action labels, in full; the record's `last_seen_summary`
+     is cut at 200 characters and is used only for a record written before this).
+   - A baseline identity this run does not have is `not_reached` when walking its steps along what this run actually
+     did stops at a step that this run **withheld because of a limit**: start at the pages the run's flows start from;
+     a step whose (page, label) is an edge the run took moves the walk to the page it led to; the first step that is
+     not such an edge is looked up in `skipped_candidates` for that page. Reason "breadth limit exceeded"
+     (`max_breadth_per_state`), "max_depth limit reached" (`max_depth`), "max_states limit reached" (`max_states`),
+     "excursion depth limit" (`excursion_max_depth`), "choice group sampled" (`choice_group_limit`), "action-repeat cap"
+     (`max_action_repeat`) decide it; any other reason (a mutating action withheld, covered, excluded by pattern), or
+     no entry at all (the page no longer offers the action), leaves it `missing`.
+   - Pages are url patterns, so variants of one page count as one: a step taken from any of them is taken.
+   - `max_flows` / `max_states` stop the whole walk: as decided before, everything not found stays `not_reached`.
+   - A record with no `steps` and a summary cut at 200 is walked as far as the text goes; a decision past that point
+     is not made (stays `missing`), and the report says the baseline has no full path for it.
+   - `state rebase` keeps (does not drop and does not orphan) an identity that the run did not reach: its record, TCMS
+     link and approval as they were, listed as "kept, not reached" with the limit.
+3. **amfit** after (2): rebase keeping `/ru/faq`; 62 → 56 states and 141 → 126 flows explained.
+4. **the-internet**: raise `max_flows` until the walk ends, measure, rebase only if identities change.
+
+### (1) saucedemo, applied and checked (2026-12-15)
+
+`state rebase --apply` from `noise-2026-12-14/saucedemo-raised`: 25 kept, 8 new, 0 dropped, 0 orphaned; the old file
+byte for byte as `state.json.before-rebase-20261215T073402`. Check from the committed config (`max_flows` 400),
+`--state-readonly`: **0 new / 0 changed / 0 missing**, 21 states, 110 flows (46 unique, 64 duplicate, 0 blocked),
+ended on its own. (The line the run recorded for its own build says "uncommitted changes": the run started on a clean
+e665fb1 and I began editing for item (2) while it ran; the crawler's own files were not touched.)
+
+### (2) implemented
+
+`flowscout/unreached.py`; the record keeps `steps`; `ChangeEvent.limit`; the report names the limit in its own
+"Not reached" block (the "incomplete run" banner stays for `max_flows` / `max_states` only); the console counts
+"not reached by a limit"; `state rebase` keeps what the run did not reach ("kept, not reached in this run"), TCMS
+links and approvals as they were. **Found by the first test run:** with `max_depth` 1 the flows that end at the cut
+are BLOCKED (reason "Truncated: max_depth limit reached"), not unique, so identities the run did walk read as absent;
+the walk now also looks for a blocked flow with exactly those steps and takes the limit from its recorded reason.
+Not decided (stay `missing`): a block that is not a limit (challenge page, error, risk policy), the repeat cap when it
+is mixed with other withholding, a record with a summary cut at 200 characters and no `steps`, past the cut.
+13 + 1 tests (`tests/test_not_reached.py`, a fixture per limit, the negative cases: a page the site lost, an excluded
+pattern); 16 mutations, all killed. Two run stubs of other tests lacked `from_fp` (fixed).
+
+### (3) amfit rebased, and (4) the-internet: expectations, written before the runs (2026-12-15)
+
+amfit: byte copy `D:\Games\Mod\FlowScout-review\noise-2026-12-14\amfit-before-apply`, `state rebase --apply` from
+`noise-2026-12-14/amfit` (e0667f3): 26 kept, 1 new, **1 kept as not reached** (`/ru/faq`, `max_breadth_per_state`),
+0 dropped, old file as `state.json.before-rebase-20261215T080528`.
+**Why 62 → 56 states and 141 → 126 flows:** 7 states of the baseline run are gone: the 6 duplicate states of `/en/faq`
+(they differed only in which question sat under the sticky header, which the new fingerprint ignores) and the
+`/ru/faq` state, which was only ever reached from those duplicates (the "RU" button is beyond the 8 clicks of the one
+`/en/faq` state); 1 is new (`/ua/faq`, see above). 20 of the 141 flows went through the gone states; the net is −15
+because the walk also took other routes.
+**Expected from the check** (`--state-readonly`, current code): 0 new / 0 changed / 0 missing / **1 not reached
+(`max_breadth_per_state`)**; 56 states, 126 flows; no "incomplete run" banner (breadth is scope, not a budget).
+
+the-internet at `max_flows` 200, `max_states` 60 (scratch config, `--state-readonly`): the walk ends on its own (7
+states, the baseline cut it at 25 flows); the 7 baseline identities are all found; 0 missing; whatever the cut hid
+shows up as new identities (count unknown before the run); some `changed` are possible (a shorter route found). A
+rebase only if identities changed, every difference explained.
+
+### Results (2026-12-15)
+
+**amfit, checked from `main`-line code (cf77ed0), `--state-readonly`:** as expected. 0 new / 0 changed / 0 missing /
+**1 not reached (`max_breadth_per_state`)**: the `/ru/faq` flow, kept in the baseline; 56 states, 126 flows (32 unique,
+56 duplicate, 38 blocked); no incomplete-run banner. 620 s. Project folder unchanged.
+
+**the-internet at `max_flows` 200 / `max_states` 60:** the walk ended on its own: 10 states, 34 flows, 164 s (before:
+7 states, cut at 25 flows). **Identities changed, so rebased** (the reviewer's condition). Differences:
+- 4 new, all pages the 25-flow cut hid: "Autocomplete", "Basic Auth", "Broken Images", "Browser Permissions" (3 new
+  states: `/basic_auth`, `/broken_images`, `/permissions`).
+- 1 changed, `Open "Advanced Iframes" > Open "The Internet: home"` → `... "Browser Permissions" > ...`: not a change of the
+  site. Every `X > home` flow has the same identity (same end page, no mutations) and the record keeps the last of
+  them, which with a longer walk is another one. **Noted, not changed:** an identity shared by many flows reads
+  "changed" whenever the walk gets longer or shorter.
+- 0 missing. Of the home page's 80 controls 10 are tried and 70 are withheld for `max_breadth_per_state` 10 (declared scope;
+  recorded as withheld, no banner). The 6 old "Skip to content" step errors are 8 now (one per extra page); unchanged
+  in kind.
+`configs/the-internet.json`: `max_states` 20 → 60, `max_flows` 25 → 200 (the measured values; the baseline records the
+limits).
+
+**Applied and checked.** `state rebase --apply` from `noise-2026-12-14/the-internet-raised` (byte copy first,
+`state.json.before-rebase-20261215T083143`; the old file had no scope recorded, so "SCOPE UNKNOWN" was said and I
+checked by hand that this run is wider, not narrower): 7 kept, 4 new, 0 dropped. Check `--state-readonly` from the
+committed config: **0 new / 0 changed / 0 missing**, 10 states, 34 flows, ended on its own. All three baselines
+(amfit, saucedemo, the-internet) are now taken by one build and check 0 / 0 / 0 (amfit with its one `not_reached`).
+
+## Noise task: item 2 done, `data_regions` and `no_click_regions` (2026-12-15)
+
+As designed and approved: two separate settings, explicit CSS selectors only (`flowscout/regions.py`).
+- `data_regions`: controls inside are out of the fingerprint, explored after all others of their state (the sort key
+  that comes before everything else, so they cannot take the breadth of the stable ones), and **still clicked**.
+- `no_click_regions`: controls inside are not clicked and are listed as skipped ("in a no_click_region ('sel')");
+  they stay in the fingerprint unless in a data region too. Never implied by the first.
+- A covered control in a data region is out of the fingerprint as well. Both settings reported with elements matched,
+  controls taken and states, in `flows.json` (`regions`), the report and the console; a selector that matched nothing in
+  the whole run, or is not valid CSS, is said so. A config value that is not a list of selectors is refused.
+- A config without these keys: nothing changes (no field in `flows.json`, same fingerprints, same order).
+16 tests (`tests/test_regions.py`: the two settings on a page, a whole crawl with a feed that changes at every
+request, breadth 3 with and without the region); 20 mutations, all killed (one survived on the first try: an
+invalid-selector condition made redundant by "matched nothing"; removed, and the report now says "invalid selector").
+**Not done, as said:** nothing guesses a region; orangehrm-demo stays a login check until two runs with regions named
+by hand reproduce (not tried: that needs the operator to name the regions).
+
+The first commit attempt of item 2 was refused by the hook: a run stub in `tests/test_change_detection.py` lacked `regions` (third time a stub missed a new run field; the others were `budget_stops`, `from_fp`).

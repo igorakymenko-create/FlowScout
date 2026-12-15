@@ -46,7 +46,8 @@ from urllib.parse import urlsplit
 from . import build_info
 from . import project_state as project_state_module
 from .identity import content_hash, flow_identity
-from .models import ChangeEvent, ChangeReport, FlowStatus, GapAnalysis, RunResult
+from .unreached import why_not_reached
+from .models import INCOMPLETE_RUN, ChangeEvent, ChangeReport, FlowStatus, GapAnalysis, RunResult
 
 
 def _domain(url: str) -> str:
@@ -118,17 +119,24 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
             ))
         # else: unchanged -- not reported, nothing for the operator to act on.
 
+    stops = run.budget_stops()
     for ident, prior_rec in prior.flows.items():
         if ident not in current:
+            # A walk a limit cut proves nothing by absence, as a run with embeddings off proves nothing about test
+            # cases: what it did not get to is not "missing". Whichever limit it was; unreached.py decides it from
+            # what the run itself recorded as withheld.
+            limit = why_not_reached(prior_rec, run)
             events.append(ChangeEvent(
-                identity=ident, kind="missing", tcms_id=prior_rec.tcms_id, summary=prior_rec.last_seen_summary,
+                identity=ident, kind="not_reached" if limit else "missing", tcms_id=prior_rec.tcms_id,
+                summary=prior_rec.last_seen_summary, limit=limit,
             ))
 
     return ChangeReport(project=run.project, baseline=baseline, environment_mismatch=env_mismatch, events=events,
                         builder_note=None if baseline else _builder_note(prior, project_state_module, now_build),
                         baseline_build_note=None if baseline else _baseline_build_note(prior, now_build),
                         awaiting_resolution=len(prior.orphans) - len(restored),
-                        restored_from_orphans=len(restored))
+                        restored_from_orphans=len(restored),
+                        incomplete=f"{INCOMPLETE_RUN} (the run stopped at {' and '.join(stops)})" if stops else None)
 
 
 def _builder_note(prior, project_state_module, now: dict) -> str | None:

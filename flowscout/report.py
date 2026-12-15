@@ -9,7 +9,7 @@ from . import embeddings
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .link_clusters import unstable_link_pages
-from .models import ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
+from .models import INCOMPLETE_RUN, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
 from .otel import unfinished_calls
 
 _STATUS_META = {
@@ -389,6 +389,7 @@ def _change_report_html(changes: ChangeReport | None) -> str:
         </article>"""
 
     missing = [e for e in changes.events if e.kind == "missing"]
+    not_reached = [e for e in changes.events if e.kind == "not_reached"]
     changed = [e for e in changes.events if e.kind == "changed"]
     new = [e for e in changes.events if e.kind == "new"]
 
@@ -422,20 +423,39 @@ def _change_report_html(changes: ChangeReport | None) -> str:
     <div class="dup-body">{rows}</div>
   </details>"""
 
+    missing_block = f"""
+  <h3>Missing since last run</h3>
+  <p class="subhead">Seen before, not found this time. Not necessarily broken — see above.</p>
+  {missing_html}"""
+    if changes.incomplete:
+        rows = "".join(_event_row(e, f"Not found by a run that was cut short ({_esc(e.limit)}): not checked.")
+                       for e in not_reached)
+        missing_block = f"""
+  <h3>Not reached: {len(not_reached)}</h3>
+  <p class="flow-reason" style="color:var(--sem-destructive)">{_esc(changes.incomplete)}. Raise the limit to check them.</p>
+  {rows}"""
+    elif not_reached:
+        # Not a cut run, but a limit still kept it from some flows: absent there, not gone.
+        rows = "".join(_event_row(e, f"Not reached: the run did not take the step that leads here because of "
+                                     f"<b>{_esc(e.limit)}</b>. Not missing; raise the limit to check it.")
+                       for e in not_reached)
+        missing_block += f"""
+  <h3>Not reached: {len(not_reached)}</h3>
+  <p class="subhead">Seen before, not found this time because a limit kept the run from the step that leads
+  to them: they proved nothing by absence.</p>
+  {rows}"""
+
     return f"""
   <h2>Change detection</h2>
   <p class="subhead">Compared against this project's previous run.</p>
   {env_html}
   <div class="metrics">
-    <div class="metric"><div class="num">{s['missing']}</div><div class="lbl">missing since last run</div></div>
-    <div class="metric"><div class="num">{s['missing_confirmed']}</div><div class="lbl">missing, confirmed test cases</div></div>
+    <div class="metric"><div class="num">{'not checked' if changes.incomplete else s['missing']}</div><div class="lbl">missing since last run</div></div>
+    <div class="metric"><div class="num">{'not checked' if changes.incomplete else s['missing_confirmed']}</div><div class="lbl">missing, confirmed test cases</div></div>
     <div class="metric"><div class="num">{s['changed']}</div><div class="lbl">path changed</div></div>
     <div class="metric"><div class="num">{s['changed_confirmed']}</div><div class="lbl">changed, confirmed test cases</div></div>
   </div>
-
-  <h3>Missing since last run</h3>
-  <p class="subhead">Seen before, not found this time. Not necessarily broken — see above.</p>
-  {missing_html}
+{missing_block}
 
   <h3>Path changed</h3>
   <p class="subhead">Still reachable, but the route there is different from last time.</p>
@@ -1119,6 +1139,38 @@ def _run_status_banner(run: RunResult) -> str:
     )
 
 
+def _regions_section(run: RunResult) -> str:
+    """What each selector of `data_regions` / `no_click_regions` did, and which matched nothing."""
+    if not run.regions:
+        return ""
+    from .regions import unmatched
+    labels = {"data_regions": "Data region (left out of the fingerprint, explored last)",
+              "no_click_regions": "No-click region (not clicked, listed as skipped)"}
+    rows = "".join(
+        f"<tr><td>{_esc(labels[kind])}</td><td class=\"mono\">{_esc(r['selector'])}</td><td>{'invalid selector' if r['invalid'] else r['matched']}</td>"
+        f"<td>{r['controls']}</td><td>{r['states']}</td></tr>"
+        for kind, items in run.regions.items() for r in items)
+    nothing = unmatched(run.regions)
+    warn = (f'<p class="flow-reason" style="color:var(--sem-destructive)">Matched nothing in this run (or not a valid '
+            f"selector): {', '.join(_esc(s) for s in nothing)}. Check the selector.</p>") if nothing else ""
+    return f"""
+  <h2>Regions named in the config</h2>
+  <p class="subhead">Chosen by hand, never guessed. Controls inside a data region are not part of the fingerprint and
+  are explored after all others; controls inside a no-click region are not clicked.</p>
+  {warn}
+  <div class="table-scroll"><table><tr><th>Setting</th><th>Selector</th><th>Elements matched</th><th>Controls</th><th>States</th></tr>{rows}</table></div>"""
+
+
+def _incomplete_banner(run: RunResult) -> str:
+    """A walk that max_flows / max_states cut finished as a run, and looks like one: say at the top that
+    what it does not show was not looked for."""
+    stops = run.budget_stops()
+    if not stops:
+        return ""
+    return (f'<div class="run-stopped" role="alert"><b>{_esc(INCOMPLETE_RUN.capitalize())}.</b> '
+            f'The walk stopped at {_esc(" and ".join(stops))}; raise it to check everything.</div>')
+
+
 def _settle_note(run: RunResult) -> str:
     """One line on the wait for the page to stop changing (limits.stable_quiet_ms): how many executed steps
     (replays of a path included) ended at the ceiling with the page still changing, and which part of its
@@ -1751,6 +1803,7 @@ a {{ color: var(--accent); }}
   <h1>{_esc(run.project)}</h1>
   <p class="subhead">Crawled <span class="mono">{_esc(run.start_url)}</span> — {_esc(run.started_at)} to {_esc(run.finished_at)}</p>
   {_run_status_banner(run)}
+  {_incomplete_banner(run)}
   <div class="meta-row">
     <span class="meta-item"><b>max depth</b> {_esc(limits.get('max_depth'))}</span>
     <span class="meta-item"><b>max breadth/state</b> {_esc(limits.get('max_breadth_per_state'))}</span>
@@ -1788,6 +1841,7 @@ a {{ color: var(--accent); }}
   {heat_html}
   {blast_html}
   {gap_html}
+  {_regions_section(run)}
 
   <h2>Safety register</h2>
   <p class="subhead">Actions the crawler discovered but never clicked, and why. This is the audit trail proving the risk policy held for the whole run.</p>

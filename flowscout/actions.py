@@ -9,6 +9,7 @@ import json
 import re
 import time
 from typing import NamedTuple
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -105,7 +106,25 @@ _CLOSEST_FORM_LIKE_FN_JS = r"""
 """
 
 _DISCOVER_JS = r"""
-() => {
+(regions) => {
+    // The operator's own regions (config: data_regions / no_click_regions, see regions.py): an element inside one
+    // carries the indexes of the selectors it is inside. A selector that is not valid CSS is skipped here and said
+    // so in regionStats.
+    function validSelectors(list) {
+        return (list || []).map(s => { try { document.querySelector(s); return s; } catch (e) { return null; } });
+    }
+    const dataSel = validSelectors((regions || {}).data), noClickSel = validSelectors((regions || {}).noClick);
+    function regionFlags(n) {
+        const out = {};
+        const inside = list => list.map((s, i) => (s && n.closest(s)) ? i : -1).filter(i => i >= 0);
+        const d = inside(dataSel), c = inside(noClickSel);
+        if (d.length) out.dataRegion = d;
+        if (c.length) out.noClick = c;
+        return out;
+    }
+    function regionStat(s) {
+        return s ? {matched: document.querySelectorAll(s).length} : {matched: 0, invalid: true};
+    }
     // Recurses into every OPEN shadow root under `root` (a document or
     // shadow root itself), collecting every element matching `selector`
     // at any depth -- plain document.querySelectorAll cannot see past a
@@ -304,6 +323,33 @@ _DISCOVER_JS = r"""
     }
     const blockingOverlay = findBlockingOverlay();
 
+    // Whether something else is drawn over `n` at the centre of its
+    // visible part. null: no part of it is on screen, so nothing can be
+    // told from here.
+    function coverAt(n) {
+        const r = n.getBoundingClientRect();
+        if (!(r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw)) return null;
+        const left = Math.max(r.left, 0), right = Math.min(r.right, vw);
+        const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, vh);
+        const atPoint = deepElementFromPoint((left + right) / 2, (top + bottom) / 2);
+        return {covered: !atPoint || !(n.contains(atPoint) || atPoint.contains(n)), atPoint};
+    }
+    // The same with `n` scrolled to the middle of the screen (and of any
+    // scrolling box around it), every scroll position put back afterwards.
+    // All in one task, so the page never paints or observes the move.
+    function coverAtCentre(n) {
+        const saved = [];     // the ancestors include <html> / <body>: the window's own scroll
+        for (let e = n; e; e = e.parentNode || e.host) {
+            if (e.nodeType === 1) saved.push([e, e.scrollLeft, e.scrollTop]);
+        }
+        n.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+        const found = coverAt(n);
+        for (const [e, left, top] of saved) {
+            if (e.scrollLeft !== left || e.scrollTop !== top) e.scrollTo({left, top, behavior: 'instant'});
+        }
+        return found;
+    }
+
     const candidates = nodes.filter(n => {
         const r = n.getBoundingClientRect();
         const style = getComputedStyle(n);
@@ -330,27 +376,19 @@ _DISCOVER_JS = r"""
         // still unclickable because something else (an open menu panel, a
         // modal backdrop) is stacked on top of it at its own coordinates --
         // e.g. saucedemo's hamburger button stays visible after the side
-        // menu opens, but the menu panel now covers it. Ask the browser what
-        // element actually sits at the candidate's own center point. Only
-        // meaningful for elements actually within the current viewport --
-        // elementFromPoint can't assess a point outside it, so below/above-
-        // fold elements are assumed not occluded (Playwright's own click
-        // will scroll to them and raise a real error if something's wrong).
-        const inViewport = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-        let occluded = false, atPoint = null;
-        if (inViewport) {
-            const left = Math.max(r.left, 0), right = Math.min(r.right, vw);
-            const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, vh);
-            const cx = (left + right) / 2, cy = (top + bottom) / 2;
-            atPoint = deepElementFromPoint(cx, cy);
-            occluded = !atPoint || !(n.contains(atPoint) || atPoint.contains(n));
-        }
-        // Applies regardless of inViewport above -- see
-        // findBlockingOverlay's own comment for why the on-screen-only
-        // check above can't catch this on its own.
-        if (blockingOverlay && !blockingOverlay.contains(n)) {
-            occluded = true;
-        }
+        // menu opens, but the menu panel now covers it. This decides only
+        // whether it is CLICKED: a covered control is still part of the
+        // state's fingerprint. Uncovered where it stands, or else scrolled
+        // to the middle (a sticky header over it, or a part of a scrolling
+        // box out of view, is no obstacle to a click) -- so the answer does
+        // not follow where the page happens to be scrolled.
+        const behindOverlay = !!(blockingOverlay && !blockingOverlay.contains(n));
+        let cover = coverAt(n);
+        if (!behindOverlay && (!cover || cover.covered)) cover = coverAtCentre(n) || cover;
+        const atPoint = cover ? cover.atPoint : null;
+        // Behind a full-page overlay nothing is reachable at any position
+        // -- see findBlockingOverlay's own comment.
+        const occluded = behindOverlay || !!(cover && cover.covered);
         // Extra signals for classifying *what kind* of menu a toggle opens
         // (hamburger / sidebar / dropdown / ...), since a lot of UI
         // libraries encode that in the id/class rather than ARIA. Where a
@@ -373,6 +411,7 @@ _DISCOVER_JS = r"""
             ['alt', (n.querySelector('img[alt]') || {}).alt], ['title', n.getAttribute('title')],
         ].find(([, v]) => v) || ['text', ''];
         return {
+            ...regionFlags(n),
             tag: n.tagName.toLowerCase(),
             dataTest: n.getAttribute('data-test') || n.getAttribute('data-testid') || '',
             id: n.id || '',
@@ -396,6 +435,7 @@ _DISCOVER_JS = r"""
             type: (n.getAttribute('type') || '').toLowerCase(),
             inForm: !!closestFormLike(n), formKind: formKindOf(n), formTarget: formTargetOf(n),
             occluded: occluded,
+            behindOverlay: behindOverlay,
             occludedBy: occluded
                 ? (atPoint ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60)
                             : (blockingOverlay ? 'a full-page overlay/modal (' + blockingOverlay.tagName + ')' : ''))
@@ -477,6 +517,7 @@ _DISCOVER_JS = r"""
         const ariaDisabled = el.getAttribute('aria-disabled') === 'true'
             || DISABLED_RE.test(cls) || style.pointerEvents === 'none';
         return {
+            ...regionFlags(el),
             role: replayRole(el),
             textIndex: textIndex(el, fullFirstBlockText(el.innerText || '') || firstBlockText(el.innerText || '')),
             tag: el.tagName.toLowerCase(),
@@ -497,6 +538,7 @@ _DISCOVER_JS = r"""
             // above -- a div-as-button element behind an open modal is
             // just as unreachable as an <a>/<button> would be.
             occluded: !!(blockingOverlay && !blockingOverlay.contains(el)),
+            behindOverlay: !!(blockingOverlay && !blockingOverlay.contains(el)),
             occludedBy: (blockingOverlay && !blockingOverlay.contains(el))
                 ? ('a full-page overlay/modal (' + blockingOverlay.tagName + ')') : '',
             className: cls.slice(0, 120),
@@ -562,6 +604,7 @@ _DISCOVER_JS = r"""
                 type: 'select-option',
                 inForm: !!closestFormLike(s), formKind: formKindOf(s), formTarget: formTargetOf(s),
                 occluded: false, occludedBy: '',
+                ...regionFlags(s),
                 className: (s.className || '').toString().slice(0, 120),
                 ariaLabel: s.getAttribute('aria-label') || '',
                 ariaHasPopup: '', ariaExpandedSet: false,
@@ -651,6 +694,7 @@ _DISCOVER_JS = r"""
             type: 'radio-choice',
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
+            ...regionFlags(el),
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -679,6 +723,7 @@ _DISCOVER_JS = r"""
             type: 'checkbox-toggle',
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
+            ...regionFlags(el),
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -734,6 +779,7 @@ _DISCOVER_JS = r"""
             type: role === 'radio' ? 'role-radio-choice' : 'role-checkbox-toggle',
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
+            ...regionFlags(el),
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -778,6 +824,7 @@ _DISCOVER_JS = r"""
             type: 'role-tab-choice',
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
+            ...regionFlags(el),
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -911,6 +958,7 @@ _DISCOVER_JS = r"""
     return {
         candidates, pool, legacyUnclassified, selects, radios, checkboxes, roleControls,
         validationSignals, captchaSignals: Array.from(captchaSignals),
+        regionStats: {data: dataSel.map(regionStat), noClick: noClickSel.map(regionStat)},
     };
 }
 """
@@ -1322,12 +1370,19 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         return None, None
     seen.add(signature)
     label = el["text"] or el["dataTest"] or stable_id or el["tag"]
+    locatable = bool(el.get("dataTest") or stable_id or el.get("href") or el.get("text"))
     if el.get("occluded"):
-        return None, {
+        occ = {
             "label": describe_action(el, None),
             "reason": f"obstructed by another element ({el.get('occludedBy') or 'unknown'}) at click point",
         }
-    if not (el.get("dataTest") or stable_id or el.get("href") or el.get("text")):
+        # Covered is not clicked, but it is still on the page: it counts in
+        # the state's fingerprint (not behind a full-page overlay, where the
+        # page under it is out of play).
+        if locatable and not el.get("behindOverlay"):
+            occ["counted"] = SimpleNamespace(signature=signature, selector=json.dumps(el))
+        return None, occ
+    if not locatable:
         # build_locator()'s only remaining option for THIS element would be
         # page.get_by_text(el["text"], exact=True) with an EMPTY string --
         # found on a real crawl (alternateqa.com, an icon-only button with
@@ -1420,8 +1475,8 @@ ALERT_APPEAR_MS = 1500
 
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                          exclude_patterns: list[str] | None = None,
-                         excursion_domains: list[str] | None = None, block_forms: bool = False, form_allowed=None
-                         ) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
+                         excursion_domains: list[str] | None = None, block_forms: bool = False, form_allowed=None,
+                         regions=None) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
     """Returns (candidates, occluded, unclassified, disabled, validation_signals,
     captcha_signals). `excursion_domains` is passed straight through to
     every classify() call -- see its own docstring for what it does.
@@ -1487,17 +1542,25 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     legacy_unclassified_raw: list[dict] = []
     validation_signals: list[str] = []
     captcha_signals: list[str] = []
+    scrolled_to = None
+    if len(page.frames) > 1:
+        try:
+            scrolled_to = page.evaluate("() => [window.scrollX, window.scrollY]")
+        except Exception:
+            pass
     for frame in page.frames:
         try:
             frame.evaluate(_ALERTS_APPEARED_JS, ALERT_APPEAR_MS)
         except Exception:
             pass  # the wait is a courtesy: the frame is still read below
         try:
-            payload = frame.evaluate(_DISCOVER_JS)
+            payload = frame.evaluate(_DISCOVER_JS, regions.js_arg() if regions is not None else None)
         except Exception:
             continue  # a torn-down or not-yet-loaded frame -- skip it, not fatal to the rest
         is_main = frame == page.main_frame
         frame_url = "" if is_main else frame.url
+        if regions is not None:
+            regions.note_matches(payload.get("regionStats"))
         for key in ("candidates", "selects", "radios", "checkboxes", "roleControls"):
             for el in payload.get(key, []):
                 if frame_url:
@@ -1516,6 +1579,11 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
         if is_main:
             pool = payload["pool"]
             legacy_unclassified_raw = payload.get("legacyUnclassified", [])
+    if scrolled_to is not None:
+        try:
+            page.evaluate("([x, y]) => window.scrollTo({left: x, top: y, behavior: 'instant'})", scrolled_to)
+        except Exception:
+            pass
 
     unclassified: list[dict] = []
     promoted: list[tuple[dict, str, bool]] = []
@@ -1542,6 +1610,20 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     for el, via, is_choice in formal + promoted:
         cand, occ = _build_candidate(el, via, current_domain, allowed_domains, exclude_patterns, seen,
                                       is_choice=is_choice, excursion_domains=excursion_domains)
+        if regions is not None and (cand is not None or occ is not None):
+            regions.note_control(el)
+        if el.get("dataRegion"):
+            # Its signature stays out of the state's fingerprint (a data region); it is still explored, last.
+            if cand is not None:
+                cand.in_data_region = True
+            if occ is not None:
+                occ.pop("counted", None)
+        if cand is not None and el.get("noClick"):
+            # Never clicked, but on the page: counts in the fingerprint like a covered control, unless it is data.
+            names = ", ".join(repr(regions.no_click[i]) for i in el["noClick"]) if regions is not None else ""
+            occluded.append({"label": describe_action(el, None), "reason": f"in a no_click_region ({names})",
+                             **({} if el.get("dataRegion") else {"counted": cand})})
+            continue
         if cand is not None:
             if block_forms and cand.risk == Risk.SAFE:
                 why = structural_form_risk(el, form_allowed)
@@ -2665,17 +2747,24 @@ _OCCLUSION_CHECK_JS = """(el) => {
         }
         return n;
     }
-    const r = el.getBoundingClientRect();
     const vw = window.innerWidth || document.documentElement.clientWidth;
     const vh = window.innerHeight || document.documentElement.clientHeight;
-    const inViewport = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-    if (!inViewport) return {occluded: false, blocker: ''};
-    const left = Math.max(r.left, 0), right = Math.min(r.right, vw);
-    const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, vh);
-    const cx = (left + right) / 2, cy = (top + bottom) / 2;
-    const atPoint = deepElementFromPoint(cx, cy);
-    const occluded = !atPoint || !(el.contains(atPoint) || atPoint.contains(el));
-    return {occluded, blocker: (occluded && atPoint) ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60) : ''};
+    function look() {
+        const r = el.getBoundingClientRect();
+        const inViewport = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+        if (!inViewport) return {occluded: false, blocker: ''};
+        const left = Math.max(r.left, 0), right = Math.min(r.right, vw);
+        const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, vh);
+        const atPoint = deepElementFromPoint((left + right) / 2, (top + bottom) / 2);
+        const occluded = !atPoint || !(el.contains(atPoint) || atPoint.contains(el));
+        return {occluded, blocker: (occluded && atPoint) ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60) : ''};
+    }
+    const first = look();
+    if (!first.occluded) return first;
+    // Under a sticky header, or out of a scrolling box's view: as at
+    // discovery, judged in the middle. Left there, so the click lands.
+    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    return look();
 }"""
 
 

@@ -26,9 +26,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from . import project_state
+from . import project_state, unreached
 from .identity import flow_identity
-from .models import FlowStatus
+from .models import INCOMPLETE_RUN, FlowStatus
 from .project_state import FlowRecord, Observation, ProjectState
 
 TEXT_SIMILARITY_MIN = 0.6
@@ -60,8 +60,10 @@ class RebasePlan:
     restored: list = field(default_factory=list)        # FlowRecord of an earlier orphan, in the run again
     added: list = field(default_factory=list)           # Observation not in the state yet
     dropped: list = field(default_factory=list)         # FlowRecord with no operator decision, not in the run
+    unreached: list = field(default_factory=list)       # (FlowRecord, limit): not in the run because a limit kept it from them
     orphaned: list = field(default_factory=list)        # OrphanPlan
     still_orphans: list = field(default_factory=list)   # FlowRecord
+    incomplete: str = ""                                # which budget cut the run, "" when none
 
     @property
     def refused(self) -> bool:
@@ -88,6 +90,15 @@ class RebasePlan:
         lines.append(f"  new in the baseline: {len(self.added)} identities")
         total = len(self.kept) + len(self.restored) + len(self.added)
         lines.append(f"  = {total} identities in the new baseline (kept + restored + new; every identity of the run)")
+        if self.unreached:
+            kept_links = sum(1 for r, _ in self.unreached if r.tcms_id)
+            lines.append(f"  kept, not reached in this run: {len(self.unreached)} identities ({kept_links} with a TCMS "
+                         "link), left as they were: a limit kept the run from them, so they are not dropped, and "
+                         "they will read as not reached, not missing")
+            for r, limit in self.unreached[:EXAMPLES]:
+                lines.append(f"      {r.identity}  [{limit}]  {r.last_seen_summary or '(no summary)'}")
+            if len(self.unreached) > EXAMPLES:
+                lines.append(f"      ... and {len(self.unreached) - EXAMPLES} more")
         lines.append(f"  dropped (seen only): {len(self.dropped)} identities, no operator decision on them")
         for r in self.dropped[:EXAMPLES]:
             lines.append(f"      {r.identity}  {r.last_seen_summary or '(no summary)'}")
@@ -98,6 +109,8 @@ class RebasePlan:
             lines.append("    " + _orphan_line(o.record))
             lines += [f"        candidate {c['identity']}: {c['detail']} [{c['source']}]" for c in o.candidates] \
                 or ["        candidates: none"]
+        if self.incomplete and not self.refused:
+            lines.append(f"  {INCOMPLETE_RUN.upper()}: {self.incomplete}. What it did not reach is kept, not dropped.")
         if self.still_orphans:
             lines.append(f"  still orphans from before: {len(self.still_orphans)} (flowscout state orphans)")
         return "\n".join(lines)
@@ -127,7 +140,7 @@ def make_plan(state: ProjectState, run, run_dir: str, *, state_exists: bool = Tr
               allow_unknown_build: bool = False) -> RebasePlan:
     observations = project_state.observations(run)
     variant = project_state.variant_of(run.config)
-    plan = RebasePlan(project=run.project, variant=variant, run_dir=str(run_dir), run_id=Path(run_dir).name,
+    plan = RebasePlan(incomplete=" and ".join(run.budget_stops()), project=run.project, variant=variant, run_dir=str(run_dir), run_id=Path(run_dir).name,
                       built_by=getattr(run, "built_by", None) or {}, start_url=run.start_url,
                       scope=project_state.scope_of(run.config), n_states=len(run.states), observations=observations)
     _check_run(plan, state, run, state_exists, allow_other_start_url, allow_unknown_build)
@@ -138,6 +151,8 @@ def make_plan(state: ProjectState, run, run_dir: str, *, state_exists: bool = Tr
     for identity, rec in state.flows.items():
         if identity in new_by_id:
             plan.kept.append(rec)
+        elif unreached.why_not_reached(rec, run):
+            plan.unreached.append((rec, unreached.why_not_reached(rec, run)))
         elif _decided(rec):
             plan.orphaned.append(OrphanPlan(rec, candidates_for(rec, observations, tcms_matches or {})))
         else:
@@ -265,10 +280,12 @@ def apply_plan(plan: RebasePlan, state: ProjectState) -> Optional[Path]:
     carried = {**state.orphans, **state.flows}
     for o in plan.observations:
         rec = fresh.record_seen(o.identity, plan.run_id, o.content_hash, o.summary, o.persona, o.end_url_pattern,
-                                o.mutations)
+                                o.mutations, o.steps)
         old = carried.get(o.identity)
         if old is not None:
             rec.tcms_id, rec.confirmed_at, rec.approved_for_codegen = old.tcms_id, old.confirmed_at, old.approved_for_codegen
+    for rec, _limit in plan.unreached:
+        fresh.flows[rec.identity] = FlowRecord(**asdict(rec))
     for o in plan.orphaned:
         rec = FlowRecord(**asdict(o.record))
         rec.orphaned_by, rec.orphaned_at, rec.candidates = plan.run_id, now, o.candidates

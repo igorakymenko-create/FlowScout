@@ -414,6 +414,56 @@ element to the page can move the click.
 report (`state_recorded: false`) and records nothing: every file of `projects/<slug>/` stays byte for byte as it was.
 It cannot be combined with `--no-state` (which compares nothing).
 
+## A run that a limit cut
+
+When `max_flows` or `max_states` stops the walk, the run is incomplete and every
+report of it says so: "incomplete run — missing flows were not checked".
+Baseline flows it did not find are `not_reached`, never `missing`. Raise the limit
+until the walk ends on its own.
+
+A flow absent because of any other limit (`max_breadth_per_state`, `max_depth`,
+`max_states`, the excursion depth, the sampling of a long choice group, the repeat
+cap) is `not_reached` as well, named with the limit. It is decided from what the run
+recorded as withheld, not guessed: the baseline flow's steps are walked along what the
+run did, and the first step it did not take must have been withheld because of a
+limit. A flow the site no longer offers, or one withheld for another reason (a
+mutating action, an excluded pattern), stays `missing`. `state rebase` keeps what a
+run did not reach, with its TCMS link, instead of dropping it.
+
+## What a state is, and what gets clicked
+
+A state is the page's address and the controls on it, wherever the page happens to
+be scrolled. A control covered by something else (an open menu panel, a pinned bar)
+still counts; only a full-page overlay takes what is behind it out. Whether a
+control is **clicked** is a separate question: if it is covered where it stands, it
+is scrolled to the middle and judged there, and listed as obstructed only if it is
+still covered. Content that appears only after scrolling (lazy or infinite loading)
+is not covered by this.
+
+## Regions of a page that hold data
+
+A feed, other visitors' records, a block the site picks at random: such controls
+change from one visit to the next, take places of `max_breadth_per_state` and split
+one page into many states. Name them by hand, with CSS selectors (never guessed):
+
+```json
+"data_regions": ["#activity-feed", ".recommended"],
+"no_click_regions": ["table.records"]
+```
+
+The two settings are separate, and one does not imply the other.
+
+- `data_regions`: the controls inside stay **out of the fingerprint**, and are
+  explored **after every other control** of their state. They are still clicked
+  (a record opened from a list is still a flow).
+- `no_click_regions`: the controls inside are **not clicked**, and are listed as
+  skipped with that reason. They stay part of the fingerprint, unless they are in a
+  data region too. This loses coverage; say it only when you mean it.
+
+The report and the console say how many elements each selector matched and how many
+controls it took, and warn about a selector that matched nothing in the whole run (or
+is not valid CSS). Without these keys nothing changes.
+
 ## A login check, where a baseline cannot hold
 
 Some sites change what a crawl finds by themselves: `configs/orangehrm-demo.json`

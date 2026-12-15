@@ -14,7 +14,7 @@ from .dotenv import load_dotenv
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from . import run_notes
 from . import verify as verify_mod
-from .models import ChangeReport, GapAnalysis, RunResult
+from .models import INCOMPLETE_RUN, ChangeReport, GapAnalysis, RunResult
 from .report import render_html
 from .tcms import load_tcms_csv
 
@@ -58,6 +58,14 @@ def _finish_run(run: RunResult, args) -> None:
     print(f"[flowscout] done: {s['states_discovered']} states, {s['flows_total']} flows "
           f"({s['flows_unique']} unique / {s['flows_duplicate']} duplicate / {s['flows_blocked']} blocked), "
           f"{s['checkpoints']} checkpoints, {s['skipped_candidates']} actions withheld", file=sys.stderr)
+    if run.regions:
+        from .regions import unmatched
+        for kind, items in run.regions.items():
+            print(f"[flowscout] {kind}: " + "; ".join(f"{r['selector']!r} matched {r['matched']}, {r['controls']} controls "
+                                                       f"in {r['states']} states" for r in items), file=sys.stderr)
+        for name in unmatched(run.regions):
+            print(f"[flowscout] WARNING: region selector {name!r} matched nothing in this run (or is not a valid "
+                  "selector)", file=sys.stderr)
     if run.run_status != "complete":
         print(f"[flowscout] RUN DID NOT FINISH -- {run.run_status}", file=sys.stderr)
     if run.guard is not None and run.guard.report_line():
@@ -75,6 +83,8 @@ def _finish_run(run: RunResult, args) -> None:
     stopped = run.run_status != "complete"
     no_state = bool(getattr(args, "no_state", False))
     state_readonly = bool(args.state_readonly)         # no default: a missing flag must fail, not quietly record
+    if run.budget_stops():
+        print(f"[flowscout] {INCOMPLETE_RUN.upper()} (stopped at {' and '.join(run.budget_stops())})", file=sys.stderr)
     changes = None if stopped or no_state else detect_changes(run, gap)
     if changes is not None and state_readonly:
         changes.state_recorded = False
@@ -91,7 +101,10 @@ def _finish_run(run: RunResult, args) -> None:
         cs = changes.summary()
         print(f"[flowscout] change detection: {cs['new']} new ({cs['new_matched']} already match a "
               f"test case), {cs['changed']} changed ({cs['changed_confirmed']} confirmed), "
-              f"{cs['missing']} missing ({cs['missing_confirmed']} confirmed)"
+              + (f"{cs['not_reached']} not reached ({cs['not_reached_confirmed']} confirmed)" if changes.incomplete
+                 else f"{cs['missing']} missing ({cs['missing_confirmed']} confirmed)"
+                 + (f", {cs['not_reached']} not reached by a limit ({cs['not_reached_confirmed']} confirmed)"
+                    if cs["not_reached"] else ""))
               + (f" -- {changes.environment_mismatch}" if changes.environment_mismatch else ""), file=sys.stderr)
     if changes is not None and changes.builder_note:
         print(f"[flowscout] change detection: NOTE: {changes.builder_note}", file=sys.stderr)
