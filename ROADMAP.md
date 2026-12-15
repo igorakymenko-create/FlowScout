@@ -9489,3 +9489,21 @@ Not decided (stay `missing`): a block that is not a limit (challenge page, error
 is mixed with other withholding, a record with a summary cut at 200 characters and no `steps`, past the cut.
 13 + 1 tests (`tests/test_not_reached.py`, a fixture per limit, the negative cases: a page the site lost, an excluded
 pattern); 16 mutations, all killed. Two run stubs of other tests lacked `from_fp` (fixed).
+
+### (3) amfit rebased, and (4) the-internet: expectations, written before the runs (2026-12-15)
+
+amfit: byte copy `D:\Games\Mod\FlowScout-review\noise-2026-12-14\amfit-before-apply`, `state rebase --apply` from
+`noise-2026-12-14/amfit` (e0667f3): 26 kept, 1 new, **1 kept as not reached** (`/ru/faq`, `max_breadth_per_state`),
+0 dropped, old file as `state.json.before-rebase-20261215T080528`.
+**Why 62 → 56 states and 141 → 126 flows:** 7 states of the baseline run are gone: the 6 duplicate states of `/en/faq`
+(they differed only in which question sat under the sticky header, which the new fingerprint ignores) and the
+`/ru/faq` state, which was only ever reached from those duplicates (the "RU" button is beyond the 8 clicks of the one
+`/en/faq` state); 1 is new (`/ua/faq`, see above). 20 of the 141 flows went through the gone states; the net is −15
+because the walk also took other routes.
+**Expected from the check** (`--state-readonly`, current code): 0 new / 0 changed / 0 missing / **1 not reached
+(`max_breadth_per_state`)**; 56 states, 126 flows; no "incomplete run" banner (breadth is scope, not a budget).
+
+the-internet at `max_flows` 200, `max_states` 60 (scratch config, `--state-readonly`): the walk ends on its own (7
+states, the baseline cut it at 25 flows); the 7 baseline identities are all found; 0 missing; whatever the cut hid
+shows up as new identities (count unknown before the run); some `changed` are possible (a shorter route found). A
+rebase only if identities changed, every difference explained.
