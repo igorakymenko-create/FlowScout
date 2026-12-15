@@ -8,8 +8,8 @@
   "limits": {
     "max_depth": 2,
     "max_breadth_per_state": 10,
-    "max_states": 20,
-    "max_flows": 25
+    "max_states": 60,
+    "max_flows": 200
   },
   "allow_mutating": false,
   "allowed_domains": [

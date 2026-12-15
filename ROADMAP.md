@@ -9507,3 +9507,23 @@ the-internet at `max_flows` 200, `max_states` 60 (scratch config, `--state-reado
 states, the baseline cut it at 25 flows); the 7 baseline identities are all found; 0 missing; whatever the cut hid
 shows up as new identities (count unknown before the run); some `changed` are possible (a shorter route found). A
 rebase only if identities changed, every difference explained.
+
+### Results (2026-12-15)
+
+**amfit, checked from `main`-line code (cf77ed0), `--state-readonly`:** as expected. 0 new / 0 changed / 0 missing /
+**1 not reached (`max_breadth_per_state`)**: the `/ru/faq` flow, kept in the baseline; 56 states, 126 flows (32 unique,
+56 duplicate, 38 blocked); no incomplete-run banner. 620 s. Project folder unchanged.
+
+**the-internet at `max_flows` 200 / `max_states` 60:** the walk ended on its own: 10 states, 34 flows, 164 s (before:
+7 states, cut at 25 flows). **Identities changed, so rebased** (the reviewer's condition). Differences:
+- 4 new, all pages the 25-flow cut hid: "Autocomplete", "Basic Auth", "Broken Images", "Browser Permissions" (3 new
+  states: `/basic_auth`, `/broken_images`, `/permissions`).
+- 1 changed, `Open "Advanced Iframes" > Open "The Internet: home"` → `... "Browser Permissions" > ...`: not a change of the
+  site. Every `X > home` flow has the same identity (same end page, no mutations) and the record keeps the last of
+  them, which with a longer walk is another one. **Noted, not changed:** an identity shared by many flows reads
+  "changed" whenever the walk gets longer or shorter.
+- 0 missing. The other ~34 links of the home page are not reached for `max_breadth_per_state` 10 (declared scope;
+  recorded as withheld, no banner). The 6 old "Skip to content" step errors are 8 now (one per extra page); unchanged
+  in kind.
+`configs/the-internet.json`: `max_states` 20 → 60, `max_flows` 25 → 200 (the measured values; the baseline records the
+limits).
