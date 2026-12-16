@@ -10181,3 +10181,17 @@ baseline already has; saucedemo's five were four sort options and one `Add to ca
 expected (those signatures had been clicked elsewhere). The pass costs about 2.5 s a control: replay as the
 return is not slow enough to reopen the tiered return. Turning it on for a project means taking its new
 identities into the baseline (dry run and a byte copy first).
+
+**Igor's decisions (2026-12-16).** `limits.second_pass` on in the three project configs; rebase per project
+(dry run, Igor confirms, byte copy, apply, verify). `the-internet-wide.json` (option C) is cancelled: the
+second pass covers 51 of 66. Push `second-pass`; after the merge, code-hash checks. The two prediction misses
+of the second pass and their causes are in the measurement above.
+
+**Rebase dry run** (from the measured runs, nothing written): the-internet 11 kept + 51 new = 62, amfit 13
+kept + 0, saucedemo 33 kept + 5 = 38; none dropped, none orphaned.
+
+**What the-internet's remaining 15 would cost** (an estimate, not run): all 15 are home-page links left by
+`max_states` 60 (Shadow DOM ... WebSocket). `max_states` 80 holds them; the walk itself uses 10 states, so it
+does not change. About 2.5 s a control: run about 229 -> 270 s, more if the pages named `Slow Resources` and
+`Slow & Failing API` are as slow as their names (up to about 320 s). About 15 more identities (every one of
+the 51 was a new state of its own), 66 new instead of 51. Igor decides.

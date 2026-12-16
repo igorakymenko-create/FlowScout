@@ -9,7 +9,8 @@
     "max_depth": 2,
     "max_breadth_per_state": 10,
     "max_states": 60,
-    "max_flows": 200
+    "max_flows": 200,
+    "second_pass": true
   },
   "allow_mutating": false,
   "allowed_domains": [
