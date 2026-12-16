@@ -868,6 +868,15 @@ def _skipped_html(run: RunResult) -> str:
     </table>"""
 
 
+def _in_place_html(run: RunResult) -> str:
+    if not run.in_place:
+        return ""
+    reused, differed = run.in_place.get("reused", 0), run.in_place.get("differed", 0)
+    return (f'<p class="subhead"><b>Page already in place:</b> {reused} step(s) of the walk started on the page '
+            f'left open by the one before, {run.in_place.get("steps_not_replayed", 0)} step(s) not replayed; '
+            f'{differed} time(s) the open page no longer matched and the path was replayed from the start.</p>')
+
+
 def _anchor_clicks_html(run: RunResult) -> str:
     if not run.anchor_clicks:
         return ""
@@ -1916,6 +1925,7 @@ a {{ color: var(--accent); }}
   <p class="subhead">Actions the crawler discovered but never clicked, and why. This is the audit trail proving the risk policy held for the whole run.</p>
   <div class="table-scroll">{skipped_html}</div>
   {_anchor_clicks_html(run)}
+  {_in_place_html(run)}
 
   <h2>Checkpoints</h2>
   <p class="subhead">Events that would page a human operator in the full product: unexpected errors, and replay landing somewhere other than expected.</p>

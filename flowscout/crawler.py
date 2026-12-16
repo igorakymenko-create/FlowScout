@@ -487,8 +487,48 @@ def _judge(outcome, signals_after: list, fp: str, t: Transition) -> tuple[str, s
     return classify(outcome.effect, _kept_redacted(new, outcome), bool(t.from_fp) and fp != t.from_fp)
 
 
+class _OpenPage:
+    """The page the walk's last trial ended on, kept open: when the next trial starts from the path just walked,
+    there is nothing to replay. Only that case: the walk never navigates this page back to an earlier state."""
+
+    def __init__(self):
+        self.context = self.page = None
+        self.path: list[Transition] = []
+
+    def is_at(self, path: list[Transition]) -> bool:
+        return (self.page is not None and len(path) == len(self.path)
+                and all(a is b for a, b in zip(path, self.path)))
+
+    def keep(self, context, page, path: list[Transition]) -> None:
+        self.close()
+        self.context, self.page, self.path = context, page, list(path)
+
+    def hand_over(self):
+        held = self.context, self.page
+        self.context = self.page = None
+        return held
+
+    def close(self) -> None:
+        context, _ = self.hand_over()
+        if context is not None:
+            try:
+                context.close()
+            except Exception:
+                pass        # a lost browser is told by whatever uses it next; this page is not needed any more
+
+
+def _still_at(open_page: "_OpenPage", config: dict, run: RunResult, fp: str) -> bool:
+    """The open page is read again, as after a replay: only the fork's own fingerprint lets the trial start there."""
+    try:
+        scratch = RunResult(project=run.project, start_url=run.start_url, config=run.config)
+        return _discover_state(open_page.page, config["allowed_domains"], scratch)[0] == fp
+    except Exception:
+        return False
+
+
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict,
-              step_log: "list[StepObservation] | None" = None) -> "PathResult | None":
+              step_log: "list[StepObservation] | None" = None,
+              open_page: "_OpenPage | None" = None) -> "PathResult | None":
     """Execute `path` from a fresh, isolated browser context (fresh
     cookies/localStorage -- no leakage between DFS branches). Returns
     (fp, url_pattern, title, candidates, last_fill_summary, unclassified,
@@ -558,8 +598,22 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     crashing the whole crawl or silently falling back to an
     unauthenticated context with no signal that happened at all."""
     storage_state = config.get("storage_state")
+    mock_clock = config.get("mock_clock")
+    in_place = False                                   # the trial starts on the page the walk already has open
+    # (a mock clock is installed per page and advanced once: a run with one replays every time)
+    if open_page is not None and path and not mock_clock and open_page.is_at(path[:-1]):
+        in_place = _still_at(open_page, config, run, path[-1].from_fp)
+        key = "reused" if in_place else "differed"
+        run.in_place[key] = run.in_place.get(key, 0) + 1
+        if in_place:
+            run.in_place["steps_not_replayed"] = run.in_place.get("steps_not_replayed", 0) + len(path) - 1
     try:
-        context = guarded_context(browser, config, run_guard_for(run, config), storage_state)
+        if in_place:
+            context, page = open_page.hand_over()
+        else:
+            if open_page is not None:
+                open_page.close()
+            context = guarded_context(browser, config, run_guard_for(run, config), storage_state)
     except Exception as exc:
         _raise_if_browser_gone(browser, path, run, "creating a browser context")
         run.checkpoints.append(Checkpoint(
@@ -568,7 +622,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             detail=str(exc)[:1200],
         ))
         return None
-    page = context.new_page()
+    if not in_place:
+        page = context.new_page()
     guard = guard_of(context)
     if guard is None:                  # every context of the project is made by network_guard.new_context
         raise RuntimeError("a browser context without its network guard")
@@ -593,7 +648,6 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     # touches server-side time-gating (a real timestamp checked in the
     # app's own backend) -- genuinely unreachable from outside the
     # browser, not something any client-side mechanism can address.
-    mock_clock = config.get("mock_clock")
     if mock_clock:
         try:
             start_at = mock_clock.get("start_at")
@@ -635,9 +689,11 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     action_timeout_ms = config.get("limits", {}).get("action_timeout_ms", 8000)
     api_wait_ms = api_wait_ms_from(config)
     stable_quiet_ms = stable_quiet_ms_from(config)
+    ended_well = False
     try:
         try:
-            page.goto(config["start_url"], wait_until="load")
+            if not in_place:
+                page.goto(config["start_url"], wait_until="load")
         except Exception as exc:
             # Found live, not assumed: this specific page.goto() -- unlike
             # every step inside the loop below -- ran completely outside
@@ -657,7 +713,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 detail=str(exc)[:1200],
             ))
             return None
-        page.wait_for_timeout(200)
+        if not in_place:
+            page.wait_for_timeout(200)
         if mock_clock and mock_clock.get("fast_forward"):
             try:
                 page.clock.fast_forward(_parse_clock_duration(mock_clock["fast_forward"]))
@@ -670,6 +727,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 ))
                 return None
         for i, t in enumerate(path):
+            if in_place and i < len(path) - 1:
+                continue                               # already done: the page is where they led
             el_meta = json.loads(t.replay_meta)
             try:
                 is_final = i == len(path) - 1
@@ -769,6 +828,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             validation_signals = _kept_redacted(validation_signals, last_outcome)
         validation_errors = "; ".join(validation_signals)
         captcha_detected = "; ".join(captcha_signals)
+        ended_well = True
         return PathResult(
             fp=fp, url_pattern=url_pattern, raw_url=raw_url, title=title, candidates=candidates,
             fill_summary=last_fill_summary, unclassified=unclassified, disabled=disabled,
@@ -783,7 +843,10 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             focused_first=last_outcome.focused_first if last_outcome is not None else False)
     finally:
         try:
-            context.close()
+            if open_page is not None and ended_well:
+                open_page.keep(context, page, path)
+            else:
+                context.close()
         except Exception:
             # A context that cannot be closed because the BROWSER is gone must not replace what this call was doing
             # (it would turn an interrupted run into a plain exception, or into a normal-looking return); with the
@@ -1019,13 +1082,22 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
     return idxs
 
 
-def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_name: str,
+def _run_dfs(*args, **kwargs) -> "str | None":
+    """_walk_stack (the DFS) with one page it may keep open between a trial and the next one below it."""
+    open_page = _OpenPage()
+    try:
+        return _walk_stack(*args, open_page=open_page, **kwargs)
+    finally:
+        open_page.close()
+
+
+def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, persona_name: str,
              stack: list[_Frame], next_flow_id: list[int],
              max_depth: int, max_breadth: int, max_states: int, max_flows: int,
              max_action_repeat: int, allow_mutating: bool,
              states_before: int, flows_before: int, show_persona_suffix: bool,
              seq_to_flow_id: dict[tuple, int], revisit_history: set[str],
-             origin_note: str = "", stop_when=None) -> "str | None":
+             origin_note: str = "", stop_when=None, open_page: "_OpenPage | None" = None) -> "str | None":
     """The DFS loop itself -- extracted (Aug 2026) so crawl()'s own
     per-persona pass and resume_flow()'s targeted continuation from a
     single already-BLOCKED flow can share it instead of duplicating the
@@ -1269,7 +1341,7 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
                             risk_reason=candidate.risk_reason, replay_meta=candidate.selector,
                             is_choice=candidate.is_choice,
                             anchor_target_missing=candidate.anchor_target_missing)
-        result = _run_path(browser, config, frame.path + [trial], run, credentials)
+        result = _run_path(browser, config, frame.path + [trial], run, credentials, open_page=open_page)
         if result is not None and _anchor_changed_nothing(trial, result, node.raw_url):
             # No flow: it would only repeat the page's own. The click was made, and is listed in the report.
             run.anchor_clicks.append({"state_fp": frame.fp, "label": trial.action_label})

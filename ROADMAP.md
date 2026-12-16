@@ -10115,3 +10115,13 @@ Predictions (from the instrumented runs of the estimate):
 | the-internet | 8 of 34 | about 17 s | about 15% |
 
 Baselines: 0 new / 0 changed / 0 missing on all three; 0 to few "differed".
+
+**Measured (2026-12-16, bd60837, clean worktree, `--state-readonly`, `projects/` unchanged).** As predicted:
+the-internet 34 -> 26 flows, amfit 58 -> 57, saucedemo 110; 0 new / 0 changed / 0 missing on all three (amfit
+locale check 0 failed; 2 switcher clicks needed a second click). The-internet needs no rebase for this branch.
+
+**"Page already in place": implemented (2026-12-16), before the measurement.** 18 mutations, all caught. My
+mistake on the way: a first mutation run was given a time limit shorter than it needs; stopping it left one
+mutant in `crawler.py`, found by checking every original line and restored before the run was repeated.
+The first commit attempt was refused: a test hands the console summary a stand-in run without the new field
+(the same kind of miss as with the focus fix); the summary now reads it with `getattr`.
