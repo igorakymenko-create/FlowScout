@@ -45,9 +45,8 @@ from urllib.parse import urlsplit
 
 from . import build_info
 from . import project_state as project_state_module
-from .identity import content_hash, flow_identity
 from .unreached import why_not_reached
-from .models import INCOMPLETE_RUN, ChangeEvent, ChangeReport, FlowStatus, GapAnalysis, RunResult
+from .models import INCOMPLETE_RUN, ChangeEvent, ChangeReport, GapAnalysis, RunResult
 
 
 def _domain(url: str) -> str:
@@ -91,13 +90,10 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
         if fc.status in ("covered", "partial") and fc.matched_tcms_id
     }
 
-    unique_flows = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
+    # One flow per identity, the same one whatever the length of the crawl (project_state.representatives).
     current: dict[str, tuple[str, int, str]] = {}
-    for f in unique_flows:
-        ident = flow_identity(f, run.states, getattr(run, "masker", None))
-        chash = content_hash(f, getattr(run, "masker", None))
-        summary = " > ".join(t.action_label for t in f.transitions)[:200]
-        current[ident] = (chash, f.id, summary)
+    for o in project_state_module.representatives(project_state_module.observations(run)):
+        current[o.identity] = (o.content_hash, o.flow_id, o.summary)
 
     # An identity that was an orphan and is found again is the same flow, not a new one: record_run() gives it back
     # its confirmation, and the report says so instead of listing it as "new".

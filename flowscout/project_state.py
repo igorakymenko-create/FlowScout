@@ -93,6 +93,21 @@ class Observation:
     end_url_pattern: str
     mutations: list
     steps: list = field(default_factory=list)
+    signatures: list = field(default_factory=list)      # the normalized action of each step: the order between flows
+    flow_id: int = 0
+
+
+def representatives(observations: list) -> list:
+    """One flow per identity, the same one whatever the order of the crawl or its length: the shortest, then the
+    first by the normalized actions of its steps. Many flows share an identity (every "X > home" ends on the same page
+    with the same mutations); the record keeps one of them, and "the last one the crawl happened to end with" made a
+    longer or shorter crawl read as "changed" with no change of the site. Identities keep the order they first appear in."""
+    best: dict = {}
+    for o in observations:
+        key = (len(o.steps), tuple(o.signatures))
+        if o.identity not in best or key < best[o.identity][0]:
+            best[o.identity] = (key, o)
+    return [o for _key, o in best.values()]
 
 
 def observations(run) -> list[Observation]:
@@ -107,7 +122,8 @@ def observations(run) -> list[Observation]:
             identity=flow_identity(flow, run.states, getattr(run, "masker", None)), content_hash=content_hash(flow, getattr(run, "masker", None)),
             summary=" > ".join(t.action_label for t in flow.transitions)[:200], persona=flow.persona,
             end_url_pattern=end.url_pattern if end else "unknown", mutations=sorted(mutating_signature_set(flow)),
-            steps=[t.action_label for t in flow.transitions]))
+            steps=[t.action_label for t in flow.transitions],
+            signatures=[getattr(t, "action_norm_signature", "") for t in flow.transitions], flow_id=flow.id))
     return out
 
 
@@ -251,7 +267,7 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
         state.baseline_built_by = now          # the first run of a new project is its baseline; never touched again
     state.last_built_by = now
     state.scope = scope_of(run.config)
-    for o in observations(run):
+    for o in representatives(observations(run)):
         orphan = state.orphans.pop(o.identity, None)
         if orphan is not None and o.identity not in state.flows:
             # The same identity is back: an exact match, not a guess. It returns with its confirmation.

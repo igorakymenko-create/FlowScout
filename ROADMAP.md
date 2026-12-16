@@ -9552,3 +9552,37 @@ invalid-selector condition made redundant by "matched nothing"; removed, and the
 by hand reproduce (not tried: that needs the operator to name the regions).
 
 The first commit attempt of item 2 was refused by the hook: a run stub in `tests/test_change_detection.py` lacked `regions` (third time a stub missed a new run field; the others were `budget_stops`, `from_fp`).
+
+## After the merge of noise-budget-and-scroll: verification from main (2026-12-15)
+
+Merge commit 0862ace, code hash `ecd91854ed77`; the baselines were last built by e0667f3 (`d2b741a6a999`; the-internet 066fd3e,
+`98f8edaf1204`), so one `--state-readonly` run per project was made from a clean detached worktree of 0862ace (byte copy of
+`projects/` taken first). Sites healthy (all four finished normally).
+
+| project | result |
+|---|---|
+| the-internet | 10 states, 34 flows; 0 new / 0 changed / 0 missing |
+| amfit | 56 states, 126 flows; 0 / 0 / 0 and 1 not reached by a limit (`/ru/faq`, max_breadth_per_state), as expected |
+| saucedemo | 21 states, 110 flows; 0 / 0 / 0 |
+| orangehrm-demo | login check PASS (4 pages reached) |
+
+Project folders compared with the byte copy afterwards: unchanged. **Baselines checked, no rebase, at merge commit 0862ace.**
+Mistake on the way: the first amfit run stopped at once (exit 2) because the clean worktree has no `.env.local` (the
+embeddings key); it was re-run with the file copied in unread and deleted afterwards. Not a result.
+
+## Deterministic representative (2026-12-15)
+
+Flows that share an identity (every "X > home") recorded the last one the crawl produced, so a longer or shorter crawl
+could read as `changed` with no change of the site. Now `project_state.representatives()` keeps, per identity, the flow
+with the fewest steps, then the first by its normalized action signatures (not by labels). Used by `record_run`,
+`apply_plan` (rebase) and `detect_changes`, so all three agree.
+Predicted before any run (approved by the reviewer): identities with several flows whose representative changes:
+amfit 1 of 27 (5 have several flows), saucedemo 2 of 33 (7), the-internet 1 of 11 (4; `home` becomes the direct
+`Open "The Internet: home"`). Old baselines read with the new code show exactly these as `changed`; after a rebase from the
+same runs: 0 / 0 / 0, and the same under a shorter or longer crawl.
+Tests: `tests/test_representative.py` (unit: shortest, then signatures, order independence; crawl fixture: recorded flow
+unchanged when the flows come in reverse order, shorter crawl no change, rebase records the same hashes). Mutations:
+5 tried, 4 killed (length ignored, signatures ignored, wrong comparison direction, longest instead of shortest); the
+survivor (`<` to `<=` on an exact tie) is equivalent: equal length and signatures give the same content hash.
+Stubs: `test_change_detection.py` and `test_build_hash.py` patched `flow_identity` in `change_detection`, which no longer
+uses it (it reads `observations()` from `project_state`); fixed there.

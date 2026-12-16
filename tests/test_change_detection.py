@@ -12,7 +12,7 @@ from flowscout.models import ChangeReport, FlowStatus, RunResult
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(project_state, "PROJECTS_DIR", tmp_path / "projects")
-    for mod in (change_detection, project_state):
+    for mod in (project_state,):      # change_detection reads observations() from project_state
         monkeypatch.setattr(mod, "flow_identity", lambda flow, states, masker=None: f"id-{flow.id}")
         monkeypatch.setattr(mod, "content_hash", lambda flow, masker=None: f"hash-{flow.id}")
     monkeypatch.setattr(project_state, "mutating_signature_set", lambda flow: frozenset())

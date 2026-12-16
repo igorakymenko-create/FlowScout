@@ -278,7 +278,7 @@ def apply_plan(plan: RebasePlan, state: ProjectState) -> Optional[Path]:
                          start_url=state.start_url or plan.start_url, baseline_built_by=plan.built_by,
                          last_built_by=plan.built_by, scope=plan.scope)
     carried = {**state.orphans, **state.flows}
-    for o in plan.observations:
+    for o in project_state.representatives(plan.observations):
         rec = fresh.record_seen(o.identity, plan.run_id, o.content_hash, o.summary, o.persona, o.end_url_pattern,
                                 o.mutations, o.steps)
         old = carried.get(o.identity)
