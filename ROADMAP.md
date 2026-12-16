@@ -10045,3 +10045,28 @@ many returns qualify and what time it saves.
 
 **Open item (small, from Igor):** a click on a same-page anchor that leaves the state unchanged should not
 create a flow; a `Skip to content` representative adds nothing.
+
+### Tiered return: estimate before the code (2026-12-16)
+
+Saved runs hold the order of trials but not what a step does to storage or where its requests go, so each site
+was crawled once more (`--no-state`, crawler code unchanged, functions wrapped from outside): storage before
+and after every trial's last step **in the same context**, and after each step the page was taken back
+(`history.back`, then `goto` the fork) and its fingerprint compared. A first pass compared storage across
+different fresh contexts and was wrong (per-context random ids read as changes); it is not used. One
+the-internet run did not load the site (30 s timeout) and is not used either.
+
+Non-GET: none to a counted host on any site (`events.backtrace.io`, `csp.withgoogle.com` are ignored).
+
+| | returns | qualify (storage unchanged) | reproduced by back / goto | trial time saved | of it "page already there" |
+|---|---|---|---|---|---|
+| saucedemo (868 s) | 89 | 80 | 25 / 12 | 367 s, 42% | 18% |
+| amfit (294 s) | 50 | 50 | 10 / 17 | 84 s, 29% | 11% |
+| the-internet (109 s) | 26 | 3 | 0 / 3 | 20 s, 18% | 16% |
+
+- "Page already there": the next trial starts where the previous one ended (the walk going down), so there is
+  nothing to return to. It was not in the design as a tier of its own and it needs no rule.
+- saucedemo 42% means about 14.5 -> 8.5 minutes, less than the design's 6-8. 43 of 89 returns still replay:
+  the fork has in-memory state (an open menu, the dynamic catalog) that back and goto do not bring back.
+- the-internet: `rack.session` is rewritten on every load, so the storage rule disqualifies 23 of 26. Ignoring
+  keys that a plain return rewrites would give 39% (of a 2-minute run).
+- Not measured: tier 3; what a reused live context accumulates in memory over many returns; IndexedDB.
