@@ -372,4 +372,14 @@ class SlowStart(Site):
 
 def test_a_switch_that_is_not_ready_at_the_first_click_is_pressed_again():
     run = run_site({"ua": {"label": "UA", "role": "button"}, "ru": {"label": "RU", "role": "button"}}, site=SlowStart)
-    assert [s["verdict"] for s in run.locales["check"]["switcher"]] == ["ok"] * 4
+    check = run.locales["check"]
+    assert [s["verdict"] for s in check["switcher"]] == ["ok"] * 4
+    assert check["second_clicks"] >= 1 and any("needed a second click" in s["detail"] for s in check["switcher"])   # said, not hidden
+    assert any("needed a second click" in line for line in loc.summary_lines(run.locales))
+    from flowscout.report import render_html
+    assert "needed a second click" in render_html(run)
+
+
+def test_a_switch_that_works_at_the_first_click_says_nothing_about_a_second(named):
+    assert not named.locales["check"].get("second_clicks")
+    assert not any("second click" in line for line in loc.summary_lines(named.locales))

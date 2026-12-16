@@ -1189,6 +1189,9 @@ def _locales_section(run: RunResult) -> str:
             + "</tr>" for r in check["pages"])
         body += ('<div class="table-scroll"><table><tr><th>Page (primary)</th>' + "".join(f"<th>{_esc(n)}</th>" for n in names)
                  + f"</tr>{rows}</table></div>")
+    if check.get("second_clicks"):
+        body += (f'<p class="flow-reason" style="color:var(--sem-destructive)">{check["second_clicks"]} switcher click(s) needed a '
+                 "second click: the first did nothing because the page was not ready, and a visitor who clicks early sees the same.</p>")
     if check.get("switcher"):
         rows = "".join(f"<tr><td class=\"mono\">{_esc(s['page'])}</td><td>{_esc(s['locale'])}</td><td>{_esc(s['verdict'])}</td>"
                        f"<td>{_esc(s['detail'])}</td></tr>" for s in check["switcher"])

@@ -9823,3 +9823,15 @@ What would reach "each distinct control once somewhere": a second look at the st
 the budget left (max_flows / max_states), by replaying the recorded path to the state and clicking only those controls. That is a
 different mechanism from reordering, and a larger one: it needs the reviewer's decision. The switch as it is stays in the code,
 default off, behaviour with it off proven identical; it is not recommended for any of the three.
+
+## `limits.try_each_control_once` removed; the locale check reports a second click (2026-12-15)
+
+The reviewer's decision: a switch whose name promises coverage it does not deliver is a trap, so it is gone (code, scope entry,
+rebase line, README, tests); the measurement above is the reason it stays here. A config that still names it is not refused
+(`limits` keys are not validated) and the key does nothing. Behaviour is the one before it was added: the same crawls as the
+`_order_for` of main, proven by the old byte-identical test while the switch existed.
+Locale check: a switcher that worked only on the retry click is now REPORTED, not hidden: `second_click` on that switcher result
+("led to /ua/ (needed a second click)"), `second_clicks` in the check, a WARNING line on the console and a line in the report; it
+is not a failure (exit code unchanged). The earlier wait for a quiet page before the first click was removed with it: it made the
+first click work more often and so hid exactly what is now reported. Tests: the `SlowStart` fixture (buttons alive 1.2 s after
+the document) reports it; a fixture that works at once says nothing; 3 mutations killed.
