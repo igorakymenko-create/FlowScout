@@ -9835,3 +9835,133 @@ Locale check: a switcher that worked only on the retry click is now REPORTED, no
 is not a failure (exit code unchanged). The earlier wait for a quiet page before the first click was removed with it: it made the
 first click work more often and so hid exactly what is now reported. Tests: the `SlowStart` fixture (buttons alive 1.2 s after
 the document) reports it; a fixture that works at once says nothing; 3 mutations killed.
+
+
+## Replay and returning to a fork point: design, no code (2026-12-16)
+
+### a. What failed, from the 91 saved runs (all projects, `flows.json` checkpoints of kind `error`)
+
+220 error checkpoints in 30 runs (amfit and saucedemo: 0 errors in 44 runs; their blocked flows are all "Truncated: max_depth").
+Counted by what the detail says, and by whether the failing step was the one under test ("final step") or an earlier step of
+the path being replayed ("replay step"):
+
+| cause | count | where | is it a failure of the RETURN? |
+|---|---|---|---|
+| B. the element is found, visible, stable, the click does not complete in time (the-internet `Skip to content`: a skip link) | 118 + 3 | the-internet 118 (8 per run, 17 runs), orangehrm 3 | no: it fails the first time too, on the action itself |
+| C. `select_option`: the option is not visible (a custom dropdown over a hidden native select) | 40 | otel-demo-shop | no: the action itself |
+| A. "the element recorded when this page was first seen was not found again on replay" (content differs at every load: recommendations, ads, ids in hrefs) | 47 (35 as the final step, 12 as an earlier step) | otel-demo-shop 34, orangehrm 13 | yes, this is what a replay from the start does to a state that is not reproducible |
+| E/F/other (a locator that never resolved, an invalid selector, a failed navigation) | 12 | orangehrm 8, otel 4 | mixed |
+
+Replay-step errors (an earlier step of the path failed on re-execution) are 16 of 220 (7%). The brief's "17 of 19 blocked demo
+flows were replay errors" is the otel-demo-shop run of 2026-12-13T02:55 (19 blocked, 17 errors): of those 17, 7 are cause C
+(the select widget, independent of how the page is reached), 5 are cause A as the final step and 5 are cause A as an earlier
+replay step. So 10 of 17 are "the page did not come back the same"; 7 are not about replay at all.
+Blocked flows in total: orangehrm 176 (mostly "Truncated: max_depth"), otel 98, the-internet 135 (8 per run "Terminated: Skip to
+content"), amfit 727 and saucedemo 48 (all depth-truncated).
+
+### b. How the crawler returns to a state today
+
+Always by replay from the start, in a fresh, isolated browser context. Every trial is
+`_run_path(frame.path + [trial])` (crawler.py, the DFS loop; also the root, seeds, combinations, resume): new context (cookies
+and storage empty, or the seeded `storage_state`), `goto(start_url)`, every recorded step again, then the trial; the
+fingerprint of the state reached is computed once at the end. There is no `history.back`, no navigation to the fork's URL, no
+snapshot: 100% of returns are replays from the start. A "return" is therefore also the thing that re-does the earlier steps:
+the cost of a trial is its depth. From the latest saved runs (approximate: distinct path prefixes of the flows): saucedemo ~180
+trials, ~1330 steps replayed (7.4 per trial, 99% of trials at depth >= 2); amfit ~51 trials, ~144 steps (2.8); the-internet ~30
+trials, ~50 steps (1.7); orangehrm ~15, ~28 steps (1.9).
+
+### c. A tiered return to the fork point
+
+The crawler keeps ONE live page for the walk, in addition to the isolated contexts of tier 4. At a fork state N (the node whose
+remaining siblings are to be tried) it has recorded, when N was first reached: `fp`, `raw_url`, the history length, whether the
+entry was reached by a GET navigation or by an in-page change, and a storage snapshot (`context.storage_state()`: cookies +
+localStorage; sessionStorage is not part of it, and is said so).
+To try the next sibling it needs the page to be at N. Tiers, cheapest first; after EACH attempt the state fingerprint is
+computed (the same `_discover_state` as everywhere) and compared with N's saved fingerprint; on a mismatch, or any error, the
+next tier; "arrived somewhere else" is never taken for the fork.
+1. `history.back` x k, only when the k steps down from N were all plain navigations that each added one history entry (recorded
+   per step: history length before/after, the main-frame request method of the entry), and none of the entries was reached by a
+   non-GET request (going back to the result of a POST resends it: such an entry makes tier 1 unavailable, not tried).
+2. `goto(N.raw_url)` (a GET), when tier 1 is not available or did not match. Whether N is fully defined by its URL is not
+   assumed: the fingerprint says, and the answer is remembered per URL pattern in the run (a pattern whose tier 2 mismatched is
+   not tried again in this run, so a login-gated page does not cost a failed attempt per sibling).
+3. A new context seeded with the storage snapshot of N, then `goto(N.raw_url)`: a login or a session that lives in cookies /
+   localStorage. If the server-side session has moved on (a cart, an expired token) the fingerprint tells.
+4. Replay from the start in a fresh context (today's path), the last resort and the only tier of a persona's first arrival.
+Tiers 1-3 never resend a non-GET request: they only navigate; a route handler during tiers 1-3 aborts any main-frame request
+whose method is not GET (the attempt counts as failed, the next tier runs) and the POST-origin check above keeps tier 1 off
+such entries. The tiers move the page; they do not click recorded actions again.
+Reported per run (header `returns` in flows.json, one console line, a report block): attempts, matches and mismatches per tier,
+and returns that ended at tier 4; plus the steps replayed (so the saving is a number, not a claim). The default stays today's
+behaviour (every return at tier 4) until the feature is switched on in the config; a run records which it used.
+Isolation: today a fresh context per trial means a mutating step of one branch cannot leak into the next. Tiers 1-2 reuse the live
+context, so a mutation (an item in a cart, a changed setting) stays; the fingerprint catches what it changes in the visible
+page, not what it changes on the server. That is the risk of this design and the reason for the switch and for the per-tier
+report; mutating steps (`allow_mutating`) are where tier 1-2 should be judged first.
+
+### d. What it would avoid, and what it would not
+
+- Errors: of the 220 error checkpoints, only the "replay step" ones (16, 7%) and cause A at an earlier step are about the replay
+  itself; tiers 1-3 skip the earlier steps for them. Cause A as the final step (35) is NOT avoided in general: any return that
+  reloads the page (tier 2, tier 3, tier 4) gets other recommendations / ids; only tier 1 (back, possibly from the bfcache with
+  the same DOM) can keep the page as it was, and only where the browser allows it. The big two, B (121) and C (40), are failures
+  of the action and are untouched. So: about 7% of errors avoided for sure, up to about 23% (7% + the 16% that are final-step A cases and
+  that tier 1 can keep) at best, 0 of B and C.
+  A different fix for A is cheaper than any return: locate by the stable part when the href carries a changing id (text / role
+  first), which is not part of this task and is not proposed here.
+- Time: a return costs its depth today. With tiers 1-3 it costs one navigation plus one fingerprint (about the cost of the last
+  step), so the time per trial drops from ~depth to ~2 steps. By the numbers above: saucedemo 1330 -> ~360 steps for 180 trials
+  (about 3.5x fewer steps, the run of ~15 minutes to roughly 6-8); amfit 144 -> ~100; the-internet and orangehrm: almost nothing
+  (paths of ~1.7). Where tiers mismatch the cost goes back up (tier 4 plus the failed attempts, about one extra navigation each).
+- Baselines: the walk visits the same controls in the same order, so the states and flows should not change, EXCEPT where a return
+  at a deeper tier yields a state that differs from a replay-from-start (the page not reproducible, mutations kept in a reused
+  context). Expected: the-internet 0 / 0 / 0; saucedemo 0 / 0 / 0 if the cart state does not leak (it is the project to check: cart
+  contents change the page); amfit 0 / 0 / 0 (a no-login site, the locale pinned). Measured before any rebase, per project, with the
+  per-tier report beside it; a project whose run differs is explained, not re-run.
+
+## The second pass over states with cut, never-tried controls (design, no code; after the replay work)
+
+What it is: after the DFS has finished and the budgets (max_flows / max_states / time) have room, take the controls that were
+cut by `max_breadth_per_state` (recorded in `skipped_candidates`) AND clicked nowhere in the run (by normalized signature), group
+them by state, return to each such state with the tiered return, and click only those controls, up to the budget left, until
+none is left or the budget ends. A control tried is a control tried once; the pass stops there.
+Rules: a pass-two flow is a flow like any other (identity, representative, duplicates); it respects risk (never a destructive
+control, `allow_mutating`), regions, locales (never leaves the primary locale), the network guard; the run says how many
+controls were taken in pass two and how many were still left when the budget ended (the report block "Left untried", with the
+reason per control: budget / risk / out of locale / no longer on the page). Without the tiered return the second pass costs a
+full replay per control and is not worth it, which is why it follows the replay work. Off by default until measured.
+Predicted effect (from the measurements of this day; the controls that are cut and never clicked): amfit 14 (the FAQ questions
+beyond the eight of one expansion, `Open "Advanced"`, `Open "Balance"`, `Click "Support AM.FIT"` ...): up to 14 more flows,
+new identities, no missing; saucedemo 10, of which the external links stay withheld by the allow-list: about 3 (two products,
+`Logout` as a mutating action only if allowed): about 3 new; the-internet 70 (all on the home page): up to 70 more flows and 70
+more states, which the budget of the current config (max_states 60, max_flows 200) cannot hold with the depth-2 children: it
+would end as an incomplete run unless item 6 below is decided first. Each baseline would need a rebase (new identities), after
+a dry run and a byte copy, and `changed` only where a representative moves.
+
+## the-internet: a breadth for the home page (a proposal, Igor decides)
+
+The home page has 80 controls; `max_breadth_per_state` 10 takes 10 of them and cuts 70 (every other page of the project has 4-11
+controls, so a value of 80 changes nothing but the home page). Today: 10 states, 34 flows, 11 identities, ~170 s.
+Options measured against the data above (about 5 s per flow here; the breadth is global, not per page):
+- A. `max_breadth_per_state` 80, `max_depth` 1: the home's 80 pages are each visited once and not expanded: ~80 states (raise
+  `max_states` to 100) and ~80 flows (`max_flows` 120): about 7 minutes; the 11 identities become ~80; the depth-2 flows of today
+  (accessibility fixed, the iframe pages) are not walked, so some of today's 11 would read `not_reached` (max_depth), not missing.
+- B. breadth 80, depth 2: 70 new pages x ~6 controls each = ~420 more flows (max_flows ~450, max_states ~100): about 40 minutes,
+  on a public demo site; not recommended.
+- C. a new config `the-internet-wide.json` (as `saucedemo_wide.json` exists) with A, and `the-internet.json` unchanged: the
+  small baseline keeps its meaning and the wide one is a second project; nothing is rebased.
+Recommendation: C with A's numbers (breadth 80, depth 1, max_states 100, max_flows 120), because it adds the coverage the home
+page hides without moving the existing baseline. Predicted for the wide project: ~80 states, ~80 flows (about 75 unique),
+~75 identities, 0 errors expected apart from the known `Skip to content` (cause B), run time ~7 minutes.
+
+### Reviewer's answer and revised order (2026-12-16)
+
+1. First the two action failures (161 of 220 errors): (a) `Skip to content` on the-internet: decide by rule, not by label
+(focus-to-reveal before clicking, or exclude same-page anchor targets; say which and why); (b) `<option>` not visible: choose
+options with the select API, never by clicking the `<option>`. Predict each baseline before any run.
+2. Tiered return approved with a stricter rule instead of an opt-in: if ANY non-GET request (main frame, XHR or fetch) happened
+since the fork, go straight to tier 4; tiers 1-3 only for paths with no state-changing request, tier 3 included (a restored
+session cookie carries the same server cart). Fingerprint check after every tier, per-tier report. saucedemo measured first.
+3. Then the second pass as designed, with the "Left untried" block.
+4. the-internet: option C: a new `configs/the-internet-wide.json` (breadth 80, depth 1, max_states 100, max_flows 120); the old
+baseline stays. No push without Igor's go-ahead.
