@@ -10018,3 +10018,19 @@ The first commit attempt was refused by the hook: a stand-in step result in
   sorts first. No TCMS link or approval on that identity. The baseline is retaken after the merge, unless the
   representative rule is changed (open question to Igor).
 - amfit: 0/0/0 (locale check 0 failed, 0 warnings). saucedemo: 0/0/0. As predicted.
+
+### Tiered return: two findings before the code (2026-12-16), waiting for Igor
+
+Measured with a short script (fresh context, start page plus one to three actions per site; not a crawl, and
+a small sample): the-internet and amfit sent no non-GET request. saucedemo sent two `POST` fetches to
+`events.backtrace.io` (third-party telemetry) at page load, none on login, add to cart or opening the cart.
+
+1. **The strict rule as worded would give saucedemo nothing.** Every replay from the start loads the page,
+   so each one sends those POSTs "since the fork", and every later return would go to tier 4. saucedemo is
+   the project with the replay cost (about 1330 replayed steps; the others 50-150). Proposed: count non-GET
+   requests (main frame, XHR, fetch) to the config's `allowed_domains` and `excursion_domains` only; the
+   report names the other hosts whose requests were ignored.
+2. **The rule does not cover state kept in the browser.** saucedemo's cart is in `localStorage`: adding to it
+   sends nothing, tiers 1-2 keep the live context, and two carts with one different item each have the same
+   fingerprint. Proposed, stricter than approved: tiers 1-2 also require cookies, localStorage and
+   sessionStorage to be unchanged since the fork; otherwise tier 3 (restores the snapshot) or tier 4.
