@@ -10165,3 +10165,19 @@ represents an identity today.
 clean worktree of `main`, `--state-readonly`: the-internet 0/0/0 (100 s, 26 flows), amfit 0/0/0 (253 s,
 locale check 0 failed, 1 switcher click needed a second click), saucedemo 0/0/0 (719 s). `projects/`
 unchanged.
+
+**Second pass measured (2026-12-16, ef61a27, `--state-readonly` with `second_pass: true` in copies of the
+configs outside the repo; `projects/` unchanged; one run per site). Project configs are unchanged: it is off.**
+
+| | clicked (predicted) | left untried | new identities (predicted) | run time against 53e16e7 (predicted added) |
+|---|---|---|---|---|
+| the-internet | 51 (about 50) | 19: budget `max_states` 15, risk 4 | 51 (about 45) | 100 -> 229 s, +129 s (+2-3 min) |
+| amfit | 5 (5-7) | 9: risk 7, depth 2 | **0 (3-6)** | 253 -> 276 s, +23 s (+1 min) |
+| saucedemo | 5 (about 5) | 5: risk 5 | **5 (2)** | 719 -> 732 s, +13 s (+1 min) |
+
+0 changed and 0 missing on all three. The two misses are in my reading of the saved runs, not in the walk:
+amfit's four plan buttons lead to the login page and `Support AM.FIT` to the pricing page, both ends the
+baseline already has; saucedemo's five were four sort options and one `Add to cart`, not the product links I
+expected (those signatures had been clicked elsewhere). The pass costs about 2.5 s a control: replay as the
+return is not slow enough to reopen the tiered return. Turning it on for a project means taking its new
+identities into the baseline (dry run and a byte copy first).
