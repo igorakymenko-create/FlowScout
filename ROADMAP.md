@@ -9796,3 +9796,30 @@ gives byte-identical `flows.json` (clock, build and config left out); on, more d
 needs names without digits: `norm_signature` strips trailing digits, so `go p0..p5` are ONE control by design, which also
 means that on a site whose links differ only by a number the switch has nothing to separate); order unit test; scope; rebase
 line. Mutations: 7 tried; one survived (the rebase scope line), a test added, killed.
+
+### `try_each_control_once` on: measurement of the three projects (2026-12-15, commit 10426c3, clean worktree, `--state-readonly`, sites healthy)
+
+Scratch configs with `limits.try_each_control_once: true` (the real configs untouched); the baselines are the ones after the query-values
+rebase; folders unchanged afterwards. Off vs on, from the runs themselves:
+
+| project | states | unique flows | distinct controls clicked | cut by breadth and never clicked | against the baseline |
+|---|---|---|---|---|---|
+| the-internet | 10 -> 10 | 21 -> 21 | 17 -> 17 | 70 -> 70 | 0 new / 0 changed / 0 missing |
+| amfit (en) | 19 -> 18 | 16 -> 14 | 28 -> 28 | 14 -> 14 | 1 new / 1 changed / 0 missing / 2 not reached (max_breadth_per_state) |
+| saucedemo | 21 -> 37 | 46 -> 78 | 37 -> 32 | 10 -> 11 | 21 new / 24 changed / 1 missing |
+
+**The switch does not do what it was designed to do: the number of distinct controls clicked did not rise on any project.**
+Predicted before: amfit up to 14 more, saucedemo about 3, the-internet up to 70 (a baseline growing to the limits). Measured: 0, -5, 0.
+Why (understood from the code, and visible in the numbers): a state is expanded ONCE (a second arrival at the same fingerprint is a
+revisit and is not expanded again), so the key only reorders the controls of that single expansion; the controls it cuts stay cut.
+- the-internet: the 70 cut controls are all on the home page, the first node of the pass, where nothing has been tried yet: nothing to reorder.
+- amfit: the 14 are the FAQ questions beyond the 8 of the one expansion of the FAQ state, and similar; a second visit never expands.
+- saucedemo: the key moves already-clicked controls back, so the walk goes deeper into the cart/checkout combinations (37 states, 78
+  unique flows: 21 new identities, 24 `changed` because a shorter path to the same end page now exists or not, 1 missing) while it
+  clicked fewer distinct labels (the per-product "Show ..." buttons were not clicked; the sort dropdown options were).
+amfit's `changed` is the representative effect again (a longer path became the shortest this run walked), its 2 `not reached` are
+paths the new order did not walk.
+What would reach "each distinct control once somewhere": a second look at the states that cut controls nobody clicked anywhere, with
+the budget left (max_flows / max_states), by replaying the recorded path to the state and clicking only those controls. That is a
+different mechanism from reordering, and a larger one: it needs the reviewer's decision. The switch as it is stays in the code,
+default off, behaviour with it off proven identical; it is not recommended for any of the three.
