@@ -390,6 +390,10 @@ class RunResult:
     # What each selector of `data_regions` / `no_click_regions` did (regions.Regions.summary()): {} = none named.
     regions: dict = field(default_factory=dict)
     region_watch: object = field(default=None, repr=False, compare=False)       # runtime only
+    # The locale feature (locales.Locales.header()): primary locale, how it was found, the controls not followed and the
+    # result of the short check. {} = the config names no locales.
+    locales: dict = field(default_factory=dict)
+    locale_watch: object = field(default=None, repr=False, compare=False)       # runtime only
     # Keeps credential values out of what is written (redaction.Masker); runtime only. None: there are none.
     masker: object = field(default=None, repr=False, compare=False)
     # The config file the run was made from, as it was given: where a replay takes the credential values from.
@@ -435,6 +439,7 @@ class RunResult:
             "checkpoints": [asdict(c) for c in self.checkpoints],
             "skipped_candidates": self.skipped_candidates,
             **({"regions": self.regions} if self.regions else {}),
+            **({"locales": self.locales} if self.locales else {}),
             "summary": self.summary(),
         }
 
@@ -460,6 +465,7 @@ class RunResult:
         run.browser_version = d.get("browser_version") or ""
         run.skipped_candidates = d.get("skipped_candidates", [])
         run.regions = d.get("regions") or {}
+        run.locales = d.get("locales") or {}
         for fp, s in d.get("states", {}).items():
             # `candidates=[]` here used to be permanent, not a placeholder --
             # every candidate a crawl actually found silently vanished from
@@ -770,6 +776,11 @@ class ChangeReport:
     state_recorded: bool = True
     # Set when the run was cut by max_flows / max_states: what it did not find is "not_reached", never "missing".
     incomplete: Optional[str] = None
+    # The run's primary locale is not the one the baseline was taken in: not compared (`not_compared` says so), and
+    # the exit code is its own (cli.EXIT_OTHER_LOCALE). `locale_note`: the baseline does not record a locale (or this
+    # run has none configured): compared as usual, with this said.
+    locale_mismatch: bool = False
+    locale_note: Optional[str] = None
 
     @classmethod
     def from_json(cls, data: dict) -> "ChangeReport":
@@ -781,7 +792,8 @@ class ChangeReport:
                    not_compared=data.get("not_compared"),
                    awaiting_resolution=int(data.get("awaiting_resolution") or 0),
                    restored_from_orphans=int(data.get("restored_from_orphans") or 0),
-                   state_recorded=data.get("state_recorded", True), incomplete=data.get("incomplete"))
+                   state_recorded=data.get("state_recorded", True), incomplete=data.get("incomplete"),
+                   locale_mismatch=bool(data.get("locale_mismatch")), locale_note=data.get("locale_note"))
 
     def summary(self) -> dict:
         return {
@@ -809,6 +821,8 @@ class ChangeReport:
             "builder_note": self.builder_note,
             "baseline_build_note": self.baseline_build_note,
             "not_compared": self.not_compared,
+            **({"locale_mismatch": True} if self.locale_mismatch else {}),
+            **({"locale_note": self.locale_note} if self.locale_note else {}),
             "awaiting_resolution": self.awaiting_resolution,
             "restored_from_orphans": self.restored_from_orphans,
             "state_recorded": self.state_recorded,

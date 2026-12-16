@@ -103,7 +103,19 @@ def limit_of_block(reason: str) -> str:
     return ""
 
 
+LOCALE_LIMIT = "outside the primary locale, checked not crawled:"
+
+
+def is_locale_limit(limit: str) -> bool:
+    return limit.startswith(LOCALE_LIMIT)
+
+
 def why_not_reached(rec, run) -> str:
     """What to say a baseline flow was not reached because of: the limit its own path stopped at, else the budget
-    that cut the whole walk (max_flows / max_states), else "" -- it is missing."""
+    that cut the whole walk (max_flows / max_states), else "" -- it is missing. A record whose end page is in a locale
+    other than the primary one is not missing either: the locale check covers that locale, the crawl does not go there."""
+    from .locales import out_of_primary
+    other = out_of_primary(getattr(rec, "end_url_pattern", ""), run)
+    if other:
+        return f"{LOCALE_LIMIT} {other}"
     return limit_that_withheld(rec, run) or " and ".join(run.budget_stops())

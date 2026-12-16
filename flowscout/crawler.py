@@ -37,6 +37,7 @@ from .api_calls import ApiCallRecorder
 from . import otel
 from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
 from .regions import Regions
+from . import locales as locales_module
 from .trace_propagation import TraceInjector, new_run_id, step_key
 from .actions import (api_wait_ms_from, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
                       _wait_for_render)
@@ -243,7 +244,7 @@ def _discover_state(page, allowed_domains, run: RunResult
         watch.begin()
     candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
         page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
-        regions=watch)
+        regions=watch, locales=run.locale_watch)
     if not candidates and not occluded and not unclassified:
         # Found literally nothing at all -- could be a genuinely empty
         # page, or a modern SPA whose own async data-fetch-then-render
@@ -274,7 +275,7 @@ def _discover_state(page, allowed_domains, run: RunResult
             watch.begin()
         candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
             page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
-            regions=watch)
+            regions=watch, locales=run.locale_watch)
     # validation_signals folded into the fingerprint itself (not just
     # reported afterward, like dialog_message/response_status are) --
     # see actions.py's discover_candidates docstring and Transition.
@@ -292,6 +293,11 @@ def _discover_state(page, allowed_domains, run: RunResult
     if watch is not None:
         watch.end(fp)
         run.regions = watch.summary()
+    lw = run.locale_watch
+    if lw is not None and lw.locale_of(raw_url) in ("", lw.primary):     # a page the crawl is about to leave counts nothing
+        for o in occluded:
+            if o.get("locale"):
+                run.locale_watch.note_not_followed(fp, o["label"], o["locale"])
     return fp, url_pattern, raw_url, title, candidates, unclassified, disabled, validation_signals, captcha_signals, external_domain
 
 
@@ -1290,6 +1296,19 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
         trial.captcha_detected = captcha_detected
         new_path = frame.path + [trial]
 
+        watch_locales = run.locale_watch
+        if watch_locales is not None and watch_locales.primary:
+            there = watch_locales.locale_of(raw_url)
+            if there and there != watch_locales.primary:
+                # A control the config does not name led into another locale: the crawl stays in the primary one, so
+                # this is counted and not followed, and the operator is told to name it.
+                watch_locales.leaked += 1
+                trial.outcome, trial.detail = "blocked", ""
+                emit_flow(new_path, end_fp=new_fp, forced_status=FlowStatus.BLOCKED,
+                          extra_reason=f"Left the primary locale for {there}: not followed (name this control in "
+                                       f"locales.switcher_labels)")
+                continue
+
         if new_fp in run.states:
             # Learned live, for _order_for()'s benefit on every node
             # discovered from here on in this persona's pass: this
@@ -1498,6 +1517,7 @@ def crawl(config: dict) -> RunResult:
     api_wait_ms_from(config)
     stable_quiet_ms_from(config)
     parse_allow(config)                    # a network_guard entry that names too much stops the run here
+    locale_watch = locales_module.Locales.from_config(config)        # a bad "locales" stops the run before any browser
     embeddings.require(config)             # on without a key: said now, not after the crawl
     config, env_refs = redaction.resolve_env(config)
     config = _apply_payment_sandbox(config)
@@ -1556,6 +1576,7 @@ def crawl(config: dict) -> RunResult:
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
     run.masker = redaction.from_config(config, env_refs)
+    run.locale_watch = locale_watch
     run.embeddings = embeddings.record(config)
     _warn_if_start_url_not_allowed(run, config)
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -1570,6 +1591,10 @@ def crawl(config: dict) -> RunResult:
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         run.browser_version = browser.version          # recorded with the build: the stack is not known later
+        if locale_watch is not None:
+            # Where the start page opens for a first-time visitor decides the primary locale (or the pin does).
+            locales_module.probe(browser, config, run, locale_watch)
+            run.locales = locale_watch.header()
         root_fp: str | None = None
         # Discovered once (by the first persona), reused by every later
         # one -- same reasoning as root_fp: a direct-nav transition
@@ -1739,6 +1764,16 @@ def crawl(config: dict) -> RunResult:
             if browser.is_connected():
                 raise
             run.run_status = _browser_lost_message(run, "exploring")
+        if locale_watch is not None and locale_watch.primary:
+            # The short check of the other locales (locales.py): its own result, not flows.
+            try:
+                if run.run_status == "complete":
+                    locales_module.run_check(browser, config, run, locale_watch)
+            except Exception as exc:
+                locale_watch.check = {"error": f"the locale check could not run: {str(exc).splitlines()[0][:160]}",
+                                      "failures": 1, "pages": [], "skipped": [], "switcher": []}
+        if locale_watch is not None:
+            run.locales = locale_watch.header()
         try:
             _close_quietly(browser)
         except Exception:

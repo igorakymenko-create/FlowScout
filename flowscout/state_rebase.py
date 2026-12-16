@@ -60,6 +60,8 @@ class RebasePlan:
     restored: list = field(default_factory=list)        # FlowRecord of an earlier orphan, in the run again
     added: list = field(default_factory=list)           # Observation not in the state yet
     dropped: list = field(default_factory=list)         # FlowRecord with no operator decision, not in the run
+    dropped_locale: list = field(default_factory=list)  # (FlowRecord, reason): out of the primary locale, no decision on them
+    locale: dict = field(default_factory=dict)          # {"primary": ...} of the run
     unreached: list = field(default_factory=list)       # (FlowRecord, limit): not in the run because a limit kept it from them
     orphaned: list = field(default_factory=list)        # OrphanPlan
     still_orphans: list = field(default_factory=list)   # FlowRecord
@@ -99,6 +101,13 @@ class RebasePlan:
                 lines.append(f"      {r.identity}  [{limit}]  {r.last_seen_summary or '(no summary)'}")
             if len(self.unreached) > EXAMPLES:
                 lines.append(f"      ... and {len(self.unreached) - EXAMPLES} more")
+        if self.dropped_locale:
+            lines.append(f"  dropped, outside the primary locale: {len(self.dropped_locale)} identities, no operator "
+                         "decision on them (the locale check covers that locale; the reason is kept in the state's dropped_log)")
+            for r, why in self.dropped_locale[:EXAMPLES]:
+                lines.append(f"      {r.identity}  [{why}]  {r.last_seen_summary or '(no summary)'}")
+            if len(self.dropped_locale) > EXAMPLES:
+                lines.append(f"      ... and {len(self.dropped_locale) - EXAMPLES} more")
         lines.append(f"  dropped (seen only): {len(self.dropped)} identities, no operator decision on them")
         for r in self.dropped[:EXAMPLES]:
             lines.append(f"      {r.identity}  {r.last_seen_summary or '(no summary)'}")
@@ -137,13 +146,18 @@ def _decided(rec: FlowRecord) -> bool:
 # ----------------------------------------------------------------------------------------------------- the plan
 def make_plan(state: ProjectState, run, run_dir: str, *, state_exists: bool = True, tcms_matches=None,
               tcms_note: str = "", allow_other_start_url: bool = False, allow_other_personas: bool = False,
-              allow_unknown_build: bool = False) -> RebasePlan:
+              allow_unknown_build: bool = False, allow_other_locale: bool = False) -> RebasePlan:
     observations = project_state.observations(run)
     variant = project_state.variant_of(run.config)
     plan = RebasePlan(incomplete=" and ".join(run.budget_stops()), project=run.project, variant=variant, run_dir=str(run_dir), run_id=Path(run_dir).name,
                       built_by=getattr(run, "built_by", None) or {}, start_url=run.start_url,
-                      scope=project_state.scope_of(run.config), n_states=len(run.states), observations=observations)
+                      scope=project_state.scope_of(run.config), n_states=len(run.states), observations=observations,
+                      locale=project_state.locale_of_run(run))
     _check_run(plan, state, run, state_exists, allow_other_start_url, allow_unknown_build)
+    old_locale, new_locale = state.locale.get("primary"), plan.locale.get("primary")
+    if old_locale and new_locale and old_locale != new_locale and not allow_other_locale:
+        plan.refusals.append(f'the run crawled the "{new_locale}" locale in full, the baseline was taken in "{old_locale}" '
+                             "(--allow-other-locale overrides)")
     if plan.refused:
         return plan
 
@@ -151,6 +165,12 @@ def make_plan(state: ProjectState, run, run_dir: str, *, state_exists: bool = Tr
     for identity, rec in state.flows.items():
         if identity in new_by_id:
             plan.kept.append(rec)
+        elif unreached.is_locale_limit(unreached.why_not_reached(rec, run)):
+            why = unreached.why_not_reached(rec, run)
+            if _decided(rec):
+                plan.orphaned.append(OrphanPlan(rec, candidates_for(rec, observations, tcms_matches or {})))
+            else:
+                plan.dropped_locale.append((rec, why))
         elif unreached.why_not_reached(rec, run):
             plan.unreached.append((rec, unreached.why_not_reached(rec, run)))
         elif _decided(rec):
@@ -276,9 +296,13 @@ def apply_plan(plan: RebasePlan, state: ProjectState) -> Optional[Path]:
     now = project_state._now()
     fresh = ProjectState(masker=state.masker, project=state.project or plan.project, variant=state.variant,
                          start_url=state.start_url or plan.start_url, baseline_built_by=plan.built_by,
-                         last_built_by=plan.built_by, scope=plan.scope)
+                         last_built_by=plan.built_by, scope=plan.scope, locale=plan.locale,
+                         dropped_log=list(state.dropped_log))
+    for rec, why in plan.dropped_locale:
+        fresh.dropped_log.append({"identity": rec.identity, "summary": rec.last_seen_summary, "reason": why,
+                                  "run": plan.run_id, "at": now})
     carried = {**state.orphans, **state.flows}
-    for o in plan.observations:
+    for o in project_state.representatives(plan.observations):
         rec = fresh.record_seen(o.identity, plan.run_id, o.content_hash, o.summary, o.persona, o.end_url_pattern,
                                 o.mutations, o.steps)
         old = carried.get(o.identity)

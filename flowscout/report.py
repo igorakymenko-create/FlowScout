@@ -369,6 +369,7 @@ def _change_report_html(changes: ChangeReport | None) -> str:
                  if changes.builder_note else "")
     env_html += (f'<p class="flow-reason">{_esc(changes.baseline_build_note)}</p>'
                  if changes.baseline_build_note else "")
+    env_html += (f'<p class="flow-reason">Locale: {_esc(changes.locale_note)}</p>' if changes.locale_note else "")
     env_html += (f'<p class="flow-reason">Restored from orphans: {changes.restored_from_orphans} (the same flow '
                  'identity is back, with its confirmation).</p>' if changes.restored_from_orphans else "")
     env_html += (f'<p class="flow-reason">{changes.awaiting_resolution} confirmations await resolution: a baseline rebase '
@@ -1161,6 +1162,52 @@ def _regions_section(run: RunResult) -> str:
   <div class="table-scroll"><table><tr><th>Setting</th><th>Selector</th><th>Elements matched</th><th>Controls</th><th>States</th></tr>{rows}</table></div>"""
 
 
+def _locales_section(run: RunResult) -> str:
+    """The locale check: one primary locale crawled in full, the others looked at briefly."""
+    info = getattr(run, "locales", None) or {}
+    if not info:
+        return ""
+    primary = info.get("primary")
+    if not primary:
+        return (f'<h2>Locales</h2><p class="flow-reason" style="color:var(--sem-destructive)">The primary locale could not '
+                f"be determined ({_esc(info.get('probe_error') or 'the start page is in no configured pattern')}): nothing was "
+                "checked.</p>")
+    how = "pinned in the config" if info.get("pinned") else "detected from the start page"
+    head = (f"<p class=\"subhead\">Primary locale <b>{_esc(primary)}</b> ({how}); the start page ended at "
+            f"{_esc(info.get('start_final_url') or '?')} for a visitor with browser language {_esc(info.get('browser_language') or '?')}. "
+            "The primary locale is crawled in full; every other locale gets only this short check. Controls that switch locale "
+            "are not followed.</p>")
+    check = info.get("check") or {}
+    body = ""
+    if check.get("error"):
+        body += f'<p class="flow-reason" style="color:var(--sem-destructive)">The check could not run: {_esc(check["error"])}</p>'
+    if check.get("pages"):
+        names = sorted({n for r in check["pages"] for n in r["locales"]})
+        rows = "".join(
+            "<tr><td class=\"mono\">" + _esc(r["url"]) + "</td>" + "".join(
+                (lambda v: f"<td>{_esc(v['verdict'])}: {_esc(v['detail'])}<br><span class=\"mono\">{_esc(v['url'])}</span></td>" if v else "<td></td>")(r["locales"].get(n)) for n in names)
+            + "</tr>" for r in check["pages"])
+        body += ('<div class="table-scroll"><table><tr><th>Page (primary)</th>' + "".join(f"<th>{_esc(n)}</th>" for n in names)
+                 + f"</tr>{rows}</table></div>")
+    if check.get("switcher"):
+        rows = "".join(f"<tr><td class=\"mono\">{_esc(s['page'])}</td><td>{_esc(s['locale'])}</td><td>{_esc(s['verdict'])}</td>"
+                       f"<td>{_esc(s['detail'])}</td></tr>" for s in check["switcher"])
+        body += f'<h3>Switcher</h3><div class="table-scroll"><table><tr><th>Page</th><th>To</th><th>Result</th><th></th></tr>{rows}</table></div>'
+    if check.get("skipped"):
+        body += "<h3>Pages not checked</h3><ul>" + "".join(f"<li class=\"mono\">{_esc(s['url'])}: {_esc(s['why'])}</li>" for s in check["skipped"]) + "</ul>"
+    if info.get("hreflang_mismatches"):
+        body += "<h3>hreflang that disagrees with the patterns</h3><ul>" + "".join(
+            f"<li class=\"mono\">{_esc(h['page'])}: {_esc(h['hreflang'])} to {_esc(h['url'])} ({_esc(h['why'])})</li>"
+            for h in info["hreflang_mismatches"]) + "</ul>"
+    if info.get("controls_not_followed"):
+        body += "<p>Controls not followed (they lead to another locale): " + ", ".join(
+            f"{n} to {_esc(t)}" for t, n in info["controls_not_followed"].items()) + ".</p>"
+    if info.get("left_by_unnamed_controls"):
+        body += (f'<p class="flow-reason" style="color:var(--sem-destructive)">{info["left_by_unnamed_controls"]} control(s) left the '
+                 "primary locale and were not followed: name them in locales.switcher_labels.</p>")
+    return f"<h2>Locales</h2>{head}{body}"
+
+
 def _incomplete_banner(run: RunResult) -> str:
     """A walk that max_flows / max_states cut finished as a run, and looks like one: say at the top that
     what it does not show was not looked for."""
@@ -1842,6 +1889,7 @@ a {{ color: var(--accent); }}
   {blast_html}
   {gap_html}
   {_regions_section(run)}
+  {_locales_section(run)}
 
   <h2>Safety register</h2>
   <p class="subhead">Actions the crawler discovered but never clicked, and why. This is the audit trail proving the risk policy held for the whole run.</p>

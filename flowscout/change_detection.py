@@ -45,9 +45,8 @@ from urllib.parse import urlsplit
 
 from . import build_info
 from . import project_state as project_state_module
-from .identity import content_hash, flow_identity
 from .unreached import why_not_reached
-from .models import INCOMPLETE_RUN, ChangeEvent, ChangeReport, FlowStatus, GapAnalysis, RunResult
+from .models import INCOMPLETE_RUN, ChangeEvent, ChangeReport, GapAnalysis, RunResult
 
 
 def _domain(url: str) -> str:
@@ -74,6 +73,20 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
             "this run never reached the application (no page was discovered; the start page could not be loaded, "
             "see the checkpoints), so it was not compared with the baseline and the project state was not changed"))
 
+    locale_note = None
+    run_locale, base_locale = project_state_module.locale_of_run(run).get("primary"), prior.locale.get("primary")
+    if run_locale and base_locale and run_locale != base_locale:
+        return ChangeReport(project=run.project, baseline=baseline, locale_mismatch=True, not_compared=(
+            f'this run crawled the "{run_locale}" locale in full and the baseline was taken in "{base_locale}": '
+            "its flows are another set, so the run was not compared with the baseline and the project state was not "
+            "changed (set locales.primary back, or take a baseline for this locale)"))
+    if prior.flows and run_locale and not base_locale:
+        locale_note = (f'the baseline does not record a locale; this run crawled "{run_locale}" in full: compared as '
+                       "usual, and a rebase would record the locale")
+    elif prior.flows and base_locale and not run_locale:
+        locale_note = (f'the baseline was taken in the "{base_locale}" locale and this run has no `locales` '
+                       "configured: compared as usual, but pages of other locales may now be crawled")
+
     env_mismatch = None
     if prior.start_url and _domain(prior.start_url) != _domain(run.start_url):
         env_mismatch = (
@@ -91,13 +104,10 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
         if fc.status in ("covered", "partial") and fc.matched_tcms_id
     }
 
-    unique_flows = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
+    # One flow per identity, the same one whatever the length of the crawl (project_state.representatives).
     current: dict[str, tuple[str, int, str]] = {}
-    for f in unique_flows:
-        ident = flow_identity(f, run.states, getattr(run, "masker", None))
-        chash = content_hash(f, getattr(run, "masker", None))
-        summary = " > ".join(t.action_label for t in f.transitions)[:200]
-        current[ident] = (chash, f.id, summary)
+    for o in project_state_module.representatives(project_state_module.observations(run)):
+        current[o.identity] = (o.content_hash, o.flow_id, o.summary)
 
     # An identity that was an orphan and is found again is the same flow, not a new one: record_run() gives it back
     # its confirmation, and the report says so instead of listing it as "new".
@@ -135,7 +145,7 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
                         builder_note=None if baseline else _builder_note(prior, project_state_module, now_build),
                         baseline_build_note=None if baseline else _baseline_build_note(prior, now_build),
                         awaiting_resolution=len(prior.orphans) - len(restored),
-                        restored_from_orphans=len(restored),
+                        restored_from_orphans=len(restored), locale_note=locale_note,
                         incomplete=f"{INCOMPLETE_RUN} (the run stopped at {' and '.join(stops)})" if stops else None)
 
 

@@ -9552,3 +9552,149 @@ invalid-selector condition made redundant by "matched nothing"; removed, and the
 by hand reproduce (not tried: that needs the operator to name the regions).
 
 The first commit attempt of item 2 was refused by the hook: a run stub in `tests/test_change_detection.py` lacked `regions` (third time a stub missed a new run field; the others were `budget_stops`, `from_fp`).
+
+## After the merge of noise-budget-and-scroll: verification from main (2026-12-15)
+
+Merge commit 0862ace, code hash `ecd91854ed77`; the baselines were last built by e0667f3 (`d2b741a6a999`; the-internet 066fd3e,
+`98f8edaf1204`), so one `--state-readonly` run per project was made from a clean detached worktree of 0862ace (byte copy of
+`projects/` taken first). Sites healthy (all four finished normally).
+
+| project | result |
+|---|---|
+| the-internet | 10 states, 34 flows; 0 new / 0 changed / 0 missing |
+| amfit | 56 states, 126 flows; 0 / 0 / 0 and 1 not reached by a limit (`/ru/faq`, max_breadth_per_state), as expected |
+| saucedemo | 21 states, 110 flows; 0 / 0 / 0 |
+| orangehrm-demo | login check PASS (4 pages reached) |
+
+Project folders compared with the byte copy afterwards: unchanged. **Baselines checked, no rebase, at merge commit 0862ace.**
+Mistake on the way: the first amfit run stopped at once (exit 2) because the clean worktree has no `.env.local` (the
+embeddings key); it was re-run with the file copied in unread and deleted afterwards. Not a result.
+
+## Deterministic representative (2026-12-15)
+
+Flows that share an identity (every "X > home") recorded the last one the crawl produced, so a longer or shorter crawl
+could read as `changed` with no change of the site. Now `project_state.representatives()` keeps, per identity, the flow
+with the fewest steps, then the first by its normalized action signatures (not by labels). Used by `record_run`,
+`apply_plan` (rebase) and `detect_changes`, so all three agree.
+Predicted before any run (approved by the reviewer): identities with several flows whose representative changes:
+amfit 1 of 27 (5 have several flows), saucedemo 2 of 33 (7), the-internet 1 of 11 (4; `home` becomes the direct
+`Open "The Internet: home"`). Old baselines read with the new code show exactly these as `changed`; after a rebase from the
+same runs: 0 / 0 / 0, and the same under a shorter or longer crawl.
+Tests: `tests/test_representative.py` (unit: shortest, then signatures, order independence; crawl fixture: recorded flow
+unchanged when the flows come in reverse order, shorter crawl no change, rebase records the same hashes). Mutations:
+5 tried, 4 killed (length ignored, signatures ignored, wrong comparison direction, longest instead of shortest); the
+survivor (`<` to `<=` on an exact tie) is equivalent: equal length and signatures give the same content hash.
+Stubs: `test_change_detection.py` and `test_build_hash.py` patched `flow_identity` in `change_detection`, which no longer
+uses it (it reads `observations()` from `project_state`); fixed there.
+
+### Representative: rebase and check (2026-12-15, commit e55410b)
+
+Rebased from the verification runs made from main (0862ace), dry-run first (0 new, 0 dropped, 0 orphaned; amfit 1 kept
+not reached), byte copies of `projects/` and each `state.json` taken first, then `--apply`. Identities whose recorded
+flow changed, exactly the predicted ones: the-internet 1 (`home`: `Open "Browser Permissions" > Open "The Internet: home"`
+to `Open "The Internet: home"`), saucedemo 2 (two identities with long menu paths; the shorter flow now recorded), amfit 1
+(`Click "EN"` to `Click "About Project"`). Added / gone: 0 / 0 everywhere.
+Check runs from e55410b (clean worktree, `--state-readonly`, all sites healthy): the-internet 10 states / 34 flows, 0 / 0 / 0;
+saucedemo 21 / 110, 0 / 0 / 0; amfit 56 / 126, 0 / 0 / 0 plus 1 not reached (`/ru/faq`, max_breadth_per_state). Project
+folders unchanged by the runs. Baselines rebased at commit e55410b (not yet a merge commit).
+
+## Locales: predictions for amfit, written before any run with the new code (2026-12-15)
+
+Design approved by the reviewer: one locale (`locales.primary`) crawled in full; each other locale gets a short check
+only; switcher controls are named in `locales.switcher_labels` and always matched together with the element's role
+(button / link), never plain text; an optional CSS selector per locale for an ambiguous label; neutral URLs (no locale
+prefix) are crawled as usual; baseline identities that end in a non-primary locale are dropped in the rebase with the
+reason recorded; a failed locale check has its own non-zero exit code.
+Measured on the current amfit baseline (28 records) and run (56 states, 126 flows), by locale of the end page: baseline
+en 13 / ua 9 / ru 6; states en 21 / ua 22 / ru 13; 56 flows have no locale-switch step.
+Predicted with `locales: {patterns: en /en, ua /ua, ru /ru; primary: en}` and the three switcher labels (EN, UA, RU):
+- Check run: 15 baseline identities (9 ua + 6 ru, `/ru/faq` among them) read `not_reached` ("outside the primary locale,
+  checked, not crawled"); 13 en identities unchanged; 0 new, 0 changed, 0 missing.
+- States at most 21 (en); possibly a few NEW en states from the breadth that the three switcher controls no longer use
+  (en blog posts were never reached while ua had 8). Switcher controls stay in the fingerprint (counted), so en
+  fingerprints do not change. If new en identities appear they are listed and explained, not hidden.
+- Short check: about 9 distinct en paths x 2 other locales = 18 requests, plus the switcher check on the start page and one
+  more page (about 6 clicks); hreflang read on each en page.
+- Rebase: 13 kept, 15 dropped with the reason recorded (none has a TCMS link or approval: 0 orphaned).
+- Known and out of this task: `/en/login?next=%2Fcheckout%2F<uuid>` makes a different state at each run (task 5 of the brief).
+
+## Locales: implemented (2026-12-15, no amfit run yet)
+
+`flowscout/locales.py`; config `locales: {patterns, primary?, switcher_labels?}` as approved: role (button/link) + exact label,
+optional CSS selector per locale, neutral URLs crawled as usual, a link whose URL is in another locale is not followed
+without being named. Probe of the start page (primary detected, or pinned: the crawl then starts at the pinned locale's
+prefix and says what the visitor would have got); a finished crawl ends with the short check (anonymous guarded context, GET
+only: counterpart of each primary page in each other locale must be 2xx and stay in it; the switcher pressed on the start
+page and one more page, found exactly once, must lead into its locale; hreflang read as a hint). The baseline records
+`locale.primary`; a run in another primary locale is not compared (exit 8), `state rebase` refuses it without
+`--allow-other-locale`; a baseline record ending in a non-primary locale reads `not_reached` (never missing) and the rebase
+drops it (undecided) with the reason in the state's `dropped_log`, or orphans it (confirmed / approved). Exit codes of
+`crawl`: 7 locale check failed, 8 primary locale differs from the baseline's (3 > 8 > 7), documented in the README.
+Report section "Locales", console lines. Found while testing: controls of the page a crawl was about to leave were counted
+as "not followed"; fixed (a page of another locale counts nothing).
+31 tests (`tests/test_locales.py`: config refusals, URL logic, role+exact-label, selector, a fixture site with /en /ua /ru:
+detection, pin, ambiguous label, unnamed control that leaves the locale, 404 counterpart, redirect to another locale, a
+switcher that leads elsewhere, hreflang, feature off, baseline: not_reached, rebase drop/orphan/log, mismatch, exit codes).
+Mutations: 23 tried; first round 6 survived or could not be applied (my script missed CRLF files): redirect-to-other-locale
+rule, wrong-landing switcher, detail text, `dropped_log` carried over, selector at crawl time, recording the locale in an
+ordinary run: a test added for each, all killed on the second round.
+
+### Locales: amfit check run, rebase and verification (2026-12-15, commit cdb987a)
+
+Config (local, git-ignored): `locales` en/ua/ru, primary pinned to en, switcher labels UA and RU (any role). Byte copies taken:
+`projects/` before the rebase, `state.json.before-rebase-20261215T183221`.
+Check run (`--state-readonly`, site healthy): 22 states, 58 flows (16 unique), exit 0. Locale check: 9 pages x 2 other
+locales, 4 switcher clicks, 0 skipped, 0 failed, 0 warnings. Controls not followed: 22 to ru, 22 to ua.
+Against the prediction: **15 not reached (outside the primary locale: 9 ua, 6 ru, `/ru/faq` among them): as predicted;
+0 new, 0 missing: as predicted; URL patterns: the same 13 en ones: as predicted. NOT as predicted: 2 `changed`
+(predicted 0), and 22 states (predicted at most 21 plus possibly new ones: one more en state, same URL pattern).**
+The 2 changed are the same identities (same end page, same mutations) whose representative flow is another path now:
+- `Click "About Project" > Open "Read the full story"` became `Open "Read the full story"`: with the three switcher controls
+  no longer taking breadth on the home page, "Read the full story" is now within `max_breadth_per_state` there, and the
+  shortest path to the page is one step shorter. The site did not change.
+- `Click "About Project" > Open "FAQ"` became `Open "Start Workout" > Click "About Project" > Click "Next" > Open "FAQ"`:
+  this run did not walk the two-step path (the order of exploration changed with the freed breadth), so the shortest
+  flow it has is a longer one. Not the site either. This is the limit of the deterministic representative: it is
+  deterministic over the flows a run walked, and a change of exploration order changes which flows are walked.
+The extra en state is the same effect (a state reached by a path not walked before).
+Rebase (dry-run first): 13 kept, 15 dropped with the reason recorded in `dropped_log` (none had a TCMS link or an approval),
+0 new, 0 orphaned; the state now records `locale.primary = en`. Verification run from the same code, `--state-readonly`:
+22 states, 58 flows (the same), **0 new / 0 changed / 0 missing, no not_reached**; locale check 0 failed.
+Other baselines (saucedemo, the-internet) have no `locales` and are not affected by this code path; they are to be checked
+after the merge by the code-hash rule.
+
+## Design (no code): every distinct control tried once somewhere before repeats (2026-12-15)
+
+Measured on the last runs (en only for amfit): controls cut by `max_breadth_per_state` (distinct by label) and never clicked
+in any state of the run: amfit 14 of 31 (FAQ questions that sit behind another state, `Open "Advanced"`, `Open "Balance"`,
+`Click "Support AM.FIT"`...), saucedemo 10 of 19 (mostly external/social links, `Open "Logout"`, two products),
+the-internet 70 of 71 (the home page has ~45 links and breadth 8).
+Proposal: `_order_for` gets one more sort key, after `in_data_region` and before the others: "this control (its
+norm_signature) was already clicked in some state of this persona's pass" goes behind "never clicked". The risk order from
+`discover_candidates` stays the tie-break inside each group, as today. It replaces the ubiquitous-navigation penalty, which
+depends on how many states have been seen so far (the threshold of 3 other states, 80%): a nav control is simply "tried
+elsewhere" after its first click, whatever the order. Nothing else changes (limits, risk, data/no-click regions, locales).
+What it does not do: the result still depends on which state is explored first (the DFS order), as the representative
+changes in the locale run showed; it removes the dependence on the NUMBER of states seen.
+Expected effect on the three baselines (upper bounds, to be measured, not predicted exactly: the walk changes):
+amfit up to 14 more controls clicked, so new en identities (`new`), probably 0 missing but representatives may move again;
+saucedemo up to 10 (the external ones stay withheld by the allow-list, so about 3 real: two products, `Logout`): a few new
+identities; the-internet up to 70: the crawl would grow from 10 states to the limits (`max_states` 60, `max_flows` 200 are
+already set) and its baseline from 11 identities to many tens; that is the intended effect there, and it means a rebase of
+all three.
+Recommended rollout: behind a config switch (`limits.try_each_control_once`, off by default) so that no baseline moves
+until the reviewer decides; measure each of the three with it on (dry-run of the rebase, `new` / `changed` / `missing`
+explained), then decide whether it becomes the default.
+
+## Queue item 5: query values in data (2026-12-15, found, nothing changed)
+
+`normalize_url` replaces a query value with `*` only when the WHOLE value is numeric or a UUID. `login?next=%2Fcheckout%2F<uuid>`
+is neither, so the uuid is stored: in `flows.json` (`url_pattern`, 4 different ones in one amfit run, so 4 states that differ
+only by a value that changes at every request) and in `state.json` (`end_url_pattern`, 1 record in the amfit baseline).
+Other values are stored verbatim too (saucedemo `id=*` is masked only because it is numeric). That breaks the "no parameter
+values in data" rule for any `?email=`, `?token=`, `?q=` a site puts in a link.
+Proposal: (1) a value is kept only if it is a short route-like word (letters and `-_`, at most 24 characters, e.g. `tab=billing`),
+else `*`; (2) a value that is itself a path or URL (`next=/checkout/<uuid>`) is normalized as a path (`/checkout/*`) because it
+is where the page leads, not data; (3) keys named token, key, secret, password, code, session, auth, sig, email, mail are
+always `*`. Effect: amfit's 4 login states become 1 (state count down by 3, the fingerprint of the login state changes, so
+one rebase of amfit); saucedemo and the-internet have no such values. Waiting for the reviewer's answer before code.

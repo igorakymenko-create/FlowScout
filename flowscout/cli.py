@@ -6,6 +6,7 @@ import sys
 import traceback
 from pathlib import Path
 
+from . import locales as locales_module
 from . import blast, build_info, codegen, embeddings, heat, project_state, redaction, rerun, state_rebase
 from .run_loading import load_run
 from .change_detection import detect_changes
@@ -52,6 +53,13 @@ def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
           + f", {out_dir / 'report.html'}", file=sys.stderr)
 
 
+# Exit codes of `crawl` besides 0 (finished) and 2 (could not run): 3 the run was cut short or never reached the
+# application; 7 the short locale check of the other locales failed (the crawl itself is fine); 8 the primary locale of
+# this run is not the baseline's, so nothing was compared. 3 wins over 8, 8 over 7.
+EXIT_LOCALE_CHECK = 7
+EXIT_OTHER_LOCALE = 8
+
+
 def _finish_run(run: RunResult, args) -> None:
     run.built_by = build_info.describe(browser_version=getattr(run, "browser_version", ""))
     s = run.summary()
@@ -66,6 +74,8 @@ def _finish_run(run: RunResult, args) -> None:
         for name in unmatched(run.regions):
             print(f"[flowscout] WARNING: region selector {name!r} matched nothing in this run (or is not a valid "
                   "selector)", file=sys.stderr)
+    for line in locales_module.summary_lines(getattr(run, "locales", None)):
+        print(line, file=sys.stderr)
     if run.run_status != "complete":
         print(f"[flowscout] RUN DID NOT FINISH -- {run.run_status}", file=sys.stderr)
     if run.guard is not None and run.guard.report_line():
@@ -108,6 +118,8 @@ def _finish_run(run: RunResult, args) -> None:
               + (f" -- {changes.environment_mismatch}" if changes.environment_mismatch else ""), file=sys.stderr)
     if changes is not None and changes.builder_note:
         print(f"[flowscout] change detection: NOTE: {changes.builder_note}", file=sys.stderr)
+    if changes is not None and changes.locale_note:
+        print(f"[flowscout] change detection: NOTE: {changes.locale_note}", file=sys.stderr)
     if changes is not None and changes.baseline_build_note:
         print(f"[flowscout] change detection: info: {changes.baseline_build_note}", file=sys.stderr)
 
@@ -132,10 +144,16 @@ def _finish_run(run: RunResult, args) -> None:
     _write_outputs(run, out_dir, gap, changes)
     if stopped:
         sys.exit(3)         # reports were written; a CI job still has to see that the run was cut short
+    if changes is not None and changes.locale_mismatch:
+        print(f"[flowscout] PRIMARY LOCALE DIFFERS FROM THE BASELINE'S -- exit code {EXIT_OTHER_LOCALE}", file=sys.stderr)
+        sys.exit(EXIT_OTHER_LOCALE)
     if changes is not None and changes.not_compared:
         # The start page never loaded: the run did not take place, whatever the empty report looks like.
         print("[flowscout] RUN DID NOT REACH THE APPLICATION -- exit code 3", file=sys.stderr)
         sys.exit(3)
+    if locales_module.failures(getattr(run, "locales", None)):
+        print(f"[flowscout] LOCALE CHECK FAILED -- exit code {EXIT_LOCALE_CHECK}", file=sys.stderr)
+        sys.exit(EXIT_LOCALE_CHECK)
 
 
 def _one_state_mode(args) -> None:
@@ -584,6 +602,7 @@ def cmd_state_rebase(args) -> None:
     plan = state_rebase.make_plan(
         state, run, args.from_run, state_exists=exists, tcms_matches=matches, tcms_note=note,
         allow_other_start_url=args.allow_other_start_url, allow_other_personas=args.allow_other_personas,
+        allow_other_locale=args.allow_other_locale,
         allow_unknown_build=args.allow_unknown_build)
     print(plan.render(), file=sys.stderr)
     if plan.refused:
@@ -832,6 +851,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_rebase.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
     p_rebase.add_argument("--allow-other-start-url", action="store_true")
     p_rebase.add_argument("--allow-other-personas", action="store_true")
+    p_rebase.add_argument("--allow-other-locale", action="store_true",
+                          help="take a baseline in another primary locale than the one the state was taken in")
     p_rebase.add_argument("--allow-unknown-build", action="store_true")
     p_rebase.set_defaults(func=cmd_state_rebase)
     p_orph = state_sub.add_parser("orphans", help="list the confirmations a rebase could not find again, with candidates")
