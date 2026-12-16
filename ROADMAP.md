@@ -9717,3 +9717,15 @@ Computed offline on the last runs (no crawl yet):
 - A value that was kept before and is not now (`?name=...`) does not occur in these three runs; the only query keys seen are `next`,
   `id`, `fixed`. `page=2` on a site that has it is the one value that is KEPT now and was `*` before (it was only numeric
   values that were masked): where a pager exists, its pages become distinct states, up to the limits.
+
+## After the merge of deterministic-representative (2026-12-15)
+
+Merge commit 6ad3095, code hash `fe3961497513`. amfit: `last_built_by` is the same hash (the rebase was made with this
+branch's code): **code hash unchanged at merge commit 6ad3095, no run.** saucedemo and the-internet: their baselines were last
+built by `ecd91854ed77`, so one `--state-readonly` run each from a clean worktree of 6ad3095 (byte copy of `projects/` first):
+the-internet 10 states / 34 flows, 0 / 0 / 0; saucedemo 21 states / 110 flows, 0 / 0 / 0; project folders unchanged afterwards.
+**Baselines checked, no rebase, at merge commit 6ad3095** (the "FlowScout changed" note stays until the next rebase of those two).
+Mistake on the way: the first attempt ran in the main working folder, which I had already switched to the next branch; the
+the-internet run was finished by then with the code loaded at its start, but its recorded build said "uncommitted changes" and
+the script was stopped before saucedemo started. Both were re-run from the clean worktree; the first outputs
+(`after-merge-2026-12-15b`) are not used.
