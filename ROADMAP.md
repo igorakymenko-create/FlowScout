@@ -9765,3 +9765,16 @@ somewhere else); a fixture whose buttons work only 1.2 s after the document (`Sl
 retry removed killed; "not a lost click" condition killed; the `networkidle` wait survives (the retry covers it; kept as it
 saves the failed click).
 The run above is kept as it is; a repeat run follows from the committed code.
+
+### Query values: repeat run, rebase and verification (2026-12-15, commit 3549ba9)
+
+Repeat check run from the committed code (site healthy): 19 states, 58 flows, exit 0, locale check 0 failed (the switch fix
+works); 1 new / 0 changed / 1 missing, the same pair as the first run. Both runs are kept.
+The pair, explained: one unique flow `Open "Start Workout" > Open "Pricing" > Open "Start"` ends on the login page, whose URL
+carried `?next=%2Fcheckout%2F<a uuid that changes at every request>`. The identity includes the end URL pattern, so it was a
+different identity at every run (it passed the earlier check runs only because the old baseline held one such uuid and the
+run happened to give it a pattern that looked the same); now the pattern is `login?next=%2Fcheckout%2F%2A` and it is stable.
+The site did not change. Rebase (dry-run first, byte copy of `projects/` and `state.json.before-rebase-20261215T212103`):
+12 kept, 1 new, 1 dropped (the old one, no TCMS link, no approval), 0 orphaned. `state.json` has no query value
+(only `next=%2Fcheckout%2F%2A`). Verification run from the same code: 19 states, 58 flows, 0 / 0 / 0, locale check 0 failed.
+saucedemo and the-internet: predicted 0 / 0 / 0 (see the prediction above); to be run from a clean worktree of this commit.
