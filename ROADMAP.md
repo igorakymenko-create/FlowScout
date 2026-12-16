@@ -10008,3 +10008,13 @@ was a wrong choice reported as success. Limits: discovery merges two selects who
 not listed by discovery at all. 17 mutations of the new branches, all caught.
 The first commit attempt was refused by the hook: a stand-in step result in
 `test_trace_propagation_integration.py` lacked the new field. I had run only the tests near the change.
+
+**Measured (2026-12-16, c4a58ea, `--state-readonly`, `projects/` unchanged).**
+
+- the-internet: blocked 9 -> 1 as predicted (8 steps focused first), unique 21 -> 29, 0 new, 0 missing,
+  **1 changed, predicted 0**. The home identity is now represented by `Open "Skip to content"` instead of
+  `Open "The Internet: home"`. My error in reading the baseline: I took the latter for opening the start
+  page with no click, but it is one click on a link. Both are one step, and the skip link, now successful,
+  sorts first. No TCMS link or approval on that identity. The baseline is retaken after the merge, unless the
+  representative rule is changed (open question to Igor).
+- amfit: 0/0/0 (locale check 0 failed, 0 warnings). saucedemo: 0/0/0. As predicted.
