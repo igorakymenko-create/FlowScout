@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import redaction
+from . import redaction, urlscrub
 from .models import RunResult
 
 
@@ -24,6 +24,7 @@ def load_run(run_dir, config_path: str = "", config: dict | None = None, require
     """`config_path` (--config) overrides the file `flows.json` names; `config` is one held in memory (the web UI).
     `require`: the command that cannot work without the values, for the message."""
     doc = json.loads((Path(run_dir) / "flows.json").read_text(encoding="utf-8"))
+    urlscrub.configure(doc.get("config"))
     wanted = redaction.marked(doc.get("config") or {})
     masker = None
     if wanted:

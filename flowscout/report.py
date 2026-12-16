@@ -5,7 +5,7 @@ import html
 import json
 from collections import Counter
 
-from . import embeddings
+from . import embeddings, urlscrub
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .link_clusters import unstable_link_pages
@@ -1189,6 +1189,9 @@ def _locales_section(run: RunResult) -> str:
             + "</tr>" for r in check["pages"])
         body += ('<div class="table-scroll"><table><tr><th>Page (primary)</th>' + "".join(f"<th>{_esc(n)}</th>" for n in names)
                  + f"</tr>{rows}</table></div>")
+    if check.get("second_clicks"):
+        body += (f'<p class="flow-reason" style="color:var(--sem-destructive)">{check["second_clicks"]} switcher click(s) needed a '
+                 "second click: the first did nothing because the page was not ready, and a visitor who clicks early sees the same.</p>")
     if check.get("switcher"):
         rows = "".join(f"<tr><td class=\"mono\">{_esc(s['page'])}</td><td>{_esc(s['locale'])}</td><td>{_esc(s['verdict'])}</td>"
                        f"<td>{_esc(s['detail'])}</td></tr>" for s in check["switcher"])
@@ -1632,6 +1635,12 @@ def _without_credentials(cfg: dict) -> dict:
 
 def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
                  run_id: str | None = None) -> str:
+    """The report as written: query values of every URL in it replaced (urlscrub.py)."""
+    return urlscrub.scrub_text(_render_html(run, gap, changes, run_id))
+
+
+def _render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
+                  run_id: str | None = None) -> str:
     # run_id (Aug 2026): only known when this report is being served by
     # the web UI (web/runs.py always passes it) -- a standalone report
     # written by the CLI (`flowscout crawl --out ...`, no server behind

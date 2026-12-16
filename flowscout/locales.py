@@ -287,6 +287,7 @@ def run_check(browser, config: dict, run, locales: Locales) -> None:
                 outcome = _switch(page, locales, url, name)
                 result["switcher"].append({"page": url, "locale": name, **outcome})
                 result["failures"] += outcome["verdict"] == "fail"
+                result["second_clicks"] = result.get("second_clicks", 0) + bool(outcome.get("second_click"))
     finally:
         try:
             context.close()
@@ -327,19 +328,34 @@ def _switch(page, locales: Locales, url: str, name: str) -> dict:
     if total > 1:
         return {"verdict": "fail", "detail": f"{total} elements match {sw.label!r}: add a selector for {name}"}
     _role, loc, _count = found[0]
-    try:
-        with page.expect_navigation(wait_until="domcontentloaded", timeout=CHECK_TIMEOUT_MS):
-            loc.first.click(timeout=CHECK_TIMEOUT_MS)
-    except Exception:
-        # a client-side switch may change the URL without a navigation event
+    # A page that has not finished starting ignores an early click (an app that attaches its handlers after the document
+    # loads; seen on a real site: 3 of 4 switches "led nowhere" in a run, and worked at once when tried by hand). The check
+    # presses once more when nothing happened, and SAYS so: a visitor who clicks early sees the same nothing.
+    before = page.url
+    for attempt in (1, 2):
         try:
-            page.wait_for_url(lambda u: locales.locale_of(u) == name, timeout=3000)
+            with page.expect_navigation(wait_until="domcontentloaded", timeout=CHECK_TIMEOUT_MS if attempt == 1 else 3000):
+                loc.first.click(timeout=CHECK_TIMEOUT_MS)
         except Exception:
-            pass
+            # a client-side switch may change the URL without a navigation event
+            try:
+                page.wait_for_url(lambda u: locales.locale_of(u) == name, timeout=3000)
+            except Exception:
+                pass
+        if locales.locale_of(page.url) == name or page.url != before:      # arrived, or went somewhere: not a lost click
+            break
+        try:
+            loc = page.get_by_role(_role, name=sw.label, exact=True) if not sw.selector else \
+                page.locator(sw.selector).get_by_role(_role, name=sw.label, exact=True)
+        except Exception:
+            break
     there = locales.locale_of(page.url)
+    second = attempt == 2
     if there != name:
-        return {"verdict": "fail", "detail": f"led to {'locale ' + there if there else 'a page outside every locale'} ({urlsplit(page.url).path})"}
-    return {"verdict": "ok", "detail": f"led to {urlsplit(page.url).path}"}
+        return {"verdict": "fail", "detail": f"led to {'locale ' + there if there else 'a page outside every locale'} ({urlsplit(page.url).path})"
+                + (" (after a second click)" if second else "")}
+    return {"verdict": "ok", "detail": f"led to {urlsplit(page.url).path}" + (" (needed a second click)" if second else ""),
+            **({"second_click": True} if second else {})}
 
 
 def read_hreflang(page, locales: Locales, url: str) -> list[dict]:
@@ -388,6 +404,9 @@ def summary_lines(info: dict) -> list[str]:
     elif check:
         bad = check.get("failures", 0)
         warn = sum(1 for r in check.get("pages", []) for v in r["locales"].values() if v["verdict"] == "warn")
+        if check.get("second_clicks"):
+            out.append(f"[flowscout] WARNING: locale check: {check['second_clicks']} switcher click(s) needed a second click "
+                       "(the first did nothing: the page was not ready, and a visitor who clicks early sees the same)")
         out.append(f"[flowscout] locale check: {len(check.get('pages', []))} pages x other locales, "
                    f"{len(check.get('switcher', []))} switcher clicks, {len(check.get('skipped', []))} pages skipped, "
                    f"{bad} failed, {warn} warnings" + (" -- exit code 7" if bad else ""))

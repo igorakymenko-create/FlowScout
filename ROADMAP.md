@@ -9698,3 +9698,140 @@ else `*`; (2) a value that is itself a path or URL (`next=/checkout/<uuid>`) is 
 is where the page leads, not data; (3) keys named token, key, secret, password, code, session, auth, sig, email, mail are
 always `*`. Effect: amfit's 4 login states become 1 (state count down by 3, the fingerprint of the login state changes, so
 one rebase of amfit); saucedemo and the-internet have no such values. Waiting for the reviewer's answer before code.
+
+## Query values: predictions per baseline, written before any run (2026-12-15)
+
+Rule as decided by the reviewer: every query value becomes `*`; kept only for keys on an allow-list (built in: `tab`, `page`,
+`sort`, `lang`, `view`; plus `query_allow` in the config); a value that is a path is normalized as a path (`next=/checkout/*`);
+short words are not kept (`?name=ivan` is personal data). The same function is applied to the URL pattern and to every text
+that leaves the process (flows.json, state.json, change report, HTML report, drafts, console); the operator's own `start_url`
+and the `config` block stay as written.
+Computed offline on the last runs (no crawl yet):
+- amfit: 4 states with a `login?next=%2Fcheckout%2F<uuid>` pattern, 4 different patterns, become 1 (`?next=%2Fcheckout%2F%2A`);
+  22 states become 19 if the four have the same controls (the fingerprint is the pattern plus the controls); 1 unique flow ends
+  there, so its identity changes: 1 `new` and 1 `missing` (or `not_reached`) in the check run, explained at the rebase. The
+  baseline has 1 record ending on such a URL (of 13).
+- saucedemo: 6 states with `?id=` become no different (`id=%2A` already): 0 pattern changes, 0 / 0 / 0, no rebase.
+- the-internet: 1 state (`accessibility_issues?fixed=true` to `fixed=%2A`): its fingerprint changes, no unique flow ends there
+  (0 identities change): 0 / 0 / 0, 10 states, no rebase needed (the next rebase would record the new pattern).
+- A value that was kept before and is not now (`?name=...`) does not occur in these three runs; the only query keys seen are `next`,
+  `id`, `fixed`. `page=2` on a site that has it is the one value that is KEPT now and was `*` before (it was only numeric
+  values that were masked): where a pager exists, its pages become distinct states, up to the limits.
+
+## After the merge of deterministic-representative (2026-12-15)
+
+Merge commit 6ad3095, code hash `fe3961497513`. amfit: `last_built_by` is the same hash (the rebase was made with this
+branch's code): **code hash unchanged at merge commit 6ad3095, no run.** saucedemo and the-internet: their baselines were last
+built by `ecd91854ed77`, so one `--state-readonly` run each from a clean worktree of 6ad3095 (byte copy of `projects/` first):
+the-internet 10 states / 34 flows, 0 / 0 / 0; saucedemo 21 states / 110 flows, 0 / 0 / 0; project folders unchanged afterwards.
+**Baselines checked, no rebase, at merge commit 6ad3095** (the "FlowScout changed" note stays until the next rebase of those two).
+Mistake on the way: the first attempt ran in the main working folder, which I had already switched to the next branch; the
+the-internet run was finished by then with the code loaded at its start, but its recorded build said "uncommitted changes" and
+the script was stopped before saucedemo started. Both were re-run from the clean worktree; the first outputs
+(`after-merge-2026-12-15b`) are not used.
+
+## Query values: implemented (2026-12-15, no amfit run yet)
+
+`flowscout/urlscrub.py`: every query value is `*`, but for the allow-list (`tab`, `page`, `sort`, `lang`, `view` + `query_allow`
+of the config) and path-like values (normalized as paths). One function for the URL pattern (`normalize_url`) and for every text
+that leaves the process: `RunResult.masked` (flows.json, change report, gap, blast, rerun), `project_state.save`, the HTML report,
+drafts, the flow map, verify/traffic/rerun files, the console (`MaskedStream`) and `redaction.shown` (text sent to the
+embeddings provider). The operator's own `start_url` and `config` block are left as written. `*` is spelled `%2A` as before, so
+saucedemo's `id=%2A` patterns do not change.
+23 tests (`tests/test_urlscrub.py`: the rule, allow-list, config keys, path values, fixed point, a crawl whose links carry
+`name=ivan`, `user`, a uuid in `next`, a token: flows.json, state.json, the report, the console and drafts have none).
+Mutations: 15 tried; 3 survived on the first round (the `project_state.save` scrub, the drafts scrub, `query_allow` read by
+`crawl`): a test added for each, all killed. Known: `page` is on the allow-list, so a pager's pages are separate states.
+
+### Query values: first amfit check run, and what it showed (2026-12-15, branch code, uncommitted at the time)
+
+My mistake first: I wrote that the commit of the query-value work had passed the hook; it had been **refused** (red:
+`test_no_values.py::test_a_saved_run_is_restored_exactly_from_its_config`). Cause, a real design conflict: `replay_meta` holds the
+element's `href` and a replay finds a link by it (`a[href="/ok?who=..."]`), and a direct navigation goes to its `href`. With the
+values gone, a saved run cannot find a link by its value. Resolved: a link is found by the part that is kept (`href_selector`:
+path prefix plus the keys, `a[href^="/p?"][href*="name="]`; never by the value); a direct navigation (`direct-nav`: a seed URL the
+operator wrote in the config) keeps its address in `replay_meta`, like `start_url`. In `test_no_values.py` two tests assumed a
+credential value in a query was written as its marker (`/c?pin=${credentials.pin}`): it is now `*` and not even a marker, and a
+pattern in memory no longer holds it, so "identities depended on the value" is no longer true there (stricter than before).
+Check run (`--state-readonly`, site healthy, exit 7): 19 states, 58 flows (16 unique / 31 duplicate / 11 blocked).
+As predicted: login states 4 to 1 (`login?next=%2Fcheckout%2F%2A`), 22 states to 19; the one unique flow that ended there changed
+identity: 1 new + 1 missing (`Open "Start Workout" > Open "Pricing" > Open "Start"`, end page the login with its `next`), no
+`changed`; no `?name=` or token anywhere in flows.json or report.html (only `next=%2Fcheckout%2F%2A` and `next=/pricing`).
+NOT as expected: **the locale check failed 3 of 4 switcher clicks** ("led to locale en"; exit code 7), though it passed 4 of 4 in
+both earlier runs. Investigated: by hand the same clicks switch at once (0.2-0.5 s). The click came too early for a page whose
+handlers are attached after the document loads. The urlscrub code does not touch this path; the cause is a race in the check.
+Fixed: `_switch` waits for the page to be quiet (bounded) and presses once more when nothing happened (not when the page went
+somewhere else); a fixture whose buttons work only 1.2 s after the document (`SlowStart`) fails without the retry. Mutations:
+retry removed killed; "not a lost click" condition killed; the `networkidle` wait survives (the retry covers it; kept as it
+saves the failed click).
+The run above is kept as it is; a repeat run follows from the committed code.
+
+### Query values: repeat run, rebase and verification (2026-12-15, commit 3549ba9)
+
+Repeat check run from the committed code (site healthy): 19 states, 58 flows, exit 0, locale check 0 failed (the switch fix
+works); 1 new / 0 changed / 1 missing, the same pair as the first run. Both runs are kept.
+The pair, explained: one unique flow `Open "Start Workout" > Open "Pricing" > Open "Start"` ends on the login page, whose URL
+carried `?next=%2Fcheckout%2F<a uuid that changes at every request>`. The identity includes the end URL pattern, so it was a
+different identity at every run (it passed the earlier check runs only because the old baseline held one such uuid and the
+run happened to give it a pattern that looked the same); now the pattern is `login?next=%2Fcheckout%2F%2A` and it is stable.
+The site did not change. Rebase (dry-run first, byte copy of `projects/` and `state.json.before-rebase-20261215T212103`):
+12 kept, 1 new, 1 dropped (the old one, no TCMS link, no approval), 0 orphaned. `state.json` has no query value
+(only `next=%2Fcheckout%2F%2A`). Verification run from the same code: 19 states, 58 flows, 0 / 0 / 0, locale check 0 failed.
+saucedemo and the-internet: predicted 0 / 0 / 0 (see the prediction above); to be run from a clean worktree of this commit.
+
+### Query values: saucedemo and the-internet (2026-12-15, commit 3549ba9 code, clean worktree, `--state-readonly`)
+
+As predicted: the-internet 10 states / 34 flows, 0 / 0 / 0; saucedemo 21 / 110, 0 / 0 / 0; project folders unchanged. No rebase.
+
+## `limits.try_each_control_once`: implemented, default off (2026-12-15, not measured yet)
+
+`_order_for` gets one sort key after `in_data_region`: "this control's norm_signature was already clicked in this persona's
+pass" goes after the untried ones; a constant `False` when the switch is off (`limits.try_each_control_once` must be true or
+false, anything else is refused before a browser starts). `RevisitHistory` (a set that also holds `tried`) is the per-pass
+object. The scope of a run names the switch only when it is on, so no existing baseline changes scope; `state rebase` says
+when the switch differs. README written.
+10 tests (`tests/test_try_each_control_once.py`): refusal of anything but true/false; **off is what it was**: the crawl of a
+six-page menu site with the setting absent, set to false, and with `_order_for` replaced by a verbatim copy of the old one
+gives byte-identical `flows.json` (clock, build and config left out); on, more distinct controls are clicked (the fixture
+needs names without digits: `norm_signature` strips trailing digits, so `go p0..p5` are ONE control by design, which also
+means that on a site whose links differ only by a number the switch has nothing to separate); order unit test; scope; rebase
+line. Mutations: 7 tried; one survived (the rebase scope line), a test added, killed.
+
+### `try_each_control_once` on: measurement of the three projects (2026-12-15, commit 10426c3, clean worktree, `--state-readonly`, sites healthy)
+
+Scratch configs with `limits.try_each_control_once: true` (the real configs untouched); the baselines are the ones after the query-values
+rebase; folders unchanged afterwards. Off vs on, from the runs themselves:
+
+| project | states | unique flows | distinct controls clicked | cut by breadth and never clicked | against the baseline |
+|---|---|---|---|---|---|
+| the-internet | 10 -> 10 | 21 -> 21 | 17 -> 17 | 70 -> 70 | 0 new / 0 changed / 0 missing |
+| amfit (en) | 19 -> 18 | 16 -> 14 | 28 -> 28 | 14 -> 14 | 1 new / 1 changed / 0 missing / 2 not reached (max_breadth_per_state) |
+| saucedemo | 21 -> 37 | 46 -> 78 | 37 -> 32 | 10 -> 11 | 21 new / 24 changed / 1 missing |
+
+**The switch does not do what it was designed to do: the number of distinct controls clicked did not rise on any project.**
+Predicted before: amfit up to 14 more, saucedemo about 3, the-internet up to 70 (a baseline growing to the limits). Measured: 0, -5, 0.
+Why (understood from the code, and visible in the numbers): a state is expanded ONCE (a second arrival at the same fingerprint is a
+revisit and is not expanded again), so the key only reorders the controls of that single expansion; the controls it cuts stay cut.
+- the-internet: the 70 cut controls are all on the home page, the first node of the pass, where nothing has been tried yet: nothing to reorder.
+- amfit: the 14 are the FAQ questions beyond the 8 of the one expansion of the FAQ state, and similar; a second visit never expands.
+- saucedemo: the key moves already-clicked controls back, so the walk goes deeper into the cart/checkout combinations (37 states, 78
+  unique flows: 21 new identities, 24 `changed` because a shorter path to the same end page now exists or not, 1 missing) while it
+  clicked fewer distinct labels (the per-product "Show ..." buttons were not clicked; the sort dropdown options were).
+amfit's `changed` is the representative effect again (a longer path became the shortest this run walked), its 2 `not reached` are
+paths the new order did not walk.
+What would reach "each distinct control once somewhere": a second look at the states that cut controls nobody clicked anywhere, with
+the budget left (max_flows / max_states), by replaying the recorded path to the state and clicking only those controls. That is a
+different mechanism from reordering, and a larger one: it needs the reviewer's decision. The switch as it is stays in the code,
+default off, behaviour with it off proven identical; it is not recommended for any of the three.
+
+## `limits.try_each_control_once` removed; the locale check reports a second click (2026-12-15)
+
+The reviewer's decision: a switch whose name promises coverage it does not deliver is a trap, so it is gone (code, scope entry,
+rebase line, README, tests); the measurement above is the reason it stays here. A config that still names it is not refused
+(`limits` keys are not validated) and the key does nothing. Behaviour is the one before it was added: the same crawls as the
+`_order_for` of main, proven by the old byte-identical test while the switch existed.
+Locale check: a switcher that worked only on the retry click is now REPORTED, not hidden: `second_click` on that switcher result
+("led to /ua/ (needed a second click)"), `second_clicks` in the check, a WARNING line on the console and a line in the report; it
+is not a failure (exit code unchanged). The earlier wait for a quiet page before the first click was removed with it: it made the
+first click work more often and so hid exactly what is now reported. Tests: the `SlowStart` fixture (buttons alive 1.2 s after
+the document) reports it; a fixture that works at once says nothing; 3 mutations killed.

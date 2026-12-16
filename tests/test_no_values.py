@@ -117,12 +117,14 @@ def test_a_saved_run_is_restored_exactly_from_its_config(echo_page, url, tmp_pat
     (tmp_path / "flows.json").write_text(json.dumps(live.to_json()), encoding="utf-8")
     back = load_run(tmp_path, require="rerun")
     assert back.config["credentials"] == CREDENTIALS
+    from flowscout import urlscrub
+    # credential values come back from the config; a query value never does: it was never written (urlscrub.py)
     assert [[(t.replay_meta, t.action_norm_signature) for t in f.transitions] for f in back.flows] == [
-        [(t.replay_meta, t.action_norm_signature) for t in f.transitions] for f in live.flows]
+        [(urlscrub.scrub_text(t.replay_meta), t.action_norm_signature) for t in f.transitions] for f in live.flows]
     assert [identity.flow_identity(f, back.states) for f in back.flows] == [
         identity.flow_identity(f, live.states) for f in live.flows]
     assert {s.url_pattern for s in back.states.values()} == {s.url_pattern for s in live.states.values()}
-    assert any(LOGIN in s.url_pattern for s in live.states.values())               # identities did depend on a value
+    assert any("/in?" in s.url_pattern and LOGIN not in s.url_pattern for s in live.states.values())   # a query value is not in a pattern now
     masked = load_run(tmp_path, config_path=str(tmp_path / "gone.json"))
     assert blast.structure_hash(masked) == blast.structure_hash(back) == blast.structure_hash(live)
 
@@ -423,7 +425,10 @@ def test_what_is_written_does_not_depend_on_the_value_hashes_included(url, scrip
         run = _written_crawl(url, script, fields, {key: value})
         doc = run.to_json()
         text = json.dumps(doc["states"]) + json.dumps(doc["flows"])
-        assert "${credentials.%s}" % key in text                        # the page did show it back
+        if script is _PIN_IN_URL:                                       # a query value is never written, not even as a marker
+            assert "/c?pin=%2A" in text and not re.findall(r"\$\{[^{}]*\}", text)
+        else:
+            assert "${credentials.%s}" % key in text                    # the page did show it back
         assert set(re.findall(r"\$\{[^{}]*\}", text)) <= {"${credentials.%s}" % key, "${credentials.%s|url}" % key}
         loaded = RunResult.from_json(doc)                               # the written run alone, no values
         ids = sorted(identity.flow_identity(f, run.states, run.masker) for f in run.flows)

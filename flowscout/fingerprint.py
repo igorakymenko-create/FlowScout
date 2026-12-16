@@ -12,7 +12,7 @@ import hashlib
 import re
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
-from . import redaction
+from . import redaction, urlscrub
 
 _NUMERIC = re.compile(r"^\d+$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
@@ -23,16 +23,8 @@ def normalize_url(raw_url: str) -> str:
     (e.g. inventory-item.html?id=4 and ?id=5) share a pattern, while
     still keeping path segments that carry real product/page identity."""
     parts = urlsplit(raw_url)
-    path = "/".join(
-        "*" if _NUMERIC.match(seg) or _UUID.match(seg) else seg
-        for seg in parts.path.split("/")
-    )
-    q = []
-    for k, v in parse_qsl(parts.query, keep_blank_values=True):
-        if _NUMERIC.match(v) or _UUID.match(v):
-            v = "*"
-        q.append((k, v))
-    query = urlencode(sorted(q))
+    path = urlscrub.path_of(parts.path)
+    query = urlscrub.scrub_pairs(parts.query)       # every value "*" but the allow-listed keys and path-like values
     return urlunsplit((parts.scheme, parts.netloc, path, query, ""))
 
 

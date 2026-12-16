@@ -46,6 +46,7 @@ from datetime import timezone
 from pathlib import Path
 
 from . import blast as blast_mod
+from . import urlscrub
 from . import heat as heat_mod
 from . import map_load
 from .models import RunResult
@@ -1555,5 +1556,5 @@ btn.addEventListener('click',function(){heatOrder=!heatOrder;place(heatOrder?D.y
 
 def write(out_path, runs, verifies=(), heat_file=None, name: str = "", title: str = "") -> dict:
     data = build(runs, verifies=verifies, heat_file=heat_file, name=name)
-    Path(out_path).write_text(render(data, title), encoding="utf-8", newline="\n")
+    Path(out_path).write_text(urlscrub.scrub_text(render(data, title)), encoding="utf-8", newline="\n")
     return data

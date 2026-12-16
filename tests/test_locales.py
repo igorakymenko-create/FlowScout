@@ -352,3 +352,34 @@ def test_earlier_dropped_records_stay_in_the_log_through_a_rebase(named, state_d
 def test_an_ordinary_run_records_its_primary_locale_into_the_baseline(named, state_dir):
     project_state.record_run(named, "r1")
     assert project_state.load(named.project).locale == {"primary": "en"}
+
+
+class SlowStart(Site):
+    """The switch buttons only work once the app has started, 1.2 s after the document: an early click does nothing."""
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path in ("/en/", "/en", "/en/about"):
+            body = page(path, "<nav><a href='/en/about'>About</a><button id=ua>UA</button><button id=ru>RU</button></nav>"
+                              "<script>setTimeout(()=>{for (const [id,to] of [['ua','/ua/'],['ru','/ru/']]) "
+                              "document.getElementById(id).onclick=()=>{location=to}}, 1200)</script>").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+
+
+def test_a_switch_that_is_not_ready_at_the_first_click_is_pressed_again():
+    run = run_site({"ua": {"label": "UA", "role": "button"}, "ru": {"label": "RU", "role": "button"}}, site=SlowStart)
+    check = run.locales["check"]
+    assert [s["verdict"] for s in check["switcher"]] == ["ok"] * 4
+    assert check["second_clicks"] >= 1 and any("needed a second click" in s["detail"] for s in check["switcher"])   # said, not hidden
+    assert any("needed a second click" in line for line in loc.summary_lines(run.locales))
+    from flowscout.report import render_html
+    assert "needed a second click" in render_html(run)
+
+
+def test_a_switch_that_works_at_the_first_click_says_nothing_about_a_second(named):
+    assert not named.locales["check"].get("second_clicks")
+    assert not any("second click" in line for line in loc.summary_lines(named.locales))

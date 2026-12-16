@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import project_state as project_state_module
+from . import urlscrub
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from .identity import flow_identity
 from .models import Flow, FlowStatus, RunResult
@@ -62,7 +63,7 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, id_prefix: str = 
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cases = build_drafts(splits, run, id_prefix=id_prefix)
-    written = run.masker.text if run.masker is not None else str
+    written = (lambda text: urlscrub.scrub_text(run.masker.text(text))) if run.masker is not None else urlscrub.scrub_text
     (out_dir / "drafts.md").write_text(written(render_markdown(cases, prefix, run)), encoding="utf-8")
     (out_dir / "drafts.csv").write_text(written(render_csv(cases)), encoding="utf-8")
 

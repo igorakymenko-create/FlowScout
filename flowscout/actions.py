@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from .api_calls import normalize_api_path
+from . import urlscrub
 from .fingerprint import normalize_signature
 from .models import ElementCandidate, Risk
 from .network_guard import guard_of
@@ -1714,7 +1715,7 @@ def locate(page, el_meta: dict, timeout_ms: int = 8000):
     if el_meta.get("tag") == "select" and el_meta.get("selectName"):
         return _locate_named_select(scope, el_meta), None
     if el_meta.get("href"):
-        return scope.locator(f'{el_meta["tag"]}[href="{el_meta["href"]}"]').first, None
+        return scope.locator(urlscrub.href_selector(el_meta["tag"], el_meta["href"])).first, None
     source = el_meta.get("textSource")
     value = el_meta.get("textSourceValue") or el_meta["text"]
     tag = el_meta.get("tag") or "*"

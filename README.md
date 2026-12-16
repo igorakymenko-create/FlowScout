@@ -330,13 +330,24 @@ short check only:
 - **The check** (at the end of a finished crawl, in an anonymous browser context under the same network guard, GET only):
   for each page of the primary locale that opens without signing in, the same path in each other locale must answer 2xx
   and stay in that locale (a failure), or land on another path of it (a warning); the switcher of every other locale is
-  pressed on the start page and one more page, and must be found exactly once and lead into that locale. `hreflang`
+  pressed on the start page and one more page, and must be found exactly once and lead into that locale. A switch that worked only on a second click is reported ("needed a second click": a visitor who clicks early sees the same nothing); it is a warning, not a failure. `hreflang`
   alternates that disagree with the patterns are listed (a hint, not a failure). Pages behind a sign-in are listed as not
   checked. A failure makes the exit code 7.
 - The baseline remembers the primary locale. A run in another one is not compared (exit 8) and `state rebase` refuses it
   unless `--allow-other-locale`. After a rebase, baseline records that end in another locale are dropped with the reason
   kept in the state's `dropped_log` (if one has a TCMS link or an approval it becomes an orphan instead); until then they
   read "not reached (outside the primary locale)", never "missing".
+
+## Query values are not written down
+
+A query value is about a person or a session (`?name=ivan`, `?next=/checkout/<uuid>`, `?token=...`), not about the
+application. By default **every value becomes `*`** in URL patterns, `flows.json`, `state.json`, the change report, the HTML
+report, drafts and the console. Kept: the value of a key on the allow-list (built in: `tab`, `page`, `sort`, `lang`,
+`view`; add yours with `"query_allow": ["filter"]` in the config), and a value that is a path, which says where the page
+leads and is kept as a path (`next=/checkout/*`). Short words are not kept: `?name=ivan` is personal data. Your own
+`start_url` and the `config` block stay as you wrote them. A value that changes at every request therefore no longer makes a
+new state each time; and a key whose values are really different pages (`?section=...`) has to be named in `query_allow`.
+(`page` is on the list, so the pages of a pager are separate states, up to the limits.)
 
 ## Baseline and check runs (`--no-state`)
 
