@@ -9662,3 +9662,39 @@ Rebase (dry-run first): 13 kept, 15 dropped with the reason recorded in `dropped
 22 states, 58 flows (the same), **0 new / 0 changed / 0 missing, no not_reached**; locale check 0 failed.
 Other baselines (saucedemo, the-internet) have no `locales` and are not affected by this code path; they are to be checked
 after the merge by the code-hash rule.
+
+## Design (no code): every distinct control tried once somewhere before repeats (2026-12-15)
+
+Measured on the last runs (en only for amfit): controls cut by `max_breadth_per_state` (distinct by label) and never clicked
+in any state of the run: amfit 14 of 31 (FAQ questions that sit behind another state, `Open "Advanced"`, `Open "Balance"`,
+`Click "Support AM.FIT"`...), saucedemo 10 of 19 (mostly external/social links, `Open "Logout"`, two products),
+the-internet 70 of 71 (the home page has ~45 links and breadth 8).
+Proposal: `_order_for` gets one more sort key, after `in_data_region` and before the others: "this control (its
+norm_signature) was already clicked in some state of this persona's pass" goes behind "never clicked". The risk order from
+`discover_candidates` stays the tie-break inside each group, as today. It replaces the ubiquitous-navigation penalty, which
+depends on how many states have been seen so far (the threshold of 3 other states, 80%): a nav control is simply "tried
+elsewhere" after its first click, whatever the order. Nothing else changes (limits, risk, data/no-click regions, locales).
+What it does not do: the result still depends on which state is explored first (the DFS order), as the representative
+changes in the locale run showed; it removes the dependence on the NUMBER of states seen.
+Expected effect on the three baselines (upper bounds, to be measured, not predicted exactly: the walk changes):
+amfit up to 14 more controls clicked, so new en identities (`new`), probably 0 missing but representatives may move again;
+saucedemo up to 10 (the external ones stay withheld by the allow-list, so about 3 real: two products, `Logout`): a few new
+identities; the-internet up to 70: the crawl would grow from 10 states to the limits (`max_states` 60, `max_flows` 200 are
+already set) and its baseline from 11 identities to many tens; that is the intended effect there, and it means a rebase of
+all three.
+Recommended rollout: behind a config switch (`limits.try_each_control_once`, off by default) so that no baseline moves
+until the reviewer decides; measure each of the three with it on (dry-run of the rebase, `new` / `changed` / `missing`
+explained), then decide whether it becomes the default.
+
+## Queue item 5: query values in data (2026-12-15, found, nothing changed)
+
+`normalize_url` replaces a query value with `*` only when the WHOLE value is numeric or a UUID. `login?next=%2Fcheckout%2F<uuid>`
+is neither, so the uuid is stored: in `flows.json` (`url_pattern`, 4 different ones in one amfit run, so 4 states that differ
+only by a value that changes at every request) and in `state.json` (`end_url_pattern`, 1 record in the amfit baseline).
+Other values are stored verbatim too (saucedemo `id=*` is masked only because it is numeric). That breaks the "no parameter
+values in data" rule for any `?email=`, `?token=`, `?q=` a site puts in a link.
+Proposal: (1) a value is kept only if it is a short route-like word (letters and `-_`, at most 24 characters, e.g. `tab=billing`),
+else `*`; (2) a value that is itself a path or URL (`next=/checkout/<uuid>`) is normalized as a path (`/checkout/*`) because it
+is where the page leads, not data; (3) keys named token, key, secret, password, code, session, auth, sig, email, mail are
+always `*`. Effect: amfit's 4 login states become 1 (state count down by 3, the fingerprint of the login state changes, so
+one rebase of amfit); saucedemo and the-internet have no such values. Waiting for the reviewer's answer before code.
