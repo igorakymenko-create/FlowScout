@@ -9965,3 +9965,46 @@ session cookie carries the same server cart). Fingerprint check after every tier
 3. Then the second pass as designed, with the "Left untried" block.
 4. the-internet: option C: a new `configs/the-internet-wide.json` (breadth 80, depth 1, max_states 100, max_flows 120); the old
 baseline stays. No push without Igor's go-ahead.
+
+### Action failures: decisions and predictions (2026-12-16, written before the code and before any run)
+
+**Correction to my classification.** It pooled 91 saved runs without splitting them by code version.
+All `select_option` failures (41 distinct checkpoints) come from runs of 12-13 December, before 803e235
+(14 December, "Click what was recorded"), which changed how a text-located element is resolved: today the
+lookup goes from the option's text up to its `<select>`. So class (b) is probably already gone, and the
+error share left for this step is smaller than the "161 of 220" the order was based on. A test settles it
+before the code is changed. The skip-link failures (class a) are from current code.
+
+**a. Off-screen until focused (skip links).** Chosen: focus before clicking. Rule, by geometry and not by
+label: if the element's box lies where no scrolling can bring it (wholly above or left of the document; for
+a fixed element, anywhere outside the viewport), call `focus()` on it, then click as usual. The generated
+test does the same, and the report says so on the step. Not chosen: excluding same-page anchor targets, because an
+in-page anchor often drives a tab or a panel (the target exists, the click shows it), and excluding it
+would silently lose real flows. An element that stays outside after focus fails as before. Elements in the
+viewport are not focused, so nothing changes for them.
+
+**b. Selects.** A `<select>` without data-test, id or name is located by its position among the page's
+selects (`selectOrdinal`, already recorded), not through the text of an option: by text, two selects that
+offer the same options resolve to the first one, silently. The located element must be a select that offers
+the recorded value, else the step is "not found". The option is always chosen with `select_option`.
+
+**Predictions** (compared with the runs of the merge-commit verification):
+- the-internet: blocked flows 9 -> 1 (the 8 are "Skip to content"); 0 new / 0 changed / 0 missing, because
+  each of those pages already has a shorter representative and URL fragments are dropped.
+- amfit: 0/0/0, no difference in errors (no such failures recorded).
+- saucedemo: 0/0/0 (its select has a data-test).
+- otel-demo-shop: not measured here (needs the local demo); covered by tests only.
+
+**Verification after PR #30 (2026-12-16): baselines checked, no rebase, at merge commit 8c9c554.** From a
+clean worktree of `main`, `--state-readonly`: the-internet 0/0/0 (171 s, 34 flows, 9 blocked), amfit 0/0/0
+(283 s, locale check 0 failed, 0 warnings), saucedemo 0/0/0 (866 s, 0 blocked). `projects/` unchanged.
+
+**Implemented (2026-12-16), before the measurement.** Checked against the code before the change: the
+skip-link test fails with the same "element is outside of the viewport" timeout as the saved runs; two lists
+with the same words and different values gave no error at all, the old code silently chose from the first
+list (`first a2` instead of `second 2`). So class (b) was not merely an old timeout: the remaining defect
+was a wrong choice reported as success. Limits: discovery merges two selects whose options are identical
+(text and value), so only the first of such a pair is ever explored; a fixed link parked above the window is
+not listed by discovery at all. 17 mutations of the new branches, all caught.
+The first commit attempt was refused by the hook: a stand-in step result in
+`test_trace_propagation_integration.py` lacked the new field. I had run only the tests near the change.

@@ -146,6 +146,8 @@ class Transition:
     # "matches", "index"}. More than one match makes the step positional. None: found by an attribute,
     # or a run saved before this was kept.
     located: Optional[dict] = None
+    # The element could not be scrolled to (a skip link parked off-screen) and got focus before the click.
+    focused_first: bool = False
     # Field NAMES only (e.g. "user-name", "password") when this step filled
     # and submitted a form -- never values. action_label's own fill summary
     # masks password values for display and doesn't even store real ones for

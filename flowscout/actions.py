@@ -12,6 +12,7 @@ from typing import NamedTuple
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from .api_calls import normalize_api_path
@@ -626,10 +627,10 @@ _DISCOVER_JS = r"""
                 // changes nothing, so sampling a long list leaves it out.
                 selectedOption: !!opt.selected,
                 // Which <select> this option belongs to when it has no
-                // data-test, id or name: only used to group a long list's
-                // options for sampling (such a select is still replayed by
-                // text, which cannot reach its hidden options).
+                // data-test, id or name: groups a long list's options for
+                // sampling, and finds the select again on replay.
                 selectOrdinal: selectOrdinal,
+                selectCount: allSelects.length,
             });
         }
     }
@@ -1714,6 +1715,8 @@ def locate(page, el_meta: dict, timeout_ms: int = 8000):
         return scope.get_by_role(role, name=name, exact=True).first, None
     if el_meta.get("tag") == "select" and el_meta.get("selectName"):
         return _locate_named_select(scope, el_meta), None
+    if el_meta.get("tag") == "select" and el_meta.get("selectOrdinal") is not None:
+        return _locate_unnamed_select(scope, el_meta), None
     if el_meta.get("href"):
         return scope.locator(urlscrub.href_selector(el_meta["tag"], el_meta["href"])).first, None
     source = el_meta.get("textSource")
@@ -1800,6 +1803,55 @@ def _locate_named_select(scope, el_meta: dict):
             f"select named {el_meta['selectName']!r}: {found} found on replay, {recorded} at discovery "
             f"-- not attempted (would be a guess)")
     return loc.nth(int(el_meta.get("selectNameIndex") or 0))
+
+
+def _locate_unnamed_select(scope, el_meta: dict):
+    """A <select> with no data-test, usable id or name, found by its position among the page's selects. Never
+    through the text of an option: two selects offering the same options would resolve to the first one,
+    silently. A page whose number of selects differs from the recorded one, or whose select at that position
+    does not offer the recorded value, is "not found", never a guess."""
+    loc = scope.locator("select")
+    try:
+        loc.first.wait_for(state="attached", timeout=3000)     # count() alone does not wait for the page
+    except Exception:
+        pass
+    found, index = loc.count(), int(el_meta["selectOrdinal"])
+    recorded = el_meta.get("selectCount")          # absent in a run saved before it was kept
+    if (recorded is not None and found != int(recorded)) or index >= found:
+        raise RuntimeError(
+            f"not found: select #{index + 1} of the page: {found} selects on replay, "
+            f"{recorded if recorded is not None else 'an unrecorded number'} at discovery")
+    select = loc.nth(index)
+    option = select.locator(f'option[value={_css_string(el_meta.get("selectValue", ""))}]')
+    try:
+        option.first.wait_for(state="attached", timeout=3000)
+    except Exception:
+        raise RuntimeError(
+            f"not found: select #{index + 1} of the page does not offer {el_meta.get('text')!r}") from None
+    return select
+
+
+# Wholly where no scrolling can bring it: above or left of the document (a skip link parked there until it gets
+# focus), or, for a fixed element, anywhere outside the viewport.
+_OUT_OF_REACH_JS = """el => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    if (getComputedStyle(el).position === 'fixed')
+        return r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth;
+    return r.bottom + scrollY <= 0 || r.right + scrollX <= 0;
+}"""
+
+
+def _focus_if_out_of_reach(loc, timeout_ms: int) -> bool:
+    """Focus an element that cannot be scrolled to, before clicking it. Decided by where it is, never by what it
+    says. True when it was focused; an element within reach is not touched."""
+    try:
+        if not loc.evaluate(_OUT_OF_REACH_JS, timeout=timeout_ms):
+            return False
+        loc.focus(timeout=timeout_ms)
+    except PlaywrightError:
+        return False        # gone or not there: the click says so
+    return True
 
 
 def _synth_value(name: str, type_: str, credentials: dict) -> str:
@@ -2299,6 +2351,7 @@ class ActionOutcome(NamedTuple):
     effect: "Effect | None" = None
     validation_before: list | None = None
     located: dict | None = None     # how the element was found when only its text could find it (locate)
+    focused_first: bool = False     # it was out of reach of scrolling and got focus before the click
 
 
 def _noop():
@@ -2701,6 +2754,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         watch = None                                     # not a submission: its outcome is not judged
     effect = None
     choice_state = _read_choice_state(page, el_meta)
+    focused_first = _focus_if_out_of_reach(loc, timeout_ms)
     blocker = _wait_until_unoccluded(page, loc, max_wait_ms=occlusion_grace_ms)
     if blocker:
         raise RuntimeError(
@@ -2742,7 +2796,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
     return ActionOutcome(fill_summary, choice_state, holder["status"],
                          "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note,
-                         own_trace_id, kept or None, effect, validation_before, located)
+                         own_trace_id, kept or None, effect, validation_before, located,
+                         focused_first)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

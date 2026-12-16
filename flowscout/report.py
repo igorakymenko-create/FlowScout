@@ -151,6 +151,8 @@ def _flow_steps_html(flow, states: dict) -> str:
                 f' <span class="step-note step-error">→ positional, fragile: {int(located["matches"])} '
                 f'&lt;{_esc(located["kind"])}&gt; show this text, #{int(located["index"]) + 1} is used</span>'
             )
+        if getattr(t, "focused_first", False):
+            outcome_note += ' <span class="step-note">→ off-screen until focused: focused, then clicked</span>'
         # anchor_target_missing is known BEFORE the click (a fact about the
         # DOM at discovery time -- see ElementCandidate's own docstring),
         # unlike response_status above which only exists after. Same

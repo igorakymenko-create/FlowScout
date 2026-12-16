@@ -76,6 +76,9 @@ def _locator_expr(el_meta: dict, located: dict | None = None) -> tuple[str, bool
         index = int(el_meta.get("selectNameIndex") or 0)
         # several selects share the name: position on the page, which is as fragile as it sounds
         return f"page.locator({json.dumps(selector)}).nth({index})", int(el_meta.get("selectNameCount") or 1) > 1
+    if el_meta.get("tag") == "select" and el_meta.get("selectOrdinal") is not None:
+        # no attribute to find it by: its position among the page's selects
+        return f'page.locator("select").nth({int(el_meta["selectOrdinal"])})', True
     if el_meta.get("href"):
         selector = f'{el_meta.get("tag", "a")}[href="{el_meta["href"]}"]'
         return f"page.locator({json.dumps(selector)}).first", False
@@ -127,11 +130,15 @@ def _step_code(t: Transition, step_num: int) -> tuple[list[str], bool]:
     if el_meta.get("tag") == "select":
         lines.append(f"{expr}.select_option(value={json.dumps(el_meta.get('selectValue', ''))})")
     else:
+        if getattr(t, "focused_first", False):
+            lines.append(f"{expr}.focus()      # out of reach of scrolling until focused")
         lines.append(f"{expr}.click()")
     if located and located.get("matches", 0) > 1:
         lines.append(f"# NOTE: positional -- {int(located['matches'])} elements of this kind show this text; "
                      f"#{int(located['index']) + 1} is used.")
-    if is_fragile:
+    if is_fragile and el_meta.get("tag") == "select":
+        lines.append("# NOTE: positional locator -- this select has no data-test, id or name.")
+    elif is_fragile:
         lines.append("# NOTE: text-based locator -- fragile against i18n/content changes; "
                       "no data-test or id found for this element.")
     return lines, is_fragile

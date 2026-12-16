@@ -359,6 +359,7 @@ class PathResult(NamedTuple):
     verdict_detail: str = ""
     fields_kept: int = 0
     located: dict | None = None
+    focused_first: bool = False
 
 
 @dataclass
@@ -390,7 +391,7 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     """Copy what _run_path observed on its FINAL step (API calls, trace
     ids) onto the Transition that step was. One place, so a new observed
     field can't be forgotten at one of the several call sites."""
-    t.located = result.located
+    t.located, t.focused_first = result.located, result.focused_first
     t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
     t.injected_trace_id = result.injected_trace_id
@@ -760,7 +761,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             api_calls_truncated=last_api_calls_truncated, trace_ids=last_trace_ids,
             trace_note=last_trace_note, injected_trace_id=last_own_trace_id, blocked_requests=last_blocked,
             verdict=verdict, verdict_detail=verdict_detail, fields_kept=last_fields_kept,
-            located=last_outcome.located if last_outcome is not None else None)
+            located=last_outcome.located if last_outcome is not None else None,
+            focused_first=last_outcome.focused_first if last_outcome is not None else False)
     finally:
         try:
             context.close()
