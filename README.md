@@ -338,6 +338,16 @@ short check only:
   kept in the state's `dropped_log` (if one has a TCMS link or an approval it becomes an orphan instead); until then they
   read "not reached (outside the primary locale)", never "missing".
 
+## `limits.try_each_control_once`
+
+Off by default (a config without it crawls exactly as before). With `"limits": {"try_each_control_once": true}`, a control
+that has been clicked nowhere yet in this persona's pass is offered before one that was already clicked in another state, so
+`max_breadth_per_state` is spent on different controls instead of the same menu again at every page. It replaces nothing:
+risk order, data regions, locales and the other sort keys still apply (it comes right after `data_regions`). "The same control"
+is its normalized signature (`add-to-cart-*` is one control; a menu of differently named links is many). The switch is part of
+the run's scope: `state rebase` says when it differs from the baseline's. Which state is explored first still decides what is
+reached; the setting removes the dependence on how many states have been seen, not on the order.
+
 ## Query values are not written down
 
 A query value is about a person or a session (`?name=ivan`, `?next=/checkout/<uuid>`, `?token=...`), not about the

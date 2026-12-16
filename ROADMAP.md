@@ -9778,3 +9778,21 @@ The site did not change. Rebase (dry-run first, byte copy of `projects/` and `st
 12 kept, 1 new, 1 dropped (the old one, no TCMS link, no approval), 0 orphaned. `state.json` has no query value
 (only `next=%2Fcheckout%2F%2A`). Verification run from the same code: 19 states, 58 flows, 0 / 0 / 0, locale check 0 failed.
 saucedemo and the-internet: predicted 0 / 0 / 0 (see the prediction above); to be run from a clean worktree of this commit.
+
+### Query values: saucedemo and the-internet (2026-12-15, commit 3549ba9 code, clean worktree, `--state-readonly`)
+
+As predicted: the-internet 10 states / 34 flows, 0 / 0 / 0; saucedemo 21 / 110, 0 / 0 / 0; project folders unchanged. No rebase.
+
+## `limits.try_each_control_once`: implemented, default off (2026-12-15, not measured yet)
+
+`_order_for` gets one sort key after `in_data_region`: "this control's norm_signature was already clicked in this persona's
+pass" goes after the untried ones; a constant `False` when the switch is off (`limits.try_each_control_once` must be true or
+false, anything else is refused before a browser starts). `RevisitHistory` (a set that also holds `tried`) is the per-pass
+object. The scope of a run names the switch only when it is on, so no existing baseline changes scope; `state rebase` says
+when the switch differs. README written.
+10 tests (`tests/test_try_each_control_once.py`): refusal of anything but true/false; **off is what it was**: the crawl of a
+six-page menu site with the setting absent, set to false, and with `_order_for` replaced by a verbatim copy of the old one
+gives byte-identical `flows.json` (clock, build and config left out); on, more distinct controls are clicked (the fixture
+needs names without digits: `norm_signature` strips trailing digits, so `go p0..p5` are ONE control by design, which also
+means that on a site whose links differ only by a number the switch has nothing to separate); order unit test; scope; rebase
+line. Mutations: 7 tried; one survived (the rebase scope line), a test added, killed.

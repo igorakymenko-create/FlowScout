@@ -77,8 +77,10 @@ def scope_of(config: dict) -> dict:
     limits = config.get("limits") or {}
     return {
         "personas": sorted({str(p.get("name", "")) for p in config.get("personas") or []} or {"default"}),
-        "limits": {k: limits.get(k, d) for k, d in (("max_depth", 6), ("max_breadth_per_state", 8),
-                                                     ("max_states", 30), ("max_flows", 50))},
+        "limits": {**{k: limits.get(k, d) for k, d in (("max_depth", 6), ("max_breadth_per_state", 8),
+                                                        ("max_states", 30), ("max_flows", 50))},
+                   # only when on: a baseline taken without it keeps the scope it has
+                   **({"try_each_control_once": True} if limits.get("try_each_control_once") is True else {})},
         "seeds": len(config.get("seed_urls") or []) + (1 if config.get("sitemap_url") else 0),
     }
 

@@ -904,6 +904,24 @@ def _sample_choice_groups(node: StateNode, idxs: list[int], run: RunResult) -> l
     return [i for i in idxs if i not in dropped]
 
 
+class RevisitHistory(set):
+    """`revisit_history` of one persona's pass, which also keeps `tried`: the norm_signatures of the controls this pass has
+    already clicked (somewhere), for `limits.try_each_control_once`."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.tried: set = set()
+
+
+def try_each_control_once(config: dict) -> bool:
+    """`limits.try_each_control_once` (default false): a control never clicked anywhere in this pass is offered before
+    one that was already clicked in another state. Anything but a true/false is refused at once."""
+    value = (config.get("limits") or {}).get("try_each_control_once", False)
+    if not isinstance(value, bool):
+        raise ValueError(f"limits.try_each_control_once must be true or false, got {value!r}")
+    return value
+
+
 def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_history: set[str],
                 excursion_max_breadth: int | None = None) -> list[int]:
     """`excursion_max_breadth` (Sep 2026): when `node.external_domain`
@@ -981,8 +999,12 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
     idxs = _sample_choice_groups(node, idxs, run)
     nav_signatures = _ubiquitous_nav_signatures(node, run)
     tail = cluster_tail(node.candidates, run.config)      # empty unless collapse_link_clusters is on
+    tried = getattr(revisit_history, "tried", None) if try_each_control_once(run.config) else None
     idxs.sort(key=lambda i: (
         node.candidates[i].in_data_region,           # data regions (regions.py) after everything else, whatever else holds
+        # limits.try_each_control_once: a control clicked nowhere yet in this pass before one clicked in another state
+        # (a constant False when the switch is off, so the order is exactly what it was)
+        tried is not None and node.candidates[i].norm_signature in tried,
         not node.candidates[i].is_choice and node.candidates[i].norm_signature in revisit_history,
         i in tail,
         node.candidates[i].norm_signature in nav_signatures,
@@ -1213,6 +1235,8 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
                           + (f": {candidate.risk_reason}" if candidate.risk_reason else ""), "risk": "mutating",
             })
             continue
+        if hasattr(revisit_history, "tried"):
+            revisit_history.tried.add(candidate.norm_signature)
 
         # Repeat-action cap: how many times has THIS normalized action
         # already been performed earlier in this same path (not
@@ -1515,6 +1539,7 @@ def run_footprint_pass(run: RunResult, config: dict) -> None:
 def crawl(config: dict) -> RunResult:
     urlscrub.configure(config)             # a bad "query_allow" stops the run here; the allow-list of query keys
     _choice_sampling_options(config)       # a bad setting stops the run before any browser starts
+    try_each_control_once(config)
     cluster_options(config)
     api_wait_ms_from(config)
     stable_quiet_ms_from(config)
@@ -1624,7 +1649,7 @@ def crawl(config: dict) -> RunResult:
                 # legitimately reach different states from the same action
                 # (that's the whole point of multi-persona crawling). See
                 # _order_for()'s own docstring for what this is used for.
-                revisit_history: set[str] = set()
+                revisit_history: set[str] = RevisitHistory()
 
                 if root_fp is None:
                     # Only the very first persona actually visits start_url --
@@ -1857,7 +1882,7 @@ def resume_flow(run: RunResult, flow: Flow, limit_overrides: dict, credentials: 
 
     next_flow_id = [max((f.id for f in run.flows), default=0) + 1]
     seq_to_flow_id: dict[tuple, int] = {}
-    revisit_history: set[str] = set()
+    revisit_history: set[str] = RevisitHistory()
 
     flow_ids_before = {f.id for f in run.flows}
 

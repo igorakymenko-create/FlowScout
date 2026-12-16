@@ -223,6 +223,9 @@ def _compare_scope(plan: RebasePlan, state: ProjectState, allow_personas: bool) 
         now = new.get("limits", {}).get(key)
         if now != was:
             diffs.append(f"{key} {was} -> {now}")
+    if bool(old.get("limits", {}).get("try_each_control_once")) != bool(new.get("limits", {}).get("try_each_control_once")):
+        diffs.append(f"try_each_control_once {bool(old.get('limits', {}).get('try_each_control_once'))} -> "
+                     f"{bool(new.get('limits', {}).get('try_each_control_once'))}")
     if old.get("seeds") != new.get("seeds"):
         diffs.append(f"seed URLs {old.get('seeds')} -> {new.get('seeds')}")
     if diffs:
