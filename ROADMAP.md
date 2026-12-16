@@ -10090,3 +10090,8 @@ Predictions, against the current baselines:
   `Open "The Internet: home"`, so no rebase is needed after the merge.
 - amfit: flows 58 -> 57 (one duplicate `#how-it-works`), 0/0/0.
 - saucedemo: 110 flows, 0/0/0 (its links are bare `#`).
+
+**Implemented (2026-12-16).** 17 mutations, all caught. The first commit attempt was refused: the crawl test
+of the focus fix used skip links (`href="#main"`), which now make no flow; its links lead to another page
+now. It also means a skip link's "focused, then clicked" note is no longer visible on a flow: such a click
+only appears in the list of anchors that changed nothing.

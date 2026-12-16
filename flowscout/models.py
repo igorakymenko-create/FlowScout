@@ -351,6 +351,8 @@ class RunResult:
     flows: list[Flow] = field(default_factory=list)
     checkpoints: list[Checkpoint] = field(default_factory=list)
     skipped_candidates: list[dict] = field(default_factory=list)
+    # Clicks on same-page anchors that changed nothing: no flow of their own ({"state_fp", "label"}).
+    anchor_clicks: list[dict] = field(default_factory=list)
     started_at: str = ""
     finished_at: str = ""
     semantic_dedup_status: str = "not run"
@@ -441,6 +443,7 @@ class RunResult:
             "flows": [asdict(f) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
             "skipped_candidates": self.skipped_candidates,
+            **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
             **({"regions": self.regions} if self.regions else {}),
             **({"locales": self.locales} if self.locales else {}),
             "summary": self.summary(),
@@ -467,6 +470,7 @@ class RunResult:
         run.network_guard = d.get("network_guard") or {}
         run.browser_version = d.get("browser_version") or ""
         run.skipped_candidates = d.get("skipped_candidates", [])
+        run.anchor_clicks = d.get("anchor_clicks", [])
         run.regions = d.get("regions") or {}
         run.locales = d.get("locales") or {}
         for fp, s in d.get("states", {}).items():

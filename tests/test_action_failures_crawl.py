@@ -22,7 +22,7 @@ def _chromium_or_skip():
 
 class _Site(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = OFF_SCREEN
+        body = OFF_SCREEN.replace('href="#main"', 'href="/next"')      # a same-page anchor that changes nothing makes no flow
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()

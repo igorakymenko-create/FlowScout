@@ -868,6 +868,16 @@ def _skipped_html(run: RunResult) -> str:
     </table>"""
 
 
+def _anchor_clicks_html(run: RunResult) -> str:
+    if not run.anchor_clicks:
+        return ""
+    rows = "".join(f'<tr><td>{_esc(label)}</td><td class="num">{count}</td></tr>'
+                   for label, count in Counter(c["label"] for c in run.anchor_clicks).most_common())
+    return (f'<p class="subhead"><b>Same-page anchors that changed nothing:</b> {len(run.anchor_clicks)} click(s) '
+            f'were made and got no flow of their own.</p><div class="table-scroll"><table class="data-table">'
+            f'<thead><tr><th>Action</th><th>Clicks</th></tr></thead><tbody>{rows}</tbody></table></div>')
+
+
 def _footprint_step_html(t) -> str:
     """One line per step: what the trace backend says the step touched.
     Nothing when never read; "not found" is stated, not left blank -- a
@@ -1905,6 +1915,7 @@ a {{ color: var(--accent); }}
   <h2>Safety register</h2>
   <p class="subhead">Actions the crawler discovered but never clicked, and why. This is the audit trail proving the risk policy held for the whole run.</p>
   <div class="table-scroll">{skipped_html}</div>
+  {_anchor_clicks_html(run)}
 
   <h2>Checkpoints</h2>
   <p class="subhead">Events that would page a human operator in the full product: unexpected errors, and replay landing somewhere other than expected.</p>

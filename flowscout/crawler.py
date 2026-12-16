@@ -30,7 +30,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import NamedTuple
 from fnmatch import fnmatch
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from . import embeddings, redaction
 from .api_calls import ApiCallRecorder
@@ -218,6 +218,24 @@ class _Frame:
     # budget: a real integration excursion (payment, OAuth/SSO) is
     # typically 2-5 screens, not worth the same budget as the app itself.
     excursion_depth: int = 0
+
+
+def _is_same_page_anchor(href: str, page_url: str) -> bool:
+    """`href` names a place on the page at `page_url`. A bare "#" is a script's button, and a fragment with a "/"
+    is a route of a hash-routed app: neither is an anchor."""
+    fragment = href.partition("#")[2] if href else ""
+    if not fragment or "/" in fragment:
+        return False
+    return normalize_url(urljoin(page_url, href)) == normalize_url(page_url)
+
+
+def _anchor_changed_nothing(t: Transition, result: "PathResult", page_url: str) -> bool:
+    """A click on a same-page anchor after which there is nothing to tell: the same state, no navigation answer,
+    no request of its own, no dialog, no new page. A link to a target that does not exist is a finding, and stays."""
+    return (result.fp == t.from_fp and not t.anchor_target_missing
+            and _is_same_page_anchor(json.loads(t.replay_meta).get("href", ""), page_url)
+            and result.response_status is None and not result.api_calls and not result.blocked_requests
+            and not result.dialog_message and not result.opened_new_page and not result.captcha_detected)
 
 
 def _discover_state(page, allowed_domains, run: RunResult
@@ -1252,6 +1270,11 @@ def _run_dfs(browser, config: dict, run: RunResult, credentials: dict, persona_n
                             is_choice=candidate.is_choice,
                             anchor_target_missing=candidate.anchor_target_missing)
         result = _run_path(browser, config, frame.path + [trial], run, credentials)
+        if result is not None and _anchor_changed_nothing(trial, result, node.raw_url):
+            # No flow: it would only repeat the page's own. The click was made, and is listed in the report.
+            run.anchor_clicks.append({"state_fp": frame.fp, "label": trial.action_label})
+            revisit_history.add(candidate.norm_signature)        # as any click that showed nothing new
+            continue
         frame.any_followed = True
 
         if result is None:
