@@ -9698,3 +9698,22 @@ else `*`; (2) a value that is itself a path or URL (`next=/checkout/<uuid>`) is 
 is where the page leads, not data; (3) keys named token, key, secret, password, code, session, auth, sig, email, mail are
 always `*`. Effect: amfit's 4 login states become 1 (state count down by 3, the fingerprint of the login state changes, so
 one rebase of amfit); saucedemo and the-internet have no such values. Waiting for the reviewer's answer before code.
+
+## Query values: predictions per baseline, written before any run (2026-12-15)
+
+Rule as decided by the reviewer: every query value becomes `*`; kept only for keys on an allow-list (built in: `tab`, `page`,
+`sort`, `lang`, `view`; plus `query_allow` in the config); a value that is a path is normalized as a path (`next=/checkout/*`);
+short words are not kept (`?name=ivan` is personal data). The same function is applied to the URL pattern and to every text
+that leaves the process (flows.json, state.json, change report, HTML report, drafts, console); the operator's own `start_url`
+and the `config` block stay as written.
+Computed offline on the last runs (no crawl yet):
+- amfit: 4 states with a `login?next=%2Fcheckout%2F<uuid>` pattern, 4 different patterns, become 1 (`?next=%2Fcheckout%2F%2A`);
+  22 states become 19 if the four have the same controls (the fingerprint is the pattern plus the controls); 1 unique flow ends
+  there, so its identity changes: 1 `new` and 1 `missing` (or `not_reached`) in the check run, explained at the rebase. The
+  baseline has 1 record ending on such a URL (of 13).
+- saucedemo: 6 states with `?id=` become no different (`id=%2A` already): 0 pattern changes, 0 / 0 / 0, no rebase.
+- the-internet: 1 state (`accessibility_issues?fixed=true` to `fixed=%2A`): its fingerprint changes, no unique flow ends there
+  (0 identities change): 0 / 0 / 0, 10 states, no rebase needed (the next rebase would record the new pattern).
+- A value that was kept before and is not now (`?name=...`) does not occur in these three runs; the only query keys seen are `next`,
+  `id`, `fixed`. `page=2` on a site that has it is the one value that is KEPT now and was `*` before (it was only numeric
+  values that were masked): where a pager exists, its pages become distinct states, up to the limits.
