@@ -10070,3 +10070,23 @@ Non-GET: none to a counted host on any site (`events.backtrace.io`, `csp.withgoo
 - the-internet: `rack.session` is rewritten on every load, so the storage rule disqualifies 23 of 26. Ignoring
   keys that a plain return rewrites would give 39% (of a 2-minute run).
 - Not measured: tier 3; what a reused live context accumulates in memory over many returns; IndexedDB.
+
+**Igor's decision on the tiered return (2026-12-16): not done now.** A saving of about 6 minutes on saucedemo
+does not justify the risk of carrying invisible state between branches. Only "the page is already in place" is
+built (no return when the walk goes down from the page it is on). The full tiered return is revisited only if
+the second pass turns out slow; its run time is to be measured. Order: the same-page anchor fix, then "page
+already in place", then push; then the second pass with replay as the return.
+
+### Same-page anchors that change nothing: rule and predictions (2026-12-16, before the code)
+
+Rule: a click creates no flow when all hold: the element's href has a non-empty `#fragment` and otherwise
+addresses the page it is on; the state reached is the state left (same fingerprint); the click caused no
+navigation response, API call, blocked request, dialog or new page; and the anchor target exists (a broken
+anchor is a finding and keeps its flow). A bare `href="#"` is a script's button, not an anchor: unchanged.
+The click is still made, the report lists what was left out, and the state's own flow is kept.
+
+Predictions, against the current baselines:
+- the-internet: flows 34 -> 26, **0 new / 0 changed / 0 missing**: the home identity goes back to
+  `Open "The Internet: home"`, so no rebase is needed after the merge.
+- amfit: flows 58 -> 57 (one duplicate `#how-it-works`), 0/0/0.
+- saucedemo: 110 flows, 0/0/0 (its links are bare `#`).
