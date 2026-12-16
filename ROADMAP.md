@@ -10125,3 +10125,16 @@ mistake on the way: a first mutation run was given a time limit shorter than it 
 mutant in `crawler.py`, found by checking every original line and restored before the run was repeated.
 The first commit attempt was refused: a test hands the console summary a stand-in run without the new field
 (the same kind of miss as with the focus fix); the summary now reads it with `getattr`.
+
+**Measured (2026-12-16, d2c35fb, `--state-readonly`, `projects/` unchanged, one run per site).** 0 new /
+0 changed / 0 missing on all three; no page differed.
+
+| | in place (predicted) | steps not replayed | run time, bd60837 -> d2c35fb (predicted saving) |
+|---|---|---|---|
+| saucedemo | 20 (21) | 119 | 869 -> 718 s, -151 s (150 s) |
+| amfit | 7 (8) | 15 | 280 -> 257 s, -23 s (30 s) |
+| the-internet | 7 (8) | 7 | 110 -> 96 s, -14 s (17 s) |
+
+One fewer than predicted on each: the estimate counted the first step after the start page, which is read by
+the persona's pass and not by the walk, so no page is kept there (it would save one page load). Live sites
+vary from run to run; the small savings on amfit and the-internet are within that.
