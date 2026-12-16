@@ -67,6 +67,10 @@ def _finish_run(run: RunResult, args) -> None:
     print(f"[flowscout] done: {s['states_discovered']} states, {s['flows_total']} flows "
           f"({s['flows_unique']} unique / {s['flows_duplicate']} duplicate / {s['flows_blocked']} blocked), "
           f"{s['checkpoints']} checkpoints, {s['skipped_candidates']} actions withheld", file=sys.stderr)
+    if getattr(run, "in_place", None):
+        print(f"[flowscout] page already in place: {run.in_place.get('reused', 0)} time(s), "
+              f"{run.in_place.get('steps_not_replayed', 0)} step(s) not replayed, "
+              f"{run.in_place.get('differed', 0)} differed and were replayed", file=sys.stderr)
     if run.regions:
         from .regions import unmatched
         for kind, items in run.regions.items():
