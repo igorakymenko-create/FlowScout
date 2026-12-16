@@ -10160,3 +10160,8 @@ Predictions, from the runs of 2026-12-16 (controls matched by label, so approxim
 
 `changed` is possible because a second-pass flow from a shallow state can be shorter than the flow that
 represents an identity today.
+
+**Verification after PR #31 (2026-12-16): baselines checked, no rebase, at merge commit 53e16e7.** From a
+clean worktree of `main`, `--state-readonly`: the-internet 0/0/0 (100 s, 26 flows), amfit 0/0/0 (253 s,
+locale check 0 failed, 1 switcher click needed a second click), saucedemo 0/0/0 (719 s). `projects/`
+unchanged.

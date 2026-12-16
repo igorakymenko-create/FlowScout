@@ -1072,14 +1072,170 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
     ))
     if len(idxs) > effective_breadth:
         overflow = idxs[effective_breadth:]
+        run.cut_controls[node.fingerprint] = [i for i in overflow if i not in tail]
         for i in overflow:
             c = node.candidates[i]
             run.skipped_candidates.append({
                 "state_fp": node.fingerprint, "label": describe_action(json.loads(c.selector), None),
-                "reason": "breadth limit exceeded", "risk": c.risk.value,
+                "reason": BREADTH_SKIP, "risk": c.risk.value,
             })
         idxs = idxs[:effective_breadth]
     return idxs
+
+
+def _apply_result(trial: Transition, el_meta: dict, result: "PathResult", run: RunResult) -> None:
+    """What a click did, written onto its transition."""
+    # choice_state (radio/checkbox selections observed at submit time) is
+    # merged into the label for human/gap-analysis visibility only -- it
+    # must never reach trial.form_fields, since M4's codegen turns that
+    # into .fill() calls and .fill() raises on a radio/checkbox input.
+    label_fields = {**(result.fill_summary or {}), **(result.choice_state or {})}
+    trial.action_label = describe_action(el_meta, label_fields if label_fields or result.fields_kept else None,
+                                         result.fields_kept)
+    if result.fill_summary:
+        trial.form_fields = list(result.fill_summary.keys())
+    trial.to_fp = result.fp
+    trial.outcome = "revisit" if result.fp in run.states else "ok"
+    _apply_verdict(trial, result)
+    trial.response_status = result.response_status
+    _record_observations(trial, result)
+    trial.dialog_message = result.dialog_message
+    trial.opened_new_page = result.opened_new_page
+    trial.validation_errors = result.validation_errors
+    trial.captcha_detected = result.captcha_detected
+
+
+BREADTH_SKIP = "breadth limit exceeded"
+SECOND_PASS_NOTE = "second pass: cut by the breadth limit, tried once"
+
+
+def second_pass_from(config: dict) -> bool:
+    """limits.second_pass, default off."""
+    value = (config.get("limits") or {}).get("second_pass", False)
+    if not isinstance(value, bool):
+        raise ValueError(f"limits.second_pass must be true or false, not {value!r}")
+    return value
+
+
+def _second_pass(browser, config: dict, run: RunResult, credentials: dict, persona_name: str,
+                 next_flow_id: list[int], seq_to_flow_id: dict[tuple, int], max_depth: int, max_states: int,
+                 max_flows: int, max_action_repeat: int, allow_mutating: bool,
+                 states_before: int, flows_before: int) -> None:
+    """After a persona's walk: each control that max_breadth_per_state cut and that was clicked nowhere in the
+    pass is tried once, by replaying the way to its page. The page a click reaches is not expanded. Every cut
+    control that is not clicked is listed with the reason (run.second_pass["left"])."""
+    tally = run.second_pass
+    tally.setdefault("taken", 0)
+    left = tally.setdefault("left", [])
+    seen: set[str] = set()
+
+    def emit(path: list[Transition], end_fp: str, status: "FlowStatus | None" = None, reason: str = "") -> None:
+        seq = tuple(t.action_norm_signature for t in path)
+        duplicate_of = None
+        if status is None:
+            duplicate_of = seq_to_flow_id.get(seq)
+            if duplicate_of is None:
+                status, reason = FlowStatus.UNIQUE, SECOND_PASS_NOTE
+                seq_to_flow_id[seq] = next_flow_id[0]
+            else:
+                status = FlowStatus.DUPLICATE
+                reason = f"Same normalized action sequence as flow #{duplicate_of}"
+        run.flows.append(Flow(id=next_flow_id[0], status=status, duplicate_of=duplicate_of, dedup_reason=reason,
+                              transitions=list(path), end_state_fp=end_fp, persona=persona_name,
+                              origin_note=SECOND_PASS_NOTE))
+        next_flow_id[0] += 1
+
+    for fp, indices in list(run.cut_controls.items()):
+        node = run.states[fp]
+        for i in indices:
+            candidate = node.candidates[i]
+            signature = candidate.norm_signature
+            if signature in run.tried_signatures or signature in seen:
+                continue
+            seen.add(signature)
+            el_meta = json.loads(candidate.selector)
+            label = describe_action(el_meta, None)
+
+            def leave(reason: str) -> None:
+                left.append({"state_fp": fp, "label": label, "reason": reason})
+
+            def clicked() -> None:
+                tally["taken"] += 1
+                for entry in run.skipped_candidates:        # no longer withheld: it was clicked after all
+                    if (entry.get("state_fp"), entry.get("label"), entry.get("reason")) == (fp, label, BREADTH_SKIP):
+                        run.skipped_candidates.remove(entry)
+                        break
+
+            if node.external_domain:
+                leave("third-party page: left to the excursion rules")
+                continue
+            if candidate.risk == Risk.DESTRUCTIVE:
+                leave(f"risk: {candidate.risk_reason or 'destructive'}")
+                continue
+            if candidate.risk == Risk.MUTATING and not allow_mutating:
+                leave("risk: mutating, and allow_mutating is false")
+                continue
+            try:
+                path = _path_to_state(run, fp)
+            except ValueError:
+                leave("no way to the page is recorded")
+                continue
+            if len(path) >= max_depth:
+                leave("depth: the page is at max_depth")
+                continue
+            if sum(1 for t in path if t.action_norm_signature == signature) >= max_action_repeat:
+                leave(f"repeat cap (max_action_repeat={max_action_repeat})")
+                continue
+            if len(run.flows) - flows_before >= max_flows:
+                leave("budget: max_flows")
+                continue
+            if len(run.states) - states_before >= max_states:
+                leave("budget: max_states")
+                continue
+            trial = Transition(from_fp=fp, to_fp=None, action_label=label, action_norm_signature=signature,
+                               risk=candidate.risk, risk_reason=candidate.risk_reason, replay_meta=candidate.selector,
+                               is_choice=candidate.is_choice, anchor_target_missing=candidate.anchor_target_missing)
+            result = _run_path(browser, config, path + [trial], run, credentials)
+            if result is None:
+                failed = run.checkpoints[-1] if run.checkpoints else None
+                message, detail = (failed.message, failed.detail) if failed else ("", "")
+                if "(final step)" not in message:
+                    leave("the page could not be reached again")
+                elif detail.startswith("[the element recorded") or "not found" in detail.split("\n")[0]:
+                    leave("no longer on the page")
+                else:                                  # it was tried and failed: a blocked flow, as in the walk
+                    clicked()
+                    trial.outcome, trial.detail = "error", detail
+                    emit(path + [trial], fp, FlowStatus.BLOCKED,
+                         f"Terminated: action '{label}' raised an error")
+                continue
+            clicked()
+            if _anchor_changed_nothing(trial, result, node.raw_url):
+                run.anchor_clicks.append({"state_fp": fp, "label": label})
+                continue
+            _apply_result(trial, el_meta, result, run)
+            locale = run.locale_watch
+            there = locale.locale_of(result.raw_url) if locale is not None and locale.primary else None
+            if there and there != locale.primary:
+                locale.leaked += 1
+                trial.outcome, trial.detail = "blocked", ""
+                emit(path + [trial], result.fp, FlowStatus.BLOCKED,
+                     f"Left the primary locale for {there}: not followed (name this control in "
+                     f"locales.switcher_labels)")
+                leave(f"out of locale: it led to {there}")
+                continue
+            if result.fp not in run.states:
+                run.states[result.fp] = StateNode(
+                    fingerprint=result.fp, url_pattern=result.url_pattern, raw_url=result.raw_url,
+                    title=result.title, candidates=result.candidates, discovered_by_flow=next_flow_id[0],
+                    unclassified_interactive=result.unclassified, disabled_interactive=result.disabled,
+                    captcha_detected=result.captcha_detected, external_domain=result.external_domain)
+            if result.captcha_detected:
+                trial.outcome, trial.detail = "blocked", ""
+                emit(path + [trial], result.fp, FlowStatus.BLOCKED,
+                     f"Blocked by a CAPTCHA/challenge page ({result.captcha_detected})")
+            else:
+                emit(path + [trial], result.fp)
 
 
 def _run_dfs(*args, **kwargs) -> "str | None":
@@ -1342,6 +1498,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                             is_choice=candidate.is_choice,
                             anchor_target_missing=candidate.anchor_target_missing)
         result = _run_path(browser, config, frame.path + [trial], run, credentials, open_page=open_page)
+        run.tried_signatures.add(candidate.norm_signature)
         if result is not None and _anchor_changed_nothing(trial, result, node.raw_url):
             # No flow: it would only repeat the page's own. The click was made, and is listed in the report.
             run.anchor_clicks.append({"state_fp": frame.fp, "label": trial.action_label})
@@ -1368,30 +1525,9 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             continue
 
         new_fp, url_pat, raw_url, title = result.fp, result.url_pattern, result.raw_url, result.title
-        new_candidates, fill_summary = result.candidates, result.fill_summary
-        new_unclassified, new_disabled = result.unclassified, result.disabled
-        choice_state, response_status = result.choice_state, result.response_status
-        dialog_message, opened_new_page = result.dialog_message, result.opened_new_page
-        validation_errors, captcha_detected = result.validation_errors, result.captcha_detected
-        external_domain = result.external_domain
-        # choice_state (radio/checkbox selections observed at submit time) is
-        # merged into the label for human/gap-analysis visibility only -- it
-        # must never reach trial.form_fields, since M4's codegen turns that
-        # into .fill() calls and .fill() raises on a radio/checkbox input.
-        label_fields = {**(fill_summary or {}), **(choice_state or {})}
-        trial.action_label = describe_action(el_meta, label_fields if label_fields or result.fields_kept else None,
-                                             result.fields_kept)
-        if fill_summary:
-            trial.form_fields = list(fill_summary.keys())
-        trial.to_fp = new_fp
-        trial.outcome = "revisit" if new_fp in run.states else "ok"
-        _apply_verdict(trial, result)
-        trial.response_status = response_status
-        _record_observations(trial, result)
-        trial.dialog_message = dialog_message
-        trial.opened_new_page = opened_new_page
-        trial.validation_errors = validation_errors
-        trial.captcha_detected = captcha_detected
+        new_candidates, new_unclassified, new_disabled = result.candidates, result.unclassified, result.disabled
+        captcha_detected, external_domain = result.captcha_detected, result.external_domain
+        _apply_result(trial, el_meta, result, run)
         new_path = frame.path + [trial]
 
         watch_locales = run.locale_watch
@@ -1615,6 +1751,7 @@ def crawl(config: dict) -> RunResult:
     cluster_options(config)
     api_wait_ms_from(config)
     stable_quiet_ms_from(config)
+    second_pass = second_pass_from(config)
     parse_allow(config)                    # a network_guard entry that names too much stops the run here
     locale_watch = locales_module.Locales.from_config(config)        # a bad "locales" stops the run before any browser
     embeddings.require(config)             # on without a key: said now, not after the crawl
@@ -1722,6 +1859,8 @@ def crawl(config: dict) -> RunResult:
                 # (that's the whole point of multi-persona crawling). See
                 # _order_for()'s own docstring for what this is used for.
                 revisit_history: set[str] = set()
+                run.cut_controls.clear()
+                run.tried_signatures.clear()
 
                 if root_fp is None:
                     # Only the very first persona actually visits start_url --
@@ -1856,6 +1995,10 @@ def crawl(config: dict) -> RunResult:
                          max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
                          states_before, flows_before, len(personas) > 1,
                          seq_to_flow_id, revisit_history)
+                if second_pass:
+                    _second_pass(browser, config, run, credentials, persona_name, next_flow_id, seq_to_flow_id,
+                                 max_depth, max_states, max_flows, max_action_repeat, allow_mutating,
+                                 states_before, flows_before)
 
         except BrowserClosed as exc:
             run.run_status = str(exc)

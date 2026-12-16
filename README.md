@@ -496,6 +496,13 @@ is scrolled to the middle and judged there, and listed as obstructed only if it 
 still covered. Content that appears only after scrolling (lazy or infinite loading)
 is not covered by this.
 
+`limits.second_pass: true` (default off) adds a pass after the walk: each control
+that `max_breadth_per_state` cut and that was clicked nowhere in the run is tried
+once, on a replay of the way to its page; the page it leads to is not expanded.
+The same rules apply as in the walk (risk, depth, locale, network guard,
+`max_flows`, `max_states`). The report's "Left untried" block names every cut
+control that was not clicked, with the reason.
+
 ## Regions of a page that hold data
 
 A feed, other visitors' records, a block the site picks at random: such controls

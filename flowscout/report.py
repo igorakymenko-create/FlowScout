@@ -868,6 +868,18 @@ def _skipped_html(run: RunResult) -> str:
     </table>"""
 
 
+def _left_untried_html(run: RunResult) -> str:
+    if not run.second_pass:
+        return ""
+    taken, left = run.second_pass.get("taken", 0), run.second_pass.get("left", [])
+    rows = "".join(f'<tr><td>{_esc(label)}</td><td>{_esc(reason)}</td><td class="num">{count}</td></tr>'
+                   for (label, reason), count in Counter((s["label"], s["reason"]) for s in left).most_common())
+    table = (f'<div class="table-scroll"><table class="data-table"><thead><tr><th>Action</th><th>Why not clicked</th>'
+             f'<th>Pages</th></tr></thead><tbody>{rows}</tbody></table></div>') if rows else ""
+    return (f'<h2>Left untried</h2><p class="subhead">The second pass clicked {taken} control(s) that the breadth '
+            f'limit had cut. {len(left)} were left.</p>{table}')
+
+
 def _in_place_html(run: RunResult) -> str:
     if not run.in_place:
         return ""
@@ -1926,6 +1938,7 @@ a {{ color: var(--accent); }}
   <div class="table-scroll">{skipped_html}</div>
   {_anchor_clicks_html(run)}
   {_in_place_html(run)}
+  {_left_untried_html(run)}
 
   <h2>Checkpoints</h2>
   <p class="subhead">Events that would page a human operator in the full product: unexpected errors, and replay landing somewhere other than expected.</p>
