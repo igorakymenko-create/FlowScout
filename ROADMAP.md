@@ -9597,3 +9597,23 @@ to `Open "The Internet: home"`), saucedemo 2 (two identities with long menu path
 Check runs from e55410b (clean worktree, `--state-readonly`, all sites healthy): the-internet 10 states / 34 flows, 0 / 0 / 0;
 saucedemo 21 / 110, 0 / 0 / 0; amfit 56 / 126, 0 / 0 / 0 plus 1 not reached (`/ru/faq`, max_breadth_per_state). Project
 folders unchanged by the runs. Baselines rebased at commit e55410b (not yet a merge commit).
+
+## Locales: predictions for amfit, written before any run with the new code (2026-12-15)
+
+Design approved by the reviewer: one locale (`locales.primary`) crawled in full; each other locale gets a short check
+only; switcher controls are named in `locales.switcher_labels` and always matched together with the element's role
+(button / link), never plain text; an optional CSS selector per locale for an ambiguous label; neutral URLs (no locale
+prefix) are crawled as usual; baseline identities that end in a non-primary locale are dropped in the rebase with the
+reason recorded; a failed locale check has its own non-zero exit code.
+Measured on the current amfit baseline (28 records) and run (56 states, 126 flows), by locale of the end page: baseline
+en 13 / ua 9 / ru 6; states en 21 / ua 22 / ru 13; 56 flows have no locale-switch step.
+Predicted with `locales: {patterns: en /en, ua /ua, ru /ru; primary: en}` and the three switcher labels (EN, UA, RU):
+- Check run: 15 baseline identities (9 ua + 6 ru, `/ru/faq` among them) read `not_reached` ("outside the primary locale,
+  checked, not crawled"); 13 en identities unchanged; 0 new, 0 changed, 0 missing.
+- States at most 21 (en); possibly a few NEW en states from the breadth that the three switcher controls no longer use
+  (en blog posts were never reached while ua had 8). Switcher controls stay in the fingerprint (counted), so en
+  fingerprints do not change. If new en identities appear they are listed and explained, not hidden.
+- Short check: about 9 distinct en paths x 2 other locales = 18 requests, plus the switcher check on the start page and one
+  more page (about 6 clicks); hreflang read on each en page.
+- Rebase: 13 kept, 15 dropped with the reason recorded (none has a TCMS link or approval: 0 orphaned).
+- Known and out of this task: `/en/login?next=%2Fcheckout%2F<uuid>` makes a different state at each run (task 5 of the brief).
