@@ -10095,3 +10095,23 @@ Predictions, against the current baselines:
 of the focus fix used skip links (`href="#main"`), which now make no flow; its links lead to another page
 now. It also means a skip link's "focused, then clicked" note is no longer visible on a flow: such a click
 only appears in the list of anchors that changed nothing.
+
+### "The page is already in place": design and predictions (2026-12-16, before the code)
+
+After a trial, the walk keeps that page open. If the next trial starts from the path just walked (the walk
+going down), no new context is made and nothing is replayed: the state of the open page is read again, and the
+click is made only if its fingerprint equals the fork's. Otherwise (or if the page cannot be read) the path
+is replayed from the start as today, and counted. No other return uses the open page. Off with `mock_clock`
+(a clock is installed per page). Only the crawl's walk uses it; `rerun`, `handoff` and seeds replay as before.
+The run says how many times the page was in place, how many replayed steps that saved, and how often it
+differed.
+
+Predictions (from the instrumented runs of the estimate):
+
+| | in place | saving | run |
+|---|---|---|---|
+| saucedemo | 21 of 110 trials | about 150 s | 870 -> about 720 s |
+| amfit | 8 of 58 | about 30 s | about 10% |
+| the-internet | 8 of 34 | about 17 s | about 15% |
+
+Baselines: 0 new / 0 changed / 0 missing on all three; 0 to few "differed".
