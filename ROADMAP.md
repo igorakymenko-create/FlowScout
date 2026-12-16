@@ -10138,3 +10138,25 @@ The first commit attempt was refused: a test hands the console summary a stand-i
 One fewer than predicted on each: the estimate counted the first step after the start page, which is read by
 the persona's pass and not by the walk, so no page is kept there (it would save one page load). Live sites
 vary from run to run; the small savings on amfit and the-internet are within that.
+
+### Second pass: what is built, and predictions (2026-12-16, before the code)
+
+As designed, with replay as the return. `limits.second_pass`, default off (a run without it is unchanged).
+After a persona's walk: the controls cut by `max_breadth_per_state` whose normalized signature was clicked
+nowhere in that pass, each tried once, in the order the states were met, by replaying the path to the state.
+The state a click reaches gets a flow and is not expanded. Same rules as the walk: destructive never,
+mutating only with `allow_mutating`, the repeat cap, `max_depth`, primary locale, network guard,
+`max_flows` / `max_states`. Third-party (excursion) states are left alone. "Left untried" in the report names
+every cut control that was not clicked and why: budget, risk, depth, out of locale, repeat cap, no longer on
+the page. Running out of budget here does not mark the run incomplete (the walk itself finished).
+
+Predictions, from the runs of 2026-12-16 (controls matched by label, so approximate):
+
+| | safe cut, never clicked | withheld by risk | new flows | identities | added time |
+|---|---|---|---|---|---|
+| the-internet | 66, all on the home page | 4 | about 50 (stops at `max_states` 60), rest "budget" | about 45 new, 0 changed, 0 missing | +2 to 3 min on 96 s |
+| amfit | 7 | 7 | 5 to 7 | 3 to 6 new, 0-1 changed, 0 missing | +1 min on 257 s |
+| saucedemo | 5 (2 sort options, 3 product links) | 5 (`Logout`, `About`, three social links) | about 5 | 2 new, 0-2 changed, 0 missing | +1 min on 718 s |
+
+`changed` is possible because a second-pass flow from a shallow state can be shorter than the flow that
+represents an identity today.
