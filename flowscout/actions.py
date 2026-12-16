@@ -114,12 +114,15 @@ _DISCOVER_JS = r"""
         return (list || []).map(s => { try { document.querySelector(s); return s; } catch (e) { return null; } });
     }
     const dataSel = validSelectors((regions || {}).data), noClickSel = validSelectors((regions || {}).noClick);
+    // locales.py: the CSS selector of each locale's switcher ('' = none); an element inside one carries its index.
+    const switchSel = validSelectors((regions || {}).switch);
     function regionFlags(n) {
         const out = {};
         const inside = list => list.map((s, i) => (s && n.closest(s)) ? i : -1).filter(i => i >= 0);
-        const d = inside(dataSel), c = inside(noClickSel);
+        const d = inside(dataSel), c = inside(noClickSel), w = inside(switchSel);
         if (d.length) out.dataRegion = d;
         if (c.length) out.noClick = c;
+        if (w.length) out.switchSel = w;
         return out;
     }
     function regionStat(s) {
@@ -1476,7 +1479,7 @@ ALERT_APPEAR_MS = 1500
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                          exclude_patterns: list[str] | None = None,
                          excursion_domains: list[str] | None = None, block_forms: bool = False, form_allowed=None,
-                         regions=None) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
+                         regions=None, locales=None) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
     """Returns (candidates, occluded, unclassified, disabled, validation_signals,
     captcha_signals). `excursion_domains` is passed straight through to
     every classify() call -- see its own docstring for what it does.
@@ -1554,7 +1557,9 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
         except Exception:
             pass  # the wait is a courtesy: the frame is still read below
         try:
-            payload = frame.evaluate(_DISCOVER_JS, regions.js_arg() if regions is not None else None)
+            arg = {**(regions.js_arg() if regions is not None else {}),
+                   **({"switch": locales.js_arg()["selectors"]} if locales is not None else {})}
+            payload = frame.evaluate(_DISCOVER_JS, arg or None)
         except Exception:
             continue  # a torn-down or not-yet-loaded frame -- skip it, not fatal to the rest
         is_main = frame == page.main_frame
@@ -1624,6 +1629,15 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
             occluded.append({"label": describe_action(el, None), "reason": f"in a no_click_region ({names})",
                              **({} if el.get("dataRegion") else {"counted": cand})})
             continue
+        if cand is not None and locales is not None:
+            target = locales.target_of(el)
+            if target:
+                # The crawl stays inside the primary locale: a way into another one is counted, not followed. It is
+                # still on the page, so it counts in the state's fingerprint (unless it is data).
+                occluded.append({"label": describe_action(el, None), "locale": target,
+                                 "reason": f"leads to locale {target} (not followed: the locale check covers it)",
+                                 **({} if el.get("dataRegion") else {"counted": cand})})
+                continue
         if cand is not None:
             if block_forms and cand.risk == Risk.SAFE:
                 why = structural_form_risk(el, form_allowed)

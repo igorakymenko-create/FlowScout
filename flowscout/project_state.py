@@ -97,6 +97,12 @@ class Observation:
     flow_id: int = 0
 
 
+def locale_of_run(run) -> dict:
+    """{"primary": "en"} for a run that had `locales` configured and found its primary locale, else {}."""
+    primary = (getattr(run, "locales", None) or {}).get("primary")
+    return {"primary": primary} if primary else {}
+
+
 def representatives(observations: list) -> list:
     """One flow per identity, the same one whatever the order of the crawl or its length: the shortest, then the
     first by the normalized actions of its steps. Many flows share an identity (every "X > home" ends on the same page
@@ -153,7 +159,12 @@ class ProjectState:
     baseline_built_by: dict = field(default_factory=dict)
     # scope_of() of the run that LAST wrote this state. {} in a file written before it was kept.
     scope: dict = field(default_factory=dict)
+    # {"primary": "en"}: the locale this baseline was crawled in (a run with `locales` configured). {} when none.
+    locale: dict = field(default_factory=dict)
     flows: dict[str, FlowRecord] = field(default_factory=dict)
+    # Identities a `state rebase` dropped on purpose, with the reason (e.g. "outside the primary locale"): so a
+    # record that is gone from `flows` is not a mystery. Newest last; never read back by the crawler.
+    dropped_log: list = field(default_factory=list)
     # Confirmations / approvals whose flow identity a `state rebase` did not find again. Marked, never deleted
     # silently: the operator resolves each (state resolve). They are NOT "missing" for change detection and never
     # match a TCMS case on their own.
@@ -250,7 +261,8 @@ def load(project: str, variant: str = "", masker=None) -> ProjectState:
                          variant=data.get("variant", variant),
                          last_built_by=data.get("last_built_by") or data.get("built_by") or {},
                          baseline_built_by=data.get("baseline_built_by") or data.get("built_by") or {},
-                         scope=data.get("scope") or {}, flows=flows, orphans=orphans, masker=masker)
+                         scope=data.get("scope") or {}, locale=data.get("locale") or {}, flows=flows, orphans=orphans,
+                         dropped_log=data.get("dropped_log") or [], masker=masker)
 
 
 def record_run(run: RunResult, run_id: str) -> ProjectState:
@@ -267,6 +279,7 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
         state.baseline_built_by = now          # the first run of a new project is its baseline; never touched again
     state.last_built_by = now
     state.scope = scope_of(run.config)
+    state.locale = locale_of_run(run)
     for o in representatives(observations(run)):
         orphan = state.orphans.pop(o.identity, None)
         if orphan is not None and o.identity not in state.flows:
@@ -289,6 +302,8 @@ def save(state: ProjectState) -> None:
         "baseline_built_by": state.baseline_built_by,
         "last_built_by": state.last_built_by,
         "scope": state.scope,
+        **({"locale": state.locale} if state.locale else {}),
+        **({"dropped_log": state.dropped_log} if state.dropped_log else {}),
         "flows": {k: asdict(v) for k, v in state.flows.items()},
         **({"orphans": {k: asdict(v) for k, v in state.orphans.items()}} if state.orphans else {}),
     }

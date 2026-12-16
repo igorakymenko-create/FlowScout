@@ -293,6 +293,51 @@ cases and marked covered, partially covered, or a gap.
 
 With 1, 4, 5 and 6 the scenario stops at that step and the reports are written.
 
+## `crawl` exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | The run finished and, if `locales` is configured, the locale check passed |
+| 2 | The command could not do its work (bad arguments or config, an error of FlowScout itself) |
+| 3 | The run did not finish (the browser closed, a stop), or never reached the application |
+| 7 | The run finished, and the short **locale check** failed (see "Locales" below); the crawl itself is fine |
+| 8 | The run's primary locale is not the one the baseline was taken in: **nothing was compared** and the state was not changed |
+
+3 wins over 8 and 8 over 7. A run with `--no-state` still gives 7.
+
+## Locales
+
+A site with `/en`, `/ua`, `/ru` pages is three sites to a crawler. One locale is crawled in full; the others get a
+short check only:
+
+```json
+"locales": {
+  "patterns": {"en": "/en", "ua": "/ua", "ru": "/ru"},
+  "primary": "en",
+  "switcher_labels": {"ua": "UA", "ru": {"label": "RU", "role": "button", "selector": "header"}}
+}
+```
+
+- `patterns`: the path prefix of each locale (at least two). `primary` is optional: without it the crawl uses the
+  locale the start page opens in for a first-time visitor (the report says which, and the browser language); with it the
+  crawl is **pinned** there, starting at that locale's prefix.
+- A link whose URL is in another locale is not followed. A control that is not a link (a button that switches the
+  language) is not followed when it is named in `switcher_labels`, and **only** then: the label is matched together with
+  the element's role (`button` and/or `link`, both by default), never as plain text, and exactly. `selector` (optional, a
+  CSS selector, per locale) limits it to the elements inside it, for a label that appears twice. A control that leads out
+  of the primary locale and is not named is counted, not followed, and the console and the report say so: name it.
+- URLs with no locale prefix (`/contact`) are crawled as usual.
+- **The check** (at the end of a finished crawl, in an anonymous browser context under the same network guard, GET only):
+  for each page of the primary locale that opens without signing in, the same path in each other locale must answer 2xx
+  and stay in that locale (a failure), or land on another path of it (a warning); the switcher of every other locale is
+  pressed on the start page and one more page, and must be found exactly once and lead into that locale. `hreflang`
+  alternates that disagree with the patterns are listed (a hint, not a failure). Pages behind a sign-in are listed as not
+  checked. A failure makes the exit code 7.
+- The baseline remembers the primary locale. A run in another one is not compared (exit 8) and `state rebase` refuses it
+  unless `--allow-other-locale`. After a rebase, baseline records that end in another locale are dropped with the reason
+  kept in the state's `dropped_log` (if one has a TCMS link or an approval it becomes an orphan instead); until then they
+  read "not reached (outside the primary locale)", never "missing".
+
 ## Baseline and check runs (`--no-state`)
 
 Every `crawl` / `handoff` is compared with the previous runs of the same

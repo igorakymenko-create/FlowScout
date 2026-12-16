@@ -9617,3 +9617,24 @@ Predicted with `locales: {patterns: en /en, ua /ua, ru /ru; primary: en}` and th
   more page (about 6 clicks); hreflang read on each en page.
 - Rebase: 13 kept, 15 dropped with the reason recorded (none has a TCMS link or approval: 0 orphaned).
 - Known and out of this task: `/en/login?next=%2Fcheckout%2F<uuid>` makes a different state at each run (task 5 of the brief).
+
+## Locales: implemented (2026-12-15, no amfit run yet)
+
+`flowscout/locales.py`; config `locales: {patterns, primary?, switcher_labels?}` as approved: role (button/link) + exact label,
+optional CSS selector per locale, neutral URLs crawled as usual, a link whose URL is in another locale is not followed
+without being named. Probe of the start page (primary detected, or pinned: the crawl then starts at the pinned locale's
+prefix and says what the visitor would have got); a finished crawl ends with the short check (anonymous guarded context, GET
+only: counterpart of each primary page in each other locale must be 2xx and stay in it; the switcher pressed on the start
+page and one more page, found exactly once, must lead into its locale; hreflang read as a hint). The baseline records
+`locale.primary`; a run in another primary locale is not compared (exit 8), `state rebase` refuses it without
+`--allow-other-locale`; a baseline record ending in a non-primary locale reads `not_reached` (never missing) and the rebase
+drops it (undecided) with the reason in the state's `dropped_log`, or orphans it (confirmed / approved). Exit codes of
+`crawl`: 7 locale check failed, 8 primary locale differs from the baseline's (3 > 8 > 7), documented in the README.
+Report section "Locales", console lines. Found while testing: controls of the page a crawl was about to leave were counted
+as "not followed"; fixed (a page of another locale counts nothing).
+31 tests (`tests/test_locales.py`: config refusals, URL logic, role+exact-label, selector, a fixture site with /en /ua /ru:
+detection, pin, ambiguous label, unnamed control that leaves the locale, 404 counterpart, redirect to another locale, a
+switcher that leads elsewhere, hreflang, feature off, baseline: not_reached, rebase drop/orphan/log, mismatch, exit codes).
+Mutations: 23 tried; first round 6 survived or could not be applied (my script missed CRLF files): redirect-to-other-locale
+rule, wrong-landing switcher, detail text, `dropped_log` carried over, selector at crawl time, recording the locale in an
+ordinary run: a test added for each, all killed on the second round.
