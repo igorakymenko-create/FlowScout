@@ -10034,3 +10034,14 @@ a small sample): the-internet and amfit sent no non-GET request. saucedemo sent 
    sends nothing, tiers 1-2 keep the live context, and two carts with one different item each have the same
    fingerprint. Proposed, stricter than approved: tiers 1-2 also require cookies, localStorage and
    sessionStorage to be unchanged since the fork; otherwise tier 3 (restores the snapshot) or tier 4.
+
+**Igor's decisions (2026-12-16).** Item 1 accepted; the-internet is rebased after the merge.
+Tiered return, both proposals approved with additions: (a) non-GET requests count only when they go to
+`allowed_domains`, `excursion_domains` or a new config list `state_domains` (apps whose data lives on another
+host: Firebase, Supabase, a separate API); every other host that received a non-GET is listed prominently in
+the report so the operator can add it. (b) tiers 1-3 only while cookies, localStorage and sessionStorage are
+unchanged since the fork. **Known limitation: IndexedDB is not covered.** Before code: an estimate of how
+many returns qualify and what time it saves.
+
+**Open item (small, from Igor):** a click on a same-page anchor that leaves the state unchanged should not
+create a flow; a `Skip to content` representative adds nothing.
