@@ -9586,3 +9586,14 @@ unchanged when the flows come in reverse order, shorter crawl no change, rebase 
 survivor (`<` to `<=` on an exact tie) is equivalent: equal length and signatures give the same content hash.
 Stubs: `test_change_detection.py` and `test_build_hash.py` patched `flow_identity` in `change_detection`, which no longer
 uses it (it reads `observations()` from `project_state`); fixed there.
+
+### Representative: rebase and check (2026-12-15, commit e55410b)
+
+Rebased from the verification runs made from main (0862ace), dry-run first (0 new, 0 dropped, 0 orphaned; amfit 1 kept
+not reached), byte copies of `projects/` and each `state.json` taken first, then `--apply`. Identities whose recorded
+flow changed, exactly the predicted ones: the-internet 1 (`home`: `Open "Browser Permissions" > Open "The Internet: home"`
+to `Open "The Internet: home"`), saucedemo 2 (two identities with long menu paths; the shorter flow now recorded), amfit 1
+(`Click "EN"` to `Click "About Project"`). Added / gone: 0 / 0 everywhere.
+Check runs from e55410b (clean worktree, `--state-readonly`, all sites healthy): the-internet 10 states / 34 flows, 0 / 0 / 0;
+saucedemo 21 / 110, 0 / 0 / 0; amfit 56 / 126, 0 / 0 / 0 plus 1 not reached (`/ru/faq`, max_breadth_per_state). Project
+folders unchanged by the runs. Baselines rebased at commit e55410b (not yet a merge commit).
