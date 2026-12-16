@@ -9638,3 +9638,27 @@ switcher that leads elsewhere, hreflang, feature off, baseline: not_reached, reb
 Mutations: 23 tried; first round 6 survived or could not be applied (my script missed CRLF files): redirect-to-other-locale
 rule, wrong-landing switcher, detail text, `dropped_log` carried over, selector at crawl time, recording the locale in an
 ordinary run: a test added for each, all killed on the second round.
+
+### Locales: amfit check run, rebase and verification (2026-12-15, commit cdb987a)
+
+Config (local, git-ignored): `locales` en/ua/ru, primary pinned to en, switcher labels UA and RU (any role). Byte copies taken:
+`projects/` before the rebase, `state.json.before-rebase-20261215T183221`.
+Check run (`--state-readonly`, site healthy): 22 states, 58 flows (16 unique), exit 0. Locale check: 9 pages x 2 other
+locales, 4 switcher clicks, 0 skipped, 0 failed, 0 warnings. Controls not followed: 22 to ru, 22 to ua.
+Against the prediction: **15 not reached (outside the primary locale: 9 ua, 6 ru, `/ru/faq` among them): as predicted;
+0 new, 0 missing: as predicted; URL patterns: the same 13 en ones: as predicted. NOT as predicted: 2 `changed`
+(predicted 0), and 22 states (predicted at most 21 plus possibly new ones: one more en state, same URL pattern).**
+The 2 changed are the same identities (same end page, same mutations) whose representative flow is another path now:
+- `Click "About Project" > Open "Read the full story"` became `Open "Read the full story"`: with the three switcher controls
+  no longer taking breadth on the home page, "Read the full story" is now within `max_breadth_per_state` there, and the
+  shortest path to the page is one step shorter. The site did not change.
+- `Click "About Project" > Open "FAQ"` became `Open "Start Workout" > Click "About Project" > Click "Next" > Open "FAQ"`:
+  this run did not walk the two-step path (the order of exploration changed with the freed breadth), so the shortest
+  flow it has is a longer one. Not the site either. This is the limit of the deterministic representative: it is
+  deterministic over the flows a run walked, and a change of exploration order changes which flows are walked.
+The extra en state is the same effect (a state reached by a path not walked before).
+Rebase (dry-run first): 13 kept, 15 dropped with the reason recorded in `dropped_log` (none had a TCMS link or an approval),
+0 new, 0 orphaned; the state now records `locale.primary = en`. Verification run from the same code, `--state-readonly`:
+22 states, 58 flows (the same), **0 new / 0 changed / 0 missing, no not_reached**; locale check 0 failed.
+Other baselines (saucedemo, the-internet) have no `locales` and are not affected by this code path; they are to be checked
+after the merge by the code-hash rule.
