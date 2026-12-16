@@ -38,6 +38,7 @@ from . import otel
 from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
 from .regions import Regions
 from . import locales as locales_module
+from . import urlscrub
 from .trace_propagation import TraceInjector, new_run_id, step_key
 from .actions import (api_wait_ms_from, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
                       _wait_for_render)
@@ -1512,6 +1513,7 @@ def run_footprint_pass(run: RunResult, config: dict) -> None:
 
 
 def crawl(config: dict) -> RunResult:
+    urlscrub.configure(config)             # a bad "query_allow" stops the run here; the allow-list of query keys
     _choice_sampling_options(config)       # a bad setting stops the run before any browser starts
     cluster_options(config)
     api_wait_ms_from(config)
@@ -2595,6 +2597,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     will simply fail to find what it's looking for, recorded honestly
     as a checkpoint) rather than silently skipping past it or
     fabricating a click that never really happened."""
+    urlscrub.configure(config)
     _choice_sampling_options(config)       # refused before any browser starts
     parse_allow(config)
     cluster_options(config)

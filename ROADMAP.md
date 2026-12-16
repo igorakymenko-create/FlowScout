@@ -9729,3 +9729,39 @@ Mistake on the way: the first attempt ran in the main working folder, which I ha
 the-internet run was finished by then with the code loaded at its start, but its recorded build said "uncommitted changes" and
 the script was stopped before saucedemo started. Both were re-run from the clean worktree; the first outputs
 (`after-merge-2026-12-15b`) are not used.
+
+## Query values: implemented (2026-12-15, no amfit run yet)
+
+`flowscout/urlscrub.py`: every query value is `*`, but for the allow-list (`tab`, `page`, `sort`, `lang`, `view` + `query_allow`
+of the config) and path-like values (normalized as paths). One function for the URL pattern (`normalize_url`) and for every text
+that leaves the process: `RunResult.masked` (flows.json, change report, gap, blast, rerun), `project_state.save`, the HTML report,
+drafts, the flow map, verify/traffic/rerun files, the console (`MaskedStream`) and `redaction.shown` (text sent to the
+embeddings provider). The operator's own `start_url` and `config` block are left as written. `*` is spelled `%2A` as before, so
+saucedemo's `id=%2A` patterns do not change.
+23 tests (`tests/test_urlscrub.py`: the rule, allow-list, config keys, path values, fixed point, a crawl whose links carry
+`name=ivan`, `user`, a uuid in `next`, a token: flows.json, state.json, the report, the console and drafts have none).
+Mutations: 15 tried; 3 survived on the first round (the `project_state.save` scrub, the drafts scrub, `query_allow` read by
+`crawl`): a test added for each, all killed. Known: `page` is on the allow-list, so a pager's pages are separate states.
+
+### Query values: first amfit check run, and what it showed (2026-12-15, branch code, uncommitted at the time)
+
+My mistake first: I wrote that the commit of the query-value work had passed the hook; it had been **refused** (red:
+`test_no_values.py::test_a_saved_run_is_restored_exactly_from_its_config`). Cause, a real design conflict: `replay_meta` holds the
+element's `href` and a replay finds a link by it (`a[href="/ok?who=..."]`), and a direct navigation goes to its `href`. With the
+values gone, a saved run cannot find a link by its value. Resolved: a link is found by the part that is kept (`href_selector`:
+path prefix plus the keys, `a[href^="/p?"][href*="name="]`; never by the value); a direct navigation (`direct-nav`: a seed URL the
+operator wrote in the config) keeps its address in `replay_meta`, like `start_url`. In `test_no_values.py` two tests assumed a
+credential value in a query was written as its marker (`/c?pin=${credentials.pin}`): it is now `*` and not even a marker, and a
+pattern in memory no longer holds it, so "identities depended on the value" is no longer true there (stricter than before).
+Check run (`--state-readonly`, site healthy, exit 7): 19 states, 58 flows (16 unique / 31 duplicate / 11 blocked).
+As predicted: login states 4 to 1 (`login?next=%2Fcheckout%2F%2A`), 22 states to 19; the one unique flow that ended there changed
+identity: 1 new + 1 missing (`Open "Start Workout" > Open "Pricing" > Open "Start"`, end page the login with its `next`), no
+`changed`; no `?name=` or token anywhere in flows.json or report.html (only `next=%2Fcheckout%2F%2A` and `next=/pricing`).
+NOT as expected: **the locale check failed 3 of 4 switcher clicks** ("led to locale en"; exit code 7), though it passed 4 of 4 in
+both earlier runs. Investigated: by hand the same clicks switch at once (0.2-0.5 s). The click came too early for a page whose
+handlers are attached after the document loads. The urlscrub code does not touch this path; the cause is a race in the check.
+Fixed: `_switch` waits for the page to be quiet (bounded) and presses once more when nothing happened (not when the page went
+somewhere else); a fixture whose buttons work only 1.2 s after the document (`SlowStart`) fails without the retry. Mutations:
+retry removed killed; "not a lost click" condition killed; the `networkidle` wait survives (the retry covers it; kept as it
+saves the failed click).
+The run above is kept as it is; a repeat run follows from the committed code.

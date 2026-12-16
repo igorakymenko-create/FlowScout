@@ -5,7 +5,7 @@ import html
 import json
 from collections import Counter
 
-from . import embeddings
+from . import embeddings, urlscrub
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .link_clusters import unstable_link_pages
@@ -1632,6 +1632,12 @@ def _without_credentials(cfg: dict) -> dict:
 
 def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
                  run_id: str | None = None) -> str:
+    """The report as written: query values of every URL in it replaced (urlscrub.py)."""
+    return urlscrub.scrub_text(_render_html(run, gap, changes, run_id))
+
+
+def _render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
+                  run_id: str | None = None) -> str:
     # run_id (Aug 2026): only known when this report is being served by
     # the web UI (web/runs.py always passes it) -- a standalone report
     # written by the CLI (`flowscout crawl --out ...`, no server behind

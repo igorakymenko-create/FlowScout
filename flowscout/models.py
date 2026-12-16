@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, asdict
 from enum import Enum
 from typing import Optional
 
-from . import redaction
+from . import redaction, urlscrub
 
 
 class Risk(str, Enum):
@@ -409,6 +409,7 @@ class RunResult:
 
     def masked(self, doc):
         """`doc` as it may be written."""
+        doc = urlscrub.scrub_doc(doc)            # query values never reach a file (urlscrub.py)
         return self.masker.mask(doc) if self.masker is not None else doc
 
     def to_json(self) -> dict:

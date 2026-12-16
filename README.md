@@ -338,6 +338,17 @@ short check only:
   kept in the state's `dropped_log` (if one has a TCMS link or an approval it becomes an orphan instead); until then they
   read "not reached (outside the primary locale)", never "missing".
 
+## Query values are not written down
+
+A query value is about a person or a session (`?name=ivan`, `?next=/checkout/<uuid>`, `?token=...`), not about the
+application. By default **every value becomes `*`** in URL patterns, `flows.json`, `state.json`, the change report, the HTML
+report, drafts and the console. Kept: the value of a key on the allow-list (built in: `tab`, `page`, `sort`, `lang`,
+`view`; add yours with `"query_allow": ["filter"]` in the config), and a value that is a path, which says where the page
+leads and is kept as a path (`next=/checkout/*`). Short words are not kept: `?name=ivan` is personal data. Your own
+`start_url` and the `config` block stay as you wrote them. A value that changes at every request therefore no longer makes a
+new state each time; and a key whose values are really different pages (`?section=...`) has to be named in `query_allow`.
+(`page` is on the list, so the pages of a pager are separate states, up to the limits.)
+
 ## Baseline and check runs (`--no-state`)
 
 Every `crawl` / `handoff` is compared with the previous runs of the same

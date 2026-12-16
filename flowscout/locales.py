@@ -327,15 +327,31 @@ def _switch(page, locales: Locales, url: str, name: str) -> dict:
     if total > 1:
         return {"verdict": "fail", "detail": f"{total} elements match {sw.label!r}: add a selector for {name}"}
     _role, loc, _count = found[0]
+    # A page that has not finished starting ignores the first click (an app that attaches its handlers after the
+    # document loads): wait for it to be quiet, and press once more if nothing happened (seen on a real site: 3 of 4
+    # switches "led nowhere" in a run, and worked at once when tried by hand).
     try:
-        with page.expect_navigation(wait_until="domcontentloaded", timeout=CHECK_TIMEOUT_MS):
-            loc.first.click(timeout=CHECK_TIMEOUT_MS)
+        page.wait_for_load_state("networkidle", timeout=4000)
     except Exception:
-        # a client-side switch may change the URL without a navigation event
+        pass
+    before = page.url
+    for attempt in (1, 2):
         try:
-            page.wait_for_url(lambda u: locales.locale_of(u) == name, timeout=3000)
+            with page.expect_navigation(wait_until="domcontentloaded", timeout=CHECK_TIMEOUT_MS if attempt == 1 else 3000):
+                loc.first.click(timeout=CHECK_TIMEOUT_MS)
         except Exception:
-            pass
+            # a client-side switch may change the URL without a navigation event
+            try:
+                page.wait_for_url(lambda u: locales.locale_of(u) == name, timeout=3000)
+            except Exception:
+                pass
+        if locales.locale_of(page.url) == name or page.url != before:      # arrived, or went somewhere: not a lost click
+            break
+        try:
+            loc = page.get_by_role(_role, name=sw.label, exact=True) if not sw.selector else \
+                page.locator(sw.selector).get_by_role(_role, name=sw.label, exact=True)
+        except Exception:
+            break
     there = locales.locale_of(page.url)
     if there != name:
         return {"verdict": "fail", "detail": f"led to {'locale ' + there if there else 'a page outside every locale'} ({urlsplit(page.url).path})"}

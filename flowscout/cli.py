@@ -7,6 +7,7 @@ import traceback
 from pathlib import Path
 
 from . import locales as locales_module
+from . import urlscrub
 from . import blast, build_info, codegen, embeddings, heat, project_state, redaction, rerun, state_rebase
 from .run_loading import load_run
 from .change_detection import detect_changes
@@ -284,7 +285,7 @@ def _footprint_of_rerun(args) -> None:
         doc["otel_status"] = previous
     out = Path(args.out) if args.out else path.parent
     out.mkdir(parents=True, exist_ok=True)
-    (out / "rerun.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    (out / "rerun.json").write_text(json.dumps(urlscrub.scrub_doc(doc), indent=2, ensure_ascii=False), encoding="utf-8")
     if failed:
         sys.exit(1)
 
@@ -368,7 +369,7 @@ def cmd_traffic(args) -> None:
             kinds=_component_kinds(args.kinds))
         doc, notes = traffic.read(traffic.Tempo(cfg), opts)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+        Path(args.out).write_text(json.dumps(urlscrub.scrub_doc(doc), indent=1) + "\n", encoding="utf-8")
     except (traffic.TrafficError, OtelBackendError, OSError, ValueError) as exc:
         print(f"[flowscout] traffic: no file written: {exc}", file=sys.stderr)
         sys.exit(2)
@@ -540,7 +541,7 @@ def cmd_verify(args) -> None:
         sys.exit(2)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "verify.json").write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    (out / "verify.json").write_text(json.dumps(urlscrub.scrub_doc(doc), indent=2, ensure_ascii=False), encoding="utf-8")
     for line in verify_mod.render(doc):
         print(f"[flowscout] {line}", file=sys.stderr)
     print(f"[flowscout] verify -> {out / 'verify.json'}", file=sys.stderr)
@@ -905,7 +906,7 @@ class MaskedStream:
         self._stream = stream
 
     def write(self, text: str):
-        return self._stream.write(redaction.shown(text, in_field=True))
+        return self._stream.write(urlscrub.scrub_text(redaction.shown(text, in_field=True)))
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
@@ -919,6 +920,7 @@ def main(argv=None):
         sys.exit(COULD_NOT_RUN)
     args = build_parser().parse_args(argv)
     redaction.ACTIVE.clear()
+    urlscrub.configure(None)
     out, err = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = MaskedStream(out), MaskedStream(err)      # the console is run output too (CI keeps it)
     try:

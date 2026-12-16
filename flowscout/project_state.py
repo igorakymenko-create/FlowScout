@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from . import build_info
+from . import build_info, urlscrub
 from .identity import content_hash, flow_identity, mutating_signature_set
 from .models import FlowStatus, RunResult
 
@@ -307,6 +307,7 @@ def save(state: ProjectState) -> None:
         "flows": {k: asdict(v) for k, v in state.flows.items()},
         **({"orphans": {k: asdict(v) for k, v in state.orphans.items()}} if state.orphans else {}),
     }
+    data = urlscrub.scrub_doc(data)              # query values never reach a file (urlscrub.py)
     if state.masker is not None:
         data = state.masker.mask(data)
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")

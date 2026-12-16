@@ -15,6 +15,8 @@ import os
 import re
 from urllib.parse import quote, quote_plus
 
+from . import urlscrub
+
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _MARKER = re.compile(r"\$\{[^{}]*\}")
 _PLACED = re.compile(r"\$\{(?:credentials|personas|payment_sandbox)\.[^{}]*\}")       # a marker inside a run's text
@@ -172,7 +174,7 @@ def shown(text: str, in_field: bool = False) -> str:
     documents (the console, an embeddings provider, the web UI's error messages)."""
     for masker in ACTIVE:
         text = masker.text(text, in_field)
-    return text
+    return urlscrub.scrub_text(text)       # and the query values of any URL in it (urlscrub.py)
 
 
 def from_config(config: dict, refs: dict | None = None) -> "Masker | None":
