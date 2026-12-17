@@ -10665,3 +10665,11 @@ says so) and 2 extended; the slow-start site's handlers moved from 1200 to 600 m
 survived at first: Playwright's own click waits for a navigation it starts, so my first "slow navigation" test never reached the
 guard, and the console text and report column had no assertion; the test now starts the navigation after the press returns). The amfit run
 that answers the hypothesis is still to be made after the merge.
+
+**Open item "tests that depend on the machine's load": item 1 failed again (2026-12-17, on `locale-click-wait`, no `tempo`/`flagd-ui`
+running, nothing else heavy).** `test_page_in_place::test_a_crawl_is_the_same_with_and_without_and_loads_less`: the crawl's flow
+order differed between the run with and without the in-place reuse. It failed in the hook (the commit was refused; red is not committed) and in
+the full run I made right after to read its name (1 failed, 1738 passed); passes alone (10 of 10 in the file); the hook's repeat passed
+(1739). The branch touches `locales.py` and `report.py` only and this test sets no locales, so it is not the change. Two failures in a row of a test that
+had passed in every hook since 2026-12-16 is more than "failed once", so the item is now more likely a real order dependence in the crawl than a slow
+machine; still not looked into.
