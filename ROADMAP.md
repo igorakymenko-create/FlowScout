@@ -10611,3 +10611,19 @@ visitor clicking at a normal pace can hit it. Not predicted: whether it does.
 Tests: 2 new (a slow-start page: first press under 1200 ms, second after, console line and report column; a press that
 worked at once has one time and no second-press line) and one existing test extended (a failed press has its time). Mutants: 6
 of 6 killed (2 first survived: the first press's time forced to 0, and no time on the failure branch; tests strengthened).
+
+**Verification after PR #35 (2026-12-17): baselines checked, no rebase, at merge commit d470756.** Code hash of
+`main` ec14bfd72830 against 4886bdf1e560 in all three baselines. From a clean worktree of `main`, `--state-readonly`,
+byte copies of the projects first (three runs in parallel): the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0
+(21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows). `projects/` unchanged (state.json byte-identical to the copies).
+
+**First click times of the locale check (amfit, same run).** 4 switcher clicks, 2 needed a second press, 0 failed.
+`click_ms` (ms after the page started loading): `/en` to ua `[345]` (worked at once); `/en` to ru `[388, 512]` (second press
+needed); `/en/about` to ua `[305, 335]` (second press needed); `/en/about` to ru `[296]` (worked at once). What it says: the
+first presses were all made 296 to 388 ms after load, and there is no threshold in them (305 needed a second press,
+345 and 296 did not). The second press came 30 and 124 ms after the first. So the effect is in the first half second
+of a page's life; a visitor who presses that early could see it, but a visitor typically presses later, and the
+check presses at the earliest moment it can, so this run does not show that real visitors hit it. Not established: why a
+second press made 30 ms after the first already works (the first press may have started the navigation and the URL
+check ran before it showed, so part of these "second presses" may be a reading artefact, not a lost click). One run, so it
+is a first look, not a measurement of a rate. Not acted on.
