@@ -10579,3 +10579,15 @@ Why: twice a map "lost" steps because it was drawn from other runs than the one 
 - **Not done live:** no new traffic file was read from a Tempo for this change (Docker was left off); the `read_options` of a file written by `flowscout traffic` are shown by tests on the fake backend only. The first live read after this lands will show them.
 - **Tests:** 9 new (traffic file options named / found / not checked, heat loader identity and old file, header columns, handoff kind, one file listed once, singular/plural, data JSON with plain values only, "nothing else on the page changes"); 15 mutants, all killed (3 survived first: a named gateway given with `--no-gateway-check`, the same file listed twice, "1 step" singular; tests added).
 - **Accepted maps:** `accepted-maps/otel-demo-c7/` (git-ignored except `MANIFEST.md`): the two runs of `map_c7` (crawl `d62cb8ab23a780dc`, 2026-12-10T04:07:25Z, 13 flows; scenario `431ea01c7bbda93c`, 2026-12-10T04:11:51Z, 2 flows), `c3c.json`, `map_c7.html/.png`. Drawn from this folder the map has 14 steps, the same bytes as from the scratchpad copies. README section "Accepted maps". **The current accepted map is `otel-demo-c7`**; a rebuilt map is compared with it by drawing it from the same `--run` folders.
+
+**Verification after PR #34 (2026-12-17): baselines checked, no rebase, at merge commit e382172.** Code hash of
+`main` 32f7f39ec3f9 against 4886bdf1e560 in all three baselines. From a clean worktree of `main`,
+`--state-readonly`, byte copies of the projects first (the three runs went in parallel): the-internet 0/0/0
+(76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows; the run of
+2026-12-16 had 63, the change report shows no new, changed or missing flow, so the difference is not a
+baseline difference and was not investigated further). `projects/` unchanged (state.json byte-identical to
+the copies). amfit locale check: 0 failed, 4 switcher clicks, **2 needed a second click** (4 of 4 on
+2026-12-16 after PR #33, 1 after PR #31); the pattern is "some, not all", still unexplained, so a real
+first-click effect of the site is not ruled out. The run times were not recorded in this entry (three runs
+in parallel, so they are not comparable with the earlier single runs). The `.env.local` and `configs/amfit.json`
+copies in the worktree were deleted after the runs.
