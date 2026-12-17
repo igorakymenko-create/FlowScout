@@ -90,6 +90,7 @@ def build(sections: dict, missing: dict, when: str, component_ids: set, paired: 
             lines = [said, f"{_ordinal(rank)} of {of} services"]
             heading = f"handled {said} — {_ordinal(rank)} of {of} services counted, entry services apart"
         detail = [heading, f"check: {row['check']}"]
+        detail += [f"from {s}: {n:,}" for s, n in sorted((row.get("callers") or {}).items(), key=lambda kv: (-kv[1], kv[0]))]
         if row.get("no_caller"):
             lonely = row["no_caller"]
             detail.append(f"{lonely['count']:,} of them had no caller: {', '.join(lonely['operations'])}")
@@ -200,6 +201,12 @@ def _findings(services: dict, databases: dict, outside: list, when: str) -> list
         if uncounted:
             text += f" Not counted: {', '.join(uncounted)}."
         out.append(text)
+    lost = services.get("unresolved") or []
+    if lost:                                  # said, not dropped: calls the file could not attribute to a service
+        top = sorted(lost, key=lambda u: (-u["count"], u["caller"], u["target"]))[:3]
+        named = ", ".join(f"{u['caller']} to {u['target'] or 'no target'} {u['count']:,}" for u in top)
+        out.append(f"Unresolved: {_count(sum(u['count'] for u in lost), 'client call')} could not be attributed to any "
+                   f"service ({named}{', ...' if len(lost) > len(top) else ''}).")
     names = [_short(x["id"]) for x in outside if x["id"].startswith("service:")]
     if names:
         out.append(f"{_count(len(names), 'service')} with production traffic that no crawled step reaches: "

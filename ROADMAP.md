@@ -10382,3 +10382,39 @@ call, which does not change the outcome. `ad` and `fraud-detection` are exactly 
 numbers. Unresolved there: `load-generator` -> `agent` 44, `frontend` DNS spans 47 (no target); database targets
 (`astronomy-db` 3999, `valkey-cart` 1590) are the databases section's. The tests of the real answers have to be
 re-recorded: the new queries are not in the recorded file.
+
+### Callers from metrics: built; what differs from Part A, and a prediction that missed (2026-12-17)
+
+**Prediction miss: `flagd` is NOT counted.** Part A said it becomes counted at 255 (recorded window) and about 1535
+(C3). The pairs do give exactly those caller sums: on the recorded window `cart` 173, `frontend-proxy` 68,
+`load-generator` 14 = **255**, the 255 requests with a parent span; the caller list is complete and the sentence now
+says "its callers (cart, frontend-proxy, load-generator) sent 255; 17 client calls could not be attributed". But the
+check compares the callers' sum with **all** server spans of the service that are not in an operation shown apart,
+753 here, and 498 of them have no parent span (the clients that send no telemetry), in an operation that also has
+spans with a parent, so it is not "shown apart". My Part A read the check as comparing with "with a caller". **Cause:
+I read the sentence, not the comparison.** The service stays left out, now for the reason the file states in full. A
+change that would count it, comparing the callers with the requests that have a parent span, alters what the check
+compares (the earlier rule change was wording only); it is not made and is Igor's decision.
+
+**What the build does differently from Part A, each forced by something found:**
+- Tempo takes at most 5 attributes in `by (...)`: the database attributes could not be added to the grouping by
+  target. A second grouping (`DB_CALL_BY`: caller, library, address, db.system, db.system.name) tells the database
+  calls apart; they are taken out of the target groups by (caller, library, address), and both groupings are
+  checked against the count by caller.
+- A span that names no target is told by its caller and library (the key itself), one library at a time, as before;
+  "per target" is for spans that name one.
+- A caller **in the application** whose calls could not be placed (capped) makes "called from outside the
+  application only" unsayable for any service: found by a test, which showed `cart` called from `batch` only;
+  such a service is now left out with the reason.
+- The `database` pairs of a capped caller are dropped with its target groups.
+- The recorded real answers are re-recorded with a script that is now in the repo
+  (`tests/fixtures/record_components.py`); the earlier one was lost. The new file gives the same `routes`,
+  `databases`, `queues` and the same 14 counted services as before; only `flagd`'s sentence and the new keys differ.
+
+**Text expected to change on the rebuilt map (added to A4):** service boxes' detail lists "from X: n" for each
+caller (the database boxes already did); `flagd`'s left-out sentence lists all callers and the unresolved calls;
+a key finding "Unresolved: N client calls could not be attributed to any service (...)". Nothing else.
+**Tests:** 14 new in `test_traffic_components.py` (the core case: a rare caller absent from the sample, resolved by
+a target a frequent caller shows, its count in the right caller sum; nested libraries; unresolved with count;
+row limit; sum checks; old readers); 24 mutants on the new branches, all killed (5 survived the first tests, 5
+tests added).
