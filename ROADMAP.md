@@ -10673,3 +10673,24 @@ the full run I made right after to read its name (1 failed, 1738 passed); passes
 (1739). The branch touches `locales.py` and `report.py` only and this test sets no locales, so it is not the change. Two failures in a row of a test that
 had passed in every hook since 2026-12-16 is more than "failed once", so the item is now more likely a real order dependence in the crawl than a slow
 machine; still not looked into.
+
+**Result: amfit, three runs after the change (2026-12-17, branch `locale-click-wait` at 2dde66a, clean worktree, `--state-readonly`, run one after another,
+`projects/amfit` byte-identical afterwards).** All three: 20 states, 62 flows, 0/0/0, locale check 0 failed.
+
+| run | presses needing a second one | `click_ms` of those (first, second) | URL change after the (last) press |
+|---|---|---|---|
+| 1 | 0 of 4 | - | 250 ms for all four (first presses at 290, 296, 300, 340 ms) |
+| 2 | 0 of 4 | - | 264, 264, 264, 234 ms (first presses at 265 to 309 ms) |
+| 3 | **3 of 4** | `/en` to ua (316, 1036); `/en` to ru (290, 1025); `/en/about` to ru (295, 1059) | 359, 235, 265 ms after the second press; `/en/about` to ua worked at 370 ms, URL change 250 ms |
+
+**The prediction ("0 or near 0") is met in two runs and missed in the third, so it is not confirmed. The hypothesis is wrong as the cause.** In run 3 the
+URL did not change within the 700 ms the check now waits after the first press (first presses at 290 to 316 ms, second at 1025 to 1059 ms, a gap of 730
+to 770 ms), and the second press then worked at once. So those first presses really did nothing; they were not slow to show. Where the first press worked
+(runs 1, 2, and one click of run 3) the URL changed 234 to 264 ms after it, and the first presses of the working and the failing clicks were made at the same
+time after load (290 to 340 ms against 290 to 316 ms), so the time of the press does not tell them apart. What the three runs say: 3 of 12 first presses
+were lost, all in one run; a press made about 300 ms after the page started loading can be ignored and the same press in the next run is not. The earlier
+second presses 30 and 124 ms after the first (run of the previous change) do not appear any more, because the check now waits 700 ms; whether they were a
+reading artefact of the old waiting is not shown, since no run of the old code was made again. Not established: why a page ignores a press at about 300 ms
+in one run and not in another (a handler that is attached a moment later, or a hydration that finishes at different times, are guesses, not findings). Not
+acted on: the check presses again after 700 ms and says so, which is what a visitor would do. A real visitor reaches the switcher later than 300 ms, so this run does
+not show that visitors lose clicks.
