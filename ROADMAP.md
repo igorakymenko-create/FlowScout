@@ -10432,3 +10432,31 @@ service keeps its number and its check line text apart from the added `callers`:
 **still left out**, its sentence: 4644 requests, 1534 with a caller, 3110 without a parent span, "its callers (ad, cart,
 checkout, fraud-detection, frontend-proxy, load-generator, payment) sent 1535" and the unresolved calls (`frontend` DNS 47,
 `load-generator` -> `agent` 44). `pairs_check`: unresolved 91. Databases and queues exactly as before.
+
+### Callers from metrics, live checks C3 and C4: expectations written BEFORE the run (2026-12-17)
+
+Code of 397c6f3 (the tree of 7c9ad42), demo as in the earlier live checks: 22 flags off (`flowscout flags`), `flagd-ui` stopped,
+`check_store.py` with only `tempo` up after every Tempo stop, `--no-state` for any FlowScout run on it, all containers stopped at the end.
+
+**C3 live (load generator on ~8 min, then a clean 12-minute window, nothing else of mine on the demo inside it).**
+- The same 14 services counted, each with `callers` that sum to its count minus the named lines, as in the stored window:
+  `frontend`, `product-catalog`, `cart`, `currency`, `recommendation`, `shipping`, `quote`, `email`, `payment` agree with
+  their callers **exactly**; `image-provider`, `ad`, `checkout` differ only by their named health / status / metrics lines.
+- `flagd` **still left out** (parentless server spans in its operations; this is the check's comparison, not a miss of
+  callers). Its callers' sum is within 1-2 of the requests with a parent span, `ad`, `cart`, `checkout`, `fraud-detection`,
+  `frontend-proxy`, `load-generator`, `payment` among them (`ad` and `fraud-detection` only if the window held a call).
+- `unresolved`: `load-generator -> agent` and `frontend -> no target` (DNS) only, about 5% of the stored window's order (around
+  90 for 12 minutes); no capped caller; `pairs_check` has no pair with a role outside counted / nested library / database / unresolved.
+- Databases, queues, `no_target` as in the stored window in kind (postgresql from `product-catalog` and `accounting`, redis from `cart`,
+  `orders` published = received by each consumer).
+
+**C4 live (a caller with very few requests), load generator off.**
+- Calibration first: ONE order alone in a short window (store otherwise quiet); the calls of `checkout` per service in it are `k_X`
+  (read from that window, whose sample holds every trace).
+- Main run: about 4000 `GET /api/products` (a frequent `frontend -> currency` and `frontend -> product-catalog` caller; the sample is
+  610 traces, so most traces are NOT in it) with 3 orders placed in the middle of it. Expected, exact: `checkout` appears as a caller of
+  `currency`, `payment`, `shipping`, `email`, `cart` and `product-catalog` with 3 x `k_X` each, whether or not the sample held one of
+  those orders; `currency`, `product-catalog`, `cart` agree with their caller sums exactly (apart from named lines). I report, from the
+  sample's own learnt keys, whether a `checkout` trace was in the sample (that decides if it is the core case or only the ordinary one).
+  A target seen only through `checkout` (`payment`, `email`, `shipping`) with every order absent from the sample is **unresolved** by the
+  rule (named in `unresolved` with its count), not counted: a limit of the design, to be recorded if it shows.
