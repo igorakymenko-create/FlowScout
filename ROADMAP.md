@@ -10273,3 +10273,17 @@ this block is what a decision on it would be measured against.
 flows, `Open Menu` 81 times, 15 % of the run. Start page loads and page reads are small by comparison (107 s and
 3 s of 734 s). If run time ever needs cutting, replay is the place to look; the "Slowest steps" block is what a
 change would be measured against.
+
+### Map inputs in the header, and a stable home for the runs behind an accepted map: design and prediction, written BEFORE the code (2026-12-17)
+
+Why: twice a map "lost" steps because it was drawn from other runs than the one it was compared with (`map_c7` 14 steps from two runs, `mapr_new2` 4 steps from one); nothing on the page said which runs it was drawn from.
+
+**1. Header.** The "run details" table (collapsed) already has label, flow count, start, build, footprint, heat per run. Added, and the block opened by default is NOT changed (the Key findings stay first):
+- per run: the **kind** (autonomous crawl / handoff scenario, from the run's own config), the **project**, the **run id**, in columns (the project was only a tooltip);
+- a line "inputs: N run(s) -> M steps" under the table, so a step count that differs from another map is visible at once;
+- **the traffic file**: its name (file name only, never a path), the first 12 hex characters of its sha256, whose requests, period, source, the build of FlowScout that wrote it, and the **read options**: service, gateway (named or found), `--check-against` / `--no-gateway-check`, tolerance, settle, allow-idle, kinds, pad. The traffic file gets a new header field `read_options` (written by `flowscout traffic`); a file written before this says "read options not recorded (older file)" and nothing is guessed.
+- the same in the map's embedded JSON (`<script id="data">`), key `inputs`: `{"runs": [...], "traffic_file": {...}, "steps": N}`.
+
+**2. A stable home for the runs behind an accepted map:** `accepted-maps/<map name>/` at the project root, git-ignored except `MANIFEST.md` (tracked): the run folders (`flows.json` and what `flowscout map` reads), the traffic file, the map's HTML and PNG; the manifest lists each run (kind, project, run id, start, flow count, sha256 of its `flows.json`), the traffic file (sha256, the command that read it), the map file, the command that drew it, the date and who accepted it. README gets a section. Which accepted map is current: the manifest of the newest `accepted-maps/*/` and a line in ROADMAP. The first entry: `otel-demo-c7` (the map Igor accepted, `map_c7`), from copies of its two runs and `c3c.json`.
+
+**Prediction:** no step, no number, no text of the drawing changes; only the run-details table (new columns, the new "inputs" line, the traffic-file row) and the embedded JSON (`inputs`) are new. Check: the map of the same inputs drawn by `main` and by this branch, compared after removing the header block and the `inputs` key: identical bytes. Old runs and old traffic files read unchanged (the new fields say "not recorded"). Tests with mutants for the new branches.
