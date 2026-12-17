@@ -10268,3 +10268,8 @@ same code and result): its slowest single steps were 7 to 11 s (`Accessibility I
 `The Internet: home`). Whether the spread between the three runs is the site was not measured: there is
 one per-step table so far, nothing to compare it with. Not acted on here: the replays are the lever (the tiered return of 2026-12-15, not built), and
 this block is what a decision on it would be measured against.
+
+**Observation (2026-12-16, no task): run time is dominated by replay.** saucedemo: 585 step executions for 115
+flows, `Open Menu` 81 times, 15 % of the run. Start page loads and page reads are small by comparison (107 s and
+3 s of 734 s). If run time ever needs cutting, replay is the place to look; the "Slowest steps" block is what a
+change would be measured against.
