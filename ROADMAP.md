@@ -10360,3 +10360,25 @@ header `query` carries the added groupings. Old readers ignore all of it; a file
 **B1-B3.** B1: the check uses the pairs only; the "without a parent span" and health lines stay. B2: the map text
 lists callers from the pairs with counts and `unresolved: N calls` when there are any. B3: the pair list is the data
 for the future service -> service edge view (plan item 14); not drawn now.
+
+**Part A confirmed (2026-12-17). Added by the reviewer:** a test for the core case: a target seen in the sample
+only through a frequent caller is resolved for a rare caller that is absent from the sample (one request), and its
+count lands in the right service's caller sum. The server-side `rpc.service` mapping stays recorded as a possible
+later confirmation, not built.
+
+**The stored C3 window re-read with the current code (2026-12-17, `main` a7ff0e5, Tempo 3.0.0 on the stored data,
+`check_store.py`: store OK; the file is `callers-2026-12-17/c3_current_code.json`).** Same as the C3 record of
+2026-12-13: 14 services, `frontend` 7339, `product-catalog` 3969, `image-provider` 2682, `cart` 1065, `currency` 813,
+`recommendation` 661, `ad` 236, `shipping` 150, `quote` 121, `checkout` 29, `email` 29, `payment` 29; `flagd` left
+out with the identical sentence ("1534 with a caller ... its callers (cart, frontend-proxy, payment) sent 1471"). 610
+sampled traces. The client groups of the window (32) say what the sample missed: `ad` -> `flagd.evaluation.v2.Service`
+1 call, `fraud-detection` -> the same target 1 call, `checkout` -> `flagd` 1, `load-generator` -> `flagd` 61 by host,
+`payment` 4 on the same rpc target, `cart` 1057 in two libraries (gRPC and HTTP, one call each), `frontend-proxy` 410
+as `flagservice`. **Prototype of the rule on these groups: `flagd` = 1535** (`cart` 1057, `frontend-proxy` 410,
+`load-generator` 61, `payment` 4, `ad` 1, `fraud-detection` 1, `checkout` 1) against 1534 requests with a caller:
+within the tolerance, so it is counted. My written prediction was 1534 (1471 + 61 + 2); it missed `checkout`'s one
+call, which does not change the outcome. `ad` and `fraud-detection` are exactly the core case: their target
+`flagd.evaluation.v2.Service` is known only through `payment`. Everything else the prototype gives equals today's
+numbers. Unresolved there: `load-generator` -> `agent` 44, `frontend` DNS spans 47 (no target); database targets
+(`astronomy-db` 3999, `valkey-cart` 1590) are the databases section's. The tests of the real answers have to be
+re-recorded: the new queries are not in the recorded file.
