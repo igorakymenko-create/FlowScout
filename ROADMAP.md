@@ -10591,3 +10591,23 @@ the copies). amfit locale check: 0 failed, 4 switcher clicks, **2 needed a secon
 first-click effect of the site is not ruled out. The run times were not recorded in this entry (three runs
 in parallel, so they are not comparable with the earlier single runs). The `.env.local` and `configs/amfit.json`
 copies in the worktree were deleted after the runs.
+
+### Locale check: the time of every switcher press (2026-12-17)
+
+Why: on amfit 4 of 4 switcher clicks needed a second press after PR #33, 2 of 4 after PR #34, 1 after PR #31. Whether a real
+visitor can hit it depends on how soon after the page came up the first press was made, and that was not recorded.
+
+What changes (a report addition, no change to what is clicked or when): every switcher entry in `locales.check.switcher` gets
+`click_ms`, the list of presses, each the page's `performance.now()` (ms since the page started loading) read just before the press;
+`null` if it cannot be read. One number when the first press worked, two when it needed a second. The console line
+"locale check: second press on <page> to <locale>: first press at N ms after the page started loading, second at M ms" is
+printed for every press that needed a second one; the report's switcher table has a "Press(es), ms after page load" column.
+Counts and verdicts do not change.
+
+Prediction for the next amfit run: same verdicts and counts as before (0 failed); every entry has its time; the entries that needed
+a second press show a first press at some hundreds of ms to a few seconds, which is what the run will say about whether a
+visitor clicking at a normal pace can hit it. Not predicted: whether it does.
+
+Tests: 2 new (a slow-start page: first press under 1200 ms, second after, console line and report column; a press that
+worked at once has one time and no second-press line) and one existing test extended (a failed press has its time). Mutants: 6
+of 6 killed (2 first survived: the first press's time forced to 0, and no time on the failure branch; tests strengthened).
