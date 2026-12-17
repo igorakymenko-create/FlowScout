@@ -10474,3 +10474,36 @@ version of the earlier live checks: noted as a difference.
 **C3 live window (fixed before the read):** load generator started 2026-12-17T05:27:30Z, 22 flags off (checked 05:15Z), window
 **05:36:00Z to 05:48:00Z**, nothing of mine on the demo inside it. C4 main read, written before this note: window 05:22:00-05:24:00Z (4000 `GET /api/products`
 + 3 orders in the middle; results below once C3 is in).
+
+### Callers from metrics, live checks C3 and C4: results (2026-12-17, code of 397c6f3)
+
+**C4 (main window 05:22:00-05:24:00Z; 4000 `GET /api/products` and 3 orders; read file `callers-2026-12-17/live/c4_main.json`): met for the counts, the strict case was not
+produced.**
+- `checkout` is a caller of `cart` 6, `currency` 6, `shipping` 6, `payment` 3, `email` 3, `product-catalog` 3: **exactly 3 x the calibration, and exactly Tempo's own count of
+  checkout's client spans**. `product-catalog` 4006 = frontend 4003 + checkout 3; `cart` 12 = checkout 6 + frontend 6; every counted service agrees with its callers (named
+  lines: `checkout` 18 health checks, `image-provider` 35, `ad` 12, `telemetry-docs` 24).
+- **Expectation misses:** (1) `checkout` -> `flagd` 9 expected, 0 found, and Tempo itself shows 0: the 3 `flagd` calls of the calibration were the first flag
+  evaluations after the restart of `checkout`; later orders use a cached value. My calibration took a cold start for the rule. (2) I expected a frequent
+  `frontend -> currency` caller; `GET /api/products` does not call `currency` in this demo version, so `currency` (6) has `checkout` as its only caller, and it was resolved
+  because the sample held the orders. (3) **The case "caller absent from the sample" did not occur:** the sample (204 traces) is taken per service and operation
+  (6 slices x 10 per condition), so a rare operation (`PlaceOrder`, 3 traces) is always inside it; all six `checkout` keys were learnt from the sample. The strict case
+  needs a rare caller whose traces no search of any service picks; it is covered by the unit test of the core case and by the stored C3 window, where the old code did not
+  list `ad`, `fraud-detection` and `checkout` as callers of `flagd` (1 call each) and the new code does. A live reproduction was not found in this demo and is not claimed.
+- `flowscout traffic` refuses a window of one order (2 traces, "at least 30 and 100 are needed"), as designed.
+
+**C3 live (window 05:36:00-05:48:00Z, load generator on since 05:27:30Z, 22 flags off, nothing of mine in the window; `callers-2026-12-17/live/c3_live.json`; the
+demo healthy, `checkout`/`product-catalog` restarted once before, nothing after): met, with one named difference.**
+- 14 services counted. Exact agreement with the callers: `frontend` 6490, `product-catalog` 3407 (35 + 2803 + 569), `cart` 954 (40 + 914), `currency` 643 (55 + 588),
+  `recommendation` 569, `shipping` 131 (40 + 91), `quote` 111, `payment` 20; with named lines: `image-provider` 2599 = 2384 + 215 `GET /status`, `ad` 299 = 227 + 72
+  `GET /metrics`, `checkout` 131 = 20 + 111 health checks. `frontend-proxy` 9236 and `telemetry-docs` 143: no callers in the app, no check, as before.
+- **Difference: `email` 19 server spans against 20 calls of `checkout`** (inside the tolerance floor of 2, so it passed and the row says "19 with a caller, 20 sent by
+  checkout"). By minute: 05:37 client 2 / server 1, 05:38 client 0 / server 1 (a call across the minute edge), 05:40 client 4 / server 3 (no compensation after it). One call has
+  no stored server span of `email`; why is **not established** (a lost span, or a call that never arrived).
+- `flagd` **left out, as written**: 3900 requests, 1385 with a caller, 2515 without a parent span; callers (cart, checkout, frontend-proxy, load-generator, payment) sent
+  1386 (1 above 1385). `ad` and `fraud-detection` made no call in this window. Prediction "within 1-2": met.
+- Unresolved 94, as predicted in kind: `frontend` DNS spans 57 and `load-generator -> agent` 37; no capped caller; `pairs_check`: counted 24, database 3, nested library 1,
+  unresolved 2, client spans 30,000-ish (26703).
+- Databases: `postgresql` 3427 (`product-catalog` 3405, `accounting` 22), `redis` 1448 (`cart`); queue `orders` published 20, consumed 20 by `accounting` and by `fraud-detection`.
+
+**Overall C2 / C3 / C4:** C2 (saved window) met earlier; C3 met with the `email` difference named; C4 met for counts, strict case not reproducible live. C5 (24/24 mutants)
+and C6 (map, screenshot `callers-2026-12-17/mapr_new.png`) met; the prediction miss on `flagd` (check compares callers with all non-lonely server spans) stands and is Igor's decision.
