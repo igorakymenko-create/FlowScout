@@ -1254,8 +1254,9 @@ def _locales_section(run: RunResult) -> str:
                  "second click: the first did nothing because the page was not ready, and a visitor who clicks early sees the same.</p>")
     if check.get("switcher"):
         rows = "".join(f"<tr><td class=\"mono\">{_esc(s['page'])}</td><td>{_esc(s['locale'])}</td><td>{_esc(s['verdict'])}</td>"
-                       f"<td>{_esc(s['detail'])}</td></tr>" for s in check["switcher"])
-        body += f'<h3>Switcher</h3><div class="table-scroll"><table><tr><th>Page</th><th>To</th><th>Result</th><th></th></tr>{rows}</table></div>'
+                       f"<td>{_esc(s['detail'])}</td><td>{_esc(', '.join('?' if t is None else str(t) for t in s.get('click_ms', [])))}</td></tr>"
+                       for s in check["switcher"])
+        body += f'<h3>Switcher</h3><div class="table-scroll"><table><tr><th>Page</th><th>To</th><th>Result</th><th></th><th>Press(es), ms after page load</th></tr>{rows}</table></div>'
     if check.get("skipped"):
         body += "<h3>Pages not checked</h3><ul>" + "".join(f"<li class=\"mono\">{_esc(s['url'])}: {_esc(s['why'])}</li>" for s in check["skipped"]) + "</ul>"
     if info.get("hreflang_mismatches"):

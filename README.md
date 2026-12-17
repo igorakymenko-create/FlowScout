@@ -620,6 +620,23 @@ went to it (`codegen --tcms` and `state rebase` do not rewrite the run; they
 say so on the console). `semantic_dedup.enabled: false` still turns off dedup
 alone.
 
+## Accepted maps: keep the runs behind them
+
+A map is drawn from runs and a traffic file; a map drawn from other ones shows other steps. Its header ("run details")
+says which runs (kind, project, run id, start, flow count) and which traffic file (name, sha256, whose requests, how it
+was read) it was drawn from, and the same is in the page's data (`inputs`).
+
+When a map is **accepted**, keep what it is drawn from in `accepted-maps/<name>/`, not in a temporary folder:
+the run folders (`crawl/`, `handoff/`), `traffic/<file>.json`, the map's `.html` and `.png`, and a `MANIFEST.md` that lists
+every run (project, run id, start, flows, sha256 of its `flows.json`), the traffic file (sha256, the read command) and the
+`flowscout map` command that drew it. Everything in the folder is git-ignored except `MANIFEST.md`. The newest folder
+whose manifest says "current accepted map" is the one to compare a rebuilt map with: draw the new map from the same
+`--run` folders, and the steps must be the same. Current: `accepted-maps/otel-demo-c7/`.
+
+**These folders are local only.** Git tracks nothing but `MANIFEST.md`; the run folders, the traffic file and the map
+files exist only on the machine that made them, so they need their own backup (copy `accepted-maps/` somewhere that is
+not this checkout). The manifest's sha256 values tell you whether a restored copy is the one the map was drawn from.
+
 ## Project layout
 
 ```

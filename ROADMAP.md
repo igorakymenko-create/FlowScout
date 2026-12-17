@@ -10557,3 +10557,57 @@ expected `services` section of the fixture re-generated from the same recorded a
   finding "Unresolved: 91 client calls ..."; `flagd` counted (no "load not counted"), ranks "of 13 services" and every rank below it one place lower, "from X: n" lines in service boxes; and
   "used by" -> "calls by" in the database boxes, which is commit 6ff0f12 on `main` (earlier than this branch), not this change. No step changed or disappeared.
 - **Key findings line:** when more than half of the busiest service's requests have no parent span the line says so ("flagd, 4,644 requests (3,110 without a parent span) in 12 min"). 3 tests, 5 mutants, all killed (one survived first).
+
+### Map inputs in the header, and a stable home for the runs behind an accepted map: design and prediction, written BEFORE the code (2026-12-17)
+
+Why: twice a map "lost" steps because it was drawn from other runs than the one it was compared with (`map_c7` 14 steps from two runs, `mapr_new2` 4 steps from one); nothing on the page said which runs it was drawn from.
+
+**1. Header.** The "run details" table (collapsed) already has label, flow count, start, build, footprint, heat per run. Added, and the block opened by default is NOT changed (the Key findings stay first):
+- per run: the **kind** (autonomous crawl / handoff scenario, from the run's own config), the **project**, the **run id**, in columns (the project was only a tooltip);
+- a line "inputs: N run(s) -> M steps" under the table, so a step count that differs from another map is visible at once;
+- **the traffic file**: its name (file name only, never a path), the first 12 hex characters of its sha256, whose requests, period, source, the build of FlowScout that wrote it, and the **read options**: service, gateway (named or found), `--check-against` / `--no-gateway-check`, tolerance, settle, allow-idle, kinds, pad. The traffic file gets a new header field `read_options` (written by `flowscout traffic`); a file written before this says "read options not recorded (older file)" and nothing is guessed.
+- the same in the map's embedded JSON (`<script id="data">`), key `inputs`: `{"runs": [...], "traffic_file": {...}, "steps": N}`.
+
+**2. A stable home for the runs behind an accepted map:** `accepted-maps/<map name>/` at the project root, git-ignored except `MANIFEST.md` (tracked): the run folders (`flows.json` and what `flowscout map` reads), the traffic file, the map's HTML and PNG; the manifest lists each run (kind, project, run id, start, flow count, sha256 of its `flows.json`), the traffic file (sha256, the command that read it), the map file, the command that drew it, the date and who accepted it. README gets a section. Which accepted map is current: the manifest of the newest `accepted-maps/*/` and a line in ROADMAP. The first entry: `otel-demo-c7` (the map Igor accepted, `map_c7`), from copies of its two runs and `c3c.json`.
+
+**Prediction:** no step, no number, no text of the drawing changes; only the run-details table (new columns, the new "inputs" line, the traffic-file row) and the embedded JSON (`inputs`) are new. Check: the map of the same inputs drawn by `main` and by this branch, compared after removing the header block and the `inputs` key: identical bytes. Old runs and old traffic files read unchanged (the new fields say "not recorded"). Tests with mutants for the new branches.
+
+**Built (2026-12-17), results against the prediction.**
+- `flowscout traffic` writes `read_options` (service, gateway and how it was named or found, tolerance, settle, allow-idle, pad, kinds, number of excluded windows given). The heat reader carries it, the file's name (name only), sha256 and the build that wrote it; an older file gives `{}` and the map says "read options not recorded (a file written before they were)". Only plain values pass (a nested value in the header is dropped).
+- Map: the run-details table has kind, project (a column now, no longer a tooltip; the existing test that pinned the tooltip was changed), run id; under it "inputs: N runs, M steps drawn" and one "traffic file: name (sha256 12) · whose traffic · source · written by <build> · read options" line per distinct file; the same under `inputs` in the page's data.
+- **Prediction met:** the map of `map_c7`'s runs drawn by `main` and by this branch is identical after the run-details block and the `inputs` key are removed (14 steps, 17 components, same bytes otherwise; the page is also byte-identical between two builds). Screenshot of the opened header: `D:\Games\Mod\FlowScout-review\callers-2026-12-17\map_inputs_header.png`.
+- **Not done live:** no new traffic file was read from a Tempo for this change (Docker was left off); the `read_options` of a file written by `flowscout traffic` are shown by tests on the fake backend only. The first live read after this lands will show them.
+- **Tests:** 9 new (traffic file options named / found / not checked, heat loader identity and old file, header columns, handoff kind, one file listed once, singular/plural, data JSON with plain values only, "nothing else on the page changes"); 15 mutants, all killed (3 survived first: a named gateway given with `--no-gateway-check`, the same file listed twice, "1 step" singular; tests added).
+- **Accepted maps:** `accepted-maps/otel-demo-c7/` (git-ignored except `MANIFEST.md`): the two runs of `map_c7` (crawl `d62cb8ab23a780dc`, 2026-12-10T04:07:25Z, 13 flows; scenario `431ea01c7bbda93c`, 2026-12-10T04:11:51Z, 2 flows), `c3c.json`, `map_c7.html/.png`. Drawn from this folder the map has 14 steps, the same bytes as from the scratchpad copies. README section "Accepted maps". **The current accepted map is `otel-demo-c7`**; a rebuilt map is compared with it by drawing it from the same `--run` folders.
+
+**Verification after PR #34 (2026-12-17): baselines checked, no rebase, at merge commit e382172.** Code hash of
+`main` 32f7f39ec3f9 against 4886bdf1e560 in all three baselines. From a clean worktree of `main`,
+`--state-readonly`, byte copies of the projects first (the three runs went in parallel): the-internet 0/0/0
+(76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows; the run of
+2026-12-16 had 63, the change report shows no new, changed or missing flow, so the difference is not a
+baseline difference and was not investigated further). `projects/` unchanged (state.json byte-identical to
+the copies). amfit locale check: 0 failed, 4 switcher clicks, **2 needed a second click** (4 of 4 on
+2026-12-16 after PR #33, 1 after PR #31); the pattern is "some, not all", still unexplained, so a real
+first-click effect of the site is not ruled out. The run times were not recorded in this entry (three runs
+in parallel, so they are not comparable with the earlier single runs). The `.env.local` and `configs/amfit.json`
+copies in the worktree were deleted after the runs.
+
+### Locale check: the time of every switcher press (2026-12-17)
+
+Why: on amfit 4 of 4 switcher clicks needed a second press after PR #33, 2 of 4 after PR #34, 1 after PR #31. Whether a real
+visitor can hit it depends on how soon after the page came up the first press was made, and that was not recorded.
+
+What changes (a report addition, no change to what is clicked or when): every switcher entry in `locales.check.switcher` gets
+`click_ms`, the list of presses, each the page's `performance.now()` (ms since the page started loading) read just before the press;
+`null` if it cannot be read. One number when the first press worked, two when it needed a second. The console line
+"locale check: second press on <page> to <locale>: first press at N ms after the page started loading, second at M ms" is
+printed for every press that needed a second one; the report's switcher table has a "Press(es), ms after page load" column.
+Counts and verdicts do not change.
+
+Prediction for the next amfit run: same verdicts and counts as before (0 failed); every entry has its time; the entries that needed
+a second press show a first press at some hundreds of ms to a few seconds, which is what the run will say about whether a
+visitor clicking at a normal pace can hit it. Not predicted: whether it does.
+
+Tests: 2 new (a slow-start page: first press under 1200 ms, second after, console line and report column; a press that
+worked at once has one time and no second-press line) and one existing test extended (a failed press has its time). Mutants: 6
+of 6 killed (2 first survived: the first press's time forced to 0, and no time on the failure branch; tests strengthened).

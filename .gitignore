@@ -13,6 +13,13 @@ venv/
 runs/
 projects/
 
+# The runs, traffic files and maps behind an ACCEPTED map (see README, "Accepted maps"): local copies; only the
+# manifest of each is tracked.
+accepted-maps/**
+!accepted-maps/
+!accepted-maps/*/
+!accepted-maps/*/MANIFEST.md
+
 .env*
 !.env.example
 

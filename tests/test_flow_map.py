@@ -209,7 +209,8 @@ def test_the_header_names_the_application_not_the_project_and_the_run_by_what_it
     run.states["s2"] = type(run.states["s1"])(fingerprint="s2", url_pattern="https://app.test/cart", raw_url="x", title="Otel Demo - Cart", candidates=[])
     html = flow_map.render(build(run))
     assert "<h1>Otel Demo</h1>" in html and "autonomous crawl" in html
-    assert "secret-project-1208" in html and 'title="project: secret-project-1208"' in html               # only as a tooltip
+    assert "<td>secret-project-1208</td>" in html                  # the project is a column of the run details, never the title
+    assert "secret-project-1208" not in html.split("<h1>")[1].split("</h1>")[0] and "<title>Otel Demo" in html
 
 
 def test_the_name_falls_back_to_the_host_and_an_explicit_name_wins():
@@ -1163,3 +1164,90 @@ def test_in_the_browser_component_blocks_do_not_touch_and_a_fault_label_stays_in
             near = [r for r in rows + heads if r[0] < m[2] and r[2] > m[0] and r[1] < m[3] + 2 and r[3] > m[1] - 2]
             assert len(near) <= 1, (m, near)
     pg.close()
+
+
+# ------------------------------------------------------------------------------- inputs of the map
+OPTIONS = {"service": "frontend", "gateway": "frontend-proxy", "gateway_how": "named (--check-against)", "tolerance": 0.02,
+           "settle_s": 120, "allow_idle": False, "pad_s": 5, "kinds": ["services", "databases"], "excluded_windows_given": 0}
+
+
+def _details(html):
+    return html.split('<details class="runs">')[1].split("</details>")[0]
+
+
+def test_the_run_details_name_each_run_by_kind_project_and_id_and_count_the_steps(tmp_path):
+    run = shop_run()
+    run.run_id = "abc123def4567890"
+    html = flow_map.render(shop(tmp_path, run=run))
+    box = _details(html)
+    assert "<th>kind</th>" in box and "<th>project</th>" in box and "<th>run id</th>" in box
+    assert "<td>autonomous crawl</td>" in box and f"<td>{run.project}</td>" in box and "<td>abc123def4567890</td>" in box
+    data = shop(tmp_path, run=run)
+    assert f'inputs: 1 run, {len(data["steps"])} steps drawn' in box
+    shop_run_ = shop_run()
+    shop_run_.run_id = ""
+    assert "<td>not recorded</td>" in _details(flow_map.render(shop(tmp_path, run=shop_run_)))
+
+
+def test_a_handoff_run_is_said_to_be_a_scenario(tmp_path):
+    run = shop_run()
+    run.config = {**(run.config or {}), "handoff": {"name": "x"}}
+    assert "<td>handoff scenario</td>" in _details(flow_map.render(shop(tmp_path, run=run)))
+
+
+def test_the_traffic_file_is_named_by_file_name_and_hash_with_the_options_it_was_read_with(tmp_path):
+    import hashlib
+    path = heat_file(tmp_path, read_options=OPTIONS, flowscout_build={"version": "0.9.9", "commit": "abc1234", "code_hash": "0123456789abcdef"})
+    data = flow_map.build([("r", shop_run(), "d")], heat_file=path)
+    box = _details(flow_map.render(data))
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert f"traffic file: heat.json (sha256 {sha[:12]})" in box and str(tmp_path) not in box
+    assert "demo load generator" in box and "tempo test (shop)" in box and "written by 0.9.9 @ abc1234" in box
+    assert ("service frontend; gateway frontend-proxy (named (--check-against)); tolerance 2%; settle 120 s; "
+            "kinds services,databases") in box
+    assert data["inputs"]["traffic_files"][0]["read_options"] == OPTIONS and data["inputs"]["traffic_files"][0]["sha256"] == sha
+    assert data["inputs"]["runs"][0]["run_id"] == shop_run().run_id and data["inputs"]["steps"] == len(data["steps"])
+
+
+def test_a_file_without_read_options_says_so_and_a_map_without_a_file_says_none(tmp_path):
+    box = _details(flow_map.render(shop(tmp_path)))
+    assert "read options not recorded (a file written before they were)" in box and "a FlowScout that did not record its build" in box
+    bare = fixture_run()
+    bare.production_heat = None
+    none = _details(flow_map.render(build(bare)))
+    assert "traffic file: none" in none
+
+
+def test_the_inputs_are_in_the_maps_own_json_and_carry_only_plain_values(tmp_path):
+    path = heat_file(tmp_path, read_options={**OPTIONS, "token": {"nested": "x"}, "kinds": ["a", {"b": 1}]})
+    out = tmp_path / "m.html"
+    flow_map.write(out, [("r", shop_run(), "d")], heat_file=path)
+    html = out.read_text(encoding="utf-8")
+    blob = json.loads(re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S).group(1).replace("<\\/", "</"))
+    [file] = blob["inputs"]["traffic_files"]
+    assert "token" not in file["read_options"] and "kinds" not in file["read_options"] and file["read_options"]["service"] == "frontend"
+    assert blob["inputs"]["runs"][0]["label"] == "r" and blob["inputs"]["steps"] > 0
+
+
+def _without_inputs(html):
+    """The page with the run-details block and the `inputs` key of its data taken out."""
+    html = re.sub(r'<details class="runs">.*?</details>', "", html, flags=re.S)
+    m = re.search(r'(<script id="data" type="application/json">)(.*?)(</script>)', html, re.S)
+    blob = json.loads(m.group(2).replace("<\\/", "</"))
+    blob.pop("inputs")
+    return html[:m.start(2)] + json.dumps(blob, sort_keys=True) + html[m.end(2):]
+
+
+def test_the_header_and_inputs_change_nothing_else_on_the_page(tmp_path):
+    a = flow_map.render(shop(tmp_path, read_options=OPTIONS))
+    b = flow_map.render(shop(tmp_path, read_options={**OPTIONS, "gateway": "other", "tolerance": 0.5}, traffic="other traffic"))
+    assert a != b and _without_inputs(a) == _without_inputs(b).replace("other traffic", "demo load generator")
+
+
+def test_two_runs_drawn_with_one_traffic_file_list_it_once_and_a_single_step_is_singular(tmp_path):
+    data = flow_map.build([("a", shop_run(), "d"), ("b", shop_run(), "d")], heat_file=heat_file(tmp_path))
+    assert len(data["inputs"]["traffic_files"]) == 1 and len(data["inputs"]["runs"]) == 2
+    assert _details(flow_map.render(data)).count("traffic file: heat.json") == 1
+    one = flow_map._inputs_html({"runs": [{}], "steps": 1, "traffic_files": []})
+    assert "inputs: 1 run, 1 step drawn" in one
+    assert "inputs: 2 runs, 3 steps drawn" in flow_map._inputs_html({"runs": [{}, {}], "steps": 3, "traffic_files": []})

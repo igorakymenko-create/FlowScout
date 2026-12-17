@@ -334,6 +334,7 @@ def test_a_switcher_that_does_not_lead_into_its_locale_is_a_failure():
     run = run_site(NAMED, site=Redirects)
     bad = [s for s in run.locales["check"]["switcher"] if s["page"].endswith("/en/about") and s["locale"] == "ru"]
     assert bad and bad[0]["verdict"] == "fail" and "led to locale en" in bad[0]["detail"]
+    assert len(bad[0]["click_ms"]) >= 1 and bad[0]["click_ms"][0] > 0          # a failed press has its time too
 
 
 def test_a_passing_switcher_says_where_it_led(named):
@@ -383,3 +384,23 @@ def test_a_switch_that_is_not_ready_at_the_first_click_is_pressed_again():
 def test_a_switch_that_works_at_the_first_click_says_nothing_about_a_second(named):
     assert not named.locales["check"].get("second_clicks")
     assert not any("second click" in line for line in loc.summary_lines(named.locales))
+
+
+def test_every_switcher_press_has_its_time_since_page_load_and_a_second_press_is_listed_with_both():
+    run = run_site({"ua": {"label": "UA", "role": "button"}, "ru": {"label": "RU", "role": "button"}}, site=SlowStart)
+    check = run.locales["check"]
+    second = [s for s in check["switcher"] if s.get("second_click")]
+    assert second
+    for s in second:
+        first_ms, second_ms = s["click_ms"]
+        assert 0 < first_ms < 1200 < second_ms                  # the handlers arrive at 1200 ms: the first press was early
+    lines = [line for line in loc.summary_lines(run.locales) if "second press on" in line]
+    assert len(lines) == len(second) and f"at {second[0]['click_ms'][0]} ms" in lines[0] and f"second at {second[0]['click_ms'][1]} ms" in lines[0]
+    from flowscout.report import render_html
+    assert f"{second[0]['click_ms'][0]}, {second[0]['click_ms'][1]}" in render_html(run)
+
+
+def test_a_press_that_worked_at_once_has_one_time_and_no_second_press_line(named):
+    check = named.locales["check"]
+    assert check["switcher"] and all(len(s["click_ms"]) == 1 and s["click_ms"][0] > 0 for s in check["switcher"])
+    assert not any("second press on" in line for line in loc.summary_lines(named.locales))
