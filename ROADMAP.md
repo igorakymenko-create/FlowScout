@@ -10470,3 +10470,7 @@ cleaned since the last live check, so the mounted files were restored (`otelcol-
 public demo repository's `main`, the Jaeger and collector overrides from the saved copy); `checkout` and `product-catalog` hit their 20 MiB
 limit on the first start and were restarted by name, as before. The collector config is therefore `main` of the demo repository, not the
 version of the earlier live checks: noted as a difference.
+
+**C3 live window (fixed before the read):** load generator started 2026-12-17T05:27:30Z, 22 flags off (checked 05:15Z), window
+**05:36:00Z to 05:48:00Z**, nothing of mine on the demo inside it. C4 main read, written before this note: window 05:22:00-05:24:00Z (4000 `GET /api/products`
++ 3 orders in the middle; results below once C3 is in).
