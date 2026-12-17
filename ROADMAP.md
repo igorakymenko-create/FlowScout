@@ -10206,3 +10206,21 @@ rebase 11 kept + 66 = 77 identities; run about 270 s, up to about 320 s.
 
 **saucedemo and amfit verified after the rebase (2026-12-16, 717a98a, `--state-readonly`):** amfit 0/0/0
 (282 s, locale check 0 failed), saucedemo 0/0/0 (733 s). Project folders unchanged by the runs.
+
+**the-internet at `max_states` 80, measured (2026-12-16, fe2e706, clean tree).** `--state-readonly`: 76 states,
+92 flows, second pass 66 clicked, 4 left (risk 4); 66 new, 0 changed, 0 missing. Dry run 11 kept + 66 = 77,
+none dropped or orphaned, applied once (byte copy first). Verification against the new baseline: 0/0/0,
+second pass 66 / 4; project folder unchanged by both runs. Everything as predicted **except the run time**:
+predicted 270 to 320 s, measured **576 s** (the run the baseline was taken from) and **372 s** (the
+verification, same code, same config, same result). The two named pages are not the cause: in the timed
+verification `Slow & Failing API` took 10.4 s and `Slow Resources` 8.0 s (replay, click and settle), and
+`Native Dialog` (15.7 s), `Inputs` (13.6 s) and `Chat` (12.4 s) took longer. The time is spread over the
+clicks (about 4 s each, against the 2.5 s the estimate took from one earlier run). The 576 s run has no
+per-click times, so why it was slower is not known; variation of the live site is the likely reason, not shown.
+Treat this site's run time as 6 to 10 minutes, not as a measurement of the crawler.
+
+Per-click times came from a wrapper outside the repo that stamps each click result. It crashed the
+verification twice before it worked (a field that does not exist; a `☆` label the console could not print):
+my errors in the wrapper, both runs were `--state-readonly` and wrote nothing.
+
+All three baselines are now recorded with code 4886bdf1e560, the code of this branch.
