@@ -10507,3 +10507,4 @@ demo healthy, `checkout`/`product-catalog` restarted once before, nothing after)
 
 **Overall C2 / C3 / C4:** C2 (saved window) met earlier; C3 met with the `email` difference named; C4 met for counts, strict case not reproducible live. C5 (24/24 mutants)
 and C6 (map, screenshot `callers-2026-12-17/mapr_new.png`) met; the prediction miss on `flagd` (check compares callers with all non-lonely server spans) stands and is Igor's decision.
+**Store check:** `check_store.py` after the Tempo stop: "store OK: the known window counts as recorded". All containers stopped; Docker Desktop stopped last.
