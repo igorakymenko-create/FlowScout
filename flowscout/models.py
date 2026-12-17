@@ -356,6 +356,12 @@ class RunResult:
     # The walk's trials that started on the page already open: {"reused", "steps_not_replayed", "differed"}
     # ("differed": the open page no longer matched the fork, and the path was replayed).
     in_place: dict = field(default_factory=dict)
+    # The second pass (limits.second_pass): {"taken": n, "left": [{"state_fp", "label", "reason"}]}.
+    second_pass: dict = field(default_factory=dict)
+    # For the second pass while the crawl runs, never written: {state_fp: [candidate indices cut by breadth]} and
+    # the normalized signatures clicked, of the persona being walked.
+    cut_controls: dict = field(default_factory=dict)
+    tried_signatures: set = field(default_factory=set)
     started_at: str = ""
     finished_at: str = ""
     semantic_dedup_status: str = "not run"
@@ -448,6 +454,7 @@ class RunResult:
             "skipped_candidates": self.skipped_candidates,
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
             **({"in_place": self.in_place} if self.in_place else {}),
+            **({"second_pass": self.second_pass} if self.second_pass else {}),
             **({"regions": self.regions} if self.regions else {}),
             **({"locales": self.locales} if self.locales else {}),
             "summary": self.summary(),
@@ -476,6 +483,7 @@ class RunResult:
         run.skipped_candidates = d.get("skipped_candidates", [])
         run.anchor_clicks = d.get("anchor_clicks", [])
         run.in_place = d.get("in_place") or {}
+        run.second_pass = d.get("second_pass") or {}
         run.regions = d.get("regions") or {}
         run.locales = d.get("locales") or {}
         for fp, s in d.get("states", {}).items():

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import sys
 import traceback
@@ -67,6 +68,13 @@ def _finish_run(run: RunResult, args) -> None:
     print(f"[flowscout] done: {s['states_discovered']} states, {s['flows_total']} flows "
           f"({s['flows_unique']} unique / {s['flows_duplicate']} duplicate / {s['flows_blocked']} blocked), "
           f"{s['checkpoints']} checkpoints, {s['skipped_candidates']} actions withheld", file=sys.stderr)
+    if getattr(run, "second_pass", None):
+        left = run.second_pass.get("left", [])
+        why = Counter(s["reason"].split(":")[0] for s in left)
+        print(f"[flowscout] second pass: {run.second_pass.get('taken', 0)} control(s) cut by the breadth limit "
+              f"clicked, {len(left)} left untried"
+              + (" (" + ", ".join(f"{reason} {n}" for reason, n in why.most_common()) + ")" if why else ""),
+              file=sys.stderr)
     if getattr(run, "in_place", None):
         print(f"[flowscout] page already in place: {run.in_place.get('reused', 0)} time(s), "
               f"{run.in_place.get('steps_not_replayed', 0)} step(s) not replayed, "

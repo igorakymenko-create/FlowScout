@@ -10138,3 +10138,89 @@ The first commit attempt was refused: a test hands the console summary a stand-i
 One fewer than predicted on each: the estimate counted the first step after the start page, which is read by
 the persona's pass and not by the walk, so no page is kept there (it would save one page load). Live sites
 vary from run to run; the small savings on amfit and the-internet are within that.
+
+### Second pass: what is built, and predictions (2026-12-16, before the code)
+
+As designed, with replay as the return. `limits.second_pass`, default off (a run without it is unchanged).
+After a persona's walk: the controls cut by `max_breadth_per_state` whose normalized signature was clicked
+nowhere in that pass, each tried once, in the order the states were met, by replaying the path to the state.
+The state a click reaches gets a flow and is not expanded. Same rules as the walk: destructive never,
+mutating only with `allow_mutating`, the repeat cap, `max_depth`, primary locale, network guard,
+`max_flows` / `max_states`. Third-party (excursion) states are left alone. "Left untried" in the report names
+every cut control that was not clicked and why: budget, risk, depth, out of locale, repeat cap, no longer on
+the page. Running out of budget here does not mark the run incomplete (the walk itself finished).
+
+Predictions, from the runs of 2026-12-16 (controls matched by label, so approximate):
+
+| | safe cut, never clicked | withheld by risk | new flows | identities | added time |
+|---|---|---|---|---|---|
+| the-internet | 66, all on the home page | 4 | about 50 (stops at `max_states` 60), rest "budget" | about 45 new, 0 changed, 0 missing | +2 to 3 min on 96 s |
+| amfit | 7 | 7 | 5 to 7 | 3 to 6 new, 0-1 changed, 0 missing | +1 min on 257 s |
+| saucedemo | 5 (2 sort options, 3 product links) | 5 (`Logout`, `About`, three social links) | about 5 | 2 new, 0-2 changed, 0 missing | +1 min on 718 s |
+
+`changed` is possible because a second-pass flow from a shallow state can be shorter than the flow that
+represents an identity today.
+
+**Verification after PR #31 (2026-12-16): baselines checked, no rebase, at merge commit 53e16e7.** From a
+clean worktree of `main`, `--state-readonly`: the-internet 0/0/0 (100 s, 26 flows), amfit 0/0/0 (253 s,
+locale check 0 failed, 1 switcher click needed a second click), saucedemo 0/0/0 (719 s). `projects/`
+unchanged.
+
+**Second pass measured (2026-12-16, ef61a27, `--state-readonly` with `second_pass: true` in copies of the
+configs outside the repo; `projects/` unchanged; one run per site). Project configs are unchanged: it is off.**
+
+| | clicked (predicted) | left untried | new identities (predicted) | run time against 53e16e7 (predicted added) |
+|---|---|---|---|---|
+| the-internet | 51 (about 50) | 19: budget `max_states` 15, risk 4 | 51 (about 45) | 100 -> 229 s, +129 s (+2-3 min) |
+| amfit | 5 (5-7) | 9: risk 7, depth 2 | **0 (3-6)** | 253 -> 276 s, +23 s (+1 min) |
+| saucedemo | 5 (about 5) | 5: risk 5 | **5 (2)** | 719 -> 732 s, +13 s (+1 min) |
+
+0 changed and 0 missing on all three. The two misses are in my reading of the saved runs, not in the walk:
+amfit's four plan buttons lead to the login page and `Support AM.FIT` to the pricing page, both ends the
+baseline already has; saucedemo's five were four sort options and one `Add to cart`, not the product links I
+expected (those signatures had been clicked elsewhere). The pass costs about 2.5 s a control: replay as the
+return is not slow enough to reopen the tiered return. Turning it on for a project means taking its new
+identities into the baseline (dry run and a byte copy first).
+
+**Igor's decisions (2026-12-16).** `limits.second_pass` on in the three project configs; rebase per project
+(dry run, Igor confirms, byte copy, apply, verify). `the-internet-wide.json` (option C) is cancelled: the
+second pass covers 51 of 66. Push `second-pass`; after the merge, code-hash checks. The two prediction misses
+of the second pass and their causes are in the measurement above.
+
+**Rebase dry run** (from the measured runs, nothing written): the-internet 11 kept + 51 new = 62, amfit 13
+kept + 0, saucedemo 33 kept + 5 = 38; none dropped, none orphaned.
+
+**What the-internet's remaining 15 would cost** (an estimate, not run): all 15 are home-page links left by
+`max_states` 60 (Shadow DOM ... WebSocket). `max_states` 80 holds them; the walk itself uses 10 states, so it
+does not change. About 2.5 s a control: run about 229 -> 270 s, more if the pages named `Slow Resources` and
+`Slow & Failing API` are as slow as their names (up to about 320 s). About 15 more identities (every one of
+the 51 was a new state of its own), 66 new instead of 51. Igor decides.
+
+**Igor confirmed (2026-12-16): rebase saucedemo and amfit; the-internet `max_states` 60 -> 80, rerun, rebase
+once.** saucedemo 33 kept + 5 new = 38 and amfit 13 kept + 0 = 13 applied from the measured runs (byte copies
+first; none dropped, none orphaned).
+
+**Expected for the-internet at `max_states` 80 (written before the run):** second pass clicks 66, leaves 4
+(risk); 76 states; `--state-readonly` against today's baseline: 66 new, 0 changed, 0 missing; baseline after
+rebase 11 kept + 66 = 77 identities; run about 270 s, up to about 320 s.
+
+**saucedemo and amfit verified after the rebase (2026-12-16, 717a98a, `--state-readonly`):** amfit 0/0/0
+(282 s, locale check 0 failed), saucedemo 0/0/0 (733 s). Project folders unchanged by the runs.
+
+**the-internet at `max_states` 80, measured (2026-12-16, fe2e706, clean tree).** `--state-readonly`: 76 states,
+92 flows, second pass 66 clicked, 4 left (risk 4); 66 new, 0 changed, 0 missing. Dry run 11 kept + 66 = 77,
+none dropped or orphaned, applied once (byte copy first). Verification against the new baseline: 0/0/0,
+second pass 66 / 4; project folder unchanged by both runs. Everything as predicted **except the run time**:
+predicted 270 to 320 s, measured **576 s** (the run the baseline was taken from) and **372 s** (the
+verification, same code, same config, same result). The two named pages are not the cause: in the timed
+verification `Slow & Failing API` took 10.4 s and `Slow Resources` 8.0 s (replay, click and settle), and
+`Native Dialog` (15.7 s), `Inputs` (13.6 s) and `Chat` (12.4 s) took longer. The time is spread over the
+clicks (about 4 s each, against the 2.5 s the estimate took from one earlier run). The 576 s run has no
+per-click times, so why it was slower is not known; variation of the live site is the likely reason, not shown.
+Treat this site's run time as 6 to 10 minutes, not as a measurement of the crawler.
+
+Per-click times came from a wrapper outside the repo that stamps each click result. It crashed the
+verification twice before it worked (a field that does not exist; a `☆` label the console could not print):
+my errors in the wrapper, both runs were `--state-readonly` and wrote nothing.
+
+All three baselines are now recorded with code 4886bdf1e560, the code of this branch.
