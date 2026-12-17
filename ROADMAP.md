@@ -10700,3 +10700,48 @@ not show that visitors lose clicks.
 the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows; locale check 0 failed, 0 of 4
 switcher clicks needed a second press: `click_ms` 288, 266, 310, 268, URL change 233 to 296 ms after the press). `projects/` unchanged (state.json
 byte-identical to the copies). One run with no second press says nothing about the rate (the three runs of the branch gave 0, 0 and 3 of 4).
+
+### Service → service calls on the map (plan item 14): Part A, in writing before any code (2026-12-17)
+
+Read before writing: the saved C3 file with pairs (`FlowScout-review/callers-2026-12-17/c3_new_code3.json`: 26 `counted`, 3 `database`, 1 `nested library`, 2
+`unresolved` pairs; the file of the accepted map, `accepted-maps/otel-demo-c7/traffic/c3c.json`, is older and has no `pairs`), the accepted map
+(`map_c7.png`) and the map code (`flow_map._layout`, `_store_edges`, `map_load.edge_step`). Nothing is built.
+
+**A1. Which pairs become edges.** As proposed: `counted` pairs whose caller and callee are both services of the file. Not drawn as service edges: `database` (already service → database), queue
+traffic (already producer → queue → consumer), `nested library` (the same call seen by a second library of the caller), `unresolved` (stays the text line on the
+map; the file's total of unresolved calls is kept). Nothing else should be drawn. Two `counted` pairs with the same caller and callee (two libraries) are one edge with their sum; the saved C3 file has none, and a test
+checks every drawn edge against the file's per-callee `callers` totals, which the traffic reader computed itself (B1).
+
+**A2. The gateway and the browser.** "Service" is decided by the file, not by a name: a caller that is not a service row of the file (no server spans counted in the application) is **outside**.
+In C3 these are `frontend-web` (the browser SDK) and `load-generator`. Outside callers are **not nodes and not edges**; they are words on the callee: the
+gateway's box already says "entry - all browser traffic passes through it" and gets one more line, "from outside the application: frontend-web 4,560, load-generator 495", and the same in the
+panel (for `flagd`: "from outside: load-generator 61"). The map therefore never suggests that a browser is a service, and the load generator is named as what the file says it is (a caller
+that is not a service), not as "demo traffic" (the file does not say that). The gateway itself is an ordinary service: `frontend-proxy → frontend 7,339`,
+`→ image-provider 2,682`, `→ flagd 410` are edges, its box keeps its entry mark.
+
+**A3. Readability.** Proposal: the layer is **on by default but light** (thin lines, 35 % opacity, drawn behind the step lines' end points), arcs on the right of the services column, in the gutter
+before the databases column (bulge grows with the distance between the two boxes, capped). **Selecting a component** (click, as today) draws its edges dark with counts on them and dims the rest; a
+button "hide service calls" switches the layer off (as the "used by every page" lines already switch). Width: three steps by count, thin / medium / thick, arrows at the callee. **The scale is the layer's own**:
+shares 0.1 and 0.5 of the busiest service edge (the existing rule, `EDGE_SHARES`), with its own legend line ("line from a service to a service: thin under N, medium up to M, thick above, in 12 min"), because
+the database scale (busiest 3,968) and the service scale (busiest 7,339) differ, and one shared scale would draw almost every service call thick or the database lines thin. Default on is a proposal: the point of the
+task is that the architecture is visible; the first render decides it, and I will show it before the tests are fixed. Risk I see: the gutter is 40 px wide and 23 arcs plus the store lines share it. If it is a tangle in the render, the fallback is
+default off with the words always on (A4), not widening the gutter (that moves the databases column, which the operator knows).
+
+**A4. Words first.** Yes, both. The box gets one short line at the end of its words, "calls 4 services, called by 2" (omitted when both are 0; "calls 0" is not said for a leaf), and the panel lists "calls: cart 698, currency 506, ..." and "called by: frontend 2,644, ..." sorted by count
+and then by name, with the outside callers on a line of their own ("from outside the application: ..."). The box line counts services only, the outside callers are not in it. A service the file counted with no pair is not given "calls 0": it says nothing.
+
+**A5. Layout.** No reordering in this task. The services keep the order the barycentre of the steps gives (the operator knows it, C7); the edges go where the boxes are. The layout moves nothing except that a box with the new line is one text line
+taller (12 px, like the entry and load lines), so the boxes below it move down by that much; I will state the exact shift in the result. Reordering the services to cut crossings is a later task (record, not built).
+
+**A6. Prediction (C3 file with pairs, runs of `accepted-maps/otel-demo-c7`).**
+- **23 service edges** (26 `counted` pairs minus `frontend-web → frontend-proxy`, `load-generator → frontend-proxy`, `load-generator → flagd`, which are outside callers).
+- Busiest edge: **frontend-proxy → frontend, 7,339** (thick; the only one). Medium (737 to 3,669): frontend → product-catalog 3,261; frontend-proxy → image-provider 2,682; cart → flagd 1,057; frontend → cart 1,007; frontend → currency 737. The other 17 are thin.
+- Per service, `calls N / called by M`: frontend calls 7 (ad, cart, checkout, currency, product-catalog, recommendation, shipping) and is called by 1; checkout calls 7 (cart, currency, email, flagd, payment, product-catalog, shipping); flagd calls 0 and is called by 6 (ad, cart, checkout, fraud-detection, frontend-proxy, payment; load-generator is outside and not counted); product-catalog is called by 3 (checkout, frontend, recommendation).
+- B3 Key finding: the widest dependency is **flagd, called by 6 services** (7 with the outside load-generator, which is not counted), then product-catalog (3) and cart (2: checkout, frontend). Wording with "can": "flagd is called by 6 services: if it fails, they can lose a dependency".
+- A map redrawn from the same runs and the same traffic file with the code of `main` and of this branch is identical except: the new edges, the box line, the panel lines, the outside-callers line, the legend line, the Key finding, the sentence "Service-to-service calls are not drawn" in "What this map does not show" (it becomes false and is replaced), and the 12 px shift of the boxes below a box that got the new line. No step, no number, no existing text otherwise.
+- A file without `pairs` (c3c.json): no edges, the map says "service calls not available: the traffic file has no caller pairs" (B2), everything else unchanged.
+
+**B1** accepted as above (counts only from the file, test against the file). **B2** accepted; the gate is the presence of `pairs`. **B3** accepted: counts the callers that are services; the outside callers are said in the box, not counted in "N services".
+**B4** (blast weighting by edges) is recorded here as a later task, not built; so is reordering the services to cut crossings.
+
+Questions for the reviewer: (1) outside callers as words, not nodes (A2): agreed? (2) the layer's own width scale with its own legend line (A3) rather than the database scale: agreed? (3) default on and light, decided by the first render (A3): agreed? (4) the box line and the panel lists (A4): agreed? (5) the sentence "Service-to-service calls are not drawn" is replaced: agreed?
