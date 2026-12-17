@@ -10280,3 +10280,83 @@ change would be measured against.
 0/0/0 (276 s; locale check 0 failed, 4 of 4 switcher clicks needed a second click, against 1 after PR #31:
 a site-readiness effect on the check, no difference in the result), saucedemo 0/0/0 (734 s, 21 states, 115
 flows). `projects/` unchanged. The-internet's fourth run time of the day: 576, 372, 433, 266 s.
+
+### Callers from metrics, not from the trace sample: Part A, in writing before any code (2026-12-17)
+
+**What is wrong, exactly.** The counts are exact. `services_section` compares a service's requests with a caller
+against `sum(client[k] for k in keys)`, where `keys` are the `(caller, library, target)` keys learnt from the
+**sample**: a key is known only if some sampled server span of the service has that client span as its parent. A
+caller of one request is not in the sample, so its pair does not exist for the check. Everything else already comes
+from metrics: `client` is `{kind=client} | count_over_time() by (resource.service.name, instrumentation:name,
+span.rpc.service, span.upstream_cluster, span.server.address)` over the whole period, plus the host grouping for
+spans without a target. So the pair list **is already enumerated by metrics**; what the sample decides is which
+target belongs to which service, and (through the key) which calls are counted.
+
+**A1. Enumerating pairs.** The query stays, with two additions, both groupings, no filter:
+`{kind=client} | count_over_time() by (resource.service.name, instrumentation:name, span.rpc.service,
+span.upstream_cluster, span.server.address, span.db.system, span.db.system.name)` (the two database attributes tell
+a call to a database from a call to a service: today a database address would look like an unresolved target), and
+`{kind=client} | count_over_time() by (resource.service.name)`. Sum checks, per piece: all groups together equal the
+ungrouped count (exists); **new: the groups of each caller add up to that caller's count in the second query**, else
+the services section is refused with the reason. No `= nil` anywhere.
+
+**A2. Target to service.** A pair is `(caller, target)`; the target's service is learnt from the sample as a
+**per-target** fact, not per `(caller, library, target)` key: `T -> S` when a sampled server span of S has a client
+span with target T as its parent, from any caller. Why that is safe: it is structural and small (one row per target,
+not per call), it says nothing about how many calls or which callers exist, and it is **checked by the sum**: the
+callee's own server spans with a parent must equal the sum of the pairs that map to it, else it is left out with both
+numbers, as today. What is not decided by the sample is named, never dropped and never attributed by a guess:
+- a target the sample never saw as a parent: **unresolved**, with its count and its caller;
+- a target the sample saw reaching two services: **shared**, unresolved, the services named (the services are not
+  checked, as today);
+- a target that is a database (the two db attributes): goes to the databases section, not to unresolved;
+- no name matching (`flagd` the address is not `flagd` the service unless the traces say so).
+Nested libraries (one call, two client spans: `cart` -> `flagd` is a gRPC span with an HTTP span below it, 173 + 173
+in the stored window): for a `(caller, target)` with groups in several libraries, count the libraries the sample saw
+as the direct parent of a server span for that target; with one library only, count it; with several and none seen
+as outer, the pair is **unresolved: libraries cannot be told apart**, with its count.
+Not built: structural TraceQL (project rule), and a metrics-only mapping from the server side (`rpc.service` on gRPC
+server spans would give gRPC targets without the sample; `server.address` does not exist on every server span). The
+first is a possible later confirmation, not a source.
+
+**A3. Row limits.** Today a grouping over the series limit (1000) loses the whole services section. Proposed, in
+order: (1) the all-callers grouping over the limit: the callers are listed by the cheap grouping `by
+(resource.service.name)` and each is grouped alone (`{kind=client && resource.service.name="X"}`, an equality, no
+`nil`); (2) a caller still over the limit: that caller's groups are one **unresolved** entry with its exact count
+(known from the second query) and the reason "its distinct targets exceed the backend's series limit"; the other
+callers and the section are still written; (3) URLs: TraceQL cannot group by host, so "host before full URL" is not
+available; the existing rule stays (a caller and library whose URL grouping is over the limit stay unresolved with the
+reason). I do not propose bisecting the period: it helps only a target set that changes over time, and costs queries.
+
+**A4. Predicted changes.** Computed now on the recorded window (2026-12-11 14:04-14:06Z, 459 sampled traces) with a
+throwaway prototype of the rule (not in the repo), compared with the current output:
+- **Unchanged, same numbers:** every counted service (`frontend` 1217, `product-catalog` 636, `image-provider` 460,
+  `cart` 173, `currency` 132, `recommendation` 105, `ad` 41, `shipping` 24, `quote` 20, `checkout` 4, `email` 4,
+  `payment` 4), with the same callers. `frontend-proxy` (called from outside only): unchanged, no check (the pairs
+  give 852 sent against 1745 server spans, said nowhere as a check).
+- **`flagd` becomes counted:** callers `cart` 173, `frontend-proxy` 68, `load-generator` 14 = **255**, the 255 requests
+  with a caller it has (it is left out today because the sample knows only `cart` and `frontend-proxy`: 241). The
+  map line "its callers (cart, frontend-proxy) sent 241" goes away: `flagd` gets load words and a rank.
+- **New "unresolved" line, the only new text:** `load-generator` -> `agent` 6 (target never a parent in the sample),
+  `frontend` DNS spans 11 (no target; already counted as unresolved in `no_target`). Database targets
+  (`astronomy-db` 640, `valkey-cart` 257) are classified as databases, not unresolved.
+- **On the stored C3 window (2026-12-12/13, not re-read for this text; from the numbers in this file):** `flagd` should
+  become counted too: 1534 requests with a caller; `cart`, `frontend-proxy`, `payment` sent 1471, `load-generator` sent
+  61 to `flagd` by host, `ad` and `fraud-detection` one each: 1471 + 61 + 2 = 1534. If it is not within the
+  tolerance the file says what differs. The other 12 stay: `frontend` 7339, `product-catalog` 3969, `cart` 1065,
+  `currency` 813, `recommendation` 661, `shipping` 150, `quote` 121, `email` 29, `payment` 29, `image-provider` 2682,
+  `ad` 236, `checkout` 29. First step after confirmation, before code: read the stored window with the **current**
+  code (Tempo up on the stored data, `check_store.py` after the stop, containers stopped) to turn this paragraph into
+  a measurement.
+- **Risk I see:** a rare caller with two client libraries to the same target, none seen as outer, is reported
+  unresolved (named, counted) and the callee stays left out with the reason, not wrongly counted.
+
+**A5. File.** `services` gets, additively (the version stays `flowscout-heat/1`; `map_load.py` and `heat.py` read by
+key): per counted row `"callers": {caller: count}` (what `check` says in words); `"pairs"`: `[{caller, library,
+target, callee, count, role}]`, role one of `counted`, `nested library`, `database`, `unresolved` (+ `why`); and
+`"pairs_check"`: the per-caller sums (client spans seen, equal to the groups) and the number of unresolved calls. The
+header `query` carries the added groupings. Old readers ignore all of it; a file without it still reads.
+
+**B1-B3.** B1: the check uses the pairs only; the "without a parent span" and health lines stay. B2: the map text
+lists callers from the pairs with counts and `unresolved: N calls` when there are any. B3: the pair list is the data
+for the future service -> service edge view (plan item 14); not drawn now.
