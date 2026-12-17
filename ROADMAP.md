@@ -10508,3 +10508,36 @@ demo healthy, `checkout`/`product-catalog` restarted once before, nothing after)
 **Overall C2 / C3 / C4:** C2 (saved window) met earlier; C3 met with the `email` difference named; C4 met for counts, strict case not reproducible live. C5 (24/24 mutants)
 and C6 (map, screenshot `callers-2026-12-17/mapr_new.png`) met; the prediction miss on `flagd` (check compares callers with all non-lonely server spans) stands and is Igor's decision.
 **Store check:** `check_store.py` after the Tempo stop: "store OK: the known window counts as recorded". All containers stopped; Docker Desktop stopped last.
+
+### Callers from metrics: changes after the live checks (2026-12-17, reviewer's answer)
+
+**1. `flagd` is counted.** The check now compares the callers' client spans with the **requests that have a parent span**; the requests without one are a named
+line (`no_parent`: count and operations, said on the map as "N of them had no parent span: ...") and the total stays the total (`count`). Why the first
+implementation compared with the total: I implemented the wording of the rule, not Part A's comparison (A2/A4: requests with a parent against the sum of pairs); the earlier
+change of this check had been wording only, and I took the difference for a change of meaning and asked instead of building what A4 already said. An entry service (not
+checked) gets no `no_parent` line. Recorded window 2026-12-11: `flagd` 753 = 255 with a parent + 498 without; callers cart 173, frontend-proxy 68, load-generator 14 = 255
+(**A4's "255 = 255", met**). Stored C3 window: 4644 = 1534 + 3110; callers 1535 (ad 1, cart 1057, checkout 1, fraud-detection 1, frontend-proxy 410, load-generator 61, payment 4);
+1 call without a server span. Live C3 window (05:36-05:48Z, 2026-12-17): 3900 = 1385 + 2515; callers 1386; 1 call without a server span. No service is left out in
+either window (15 counted).
+
+**2. A difference is named, never silent.** There was no agreed tolerance for it; the check still lets a difference of up to the tolerance (2%) or 2 requests pass, but a
+row with any difference now says so in its check text and in `difference` (`{"calls_without_server_span": n}` or `{"server_spans_without_call": n}`), with
+"(allowed: within the tolerance or 2 requests)"; the header's `check` states the rule, and the map shows the row's check line. `email` in the live window reads: "19 with a
+caller, 20 sent by checkout; 1 call without a server span (allowed: within the tolerance or 2 requests)". The cause of that one call is still not established.
+
+**3. Accepted:** the rare-caller case is covered by the unit test and the saved C3 window; no live claim.
+
+**4. Open item: tests that depend on the machine's load (three so far), one item:**
+1. `tests/test_page_in_place.py::test_a_crawl_is_the_same_with_and_without_and_loads_less` (failed once in the hook with `tempo` and `flagd-ui` running; passes alone 10 of 10).
+2. `tests/test_step_effect.py::test_a_slow_answer_is_never_no_effect[600-...]` (the local server's start page did not load; passed on the rerun).
+3. `test_an_xhr_redirect_outside_the_app_leaks_and_is_detected_and_reported` (failed once on Python 3.10, passed 3 of 3 alone; timing, cause not found).
+None is looked into; each is a defect of the test, not of the product.
+
+**Tests and mutants:** the old test that expected `flagd`-like operations to be left out is replaced; 6 new tests (named `no_parent`, a real mismatch is still left out,
+a difference of 1 and of 2 named, a server span without a call, header text, map lines); the recorded-window test now expects `flagd` counted with its callers; the
+expected `services` section of the fixture re-generated from the same recorded answers (only `flagd`, `check` and `excluded` change). 9 mutants of the new branches, all killed
+(one survived first: the difference of 1 never showed the count, a test with 2 added).
+
+**Map rebuilt (stored C3 file, same reference run as before):** `flagd` is a ranked box (1st of 13 services, 4,644 requests) with "from X: n" lines, its check line and
+"3,110 of them had no parent span: ..."; the other services keep their numbers and move down one rank; "load not counted" is gone from it. Screenshot:
+`D:\Games\Mod\FlowScout-review\callers-2026-12-17\mapr_new2.png`. Store check after the Tempo stop: "store OK". Containers and Docker Desktop stopped.

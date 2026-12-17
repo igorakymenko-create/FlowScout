@@ -206,7 +206,8 @@ verify quickly — it doesn't replace knowing what to point it at.
   handled (checked against the client spans of the services that call it; the
   callers are found from metrics, so a caller of one request counts as surely as one of ten
   thousand, and calls that cannot be attributed to a service are listed as unresolved,
-  with their count),
+  with their count; requests with no parent span are a named line and stay in the
+  total, and a difference inside the tolerance is named in the row),
   calls to each database (`db:system@address`, per calling service; no
   independent check) and messages published and consumed per queue. A client span
   that names no target is attributed to the host of its URL; what has no host is

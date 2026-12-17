@@ -38,8 +38,9 @@ SERVICE_RULE = ("server spans of the service, without the instrumentation librar
 NO_CALLER_RULE = ("an operation (span name) all of whose sampled server spans have no parent span: nothing in any trace "
                   "called it: health checks and scrapes, and also requests of a client that sends no telemetry. "
                   "Counted, and shown apart")
-SERVICE_CHECK = (f"the requests with a caller against the client spans of the calling services, within the tolerance (or "
-                 f"{TOLERANCE_FLOOR} requests)")
+SERVICE_CHECK = (f"the requests with a parent span (those without one are a named line, `no_parent`, and stay in the total) "
+                 f"against the client spans of the calling services, within the tolerance (or {TOLERANCE_FLOOR} requests); "
+                 "a difference inside it is named in the row (`difference`), never silent")
 PAIRS_RULE = ("every client span group by caller, library and target over the period is a pair; the sampled traces say which "
               "service a target reaches (any caller) and which library of a caller is the outer one, never which pairs "
               "exist or how many calls they carry; a pair they cannot place is unresolved, with its count")
@@ -503,6 +504,10 @@ def services_section(sample: Sample, per_name: Counter, client: Counter, handles
         if no_caller:
             row["no_caller"] = {"count": no_caller, "operations": sorted({_operation_name(n) for n in lonely})}
         called = count - no_caller
+        without = sum(orphans.values()) if orphans else 0
+        with_parent = called - without       # what the callers' client spans are checked against; the total stays `count`
+        if without and not outside_only:      # an entry service is not checked: its parentless requests are its own business
+            row["no_parent"] = {"count": without, "operations": sorted({_operation_name(n) for n in orphans})}
         if outside_only and blind:
             excluded.append({"service": service, "why": f"the callers seen ({', '.join(callers)}) are outside the "
                                                         f"application, but {', '.join(blind)} (in it) could not be "
@@ -525,12 +530,18 @@ def services_section(sample: Sample, per_name: Counter, client: Counter, handles
                 excluded.append({"service": service, "why": f"{what}, but no client span that sends them could be "
                                                             f"attributed to it: nothing checks the count{lost}"})
                 continue
-            if _differs(called, seen, tolerance):
+            if _differs(with_parent, seen, tolerance):
                 what = _with_caller(called, orphans, "requests ")
                 excluded.append({"service": service, "why": f"{what}, but its callers "
                                                             f"({', '.join(callers)}) sent {seen}{lost}"})
                 continue
             row["check"] = f"{_with_caller(called, orphans)}, {seen} sent by {', '.join(callers)}"
+            if with_parent != seen:          # inside the tolerance, and said: a difference is a named line, never silent
+                n = abs(with_parent - seen)
+                row["difference"] = {("calls_without_server_span" if seen > with_parent else "server_spans_without_call"): n}
+                row["check"] += (f"; {n} {'call' if n == 1 else 'calls'} without a server span" if seen > with_parent else
+                                 f"; {n} server {'span' if n == 1 else 'spans'} with a parent but no call counted")
+                row["check"] += f" (allowed: within the tolerance or {TOLERANCE_FLOOR} requests)"
         if by_caller:
             row["callers"] = dict(sorted(by_caller.items()))
         rows.append(row)

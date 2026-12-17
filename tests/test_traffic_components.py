@@ -177,19 +177,56 @@ def _orphans(n, name="CartService/Get", service="cart"):
     return [span(service, f"o{i}", f"{i}o", "", T0 + i * 5, name=name) for i in range(n)]
 
 
-def test_requests_without_a_parent_span_are_never_said_to_have_a_caller():
-    """An operation with parented and parentless spans is not one of the operations shown apart, so the whole count was
-    said to have a caller."""
+def test_requests_without_a_parent_span_are_a_named_line_and_stay_in_the_total():
+    """An operation with parented and parentless spans is not one of the operations shown apart. The callers are checked
+    against the requests that have a parent span; the others are named with their count, and the total stays the total."""
     adds = [span("cart", f"a{i}", f"{i}a", "", T0 + i * 5, name="CartService/Add") for i in range(4)]
     doc = FakeShop(shop() + _orphans(30) + adds).read()
-    why = next(e["why"] for e in doc["services"]["excluded"] if e["service"] == "cart")
+    cart = rows(doc["services"])["cart"]
+    assert not [e for e in doc["services"]["excluded"] if e["service"] == "cart"]
     # CartService/Add is too rare for the sample to show that nothing calls it: it is counted here too
-    assert why == (f"{N + 34} requests: {N} with a caller, 34 without a parent span (mostly CartService/Get: 30), "
-                   f"but its callers (web) sent {N}")
+    assert cart["count"] == N + 34 + cart["no_caller"]["count"]                 # the total stays the total
+    assert cart["no_parent"] == {"count": 34, "operations": ["CartService/Add", "CartService/Get"]}
+    assert cart["check"] == (f"{N + 34} requests: {N} with a caller, 34 without a parent span (mostly CartService/Get: 30), "
+                             f"{N} sent by web")
+    assert "difference" not in cart
     few = rows(FakeShop(shop() + _orphans(1)).read()["services"])["cart"]
     assert few["check"] == (f"{N + 1} requests: {N} with a caller, 1 without a parent span "
                             f"(mostly CartService/Get: 1), {N} sent by web")
+    assert few["no_parent"]["count"] == 1
     assert few["no_caller"] == {"count": N, "operations": ["grpc.health.v1.Health/Check"]}   # said once, apart
+    plain = rows(FakeShop(shop()).read()["services"])["cart"]
+    assert "no_parent" not in plain
+
+
+def test_parentless_requests_do_not_hide_a_real_mismatch_of_the_callers():
+    adds = [span("cart", f"a{i}", f"{i}a", "", T0 + i * 5, name="CartService/Add") for i in range(4)]
+    extra = [span("web", f"x{i}", f"{i}x", "", T0 + i * 7, "client", rpc__service="CartService") for i in range(10)]
+    doc = FakeShop(shop() + _orphans(30) + adds + extra).read()
+    why = next(e["why"] for e in doc["services"]["excluded"] if e["service"] == "cart")
+    assert why == (f"{N + 34} requests: {N} with a caller, 34 without a parent span (mostly CartService/Get: 30), "
+                   f"but its callers (web) sent {N + 10}")
+
+
+def test_a_call_without_a_server_span_inside_the_tolerance_is_named_in_the_row():
+    extra = [span("web", "x0", "0x", "", T0 + 3, "client", rpc__service="CartService")]
+    cart = rows(FakeShop(shop() + extra).read()["services"])["cart"]
+    assert cart["difference"] == {"calls_without_server_span": 1}
+    assert cart["check"].endswith(f"{N + 1} sent by web; 1 call without a server span "
+                                  f"(allowed: within the tolerance or {traffic.TOLERANCE_FLOOR} requests)")
+
+
+def test_a_server_span_with_a_parent_but_no_counted_call_is_named_in_the_row():
+    extra = [span("web", "y0", "0y", "", T0 + 3, "internal"),
+             span("cart", "y0", "0yc", "0y", T0 + 3, name="CartService/Get")]
+    cart = rows(FakeShop(shop() + extra).read()["services"])["cart"]
+    assert cart["difference"] == {"server_spans_without_call": 1}
+    assert "; 1 server span with a parent but no call counted (allowed: within the tolerance or" in cart["check"]
+
+
+def test_the_header_says_what_the_service_check_compares_and_that_differences_are_named():
+    check = FakeShop(shop()).read()["services"]["check"]
+    assert "requests with a parent span" in check and "`no_parent`" in check and "`difference`" in check
 
 
 def test_no_operation_is_called_the_main_one_without_a_majority():
@@ -215,7 +252,9 @@ def test_a_split_that_cannot_be_established_claims_no_caller(fault):
 
 def test_a_difference_within_the_tolerance_is_accepted():
     spans = shop() + [span("web", "x1", "x1", "", T0 + 5, "client", rpc__service="CartService")]
-    assert rows(FakeShop(spans).read()["services"])["cart"]["check"] == f"{N} with a caller, {N + 1} sent by web"
+    assert rows(FakeShop(spans).read()["services"])["cart"]["check"] == (
+        f"{N} with a caller, {N + 1} sent by web; 1 call without a server span "
+        f"(allowed: within the tolerance or {traffic.TOLERANCE_FLOOR} requests)")
 
 
 def test_callers_that_cannot_be_told_apart_are_said_so():
@@ -464,7 +503,10 @@ def test_the_real_answers_of_a_tempo_give_the_recorded_sections():
     services = rows(doc["services"])
     assert services["image-provider"]["no_caller"]["operations"] == ["GET /status"]
     assert services["ad"]["no_caller"]["operations"] == ["GET /metrics"]
-    assert "flagd" in {e["service"] for e in doc["services"]["excluded"]}
+    # flagd is counted: its callers against the requests that have a parent, the parentless ones a named line
+    assert services["flagd"]["callers"] == {"cart": 173, "frontend-proxy": 68, "load-generator": 14}
+    assert services["flagd"]["no_parent"] == {"count": 498, "operations": ["flagd.evaluation.v2.Service/ResolveBoolean"]}
+    assert services["flagd"]["count"] == 753 and doc["services"]["excluded"] == []
     load = [r for r in doc["services"]["no_target"]["by_caller"] if r["caller"] == "load-generator"]
     assert set(load[0]["hosts"]) == {"agent", "flagd", "frontend-proxy"} and load[0]["unresolved"] == 0
     units = rows(doc["databases"], "unit")
@@ -798,3 +840,19 @@ def test_a_capped_caller_that_also_makes_database_calls_leaves_none_of_them_behi
     services = doc["services"]
     assert "services" not in doc.get("kinds_missing", {})
     assert [(p["role"], p["count"]) for p in services["pairs"] if p["caller"] == "cart"] == [("unresolved", N)]
+
+
+def test_the_map_names_the_requests_without_a_parent_span_and_the_difference():
+    from flowscout import map_load
+    extra = [span("web", "x0", "0x", "", T0 + 3, "client", rpc__service="CartService")]
+    services = FakeShop(shop() + _orphans(30) + extra).read()
+    load = map_load.build({k: services[k] for k in ("services", "databases", "queues")}, {}, "in 10 minutes", set())
+    detail = load["components"]["service:cart"]["detail"]
+    assert "30 of them had no parent span: CartService/Get" in detail
+    assert any("1 call without a server span (allowed: within the tolerance or" in line for line in detail)
+
+
+def test_a_difference_of_two_is_said_in_plural():
+    extra = [span("web", f"x{i}", f"{i}x", "", T0 + 3 + i, "client", rpc__service="CartService") for i in range(2)]
+    cart = rows(FakeShop(shop() + extra).read()["services"])["cart"]
+    assert cart["difference"] == {"calls_without_server_span": 2} and "; 2 calls without a server span" in cart["check"]

@@ -94,6 +94,9 @@ def build(sections: dict, missing: dict, when: str, component_ids: set, paired: 
         if row.get("no_caller"):
             lonely = row["no_caller"]
             detail.append(f"{lonely['count']:,} of them had no caller: {', '.join(lonely['operations'])}")
+        if row.get("no_parent"):
+            orphan = row["no_parent"]
+            detail.append(f"{orphan['count']:,} of them had no parent span: {', '.join(orphan['operations'])}")
         comps[cid] = {"lines": lines, "share": row["count"] / top, "detail": detail}
 
     top = max((r["count"] for r in databases["rows"]), default=0)
