@@ -10627,3 +10627,31 @@ check presses at the earliest moment it can, so this run does not show that real
 second press made 30 ms after the first already works (the first press may have started the navigation and the URL
 check ran before it showed, so part of these "second presses" may be a reading artefact, not a lost click). One run, so it
 is a first look, not a measurement of a rate. Not acted on.
+
+### Locale check: wait for the URL after the first press before pressing again: design and prediction, written BEFORE the code (2026-12-17)
+
+Hypothesis (from the first click times on amfit, a88ef37): the "second presses" made 30 and 124 ms after the first are not lost
+clicks. The first press had started the switch, and the check looked at the URL before it showed, then pressed again.
+
+Read of the code before changing it: after the first press `_switch` waits for a navigation event (up to 20 s), then for the URL
+(3 s), and presses again if the URL has not changed. How a second press came 30 ms after the first is not explained by this
+code, so the hypothesis is tested, not assumed.
+
+Change: after a press the check waits for the URL to change for up to the stable-wait window (700 ms, the value of
+`DEFAULT_STABLE_QUIET_MS`) and only then judges the press "did nothing". Never press on top of a navigation that has started: if a
+main-frame navigation request was seen after the press and the URL has not changed yet, wait for it (up to the check timeout), do not
+press again. The report keeps `click_ms` and gets `url_change_ms`: how long after the press (the last press) the URL was seen to
+change.
+
+Consequence I know about and will state in the result: a press that really did nothing used to cost up to ~23 s before the second
+press (the 20 s navigation wait); now it costs ~0.7 s. A page whose handlers arrive later than about 1 s after load, which
+the old waiting accidentally allowed, can now fail where it passed. The slow-start test site had its handlers at 1200 ms; it
+moves to 600 ms to keep testing "not ready at the first press".
+
+Prediction for the amfit run after this change: "needed a second click" drops to 0 or near 0, verdicts unchanged (0 failed), counts of
+states/flows and 0/0/0 unchanged. If it stays at 2 of 4, the hypothesis is wrong and the 30 ms second presses have another
+cause, to be looked for in the first/second `click_ms` pairs. Both outcomes are written down.
+
+Tests planned: a late URL change (pushState 400 ms after the press) needs one press; a navigation whose response is slow (1.5 s)
+is requested once, not twice; a press that does nothing still gets its second press and says so. Mutants: window to 0, the
+"navigation started" guard removed, `url_change_ms` dropped.
