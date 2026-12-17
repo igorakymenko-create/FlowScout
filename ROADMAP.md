@@ -10418,3 +10418,17 @@ a key finding "Unresolved: N client calls could not be attributed to any service
 a target a frequent caller shows, its count in the right caller sum; nested libraries; unresolved with count;
 row limit; sum checks; old readers); 24 mutants on the new branches, all killed (5 survived the first tests, 5
 tests added).
+
+**Hook note (2026-12-17):** the first commit attempt of the build failed in the hook, once:
+`test_page_in_place::test_a_crawl_is_the_same_with_and_without_and_loads_less` (the crawl's shape differed with and
+without the optimisation), 1030 passed before it. Alone it passes (10 of 10); I had `tempo` and `flagd-ui` running on the
+machine. Nothing was committed; I stopped `flagd-ui` and the repeat passed all 1717. A test that depends on the
+machine's load is a defect of that test, not looked into here.
+
+**Expectations for the stored C3 window with the new code, written BEFORE the run (2026-12-17):** every counted
+service keeps its number and its check line text apart from the added `callers`: `frontend` 7339, `product-catalog`
+3969, `image-provider` 2682 (+215 no caller), `cart` 1065, `currency` 813, `recommendation` 661, `ad` 236 (+72), `checkout` 29
+(+127), `shipping` 150, `quote` 121, `email` 29, `payment` 29; `frontend-proxy` and `telemetry-docs` as before. `flagd`
+**still left out**, its sentence: 4644 requests, 1534 with a caller, 3110 without a parent span, "its callers (ad, cart,
+checkout, fraud-detection, frontend-proxy, load-generator, payment) sent 1535" and the unresolved calls (`frontend` DNS 47,
+`load-generator` -> `agent` 44). `pairs_check`: unresolved 91. Databases and queues exactly as before.
