@@ -13,7 +13,12 @@ windows as the route counts. A count that cannot be established is left out WITH
 - a client span that names no target (rpc.service, upstream_cluster, server.address) is attributed to the host of its
   url.full / http.url; which service that host is, the traces tell, as for any other target. Grouped, never filtered;
   only host names leave the answer, and what has no host is shown as unresolved;
-- a copy of a span in any sampled trace refuses the whole file (checked for every service, not one kind).
+- a copy of a span in any sampled trace refuses the whole file (checked for every service, not one kind);
+- CALLERS come from metrics, not from the sample: every `{kind=client}` group by caller, library and target over the
+  whole period is a pair, so a caller of one request is found as surely as one of ten thousand. The sample is used for
+  structure only: which service a target reaches (learnt per target, from any caller) and which library of a caller is
+  the outer one. What it cannot place is listed as unresolved WITH its count, never dropped and never guessed; the groups
+  of each caller must add up to that caller's client spans, else no services section.
 """
 from __future__ import annotations
 
@@ -33,8 +38,14 @@ SERVICE_RULE = ("server spans of the service, without the instrumentation librar
 NO_CALLER_RULE = ("an operation (span name) all of whose sampled server spans have no parent span: nothing in any trace "
                   "called it: health checks and scrapes, and also requests of a client that sends no telemetry. "
                   "Counted, and shown apart")
-SERVICE_CHECK = (f"the requests with a caller against the client spans of the calling services, within the tolerance (or "
-                 f"{TOLERANCE_FLOOR} requests)")
+SERVICE_CHECK = (f"the requests with a parent span (those without one are a named line, `no_parent`, and stay in the total) "
+                 f"against the client spans of the calling services, within the tolerance (or {TOLERANCE_FLOOR} requests); "
+                 "a difference inside it is named in the row (`difference`), never silent")
+PAIRS_RULE = ("every client span group by caller, library and target over the period is a pair; the sampled traces say which "
+              "service a target reaches (any caller) and which library of a caller is the outer one, never which pairs "
+              "exist or how many calls they carry; a pair they cannot place is unresolved, with its count")
+PAIRS_CHECK = "the groups of each caller add up to that caller's client spans, in every piece"
+CAPPED_WHY = "its distinct targets exceed the backend's series limit, so its calls cannot be attributed"
 TARGET_RULE = ("a client span with no rpc.service, upstream_cluster or server.address is attributed to the host of its "
                "url.full, else http.url; which service a host is, full traces show. Without a host it stays unresolved")
 DATABASE_RULE = ("client spans with db.system(.name) not nested in another such span of the same service; one span, one "
@@ -49,6 +60,10 @@ ENTRY_RULE = ("the service whose routes are counted, its gateway, and every serv
 SERVICE_BY = ("resource.service.name", "instrumentation:name", "name")
 CALL_BY = ("resource.service.name", "instrumentation:name", "span.rpc.service", "span.upstream_cluster",
            "span.server.address")
+CALLER_BY = ("resource.service.name",)
+# Tempo takes at most 5 attributes in a `by (...)`: the database calls are told apart by a second grouping of the same spans
+DB_CALL_BY = ("resource.service.name", "instrumentation:name", "span.server.address", "span.db.system",
+              "span.db.system.name")
 PRESENT_BY = ("resource.service.name", "kind", "resource.telemetry.sdk.language")
 HOST_BY = ("span.rpc.service", "span.upstream_cluster", "span.server.address", "span.http.url", "span.url.full")
 DB_BY = ("resource.service.name", "span.db.system", "span.db.system.name", "span.server.address", "span.server.port")
@@ -101,17 +116,91 @@ def _target(span: dict) -> str:
             or _host(_attr(span, "url.full") or _attr(span, "http.url")))
 
 
-def attribute_targets(backend, pieces: list, calls: Counter) -> tuple[Counter, dict]:
-    """(client spans by (caller, library, target), what happened to those that named no target) from the CALL_BY
-    groups. Resolved by host and unresolved add up to all of them, or the second grouping is not trusted."""
+class Calls:
+    """The client spans of the period by caller, library and target: `groups` {(caller, library, rpc, cluster, address):
+    spans}; `databases` {(caller, library, address, db system, db system name): spans} (the same spans grouped the other way,
+    to tell a database call from a call to a service); `totals` {caller: client spans}; `capped` {caller: why} for a caller
+    whose distinct targets exceeded the backend's series limit (its groups are in neither, its count is in `totals`)."""
+
+    def __init__(self, groups: Counter, databases: Counter, totals: Counter, capped: dict):
+        self.groups, self.databases, self.totals, self.capped = groups, databases, totals, capped
+
+
+def call_groups(backend, pieces: list) -> Calls:
+    """Every client span group, from metrics only. In every piece, in each of the two groupings, the groups of each caller
+    must add up to that caller's client spans (counted by caller alone), and those to all client spans, or TrafficError.
+    When an answer is over the series limit the callers are grouped one by one; a caller still over it is `capped`, the
+    others and the section stay."""
+    selector = "{kind=client}"
+    out = {"groups": Counter(), "databases": Counter()}
+    totals: Counter = Counter()
+    capped: dict = {}
+    for a, b in pieces:
+        per_caller = backend.count(selector, CALLER_BY, a, b)
+        everything = sum(backend.count(selector, (), a, b).values())
+        if sum(per_caller.values()) != everything:
+            raise TrafficError(f"from {iso(a)} to {iso(b)} the backend counts {everything} client spans, but "
+                               f"{sum(per_caller.values())} when grouped by caller: spans were lost or repeated, so the "
+                               "counts cannot be trusted")
+        for name, by in (("groups", CALL_BY), ("databases", DB_CALL_BY)):
+            try:
+                found = backend.count(selector, by, a, b)
+            except SeriesLimit:
+                found = Counter()
+                for (caller,) in per_caller:
+                    try:
+                        found += backend.count("{kind=client && resource.service.name=" + _quoted(caller) + "}", by, a, b)
+                    except SeriesLimit:
+                        capped[caller] = CAPPED_WHY
+            seen: Counter = Counter()
+            for key, n in found.items():
+                seen[(key[0],)] += n
+            for caller, n in per_caller.items():
+                if caller[0] not in capped and seen[caller] != n:
+                    raise TrafficError(f"from {iso(a)} to {iso(b)} {caller[0]} has {n} client spans, but {seen[caller]} "
+                                       "in their groups: spans were lost or repeated, so the callers cannot be trusted")
+            if any(k not in per_caller for k in seen):
+                raise TrafficError(f"from {iso(a)} to {iso(b)} the groups name a caller that the count by caller does not")
+            out[name] += found
+        totals += Counter({k[0]: n for k, n in per_caller.items()})
+    for caller in capped:
+        for name in out:
+            for key in [k for k in out[name] if k[0] == caller]:
+                del out[name][key]
+    return Calls(out["groups"], out["databases"], totals, capped)
+
+
+def attribute_targets(backend, pieces: list, calls: Calls) -> tuple[Counter, dict, Counter]:
+    """(client spans by (caller, library, target), what happened to those that named no target, database calls by
+    (caller, library, address)). A span with a db system is a database call, not a call to a service: those are taken out
+    of the groups first (the second grouping says how many, per caller, library and address). Resolved by host and
+    unresolved add up to all of the target-less ones, or the second grouping of them is not trusted."""
     out: Counter = Counter()
     bare: Counter = Counter()
-    for (caller, library, rpc, cluster, address), n in calls.items():
+    databases: Counter = Counter()
+    left: Counter = Counter()                         # database spans of the second grouping not yet found in the first
+    for (caller, library, address, old, new), n in calls.databases.items():
+        if old or new:
+            left[(caller, library, address)] += n
+    for (caller, library, rpc, cluster, address), n in calls.groups.items():
+        if not (rpc or cluster) and left[(caller, library, address)]:
+            taken = min(n, left[(caller, library, address)])
+            left[(caller, library, address)] -= taken
+            databases[(caller, library, address)] += taken
+            n -= taken
         target = rpc or cluster or address
+        if not n:
+            continue
         if target:
             out[(caller, library, target)] += n
-        elif n:
+        else:
             bare[(caller, library)] += n
+    if +left:
+        raise TrafficError("database client spans of the second grouping are not in the first: spans were lost or repeated")
+    no_address: Counter = Counter()                   # database spans with no address: part of the target-less groups
+    for (caller, library, address), n in databases.items():
+        if not address:
+            no_address[(caller, library)] += n
     by_caller = []
     for (caller, library), total in sorted(bare.items()):
         hosts: Counter = Counter()
@@ -132,9 +221,10 @@ def attribute_targets(backend, pieces: list, calls: Counter) -> tuple[Counter, d
                     host = _host(full or url)
                     if host:
                         hosts[host] += n
-                if seen != total:
+                if seen - no_address[(caller, library)] != total:
                     raise TrafficError(f"{caller} ({library}) has {total} client spans without a target in one grouping "
-                                       f"and {seen} in the other: spans were lost or repeated")
+                                       f"and {seen - no_address[(caller, library)]} in the other: spans were lost or "
+                                       "repeated")
         for host, n in hosts.items():
             out[(caller, library, host)] += n
         unresolved = total - sum(hosts.values())
@@ -145,7 +235,7 @@ def attribute_targets(backend, pieces: list, calls: Counter) -> tuple[Counter, d
     total = sum(bare.values())
     unresolved = sum(r["unresolved"] for r in by_caller)
     return out, {"rule": TARGET_RULE, "total": total, "resolved": total - unresolved, "unresolved": unresolved,
-                 "by_caller": by_caller}
+                 "by_caller": by_caller}, databases
 
 
 class Sample:
@@ -302,16 +392,86 @@ def _with_caller(called: int, orphans: Counter | None, verb: str = "") -> str:
             f"({share}{_operation_name(most)}: {n})")
 
 
-def services_section(sample: Sample, per_name: Counter, client: Counter, handles: set, entry: set,
-                     tolerance: float, roots: Counter | None = None) -> dict:
-    """`per_name`: (service, library, span name) -> server spans; `client`: (caller, library, target) -> client spans;
-    `handles`: the services with server spans (the application's request handlers)."""
-    learnt: dict = {}                                    # service -> keys; a key two services share tells nothing
+def learnt_keys(sample: Sample) -> dict:
+    """service -> {(caller, library, target)}: the client span that was the direct parent of a sampled server span of it.
+    Structure only: it says where a target leads, never which calls exist."""
+    learnt: dict = {}
     for service, spans in sample.servers.items():
         for library, _, place, caller, key, _ in spans.values():
             if place == "outer" and key:
                 learnt.setdefault(service, set()).add(key)
-    owners = Counter(key for keys in learnt.values() for key in keys)
+    return learnt
+
+
+def resolve_pairs(learnt: dict, client: Counter, databases: Counter, totals: Counter, capped: dict) -> list:
+    """Every pair of the period with what became of it: {caller, library, target, count, callee, role, why}; role is
+    `counted` (the callee's caller sum takes it), `nested library` (the same call seen by a library below the outer one),
+    `database`, or `unresolved` (with the reason). The target's service is learnt PER TARGET, from any caller."""
+    leads: dict = {}
+    outer: dict = {}
+    for service, keys in learnt.items():
+        for caller, library, target in keys:
+            leads.setdefault(target or (caller, library), set()).add(service)      # no target: told by caller and library
+            outer.setdefault(target, set()).add(library)
+    by_pair: dict = {}
+    for (caller, library, target), n in client.items():
+        by_pair.setdefault((caller, target, "" if target else library), {})[library] = n    # no target: one pair per library
+    pairs = []
+    for (caller, target, alone), libraries in sorted(by_pair.items()):
+        services = leads.get(target or (caller, alone), set())
+        why = ""
+        if not services:
+            why = ("the span names no target" if not target
+                   else "the sampled traces never show this target reaching a service")
+        elif len(services) > 1:
+            why = f"the target goes to more than one service ({', '.join(sorted(services))})"
+        counted: list = []
+        if not why:
+            counted = list(libraries) if len(libraries) == 1 else [x for x in libraries if x in outer[target]]
+            if not counted:
+                why = "its client spans are in several libraries and the sampled traces do not show which is the outer"
+        for library, n in sorted(libraries.items()):
+            row = {"caller": caller, "library": library, "target": target, "count": n}
+            if why:
+                row.update(callee="", role="unresolved", why=why)
+                if len(services) > 1:
+                    row["candidates"] = sorted(services)
+            else:
+                (callee,) = services
+                row.update(callee=callee, role="counted" if library in counted else "nested library")
+            pairs.append(row)
+    for (caller, library, address), n in sorted(databases.items()):
+        pairs.append({"caller": caller, "library": library, "target": address, "count": n, "callee": "",
+                      "role": "database"})
+    for caller, why in sorted(capped.items()):
+        pairs.append({"caller": caller, "library": "", "target": "", "count": totals[caller], "callee": "",
+                      "role": "unresolved", "why": why})
+    return pairs
+
+
+def _unresolved_note(pairs: list) -> str:
+    """The unresolved calls in a few words, for a service whose caller sum does not match."""
+    lost = [p for p in pairs if p["role"] == "unresolved"]
+    if not lost:
+        return ""
+    biggest = sorted(lost, key=lambda p: (-p["count"], p["caller"], p["target"]))[:3]
+    named = ", ".join(f"{p['caller']} -> {p['target'] or 'no target'} {p['count']}" for p in biggest)
+    return f"; {sum(p['count'] for p in lost)} client calls could not be attributed to any service ({named})"
+
+
+def services_section(sample: Sample, per_name: Counter, client: Counter, handles: set, entry: set,
+                     tolerance: float, roots: Counter | None = None, databases: Counter | None = None,
+                     totals: Counter | None = None, capped: dict | None = None) -> dict:
+    """`per_name`: (service, library, span name) -> server spans; `client`: (caller, library, target) -> client spans;
+    `handles`: the services with server spans (the application's request handlers)."""
+    pairs = resolve_pairs(learnt_keys(sample), client, databases or Counter(), totals or Counter(), capped or {})
+    lost = _unresolved_note(pairs)
+    ambiguous = {s for p in pairs if p.get("candidates") for s in p["candidates"]}
+    blind = sorted(c for c in (capped or {}) if c in handles)     # callers in the application whose calls cannot be placed
+    received: dict = {}                                  # service -> {caller: calls}
+    for p in pairs:
+        if p["role"] == "counted":
+            received.setdefault(p["callee"], Counter())[p["caller"]] += p["count"]
 
     rows, excluded, entries = [], [], set(entry)
     for service in sorted(handles):
@@ -329,46 +489,74 @@ def services_section(sample: Sample, per_name: Counter, client: Counter, handles
             names.setdefault(name, set()).add(root)
         lonely = sorted(n for n, v in names.items() if v == {True})
         no_caller = sum(n for (s, lib, name), n in per_name.items() if s == service and lib not in skip and name in lonely)
-        keys = learnt.get(service, set())
-        callers = sorted({k[0] for k in keys})
+        by_caller = received.get(service, Counter())
+        callers = sorted(by_caller)
         orphans = None
         if roots is not None:           # those of the operations already shown apart are not said twice
             orphans = Counter()
             for (s, lib, name), n in roots.items():
                 if s == service and lib not in skip and name not in lonely:
                     orphans[name] += n
-        if callers and not any(c in handles for c in callers):
+        outside_only = bool(callers) and not any(c in handles for c in callers)
+        if outside_only and not blind:
             entries.add(service)
         row = {"service": service, "count": count}
         if no_caller:
             row["no_caller"] = {"count": no_caller, "operations": sorted({_operation_name(n) for n in lonely})}
         called = count - no_caller
-        if keys and not any(c in handles for c in callers):
+        without = sum(orphans.values()) if orphans else 0
+        with_parent = called - without       # what the callers' client spans are checked against; the total stays `count`
+        if without and not outside_only:      # an entry service is not checked: its parentless requests are its own business
+            row["no_parent"] = {"count": without, "operations": sorted({_operation_name(n) for n in orphans})}
+        if outside_only and blind:
+            excluded.append({"service": service, "why": f"the callers seen ({', '.join(callers)}) are outside the "
+                                                        f"application, but {', '.join(blind)} (in it) could not be "
+                                                        f"attributed: whether it is called from inside is not known{lost}"})
+            continue
+        if outside_only:
             row["check"] = f"no independent check: called from outside the application only ({', '.join(callers)})"
-        elif not called and not keys:
+        elif not called and not callers:
             row["check"] = "nothing called it in the sampled traces"
         else:
-            shared = sorted(k for k in keys if owners[k] > 1)
-            seen = sum(client[k] for k in keys)
-            if not keys:
+            seen = sum(by_caller.values())
+            if service in ambiguous:
+                shared = next(p for p in pairs if service in p.get("candidates", ()))
+                excluded.append({"service": service, "why": f"the callers cannot be told apart: what {shared['caller']} "
+                                                            f"sends to {shared['target'] or 'no target'} goes to more than "
+                                                            "one service"})
+                continue
+            if not callers:
                 what = _with_caller(called, orphans) if orphans != Counter() else f"{called} requests have a caller"
-                excluded.append({"service": service, "why": f"{what}, but the sampled traces show "
-                                                            "no client span that sends them, so nothing checks the count"})
+                excluded.append({"service": service, "why": f"{what}, but no client span that sends them could be "
+                                                            f"attributed to it: nothing checks the count{lost}"})
                 continue
-            if shared:
-                excluded.append({"service": service, "why": f"the callers cannot be told apart: what {shared[0][0]} sends "
-                                                            "goes to more than one service"})
-                continue
-            if _differs(called, seen, tolerance):
+            if _differs(with_parent, seen, tolerance):
                 what = _with_caller(called, orphans, "requests ")
                 excluded.append({"service": service, "why": f"{what}, but its callers "
-                                                            f"({', '.join(callers)}) sent {seen}"})
+                                                            f"({', '.join(callers)}) sent {seen}{lost}"})
                 continue
             row["check"] = f"{_with_caller(called, orphans)}, {seen} sent by {', '.join(callers)}"
+            if with_parent != seen:          # inside the tolerance, and said: a difference is a named line, never silent
+                n = abs(with_parent - seen)
+                row["difference"] = {("calls_without_server_span" if seen > with_parent else "server_spans_without_call"): n}
+                row["check"] += (f"; {n} {'call' if n == 1 else 'calls'} without a server span" if seen > with_parent else
+                                 f"; {n} server {'span' if n == 1 else 'spans'} with a parent but no call counted")
+                row["check"] += f" (allowed: within the tolerance or {TOLERANCE_FLOOR} requests)"
+        if by_caller:
+            row["callers"] = dict(sorted(by_caller.items()))
         rows.append(row)
     rows.sort(key=lambda r: (-r["count"], r["service"]))
-    return {"query": "; ".join([_query("{kind=server}", SERVICE_BY), _query("{kind=client}", CALL_BY)]),
+    unresolved = [{k: p[k] for k in ("caller", "library", "target", "count", "why")} for p in pairs
+                  if p["role"] == "unresolved"]
+    counts = Counter(p["role"] for p in pairs)
+    return {"query": "; ".join([_query("{kind=server}", SERVICE_BY), _query("{kind=client}", CALL_BY),
+                                _query("{kind=client}", DB_CALL_BY), _query("{kind=client}", CALLER_BY)]),
             "counting_rule": SERVICE_RULE, "no_caller_rule": NO_CALLER_RULE, "check": SERVICE_CHECK,
+            "pairs_rule": PAIRS_RULE,
+            "pairs_check": {"rule": PAIRS_CHECK, "client_spans": sum((totals or Counter()).values()),
+                            "pairs": dict(sorted(counts.items())),
+                            "unresolved_calls": sum(u["count"] for u in unresolved)},
+            "pairs": pairs, "unresolved": unresolved,
             "entry": {"services": sorted(entries), "rule": ENTRY_RULE}, "rows": rows, "excluded": excluded}
 
 
@@ -528,9 +716,10 @@ def read_components(backend, pieces: list, kinds: tuple, entry: set, tolerance: 
     sample = take_sample(backend, pieces, wanted)
 
     def services() -> dict:
-        client, targetless = attribute_targets(backend, pieces, grouped(backend, "{kind=client}", CALL_BY, pieces))
+        calls = call_groups(backend, pieces)
+        client, targetless, databases = attribute_targets(backend, pieces, calls)
         section = services_section(sample, per_name, client, handles, entry, tolerance,
-                                   parentless(backend, pieces, per_name))
+                                   parentless(backend, pieces, per_name), databases, calls.totals, calls.capped)
         section["query"] += "; " + _query("{kind=client && resource.service.name=CALLER && instrumentation:name=LIBRARY}",
                                           HOST_BY)
         section["query"] += "; " + "; ".join(_query(f"{{kind=server && nestedSetParent{c}}}", SERVICE_BY)

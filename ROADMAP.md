@@ -10273,3 +10273,287 @@ this block is what a decision on it would be measured against.
 flows, `Open Menu` 81 times, 15 % of the run. Start page loads and page reads are small by comparison (107 s and
 3 s of 734 s). If run time ever needs cutting, replay is the place to look; the "Slowest steps" block is what a
 change would be measured against.
+
+**Verification after PR #33 (2026-12-16): baselines checked, no rebase, at merge commit a7ff0e5.** Code hash of
+`main` 2c8f4b81de8a against 4886bdf1e560 in all three baselines. From a clean worktree of `main`,
+`--state-readonly`, byte copies of the projects first: the-internet 0/0/0 (266 s, 76 states, 92 flows), amfit
+0/0/0 (276 s; locale check 0 failed, 4 of 4 switcher clicks needed a second click, against 1 after PR #31:
+a site-readiness effect on the check, no difference in the result), saucedemo 0/0/0 (734 s, 21 states, 115
+flows). `projects/` unchanged. The-internet's fourth run time of the day: 576, 372, 433, 266 s.
+
+### Callers from metrics, not from the trace sample: Part A, in writing before any code (2026-12-17)
+
+**What is wrong, exactly.** The counts are exact. `services_section` compares a service's requests with a caller
+against `sum(client[k] for k in keys)`, where `keys` are the `(caller, library, target)` keys learnt from the
+**sample**: a key is known only if some sampled server span of the service has that client span as its parent. A
+caller of one request is not in the sample, so its pair does not exist for the check. Everything else already comes
+from metrics: `client` is `{kind=client} | count_over_time() by (resource.service.name, instrumentation:name,
+span.rpc.service, span.upstream_cluster, span.server.address)` over the whole period, plus the host grouping for
+spans without a target. So the pair list **is already enumerated by metrics**; what the sample decides is which
+target belongs to which service, and (through the key) which calls are counted.
+
+**A1. Enumerating pairs.** The query stays, with two additions, both groupings, no filter:
+`{kind=client} | count_over_time() by (resource.service.name, instrumentation:name, span.rpc.service,
+span.upstream_cluster, span.server.address, span.db.system, span.db.system.name)` (the two database attributes tell
+a call to a database from a call to a service: today a database address would look like an unresolved target), and
+`{kind=client} | count_over_time() by (resource.service.name)`. Sum checks, per piece: all groups together equal the
+ungrouped count (exists); **new: the groups of each caller add up to that caller's count in the second query**, else
+the services section is refused with the reason. No `= nil` anywhere.
+
+**A2. Target to service.** A pair is `(caller, target)`; the target's service is learnt from the sample as a
+**per-target** fact, not per `(caller, library, target)` key: `T -> S` when a sampled server span of S has a client
+span with target T as its parent, from any caller. Why that is safe: it is structural and small (one row per target,
+not per call), it says nothing about how many calls or which callers exist, and it is **checked by the sum**: the
+callee's own server spans with a parent must equal the sum of the pairs that map to it, else it is left out with both
+numbers, as today. What is not decided by the sample is named, never dropped and never attributed by a guess:
+- a target the sample never saw as a parent: **unresolved**, with its count and its caller;
+- a target the sample saw reaching two services: **shared**, unresolved, the services named (the services are not
+  checked, as today);
+- a target that is a database (the two db attributes): goes to the databases section, not to unresolved;
+- no name matching (`flagd` the address is not `flagd` the service unless the traces say so).
+Nested libraries (one call, two client spans: `cart` -> `flagd` is a gRPC span with an HTTP span below it, 173 + 173
+in the stored window): for a `(caller, target)` with groups in several libraries, count the libraries the sample saw
+as the direct parent of a server span for that target; with one library only, count it; with several and none seen
+as outer, the pair is **unresolved: libraries cannot be told apart**, with its count.
+Not built: structural TraceQL (project rule), and a metrics-only mapping from the server side (`rpc.service` on gRPC
+server spans would give gRPC targets without the sample; `server.address` does not exist on every server span). The
+first is a possible later confirmation, not a source.
+
+**A3. Row limits.** Today a grouping over the series limit (1000) loses the whole services section. Proposed, in
+order: (1) the all-callers grouping over the limit: the callers are listed by the cheap grouping `by
+(resource.service.name)` and each is grouped alone (`{kind=client && resource.service.name="X"}`, an equality, no
+`nil`); (2) a caller still over the limit: that caller's groups are one **unresolved** entry with its exact count
+(known from the second query) and the reason "its distinct targets exceed the backend's series limit"; the other
+callers and the section are still written; (3) URLs: TraceQL cannot group by host, so "host before full URL" is not
+available; the existing rule stays (a caller and library whose URL grouping is over the limit stay unresolved with the
+reason). I do not propose bisecting the period: it helps only a target set that changes over time, and costs queries.
+
+**A4. Predicted changes.** Computed now on the recorded window (2026-12-11 14:04-14:06Z, 459 sampled traces) with a
+throwaway prototype of the rule (not in the repo), compared with the current output:
+- **Unchanged, same numbers:** every counted service (`frontend` 1217, `product-catalog` 636, `image-provider` 460,
+  `cart` 173, `currency` 132, `recommendation` 105, `ad` 41, `shipping` 24, `quote` 20, `checkout` 4, `email` 4,
+  `payment` 4), with the same callers. `frontend-proxy` (called from outside only): unchanged, no check (the pairs
+  give 852 sent against 1745 server spans, said nowhere as a check).
+- **`flagd` becomes counted:** callers `cart` 173, `frontend-proxy` 68, `load-generator` 14 = **255**, the 255 requests
+  with a caller it has (it is left out today because the sample knows only `cart` and `frontend-proxy`: 241). The
+  map line "its callers (cart, frontend-proxy) sent 241" goes away: `flagd` gets load words and a rank.
+- **New "unresolved" line, the only new text:** `load-generator` -> `agent` 6 (target never a parent in the sample),
+  `frontend` DNS spans 11 (no target; already counted as unresolved in `no_target`). Database targets
+  (`astronomy-db` 640, `valkey-cart` 257) are classified as databases, not unresolved.
+- **On the stored C3 window (2026-12-12/13, not re-read for this text; from the numbers in this file):** `flagd` should
+  become counted too: 1534 requests with a caller; `cart`, `frontend-proxy`, `payment` sent 1471, `load-generator` sent
+  61 to `flagd` by host, `ad` and `fraud-detection` one each: 1471 + 61 + 2 = 1534. If it is not within the
+  tolerance the file says what differs. The other 12 stay: `frontend` 7339, `product-catalog` 3969, `cart` 1065,
+  `currency` 813, `recommendation` 661, `shipping` 150, `quote` 121, `email` 29, `payment` 29, `image-provider` 2682,
+  `ad` 236, `checkout` 29. First step after confirmation, before code: read the stored window with the **current**
+  code (Tempo up on the stored data, `check_store.py` after the stop, containers stopped) to turn this paragraph into
+  a measurement.
+- **Risk I see:** a rare caller with two client libraries to the same target, none seen as outer, is reported
+  unresolved (named, counted) and the callee stays left out with the reason, not wrongly counted.
+
+**A5. File.** `services` gets, additively (the version stays `flowscout-heat/1`; `map_load.py` and `heat.py` read by
+key): per counted row `"callers": {caller: count}` (what `check` says in words); `"pairs"`: `[{caller, library,
+target, callee, count, role}]`, role one of `counted`, `nested library`, `database`, `unresolved` (+ `why`); and
+`"pairs_check"`: the per-caller sums (client spans seen, equal to the groups) and the number of unresolved calls. The
+header `query` carries the added groupings. Old readers ignore all of it; a file without it still reads.
+
+**B1-B3.** B1: the check uses the pairs only; the "without a parent span" and health lines stay. B2: the map text
+lists callers from the pairs with counts and `unresolved: N calls` when there are any. B3: the pair list is the data
+for the future service -> service edge view (plan item 14); not drawn now.
+
+**Part A confirmed (2026-12-17). Added by the reviewer:** a test for the core case: a target seen in the sample
+only through a frequent caller is resolved for a rare caller that is absent from the sample (one request), and its
+count lands in the right service's caller sum. The server-side `rpc.service` mapping stays recorded as a possible
+later confirmation, not built.
+
+**The stored C3 window re-read with the current code (2026-12-17, `main` a7ff0e5, Tempo 3.0.0 on the stored data,
+`check_store.py`: store OK; the file is `callers-2026-12-17/c3_current_code.json`).** Same as the C3 record of
+2026-12-13: 14 services, `frontend` 7339, `product-catalog` 3969, `image-provider` 2682, `cart` 1065, `currency` 813,
+`recommendation` 661, `ad` 236, `shipping` 150, `quote` 121, `checkout` 29, `email` 29, `payment` 29; `flagd` left
+out with the identical sentence ("1534 with a caller ... its callers (cart, frontend-proxy, payment) sent 1471"). 610
+sampled traces. The client groups of the window (32) say what the sample missed: `ad` -> `flagd.evaluation.v2.Service`
+1 call, `fraud-detection` -> the same target 1 call, `checkout` -> `flagd` 1, `load-generator` -> `flagd` 61 by host,
+`payment` 4 on the same rpc target, `cart` 1057 in two libraries (gRPC and HTTP, one call each), `frontend-proxy` 410
+as `flagservice`. **Prototype of the rule on these groups: `flagd` = 1535** (`cart` 1057, `frontend-proxy` 410,
+`load-generator` 61, `payment` 4, `ad` 1, `fraud-detection` 1, `checkout` 1) against 1534 requests with a caller:
+within the tolerance, so it is counted. My written prediction was 1534 (1471 + 61 + 2); it missed `checkout`'s one
+call, which does not change the outcome. `ad` and `fraud-detection` are exactly the core case: their target
+`flagd.evaluation.v2.Service` is known only through `payment`. Everything else the prototype gives equals today's
+numbers. Unresolved there: `load-generator` -> `agent` 44, `frontend` DNS spans 47 (no target); database targets
+(`astronomy-db` 3999, `valkey-cart` 1590) are the databases section's. The tests of the real answers have to be
+re-recorded: the new queries are not in the recorded file.
+
+### Callers from metrics: built; what differs from Part A, and a prediction that missed (2026-12-17)
+
+**Prediction miss: `flagd` is NOT counted.** Part A said it becomes counted at 255 (recorded window) and about 1535
+(C3). The pairs do give exactly those caller sums: on the recorded window `cart` 173, `frontend-proxy` 68,
+`load-generator` 14 = **255**, the 255 requests with a parent span; the caller list is complete and the sentence now
+says "its callers (cart, frontend-proxy, load-generator) sent 255; 17 client calls could not be attributed". But the
+check compares the callers' sum with **all** server spans of the service that are not in an operation shown apart,
+753 here, and 498 of them have no parent span (the clients that send no telemetry), in an operation that also has
+spans with a parent, so it is not "shown apart". My Part A read the check as comparing with "with a caller". **Cause:
+I read the sentence, not the comparison.** The service stays left out, now for the reason the file states in full. A
+change that would count it, comparing the callers with the requests that have a parent span, alters what the check
+compares (the earlier rule change was wording only); it is not made and is Igor's decision.
+
+**What the build does differently from Part A, each forced by something found:**
+- Tempo takes at most 5 attributes in `by (...)`: the database attributes could not be added to the grouping by
+  target. A second grouping (`DB_CALL_BY`: caller, library, address, db.system, db.system.name) tells the database
+  calls apart; they are taken out of the target groups by (caller, library, address), and both groupings are
+  checked against the count by caller.
+- A span that names no target is told by its caller and library (the key itself), one library at a time, as before;
+  "per target" is for spans that name one.
+- A caller **in the application** whose calls could not be placed (capped) makes "called from outside the
+  application only" unsayable for any service: found by a test, which showed `cart` called from `batch` only;
+  such a service is now left out with the reason.
+- The `database` pairs of a capped caller are dropped with its target groups.
+- The recorded real answers are re-recorded with a script that is now in the repo
+  (`tests/fixtures/record_components.py`); the earlier one was lost. The new file gives the same `routes`,
+  `databases`, `queues` and the same 14 counted services as before; only `flagd`'s sentence and the new keys differ.
+
+**Text expected to change on the rebuilt map (added to A4):** service boxes' detail lists "from X: n" for each
+caller (the database boxes already did); `flagd`'s left-out sentence lists all callers and the unresolved calls;
+a key finding "Unresolved: N client calls could not be attributed to any service (...)". Nothing else.
+**Tests:** 14 new in `test_traffic_components.py` (the core case: a rare caller absent from the sample, resolved by
+a target a frequent caller shows, its count in the right caller sum; nested libraries; unresolved with count;
+row limit; sum checks; old readers); 24 mutants on the new branches, all killed (5 survived the first tests, 5
+tests added).
+
+**Hook note (2026-12-17):** the first commit attempt of the build failed in the hook, once:
+`test_page_in_place::test_a_crawl_is_the_same_with_and_without_and_loads_less` (the crawl's shape differed with and
+without the optimisation), 1030 passed before it. Alone it passes (10 of 10); I had `tempo` and `flagd-ui` running on the
+machine. Nothing was committed; I stopped `flagd-ui` and the repeat passed all 1717. A test that depends on the
+machine's load is a defect of that test, not looked into here.
+
+**Expectations for the stored C3 window with the new code, written BEFORE the run (2026-12-17):** every counted
+service keeps its number and its check line text apart from the added `callers`: `frontend` 7339, `product-catalog`
+3969, `image-provider` 2682 (+215 no caller), `cart` 1065, `currency` 813, `recommendation` 661, `ad` 236 (+72), `checkout` 29
+(+127), `shipping` 150, `quote` 121, `email` 29, `payment` 29; `frontend-proxy` and `telemetry-docs` as before. `flagd`
+**still left out**, its sentence: 4644 requests, 1534 with a caller, 3110 without a parent span, "its callers (ad, cart,
+checkout, fraud-detection, frontend-proxy, load-generator, payment) sent 1535" and the unresolved calls (`frontend` DNS 47,
+`load-generator` -> `agent` 44). `pairs_check`: unresolved 91. Databases and queues exactly as before.
+
+### Callers from metrics, live checks C3 and C4: expectations written BEFORE the run (2026-12-17)
+
+Code of 397c6f3 (the tree of 7c9ad42), demo as in the earlier live checks: 22 flags off (`flowscout flags`), `flagd-ui` stopped,
+`check_store.py` with only `tempo` up after every Tempo stop, `--no-state` for any FlowScout run on it, all containers stopped at the end.
+
+**C3 live (load generator on ~8 min, then a clean 12-minute window, nothing else of mine on the demo inside it).**
+- The same 14 services counted, each with `callers` that sum to its count minus the named lines, as in the stored window:
+  `frontend`, `product-catalog`, `cart`, `currency`, `recommendation`, `shipping`, `quote`, `email`, `payment` agree with
+  their callers **exactly**; `image-provider`, `ad`, `checkout` differ only by their named health / status / metrics lines.
+- `flagd` **still left out** (parentless server spans in its operations; this is the check's comparison, not a miss of
+  callers). Its callers' sum is within 1-2 of the requests with a parent span, `ad`, `cart`, `checkout`, `fraud-detection`,
+  `frontend-proxy`, `load-generator`, `payment` among them (`ad` and `fraud-detection` only if the window held a call).
+- `unresolved`: `load-generator -> agent` and `frontend -> no target` (DNS) only, about 5% of the stored window's order (around
+  90 for 12 minutes); no capped caller; `pairs_check` has no pair with a role outside counted / nested library / database / unresolved.
+- Databases, queues, `no_target` as in the stored window in kind (postgresql from `product-catalog` and `accounting`, redis from `cart`,
+  `orders` published = received by each consumer).
+
+**C4 live (a caller with very few requests), load generator off.**
+- Calibration first: ONE order alone in a short window (store otherwise quiet); the calls of `checkout` per service in it are `k_X`
+  (read from that window, whose sample holds every trace).
+- Main run: about 4000 `GET /api/products` (a frequent `frontend -> currency` and `frontend -> product-catalog` caller; the sample is
+  610 traces, so most traces are NOT in it) with 3 orders placed in the middle of it. Expected, exact: `checkout` appears as a caller of
+  `currency`, `payment`, `shipping`, `email`, `cart` and `product-catalog` with 3 x `k_X` each, whether or not the sample held one of
+  those orders; `currency`, `product-catalog`, `cart` agree with their caller sums exactly (apart from named lines). I report, from the
+  sample's own learnt keys, whether a `checkout` trace was in the sample (that decides if it is the core case or only the ordinary one).
+  A target seen only through `checkout` (`payment`, `email`, `shipping`) with every order absent from the sample is **unresolved** by the
+  rule (named in `unresolved` with its count), not counted: a limit of the design, to be recorded if it shows.
+
+**C4 calibration (2026-12-17, 05:19:29-05:19:31Z, one order, load generator off, 22 flags off, code of 397c6f3):** the calls of `checkout` in that
+window, counted from Tempo by (library, rpc.service / address): `cart` 2, `currency` 2, `payment` 1, `product-catalog` 1, `email` 1,
+`shipping` 2, `flagd` 3. So for 3 orders the main run expects `checkout` as a caller of `cart` 6, `currency` 6, `payment` 3, `product-catalog` 3,
+`email` 3, `shipping` 6, `flagd` 9 (exact, from metrics). The tool itself refused to read this window ("2 traces ... at least 30 and 100
+are needed"), so the calibration came from the backend's counts, not from `flowscout traffic`. Demo setup notes: the scratchpad had been
+cleaned since the last live check, so the mounted files were restored (`otelcol-config*.yml`, `otel-config.yml`, `postgresql/init.sql` from the
+public demo repository's `main`, the Jaeger and collector overrides from the saved copy); `checkout` and `product-catalog` hit their 20 MiB
+limit on the first start and were restarted by name, as before. The collector config is therefore `main` of the demo repository, not the
+version of the earlier live checks: noted as a difference.
+
+**C3 live window (fixed before the read):** load generator started 2026-12-17T05:27:30Z, 22 flags off (checked 05:15Z), window
+**05:36:00Z to 05:48:00Z**, nothing of mine on the demo inside it. C4 main read, written before this note: window 05:22:00-05:24:00Z (4000 `GET /api/products`
++ 3 orders in the middle; results below once C3 is in).
+
+### Callers from metrics, live checks C3 and C4: results (2026-12-17, code of 397c6f3)
+
+**C4 (main window 05:22:00-05:24:00Z; 4000 `GET /api/products` and 3 orders; read file `callers-2026-12-17/live/c4_main.json`): met for the counts, the strict case was not
+produced.**
+- `checkout` is a caller of `cart` 6, `currency` 6, `shipping` 6, `payment` 3, `email` 3, `product-catalog` 3: **exactly 3 x the calibration, and exactly Tempo's own count of
+  checkout's client spans**. `product-catalog` 4006 = frontend 4003 + checkout 3; `cart` 12 = checkout 6 + frontend 6; every counted service agrees with its callers (named
+  lines: `checkout` 18 health checks, `image-provider` 35, `ad` 12, `telemetry-docs` 24).
+- **Expectation misses:** (1) `checkout` -> `flagd` 9 expected, 0 found, and Tempo itself shows 0: the 3 `flagd` calls of the calibration were the first flag
+  evaluations after the restart of `checkout`; later orders use a cached value. My calibration took a cold start for the rule. (2) I expected a frequent
+  `frontend -> currency` caller; `GET /api/products` does not call `currency` in this demo version, so `currency` (6) has `checkout` as its only caller, and it was resolved
+  because the sample held the orders. (3) **The case "caller absent from the sample" did not occur:** the sample (204 traces) is taken per service and operation
+  (6 slices x 10 per condition), so a rare operation (`PlaceOrder`, 3 traces) is always inside it; all six `checkout` keys were learnt from the sample. The strict case
+  needs a rare caller whose traces no search of any service picks; it is covered by the unit test of the core case and by the stored C3 window, where the old code did not
+  list `ad`, `fraud-detection` and `checkout` as callers of `flagd` (1 call each) and the new code does. A live reproduction was not found in this demo and is not claimed.
+- `flowscout traffic` refuses a window of one order (2 traces, "at least 30 and 100 are needed"), as designed.
+
+**C3 live (window 05:36:00-05:48:00Z, load generator on since 05:27:30Z, 22 flags off, nothing of mine in the window; `callers-2026-12-17/live/c3_live.json`; the
+demo healthy, `checkout`/`product-catalog` restarted once before, nothing after): met, with one named difference.**
+- 14 services counted. Exact agreement with the callers: `frontend` 6490, `product-catalog` 3407 (35 + 2803 + 569), `cart` 954 (40 + 914), `currency` 643 (55 + 588),
+  `recommendation` 569, `shipping` 131 (40 + 91), `quote` 111, `payment` 20; with named lines: `image-provider` 2599 = 2384 + 215 `GET /status`, `ad` 299 = 227 + 72
+  `GET /metrics`, `checkout` 131 = 20 + 111 health checks. `frontend-proxy` 9236 and `telemetry-docs` 143: no callers in the app, no check, as before.
+- **Difference: `email` 19 server spans against 20 calls of `checkout`** (inside the tolerance floor of 2, so it passed and the row says "19 with a caller, 20 sent by
+  checkout"). By minute: 05:37 client 2 / server 1, 05:38 client 0 / server 1 (a call across the minute edge), 05:40 client 4 / server 3 (no compensation after it). One call has
+  no stored server span of `email`; why is **not established** (a lost span, or a call that never arrived).
+- `flagd` **left out, as written**: 3900 requests, 1385 with a caller, 2515 without a parent span; callers (cart, checkout, frontend-proxy, load-generator, payment) sent
+  1386 (1 above 1385). `ad` and `fraud-detection` made no call in this window. Prediction "within 1-2": met.
+- Unresolved 94, as predicted in kind: `frontend` DNS spans 57 and `load-generator -> agent` 37; no capped caller; `pairs_check`: counted 24, database 3, nested library 1,
+  unresolved 2, client spans 30,000-ish (26703).
+- Databases: `postgresql` 3427 (`product-catalog` 3405, `accounting` 22), `redis` 1448 (`cart`); queue `orders` published 20, consumed 20 by `accounting` and by `fraud-detection`.
+
+**Overall C2 / C3 / C4:** C2 (saved window) met earlier; C3 met with the `email` difference named; C4 met for counts, strict case not reproducible live. C5 (24/24 mutants)
+and C6 (map, screenshot `callers-2026-12-17/mapr_new.png`) met; the prediction miss on `flagd` (check compares callers with all non-lonely server spans) stands and is Igor's decision.
+**Store check:** `check_store.py` after the Tempo stop: "store OK: the known window counts as recorded". All containers stopped; Docker Desktop stopped last.
+
+### Callers from metrics: changes after the live checks (2026-12-17, reviewer's answer)
+
+**1. `flagd` is counted.** The check now compares the callers' client spans with the **requests that have a parent span**; the requests without one are a named
+line (`no_parent`: count and operations, said on the map as "N of them had no parent span: ...") and the total stays the total (`count`). Why the first
+implementation compared with the total: I implemented the wording of the rule, not Part A's comparison (A2/A4: requests with a parent against the sum of pairs); the earlier
+change of this check had been wording only, and I took the difference for a change of meaning and asked instead of building what A4 already said. An entry service (not
+checked) gets no `no_parent` line. Recorded window 2026-12-11: `flagd` 753 = 255 with a parent + 498 without; callers cart 173, frontend-proxy 68, load-generator 14 = 255
+(**A4's "255 = 255", met**). Stored C3 window: 4644 = 1534 + 3110; callers 1535 (ad 1, cart 1057, checkout 1, fraud-detection 1, frontend-proxy 410, load-generator 61, payment 4);
+1 call without a server span. Live C3 window (05:36-05:48Z, 2026-12-17): 3900 = 1385 + 2515; callers 1386; 1 call without a server span. No service is left out in
+either window (15 counted).
+
+**2. A difference is named, never silent.** There was no agreed tolerance for it; the check still lets a difference of up to the tolerance (2%) or 2 requests pass, but a
+row with any difference now says so in its check text and in `difference` (`{"calls_without_server_span": n}` or `{"server_spans_without_call": n}`), with
+"(allowed: within the tolerance or 2 requests)"; the header's `check` states the rule, and the map shows the row's check line. `email` in the live window reads: "19 with a
+caller, 20 sent by checkout; 1 call without a server span (allowed: within the tolerance or 2 requests)". The cause of that one call is still not established.
+
+**3. Accepted:** the rare-caller case is covered by the unit test and the saved C3 window; no live claim.
+
+**4. Open item: tests that depend on the machine's load (three so far), one item:**
+1. `tests/test_page_in_place.py::test_a_crawl_is_the_same_with_and_without_and_loads_less` (failed once in the hook with `tempo` and `flagd-ui` running; passes alone 10 of 10).
+2. `tests/test_step_effect.py::test_a_slow_answer_is_never_no_effect[600-...]` (the local server's start page did not load; passed on the rerun).
+3. `test_an_xhr_redirect_outside_the_app_leaks_and_is_detected_and_reported` (failed once on Python 3.10, passed 3 of 3 alone; timing, cause not found).
+None is looked into; each is a defect of the test, not of the product.
+
+**Tests and mutants:** the old test that expected `flagd`-like operations to be left out is replaced; 6 new tests (named `no_parent`, a real mismatch is still left out,
+a difference of 1 and of 2 named, a server span without a call, header text, map lines); the recorded-window test now expects `flagd` counted with its callers; the
+expected `services` section of the fixture re-generated from the same recorded answers (only `flagd`, `check` and `excluded` change). 9 mutants of the new branches, all killed
+(one survived first: the difference of 1 never showed the count, a test with 2 added).
+
+**Map rebuilt (stored C3 file, same reference run as before):** `flagd` is a ranked box (1st of 13 services, 4,644 requests) with "from X: n" lines, its check line and
+"3,110 of them had no parent span: ..."; the other services keep their numbers and move down one rank; "load not counted" is gone from it. Screenshot:
+`D:\Games\Mod\FlowScout-review\callers-2026-12-17\mapr_new2.png`. Store check after the Tempo stop: "store OK". Containers and Docker Desktop stopped.
+
+### Map after the callers change: why `mapr_new2` showed fewer steps than `map_c7` (2026-12-17, Igor's question)
+
+- **Cause: the input runs, not the code.** `map_c7` was drawn from TWO runs: the autonomous crawl (started 2026-12-10T04:07:25Z, 13 flows) and the scenario "Add To Cart -> Place Order"
+  (2026-12-10T04:11:51Z, 2 flows): **14 steps**, 17 components. `mapr_new2` was drawn from ONE run, `FlowScout-review/restore/reference` (the scenario, started 2026-12-14T03:03:18Z,
+  2 flows): **4 steps**, 17 components. I took the one run that had a footprint at hand and did not say it was a different input. The 12 steps missing are the crawl's
+  (`Open "a"`, `Open "Cart icon"`, `Open "Go to Shopping Cart"`, `Open "Go Shopping"`, the two product opens, `Select "ISK"`, `Select "ZAR"`, `Click "Place Order"`,
+  `Open "The Comet Book"`, `Fill form and submit "Add To Cart"`, `Click "Add To Cart"`); the 4 steps drawn are the scenario's own, under their newer labels.
+- **Proof it is not the code:** the same two runs of `map_c7` (copies kept in the scratchpad as `retake/v5/b12_old_ref` and `b12_old_refh`) drawn with the code of this branch: **14 steps, 17
+  components**, the same 14 step labels in the same order as `map_c7` (also with the old C3 file, `c16-live/c3c.json`).
+- **Map redrawn from map_c7's runs, new code, the C3 window re-read with the same options as `c3c.json`** (`--check-against frontend-proxy`, so `entry.gateway` is there; my first re-read had
+  `--no-gateway-check` and lost the "entry - all browser traffic passes through it" text, an artefact of the read, not of the code): `callers-2026-12-17/map_c7_inputs_new.html` / `.png`.
+  Text differences against `map_c7`, all of them: the Key finding "Busiest ... flagd, 4,644 requests (3,110 without a parent span)" in place of product-catalog and the "Not counted" clause; the new key
+  finding "Unresolved: 91 client calls ..."; `flagd` counted (no "load not counted"), ranks "of 13 services" and every rank below it one place lower, "from X: n" lines in service boxes; and
+  "used by" -> "calls by" in the database boxes, which is commit 6ff0f12 on `main` (earlier than this branch), not this change. No step changed or disappeared.
+- **Key findings line:** when more than half of the busiest service's requests have no parent span the line says so ("flagd, 4,644 requests (3,110 without a parent span) in 12 min"). 3 tests, 5 mutants, all killed (one survived first).
