@@ -191,7 +191,16 @@ def _findings(services: dict, databases: dict, outside: list, when: str) -> list
         most = max(r["count"] for r in after)
         names = ", ".join(r["service"] for r in after if r["count"] == most)
         first = ", ".join(sorted(entry, key=lambda s: (s != gateway, s)))          # the gateway first
-        text = f"Busiest after entry services ({first}): {names}, {_count(most, 'request')} {when}."
+        # mostly requests with no parent span: the ranking is not caller load, and says so
+        top = [r for r in after if r["count"] == most]
+        apart = [(r["service"], (r.get("no_parent") or {}).get("count", 0)) for r in top]
+        apart = [(s, n) for s, n in apart if 2 * n > most]
+        split = ""
+        if len(apart) == 1 and len(top) == 1:
+            split = f" ({apart[0][1]:,} without a parent span)"
+        elif apart:
+            split = " (without a parent span: " + ", ".join(f"{s} {n:,}" for s, n in apart) + ")"
+        text = f"Busiest after entry services ({first}): {names}, {_count(most, 'request')}{split} {when}."
         uncounted = [e["service"] for e in services.get("excluded", []) if "service" in e]
         if uncounted:
             text += f" Not counted, so it may be busier: {', '.join(uncounted)}."

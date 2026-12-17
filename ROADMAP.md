@@ -10541,3 +10541,19 @@ expected `services` section of the fixture re-generated from the same recorded a
 **Map rebuilt (stored C3 file, same reference run as before):** `flagd` is a ranked box (1st of 13 services, 4,644 requests) with "from X: n" lines, its check line and
 "3,110 of them had no parent span: ..."; the other services keep their numbers and move down one rank; "load not counted" is gone from it. Screenshot:
 `D:\Games\Mod\FlowScout-review\callers-2026-12-17\mapr_new2.png`. Store check after the Tempo stop: "store OK". Containers and Docker Desktop stopped.
+
+### Map after the callers change: why `mapr_new2` showed fewer steps than `map_c7` (2026-12-17, Igor's question)
+
+- **Cause: the input runs, not the code.** `map_c7` was drawn from TWO runs: the autonomous crawl (started 2026-12-10T04:07:25Z, 13 flows) and the scenario "Add To Cart -> Place Order"
+  (2026-12-10T04:11:51Z, 2 flows): **14 steps**, 17 components. `mapr_new2` was drawn from ONE run, `FlowScout-review/restore/reference` (the scenario, started 2026-12-14T03:03:18Z,
+  2 flows): **4 steps**, 17 components. I took the one run that had a footprint at hand and did not say it was a different input. The 12 steps missing are the crawl's
+  (`Open "a"`, `Open "Cart icon"`, `Open "Go to Shopping Cart"`, `Open "Go Shopping"`, the two product opens, `Select "ISK"`, `Select "ZAR"`, `Click "Place Order"`,
+  `Open "The Comet Book"`, `Fill form and submit "Add To Cart"`, `Click "Add To Cart"`); the 4 steps drawn are the scenario's own, under their newer labels.
+- **Proof it is not the code:** the same two runs of `map_c7` (copies kept in the scratchpad as `retake/v5/b12_old_ref` and `b12_old_refh`) drawn with the code of this branch: **14 steps, 17
+  components**, the same 14 step labels in the same order as `map_c7` (also with the old C3 file, `c16-live/c3c.json`).
+- **Map redrawn from map_c7's runs, new code, the C3 window re-read with the same options as `c3c.json`** (`--check-against frontend-proxy`, so `entry.gateway` is there; my first re-read had
+  `--no-gateway-check` and lost the "entry - all browser traffic passes through it" text, an artefact of the read, not of the code): `callers-2026-12-17/map_c7_inputs_new.html` / `.png`.
+  Text differences against `map_c7`, all of them: the Key finding "Busiest ... flagd, 4,644 requests (3,110 without a parent span)" in place of product-catalog and the "Not counted" clause; the new key
+  finding "Unresolved: 91 client calls ..."; `flagd` counted (no "load not counted"), ranks "of 13 services" and every rank below it one place lower, "from X: n" lines in service boxes; and
+  "used by" -> "calls by" in the database boxes, which is commit 6ff0f12 on `main` (earlier than this branch), not this change. No step changed or disappeared.
+- **Key findings line:** when more than half of the busiest service's requests have no parent span the line says so ("flagd, 4,644 requests (3,110 without a parent span) in 12 min"). 3 tests, 5 mutants, all killed (one survived first).

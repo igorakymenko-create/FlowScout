@@ -856,3 +856,32 @@ def test_a_difference_of_two_is_said_in_plural():
     extra = [span("web", f"x{i}", f"{i}x", "", T0 + 3 + i, "client", rpc__service="CartService") for i in range(2)]
     cart = rows(FakeShop(shop() + extra).read()["services"])["cart"]
     assert cart["difference"] == {"calls_without_server_span": 2} and "; 2 calls without a server span" in cart["check"]
+
+
+def _finding(rows_, when="in 10 minutes"):
+    from flowscout import map_load
+    services = {"rows": rows_, "excluded": [], "entry": {"services": ["gw"], "gateway": "gw"}}
+    return map_load._findings(services, {"rows": []}, [], when)[0]
+
+
+def test_the_busiest_finding_shows_the_split_when_most_requests_have_no_parent_span():
+    row = {"service": "flagd", "count": 4644, "no_parent": {"count": 3110, "operations": ["x"]}}
+    other = {"service": "cart", "count": 100}
+    assert _finding([row, other, {"service": "gw", "count": 9999}]) == (
+        "Busiest after entry services (gw): flagd, 4,644 requests (3,110 without a parent span) in 10 minutes.")
+
+
+def test_the_busiest_finding_says_nothing_of_a_split_at_half_or_less_or_with_none():
+    half = {"service": "flagd", "count": 100, "no_parent": {"count": 50, "operations": ["x"]}}
+    assert _finding([half, {"service": "gw", "count": 999}]) == "Busiest after entry services (gw): flagd, 100 requests in 10 minutes."
+    assert "without" not in _finding([{"service": "cart", "count": 7}, {"service": "gw", "count": 999}])
+    # the split is of the busiest service only
+    small = {"service": "x", "count": 60, "no_parent": {"count": 60, "operations": ["x"]}}
+    assert "without" not in _finding([{"service": "cart", "count": 70}, small, {"service": "gw", "count": 999}])
+
+
+def test_the_busiest_finding_names_each_of_tied_services_with_a_split():
+    a = {"service": "a", "count": 10, "no_parent": {"count": 9, "operations": ["x"]}}
+    b = {"service": "b", "count": 10}
+    assert _finding([a, b, {"service": "gw", "count": 99}]) == (
+        "Busiest after entry services (gw): a, b, 10 requests (without a parent span: a 9) in 10 minutes.")
