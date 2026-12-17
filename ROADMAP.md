@@ -10655,3 +10655,13 @@ cause, to be looked for in the first/second `click_ms` pairs. Both outcomes are 
 Tests planned: a late URL change (pushState 400 ms after the press) needs one press; a navigation whose response is slow (1.5 s)
 is requested once, not twice; a press that does nothing still gets its second press and says so. Mutants: window to 0, the
 "navigation started" guard removed, `url_change_ms` dropped.
+
+**Built (2026-12-17), tests and mutants.** `_switch` presses, waits up to 700 ms for the URL (polled every 25 ms), waits for a
+navigation that has started (a main-frame navigation request seen after the press) instead of pressing again, and only then presses a second
+time. `url_change_ms` (ms from the last press to the URL change) is in the entry, in the console line of a second press and in
+a new column of the report. Tests: 3 new (a URL that changes 400 ms late needs one press; a navigation requested 300 ms after the press
+and answered in 1.5 s is requested once per press, not twice; a press that does nothing is pressed again after at least 700 ms and
+says so) and 2 extended; the slow-start site's handlers moved from 1200 to 600 ms, as announced. Mutants: 7 of 7 killed (4
+survived at first: Playwright's own click waits for a navigation it starts, so my first "slow navigation" test never reached the
+guard, and the console text and report column had no assertion; the test now starts the navigation after the press returns). The amfit run
+that answers the hypothesis is still to be made after the merge.
