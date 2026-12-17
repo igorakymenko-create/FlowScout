@@ -10273,3 +10273,10 @@ this block is what a decision on it would be measured against.
 flows, `Open Menu` 81 times, 15 % of the run. Start page loads and page reads are small by comparison (107 s and
 3 s of 734 s). If run time ever needs cutting, replay is the place to look; the "Slowest steps" block is what a
 change would be measured against.
+
+**Verification after PR #33 (2026-12-16): baselines checked, no rebase, at merge commit a7ff0e5.** Code hash of
+`main` 2c8f4b81de8a against 4886bdf1e560 in all three baselines. From a clean worktree of `main`,
+`--state-readonly`, byte copies of the projects first: the-internet 0/0/0 (266 s, 76 states, 92 flows), amfit
+0/0/0 (276 s; locale check 0 failed, 4 of 4 switcher clicks needed a second click, against 1 after PR #31:
+a site-readiness effect on the check, no difference in the result), saucedemo 0/0/0 (734 s, 21 states, 115
+flows). `projects/` unchanged. The-internet's fourth run time of the day: 576, 372, 433, 266 s.
