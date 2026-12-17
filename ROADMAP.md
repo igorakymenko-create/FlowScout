@@ -10224,3 +10224,52 @@ verification twice before it worked (a field that does not exist; a `☆` label 
 my errors in the wrapper, both runs were `--state-readonly` and wrote nothing.
 
 All three baselines are now recorded with code 4886bdf1e560, the code of this branch.
+
+**After PR #32 (2026-12-16): code hash unchanged at merge commit b708b30** (4886bdf1e560, the same as
+`last_built_by` of all three baselines). No runs.
+
+### Step timing: design and predictions (2026-12-16, before the code)
+
+Asked: the time of each step (click to stable) in the run output and a "slowest steps" list in the report, so a
+run time can be explained without a wrapper outside the repo.
+
+- **Click to stable**: from just before the click (or `select_option`, or the direct navigation) until the wait
+  for the page to stop changing returns. Locating the element and filling a form are not in it. The quiet
+  window (`stable_quiet_ms`, 700 ms) is in it: no step reads below that, and the report says so.
+- **In `flows.json`**: each clicked transition gets `ms` (the execution that was observed). `timing` holds one row
+  per step (`state_fp`, label without filled values, times run, slowest, total, times failed), replays
+  included, and the run totals: the whole run, start-page loads, steps, page reads.
+- A step that raised is counted too, with the time its attempt took (an 8 s click timeout must be visible),
+  and marked failed.
+- **In the report**: "Slowest steps", the ten with the slowest single execution, and one line saying where the
+  run's time went (start-page loads, steps, page reads, the rest). Replays are what a list of final clicks
+  alone would hide.
+- Collected only while `crawl()` runs: `rerun`, `verify` and resume do not change a loaded run's table.
+- Nothing in identity, dedup, fingerprints, change detection or the baseline reads it.
+
+Predictions for the check after the code (`--state-readonly`, one run per project): 0 new / 0 changed /
+0 missing on all three, identities 77 / 13 / 38; run time within the site's own variation (the clocks cost
+microseconds a step). The code hash changes, so the usual verification runs follow the merge.
+
+**Step timing measured (2026-12-16, 256d9fe, clean tree, `--state-readonly`, projects unchanged, 1698 tests
+passed).** As predicted: 0 new / 0 changed / 0 missing on all three, same numbers of states and flows as the
+runs of the same day (the-internet 76 / 92, amfit 20 / 63, saucedemo 21 / 115); every clicked transition has its
+`ms`. What the new block says about where the time goes:
+
+| | run | start page loads | steps | page reads | what repeats most |
+|---|---|---|---|---|---|
+| the-internet | 433 s | 166 s (94 loads) | 261 s (117 steps) | 5 s | `Open "Advanced Shadow DOM"` 7 times, 35 s; `Accessibility Issues` 6 times, 28 s |
+| amfit | 278 s | 81 s (57) | 179 s (168) | 4 s | `Start Workout` 46 times, 48 s, 1.5 s each |
+| saucedemo | 734 s | 107 s (96) | 624 s (585) | 3 s | `Open Menu` 81 times, 112 s, 1.4 s each |
+
+So the time is replays: saucedemo makes 585 step executions for 115 flows, and the hamburger menu alone is 15 %
+of the run. Page reads cost nothing. The-internet's third run of the day took 433 s (576, 372, 433 with the
+same code and result): its slowest single steps were 7 to 11 s (`Accessibility Issues`, `Advanced Shadow DOM`,
+`The Internet: home`). Whether the spread between the three runs is the site was not measured: there is
+one per-step table so far, nothing to compare it with. Not acted on here: the replays are the lever (the tiered return of 2026-12-15, not built), and
+this block is what a decision on it would be measured against.
+
+**Observation (2026-12-16, no task): run time is dominated by replay.** saucedemo: 585 step executions for 115
+flows, `Open Menu` 81 times, 15 % of the run. Start page loads and page reads are small by comparison (107 s and
+3 s of 734 s). If run time ever needs cutting, replay is the place to look; the "Slowest steps" block is what a
+change would be measured against.

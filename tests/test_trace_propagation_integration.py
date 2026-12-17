@@ -256,7 +256,8 @@ def test_the_report_puts_flowscouts_own_id_first_and_observations_carry_it(runs)
     assert "injected_trace_id" in fields
     holder = type("H", (), {})()
     res = type("R", (), dict(api_calls=None, api_calls_truncated=False, trace_ids=["x"], trace_note="n",
-                             injected_trace_id="x", blocked_requests=None, located=None, focused_first=False))()
+                             injected_trace_id="x", blocked_requests=None, located=None, focused_first=False,
+                             click_ms=None))()
     _record_observations(holder, res)
     assert holder.injected_trace_id == "x"
 

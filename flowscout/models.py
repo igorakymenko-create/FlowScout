@@ -148,6 +148,8 @@ class Transition:
     located: Optional[dict] = None
     # The element could not be scrolled to (a skip link parked off-screen) and got focus before the click.
     focused_first: bool = False
+    # Click to stable of the execution that was observed (actions.ActionOutcome.click_ms); None: not clicked.
+    ms: Optional[int] = None
     # Field NAMES only (e.g. "user-name", "password") when this step filled
     # and submitted a form -- never values. action_label's own fill summary
     # masks password values for display and doesn't even store real ones for
@@ -358,6 +360,9 @@ class RunResult:
     in_place: dict = field(default_factory=dict)
     # The second pass (limits.second_pass): {"taken": n, "left": [{"state_fp", "label", "reason"}]}.
     second_pass: dict = field(default_factory=dict)
+    # Where the run's time went (timing.py): totals and one row per step, replays included. {} = not recorded.
+    timing: dict = field(default_factory=dict)
+    timing_on: bool = field(default=False, repr=False, compare=False)          # runtime only: crawl() is running
     # For the second pass while the crawl runs, never written: {state_fp: [candidate indices cut by breadth]} and
     # the normalized signatures clicked, of the persona being walked.
     cut_controls: dict = field(default_factory=dict)
@@ -455,6 +460,7 @@ class RunResult:
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
             **({"in_place": self.in_place} if self.in_place else {}),
             **({"second_pass": self.second_pass} if self.second_pass else {}),
+            **({"timing": self.timing} if self.timing else {}),
             **({"regions": self.regions} if self.regions else {}),
             **({"locales": self.locales} if self.locales else {}),
             "summary": self.summary(),
@@ -484,6 +490,7 @@ class RunResult:
         run.anchor_clicks = d.get("anchor_clicks", [])
         run.in_place = d.get("in_place") or {}
         run.second_pass = d.get("second_pass") or {}
+        run.timing = d.get("timing") or {}
         run.regions = d.get("regions") or {}
         run.locales = d.get("locales") or {}
         for fp, s in d.get("states", {}).items():
