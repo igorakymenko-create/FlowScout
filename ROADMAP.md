@@ -10195,3 +10195,14 @@ kept + 0, saucedemo 33 kept + 5 = 38; none dropped, none orphaned.
 does not change. About 2.5 s a control: run about 229 -> 270 s, more if the pages named `Slow Resources` and
 `Slow & Failing API` are as slow as their names (up to about 320 s). About 15 more identities (every one of
 the 51 was a new state of its own), 66 new instead of 51. Igor decides.
+
+**Igor confirmed (2026-12-16): rebase saucedemo and amfit; the-internet `max_states` 60 -> 80, rerun, rebase
+once.** saucedemo 33 kept + 5 new = 38 and amfit 13 kept + 0 = 13 applied from the measured runs (byte copies
+first; none dropped, none orphaned).
+
+**Expected for the-internet at `max_states` 80 (written before the run):** second pass clicks 66, leaves 4
+(risk); 76 states; `--state-readonly` against today's baseline: 66 new, 0 changed, 0 missing; baseline after
+rebase 11 kept + 66 = 77 identities; run about 270 s, up to about 320 s.
+
+**saucedemo and amfit verified after the rebase (2026-12-16, 717a98a, `--state-readonly`):** amfit 0/0/0
+(282 s, locale check 0 failed), saucedemo 0/0/0 (733 s). Project folders unchanged by the runs.
