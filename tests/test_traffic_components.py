@@ -177,19 +177,56 @@ def _orphans(n, name="CartService/Get", service="cart"):
     return [span(service, f"o{i}", f"{i}o", "", T0 + i * 5, name=name) for i in range(n)]
 
 
-def test_requests_without_a_parent_span_are_never_said_to_have_a_caller():
-    """An operation with parented and parentless spans is not one of the operations shown apart, so the whole count was
-    said to have a caller."""
+def test_requests_without_a_parent_span_are_a_named_line_and_stay_in_the_total():
+    """An operation with parented and parentless spans is not one of the operations shown apart. The callers are checked
+    against the requests that have a parent span; the others are named with their count, and the total stays the total."""
     adds = [span("cart", f"a{i}", f"{i}a", "", T0 + i * 5, name="CartService/Add") for i in range(4)]
     doc = FakeShop(shop() + _orphans(30) + adds).read()
-    why = next(e["why"] for e in doc["services"]["excluded"] if e["service"] == "cart")
+    cart = rows(doc["services"])["cart"]
+    assert not [e for e in doc["services"]["excluded"] if e["service"] == "cart"]
     # CartService/Add is too rare for the sample to show that nothing calls it: it is counted here too
-    assert why == (f"{N + 34} requests: {N} with a caller, 34 without a parent span (mostly CartService/Get: 30), "
-                   f"but its callers (web) sent {N}")
+    assert cart["count"] == N + 34 + cart["no_caller"]["count"]                 # the total stays the total
+    assert cart["no_parent"] == {"count": 34, "operations": ["CartService/Add", "CartService/Get"]}
+    assert cart["check"] == (f"{N + 34} requests: {N} with a caller, 34 without a parent span (mostly CartService/Get: 30), "
+                             f"{N} sent by web")
+    assert "difference" not in cart
     few = rows(FakeShop(shop() + _orphans(1)).read()["services"])["cart"]
     assert few["check"] == (f"{N + 1} requests: {N} with a caller, 1 without a parent span "
                             f"(mostly CartService/Get: 1), {N} sent by web")
+    assert few["no_parent"]["count"] == 1
     assert few["no_caller"] == {"count": N, "operations": ["grpc.health.v1.Health/Check"]}   # said once, apart
+    plain = rows(FakeShop(shop()).read()["services"])["cart"]
+    assert "no_parent" not in plain
+
+
+def test_parentless_requests_do_not_hide_a_real_mismatch_of_the_callers():
+    adds = [span("cart", f"a{i}", f"{i}a", "", T0 + i * 5, name="CartService/Add") for i in range(4)]
+    extra = [span("web", f"x{i}", f"{i}x", "", T0 + i * 7, "client", rpc__service="CartService") for i in range(10)]
+    doc = FakeShop(shop() + _orphans(30) + adds + extra).read()
+    why = next(e["why"] for e in doc["services"]["excluded"] if e["service"] == "cart")
+    assert why == (f"{N + 34} requests: {N} with a caller, 34 without a parent span (mostly CartService/Get: 30), "
+                   f"but its callers (web) sent {N + 10}")
+
+
+def test_a_call_without_a_server_span_inside_the_tolerance_is_named_in_the_row():
+    extra = [span("web", "x0", "0x", "", T0 + 3, "client", rpc__service="CartService")]
+    cart = rows(FakeShop(shop() + extra).read()["services"])["cart"]
+    assert cart["difference"] == {"calls_without_server_span": 1}
+    assert cart["check"].endswith(f"{N + 1} sent by web; 1 call without a server span "
+                                  f"(allowed: within the tolerance or {traffic.TOLERANCE_FLOOR} requests)")
+
+
+def test_a_server_span_with_a_parent_but_no_counted_call_is_named_in_the_row():
+    extra = [span("web", "y0", "0y", "", T0 + 3, "internal"),
+             span("cart", "y0", "0yc", "0y", T0 + 3, name="CartService/Get")]
+    cart = rows(FakeShop(shop() + extra).read()["services"])["cart"]
+    assert cart["difference"] == {"server_spans_without_call": 1}
+    assert "; 1 server span with a parent but no call counted (allowed: within the tolerance or" in cart["check"]
+
+
+def test_the_header_says_what_the_service_check_compares_and_that_differences_are_named():
+    check = FakeShop(shop()).read()["services"]["check"]
+    assert "requests with a parent span" in check and "`no_parent`" in check and "`difference`" in check
 
 
 def test_no_operation_is_called_the_main_one_without_a_majority():
@@ -215,7 +252,9 @@ def test_a_split_that_cannot_be_established_claims_no_caller(fault):
 
 def test_a_difference_within_the_tolerance_is_accepted():
     spans = shop() + [span("web", "x1", "x1", "", T0 + 5, "client", rpc__service="CartService")]
-    assert rows(FakeShop(spans).read()["services"])["cart"]["check"] == f"{N} with a caller, {N + 1} sent by web"
+    assert rows(FakeShop(spans).read()["services"])["cart"]["check"] == (
+        f"{N} with a caller, {N + 1} sent by web; 1 call without a server span "
+        f"(allowed: within the tolerance or {traffic.TOLERANCE_FLOOR} requests)")
 
 
 def test_callers_that_cannot_be_told_apart_are_said_so():
@@ -464,7 +503,10 @@ def test_the_real_answers_of_a_tempo_give_the_recorded_sections():
     services = rows(doc["services"])
     assert services["image-provider"]["no_caller"]["operations"] == ["GET /status"]
     assert services["ad"]["no_caller"]["operations"] == ["GET /metrics"]
-    assert "flagd" in {e["service"] for e in doc["services"]["excluded"]}
+    # flagd is counted: its callers against the requests that have a parent, the parentless ones a named line
+    assert services["flagd"]["callers"] == {"cart": 173, "frontend-proxy": 68, "load-generator": 14}
+    assert services["flagd"]["no_parent"] == {"count": 498, "operations": ["flagd.evaluation.v2.Service/ResolveBoolean"]}
+    assert services["flagd"]["count"] == 753 and doc["services"]["excluded"] == []
     load = [r for r in doc["services"]["no_target"]["by_caller"] if r["caller"] == "load-generator"]
     assert set(load[0]["hosts"]) == {"agent", "flagd", "frontend-proxy"} and load[0]["unresolved"] == 0
     units = rows(doc["databases"], "unit")
@@ -557,3 +599,313 @@ def test_the_file_records_how_it_was_read_and_the_heat_reader_carries_it_with_th
     old = {k: v for k, v in doc.items() if k != "read_options"}
     path.write_text(json.dumps(old), encoding="utf-8")
     assert heat.load_heat_file(path).read_options == {}
+# ---------------------------------------------------------------- callers from metrics, not from the sample (Dec 2026)
+
+def _rare(spans, name="batch", target="CartService", library="batch-client", calls=1, at=None, callee="cart"):
+    """`calls` requests of a rarely used caller, put last in the last slice: the sample of `callee` does not reach them.
+    `callee=None`: the target answers nowhere (no server span)."""
+    at = T0 + 599 if at is None else at
+    for j in range(calls):
+        spans.append(span(name, f"r{name}{j}", f"{j}{name}b", "", at, "client", name="call", library=library,
+                          rpc__service=target))
+        if callee:
+            spans.append(span(callee, f"r{name}{j}", f"{j}{name}c", f"{j}{name}b", at, name="CartService/Get"))
+    return spans
+
+
+def _keys_the_sample_learns(spans, service="cart"):
+    sample = tc.take_sample(traffic.Tempo(CFG, FakeShop(spans).get), [(T0, T0 + 600)], [(service, "kind=server")])
+    return tc.learnt_keys(sample).get(service, set())
+
+
+def test_a_rare_caller_absent_from_the_sample_is_resolved_by_a_target_a_frequent_caller_shows():
+    """The core case: `batch` sends ONE request to `cart` and is in no sampled trace. The sample only knows that the target
+    CartService reaches `cart` (through `web`); the metrics know that `batch` sent a request there."""
+    spans = _rare(shop())
+    learnt = _keys_the_sample_learns(spans)
+    assert ("web", "web-client", "CartService") in learnt                       # seen through the frequent caller
+    assert not any(caller == "batch" for caller, _, _ in learnt)               # and the rare one is not in the sample
+    services = FakeShop(spans).read()["services"]
+    cart = rows(services)["cart"]
+    assert cart["callers"] == {"batch": 1, "web": N}
+    assert cart["check"] == f"{N + 1} with a caller, {N + 1} sent by batch, web"
+    pair = next(p for p in services["pairs"] if p["caller"] == "batch")
+    assert (pair["callee"], pair["role"], pair["count"]) == ("cart", "counted", 1)
+    assert services["pairs_check"]["unresolved_calls"] == 0 and services["excluded"] == []
+
+
+def test_the_callers_of_a_service_are_all_the_pairs_that_reach_it_with_their_counts():
+    services = FakeShop(_rare(shop(), calls=5)).read()["services"]
+    assert rows(services)["cart"]["callers"] == {"batch": 5, "web": N}
+    assert rows(services)["web"]["callers"] == {"gateway": N}
+    assert services["pairs_check"]["client_spans"] == sum(p["count"] for p in services["pairs"])    # every call is somewhere
+
+
+def test_a_rare_caller_that_reaches_nothing_the_sample_knows_is_unresolved_with_its_count():
+    services = FakeShop(_rare(shop(), calls=7, target="Ghost", callee=None)).read()["services"]
+    ghost = [u for u in services["unresolved"] if u["target"] == "Ghost"]
+    assert [(u["caller"], u["count"]) for u in ghost] == [("batch", 7)]
+    assert "never show this target" in ghost[0]["why"]
+    assert services["pairs_check"]["unresolved_calls"] == 7 and services["excluded"] == []
+    assert services["pairs_check"]["pairs"]["database"] == 1
+
+
+def test_a_service_whose_sum_does_not_match_says_which_calls_could_not_be_attributed():
+    spans = shop()
+    for j in range(40):                                      # `cart` gets 40 more requests, from a caller nobody sees
+        spans += [span("ghost", f"g{j}", f"{j}gb", "", T0 + 599, "client", name="call", library="ghost-client",
+                       rpc__service="Nowhere"),
+                  span("cart", f"g{j}", f"{j}gc", f"{j}gb", T0 + 599, name="CartService/Get")]
+    services = FakeShop(spans).read()["services"]
+    why = next(e["why"] for e in services["excluded"] if e["service"] == "cart")
+    assert why.endswith("; 40 client calls could not be attributed to any service (ghost -> Nowhere 40)")
+    assert f"{N + 40} requests with a caller, but its callers (web) sent {N}" in why
+
+
+def test_two_libraries_of_one_call_are_counted_once_the_one_the_sample_shows_as_outer():
+    spans = shop()
+    for s in list(spans):                                    # web -> grpc client -> http client -> cart
+        if s["id"].endswith("wc"):
+            inner = span("web", s["trace"], s["id"] + "i", s["id"], s["start"], "client", library="web-http",
+                         rpc__service="CartService")
+            for c in spans:
+                if c["parent"] == s["id"]:
+                    c["parent"] = inner["id"]
+            spans.append(inner)
+    services = FakeShop(spans).read()["services"]
+    by_library = {p["library"]: p["role"] for p in services["pairs"] if p["caller"] == "web"}
+    assert by_library == {"web-client": "nested library", "web-http": "counted"}
+    assert rows(services)["cart"]["callers"] == {"web": N}
+
+
+def test_a_rare_caller_with_two_libraries_none_shown_as_outer_is_unresolved_not_guessed():
+    spans = _rare(shop(), calls=3)
+    for s in spans:
+        if s["id"].endswith("batchb") and s["parent"] == "":
+            spans.append(span("batch", s["trace"], s["id"] + "x", "", s["start"], "client", library="batch-other",
+                              rpc__service="CartService"))
+            break
+    services = FakeShop(spans).read()["services"]
+    batch = [p for p in services["pairs"] if p["caller"] == "batch"]
+    assert {p["role"] for p in batch} == {"unresolved"} and sum(p["count"] for p in batch) == 4
+    assert "which is the outer" in batch[0]["why"]
+    why = next(e["why"] for e in services["excluded"] if e["service"] == "cart")
+    assert "4 client calls could not be attributed to any service" in why         # refused, with the calls named
+
+
+class _Capped(FakeShop):
+    """Answers a grouping of client spans with as many series as the backend's limit."""
+
+    def __init__(self, spans, all_callers=True, only=()):
+        super().__init__(spans)
+        self.all_callers, self.only = all_callers, only
+
+    def get(self, path, params):
+        q = params.get("q", "")
+        if path == "/api/metrics/query" and q.startswith("{kind=client") and " by (resource.service.name, " \
+                "instrumentation:name, span.rpc.service" in q:
+            per_caller = "resource.service.name=" in q.split("|")[0]
+            if (self.all_callers and not per_caller) or any(f'"{c}"' in q.split("|")[0] for c in self.only):
+                return {"series": [{"labels": [], "value": 1}] * traffic.SERIES_LIMIT}
+        return super().get(path, params)
+
+
+def test_over_the_series_limit_the_callers_are_grouped_one_by_one_and_nothing_changes():
+    spans = _rare(shop())
+    plain = FakeShop(spans).read()["services"]
+    got = _Capped(spans).read()["services"]
+    assert got["rows"] == plain["rows"] and got["pairs"] == plain["pairs"]
+
+
+def test_a_caller_still_over_the_limit_is_one_unresolved_entry_and_the_section_is_still_written():
+    spans = _rare(shop())
+    doc = _Capped(spans, only=("web",)).read()
+    services = doc["services"]
+    web = [p for p in services["pairs"] if p["caller"] == "web"]
+    assert [(p["role"], p["count"], p["why"]) for p in web] == [("unresolved", N, tc.CAPPED_WHY)]
+    assert "services" in doc and "services" not in doc.get("kinds_missing", {})
+    assert rows(services)["web"]["callers"] == {"gateway": N}                  # what others send is still counted
+    why = next(e["why"] for e in services["excluded"] if e["service"] == "cart")
+    assert "outside the application, but web (in it) could not be attributed" in why        # not "called from outside only"
+    assert "cart" not in services["entry"]["services"]
+
+
+class _Lossy(FakeShop):
+    def get(self, path, params):
+        out = super().get(path, params)
+        if path == "/api/metrics/query" and params["q"] == "{kind=client} | count_over_time() by (resource.service.name)":
+            out["series"][0]["value"] -= 1
+        return out
+
+
+def test_callers_that_do_not_add_up_to_the_client_spans_refuse_the_services_section_only():
+    doc = _Lossy(shop()).read()
+    assert "services" not in doc and "lost or repeated" in doc["kinds_missing"]["services"]
+    assert "databases" in doc and "queues" in doc
+
+
+class _OnePerCaller(FakeShop):
+    """A backend that counts one caller's spans differently when grouped by target than by caller."""
+
+    def get(self, path, params):
+        out = super().get(path, params)
+        q = params.get("q", "")
+        if path == "/api/metrics/query" and q.startswith("{kind=client} | count_over_time() by (resource.service.name, "
+                                                         "instrumentation:name, span.rpc"):
+            out["series"][0]["value"] += 1
+        return out
+
+
+def test_groups_that_do_not_add_up_to_their_caller_refuse_the_services_section():
+    doc = _OnePerCaller(shop()).read()
+    assert "services" not in doc and "lost or repeated" in doc["kinds_missing"]["services"]
+
+
+def test_a_call_to_a_database_is_not_an_unresolved_call():
+    services = FakeShop(shop()).read()["services"]
+    assert [(p["caller"], p["target"], p["count"]) for p in services["pairs"] if p["role"] == "database"] == [("cart", "valkey", N)]
+    assert all(u["target"] != "valkey" for u in services["unresolved"])
+
+
+def test_the_map_lists_the_callers_with_counts_and_says_what_is_unresolved():
+    from flowscout import map_load
+    services = FakeShop(_rare(shop(), calls=7, target="Ghost", callee=None)).read()
+    load = map_load.build({k: services[k] for k in ("services", "databases", "queues")}, {}, "in 10 minutes", set())
+    assert "from web: 120" in load["components"]["service:cart"]["detail"]
+    assert any(f.startswith("Unresolved: 7 client calls could not be attributed") and "batch to Ghost 7" in f
+               for f in load["findings"])
+
+
+def test_a_services_section_written_before_the_pairs_existed_still_reads_on_the_map():
+    from flowscout import map_load
+    old = {"services": {"rows": [{"service": "cart", "count": 5, "check": "5 with a caller, 5 sent by web"}],
+                        "excluded": [], "entry": {"services": []}}, "databases": {"rows": [], "excluded": []},
+           "queues": {"rows": [], "excluded": []}}
+    load = map_load.build(old, {}, "in 10 minutes", set())
+    assert "check: 5 with a caller, 5 sent by web" in load["components"]["service:cart"]["detail"]
+    assert not any(line.startswith("from ") for line in load["components"]["service:cart"]["detail"])
+    assert not any(f.startswith("Unresolved") for f in load["findings"])
+
+
+def test_database_spans_without_an_address_do_not_break_the_attribution_of_the_calls_that_name_a_url_only():
+    spans = _urls(shop())                                    # the gateway names only a URL, in one library
+    for i in range(7):                                       # and the same library also makes database spans with no address
+        spans.append(span("gateway", f"d{i}", f"{i}gd", "", T0 + i, "client", library="gateway-client", db__system="redis"))
+    services = FakeShop(spans).read()["services"]
+    gateway = next(r for r in services["no_target"]["by_caller"] if r["caller"] == "gateway")
+    assert gateway["hosts"] == {"other": N, "web": N} and gateway["unresolved"] == 0
+    assert (("gateway", "gateway-client", ""), 7) in [((p["caller"], p["library"], p["target"]), p["count"])
+                                                       for p in services["pairs"] if p["role"] == "database"]
+
+
+def test_a_client_group_with_a_target_is_not_taken_for_the_database_calls_at_its_address():
+    """`cart` makes 5 calls that name an rpc service and carry the database's address too: not database calls."""
+    odd = [span("cart", f"k{i}", f"{i}k", "", T0 + i, "client", library="cart-client", rpc__service="Svc",
+                server__address="valkey") for i in range(5)]
+    services = FakeShop(odd + shop()).read()["services"]            # the group with the target comes first
+    got = {(p["target"], p["role"]): p["count"] for p in services["pairs"] if p["caller"] == "cart"}
+    assert got == {("Svc", "unresolved"): 5, ("valkey", "database"): N}
+
+
+class _OtherAddress(FakeShop):
+    """The grouping that tells database calls says another address than the grouping by target does."""
+
+    def get(self, path, params):
+        out = super().get(path, params)
+        if path == "/api/metrics/query" and "span.db.system" in params.get("q", "") and " by (" in params["q"]:
+            for s in out["series"]:
+                for label in s["labels"]:
+                    if label["key"] == "span.server.address" and label["value"]["stringValue"] == "valkey":
+                        label["value"]["stringValue"] = "elsewhere"
+        return out
+
+
+def test_database_calls_that_the_two_groupings_place_differently_refuse_the_services_section():
+    doc = _OtherAddress(shop()).read()
+    assert "services" not in doc and "second grouping are not in the first" in doc["kinds_missing"]["services"]
+
+
+class _Shifted(FakeShop):
+    """One client span moved from one caller to another in the count by caller: the total is the same."""
+
+    def get(self, path, params):
+        out = super().get(path, params)
+        if path == "/api/metrics/query" and params["q"] == "{kind=client} | count_over_time() by (resource.service.name)":
+            out["series"][0]["value"] += 1
+            out["series"][1]["value"] -= 1
+        return out
+
+
+def test_a_caller_whose_groups_do_not_add_up_to_its_count_refuses_even_when_the_total_agrees():
+    doc = _Shifted(shop()).read()
+    assert "services" not in doc and "client spans, but" in doc["kinds_missing"]["services"]
+
+
+class _Ungrouped(FakeShop):
+    """The second count of all client spans (the first is the database check's, the second the callers') is one too many."""
+    asked = 0
+
+    def get(self, path, params):
+        out = super().get(path, params)
+        if path == "/api/metrics/query" and params["q"] == "{kind=client} | count_over_time()":
+            self.asked += 1
+            if self.asked == 2:
+                out["series"][0]["value"] += 1
+        return out
+
+
+def test_the_callers_that_add_up_to_less_than_all_client_spans_refuse_the_services_section():
+    doc = _Ungrouped(shop()).read()
+    assert "services" not in doc and "when grouped by caller" in doc["kinds_missing"]["services"]
+
+
+def test_a_capped_caller_that_also_makes_database_calls_leaves_none_of_them_behind():
+    doc = _Capped(shop(), only=("cart",)).read()
+    services = doc["services"]
+    assert "services" not in doc.get("kinds_missing", {})
+    assert [(p["role"], p["count"]) for p in services["pairs"] if p["caller"] == "cart"] == [("unresolved", N)]
+
+
+def test_the_map_names_the_requests_without_a_parent_span_and_the_difference():
+    from flowscout import map_load
+    extra = [span("web", "x0", "0x", "", T0 + 3, "client", rpc__service="CartService")]
+    services = FakeShop(shop() + _orphans(30) + extra).read()
+    load = map_load.build({k: services[k] for k in ("services", "databases", "queues")}, {}, "in 10 minutes", set())
+    detail = load["components"]["service:cart"]["detail"]
+    assert "30 of them had no parent span: CartService/Get" in detail
+    assert any("1 call without a server span (allowed: within the tolerance or" in line for line in detail)
+
+
+def test_a_difference_of_two_is_said_in_plural():
+    extra = [span("web", f"x{i}", f"{i}x", "", T0 + 3 + i, "client", rpc__service="CartService") for i in range(2)]
+    cart = rows(FakeShop(shop() + extra).read()["services"])["cart"]
+    assert cart["difference"] == {"calls_without_server_span": 2} and "; 2 calls without a server span" in cart["check"]
+
+
+def _finding(rows_, when="in 10 minutes"):
+    from flowscout import map_load
+    services = {"rows": rows_, "excluded": [], "entry": {"services": ["gw"], "gateway": "gw"}}
+    return map_load._findings(services, {"rows": []}, [], when)[0]
+
+
+def test_the_busiest_finding_shows_the_split_when_most_requests_have_no_parent_span():
+    row = {"service": "flagd", "count": 4644, "no_parent": {"count": 3110, "operations": ["x"]}}
+    other = {"service": "cart", "count": 100}
+    assert _finding([row, other, {"service": "gw", "count": 9999}]) == (
+        "Busiest after entry services (gw): flagd, 4,644 requests (3,110 without a parent span) in 10 minutes.")
+
+
+def test_the_busiest_finding_says_nothing_of_a_split_at_half_or_less_or_with_none():
+    half = {"service": "flagd", "count": 100, "no_parent": {"count": 50, "operations": ["x"]}}
+    assert _finding([half, {"service": "gw", "count": 999}]) == "Busiest after entry services (gw): flagd, 100 requests in 10 minutes."
+    assert "without" not in _finding([{"service": "cart", "count": 7}, {"service": "gw", "count": 999}])
+    # the split is of the busiest service only
+    small = {"service": "x", "count": 60, "no_parent": {"count": 60, "operations": ["x"]}}
+    assert "without" not in _finding([{"service": "cart", "count": 70}, small, {"service": "gw", "count": 999}])
+
+
+def test_the_busiest_finding_names_each_of_tied_services_with_a_split():
+    a = {"service": "a", "count": 10, "no_parent": {"count": 9, "operations": ["x"]}}
+    b = {"service": "b", "count": 10}
+    assert _finding([a, b, {"service": "gw", "count": 99}]) == (
+        "Busiest after entry services (gw): a, b, 10 requests (without a parent span: a 9) in 10 minutes.")
