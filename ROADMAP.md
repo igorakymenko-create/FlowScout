@@ -10694,3 +10694,9 @@ reading artefact of the old waiting is not shown, since no run of the old code w
 in one run and not in another (a handler that is attached a moment later, or a hydration that finishes at different times, are guesses, not findings). Not
 acted on: the check presses again after 700 ms and says so, which is what a visitor would do. A real visitor reaches the switcher later than 300 ms, so this run does
 not show that visitors lose clicks.
+
+**Verification after PR #36 (2026-12-17): baselines checked, no rebase, at merge commit 863d1ee.** Code hash of `main` 3cdaba4c029f against
+4886bdf1e560 in all three baselines. From a clean worktree of `main`, `--state-readonly`, byte copies of the projects first (three runs in parallel):
+the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows; locale check 0 failed, 0 of 4
+switcher clicks needed a second press: `click_ms` 288, 266, 310, 268, URL change 233 to 296 ms after the press). `projects/` unchanged (state.json
+byte-identical to the copies). One run with no second press says nothing about the rate (the three runs of the branch gave 0, 0 and 3 of 4).
