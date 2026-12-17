@@ -10265,6 +10265,6 @@ runs of the same day (the-internet 76 / 92, amfit 20 / 63, saucedemo 21 / 115); 
 So the time is replays: saucedemo makes 585 step executions for 115 flows, and the hamburger menu alone is 15 %
 of the run. Page reads cost nothing. The-internet's third run of the day took 433 s (576, 372, 433 with the
 same code and result): its slowest single steps were 7 to 11 s (`Accessibility Issues`, `Advanced Shadow DOM`,
-`The Internet: home`), and the same step differs by several seconds between its runs, which is the site, not
-the crawler. Not acted on here: the replays are the lever (the tiered return of 2026-12-15, not built), and
+`The Internet: home`). Whether the spread between the three runs is the site was not measured: there is
+one per-step table so far, nothing to compare it with. Not acted on here: the replays are the lever (the tiered return of 2026-12-15, not built), and
 this block is what a decision on it would be measured against.
