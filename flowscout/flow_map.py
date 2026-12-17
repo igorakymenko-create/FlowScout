@@ -373,6 +373,8 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
         "start_url": runs[0][1].start_url,
         "runs": [{"label": label, "project": run.project, "started_at": run.started_at, "built_by": run.built_by or {},
                   "otel_status": run.otel_status, "heat": _heat_summary(heat_per_run[label]),
+                  "kind": "handoff scenario" if (run.config or {}).get("handoff") else "autonomous crawl",
+                  "run_id": run.run_id,
                   "flows": sum(1 for f in run.flows if f.status.value == "unique")} for label, run, _ in runs],
         "pages": pages, "steps": step_list,
         "flow_steps": {k: [steps[x]["id"] for x in v] for k, v in flow_steps.items()},
@@ -388,6 +390,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
         "levels": len(counts),
         "blast": {label: _blast_summary(b) for label, b in blast_per_run.items()},
     }
+    data["inputs"] = _inputs(data)
     data["groups"] = _groups(step_list)
     data["verify"] = _verify_layers(verifies, runs, data["flow_steps"])
     data["experiments"] = _experiments(data["verify"])
@@ -533,7 +536,8 @@ def _heat_summary(ph):
         return None
     return {"source": ph.get("source", ""), "period": ph.get("period") or {}, "sampled": ph.get("sampled"),
             "traffic": ph.get("traffic", ""), "excluded": len(ph.get("excluded_windows") or []),
-            "gateway_checked": ph.get("gateway_checked"), "old_rule": ph.get("rule") != heat_mod.RULE}
+            "gateway_checked": ph.get("gateway_checked"), "old_rule": ph.get("rule") != heat_mod.RULE,
+            "file": ph.get("file") or {}}
 
 
 def _blast_summary(b):
@@ -1286,6 +1290,7 @@ def _data_json(data, lay) -> str:
         "rows": {s["id"]: _row_height(s) for s in data["steps"]},
         "groups": [{"label": g["label"], "members": [{"id": m, "label": by_id[m]["label"]} for m in g["members"]]} for g in data["groups"]],
         "comp_to_group": {m: g["label"] for g in data["groups"] for m in g["members"]},
+        "inputs": data["inputs"],
         "routes": {r["id"]: {"text": r["text"], "origin": r["origin"], "steps": r["steps"], "lit": r["lit"],
                              "effects": r["effects"], "quiet": r["quiet"], "ends_also": r["ends_also"],
                              "states": {sid: [state, _cons_text(name, state, 0)] for sid, (state, name) in r["states"].items()},
@@ -1293,6 +1298,45 @@ def _data_json(data, lay) -> str:
                    for r in data["routes"]},
     }
     return json.dumps(slim, sort_keys=True).replace("</", "<\\/")
+
+
+def _read_options_text(options: dict) -> str:
+    """How `flowscout traffic` read a file, in words; says so when the file does not tell."""
+    if not options:
+        return "read options not recorded (a file written before they were)"
+    parts = [f'service {options.get("service") or "?"}',
+             f'gateway {options["gateway"]} ({options.get("gateway_how", "?")})' if options.get("gateway")
+             else f'gateway {options.get("gateway_how", "not stated")}']
+    if "tolerance" in options:
+        parts.append(f'tolerance {options["tolerance"]:.0%}')
+    if "settle_s" in options:
+        parts.append(f'settle {options["settle_s"]} s')
+    if options.get("allow_idle"):
+        parts.append("idle minutes allowed")
+    if options.get("pad_s") is not None and options.get("excluded_windows_given"):
+        parts.append(f'{options["excluded_windows_given"]} window(s) excluded, padded {options["pad_s"]} s')
+    parts.append("kinds " + (",".join(options["kinds"]) if options.get("kinds") else "routes only"))
+    return "; ".join(parts)
+
+
+def _inputs(data: dict) -> dict:
+    """What the map was drawn from, in the map's own data: the runs and the traffic file(s) with how they were read."""
+    files, seen = [], set()
+    for r in data["runs"]:
+        heat = r["heat"]
+        if not heat:
+            continue
+        f = heat.get("file") or {}
+        ident = (f.get("name", ""), f.get("sha256", ""), heat["source"], tuple(sorted(heat["period"].items())))
+        if ident in seen:
+            continue
+        seen.add(ident)
+        files.append({"name": f.get("name") or "", "sha256": f.get("sha256") or "", "source": heat["source"],
+                      "period": heat["period"], "traffic": heat["traffic"], "sampled": heat["sampled"],
+                      "read_options": f.get("read_options") or {}, "written_by": f.get("written_by") or {},
+                      "recorded": bool(f)})
+    return {"runs": [{k: r[k] for k in ("label", "kind", "project", "run_id", "started_at", "flows")} for r in data["runs"]],
+            "traffic_files": files, "steps": len(data["steps"])}
 
 
 def _numbers_line(heat) -> str:
@@ -1316,6 +1360,27 @@ def _numbers_line(heat) -> str:
             + (" · read by an earlier rule: give the heat file again (--heat)" if heat["old_rule"] else ""))
 
 
+def _inputs_html(inputs: dict) -> str:
+    """The inputs of the map in a few lines: run count, step count, and each traffic file with how it was read."""
+    lines = [f'inputs: {len(inputs["runs"])} run{"s" if len(inputs["runs"]) != 1 else ""}, '
+             f'{inputs["steps"]} step{"s" if inputs["steps"] != 1 else ""} drawn']
+    for f in inputs["traffic_files"]:
+        who = f["traffic"] or "the file does not say whose traffic"
+        built = heat_mod_build_label(f["written_by"])
+        lines.append(f'traffic file: {f["name"] or "name not recorded"}'
+                     + (f' (sha256 {f["sha256"][:12]})' if f["sha256"] else "")
+                     + f' · {who} · {f["source"] or "source not stated"} · written by {built} · '
+                     + _read_options_text(f["read_options"]))
+    if not inputs["traffic_files"]:
+        lines.append("traffic file: none")
+    return '<div class="inputs">' + "".join(f"<div>{_esc(x)}</div>" for x in lines) + "</div>"
+
+
+def heat_mod_build_label(info: dict) -> str:
+    from . import build_info
+    return build_info.label(info) if info else "a FlowScout that did not record its build"
+
+
 def _header(data) -> str:
     runs = data["runs"]
     rows = []
@@ -1326,7 +1391,8 @@ def _header(data) -> str:
         heat = r["heat"]
         heat_txt = ("no heat file" if not heat else f'heat: {heat["source"] or "?"}, period {heat["period"].get("from") or "?"} to '
                     f'{heat["period"].get("to") or "?"}' + (", sampled" if heat["sampled"] else ""))
-        rows.append(f'<tr><td title="project: {_esc(r["project"])}">{_esc(r["label"])}</td><td>{r["flows"]} flows</td>'
+        rows.append(f'<tr><td>{_esc(r["label"])}</td><td>{_esc(r["kind"])}</td><td>{_esc(r["project"])}</td>'
+                    f'<td>{_esc(r["run_id"] or "not recorded")}</td><td>{r["flows"]} flows</td>'
                     f'<td>{_esc(r["started_at"] or "")}</td><td>{_esc(build)}</td><td>{_esc(r["otel_status"] or "")}</td>'
                     f'<td>{_esc(heat_txt)}</td></tr>')
     rc = data["route_counts"]
@@ -1341,8 +1407,9 @@ def _header(data) -> str:
             + f'<div class="routesline"><b>routes: {rc["total"]} ({rc["crawler"]} found by the crawler, {rc["scenario"]} from scenarios)</b>'
             + (f' <span class="hint">· {_esc("; ".join(extra))}</span>' if extra else "") + "</div>"
             + f'<details class="runs"><summary>run details ({len(runs)} run{"s" if len(runs) != 1 else ""})</summary>'
-            '<table class="hdr"><tr><th>run</th><th>flows</th><th>started</th><th>build</th><th>footprint</th><th>heat</th></tr>'
-            + "".join(rows) + "</table></details>")
+            '<table class="hdr"><tr><th>run</th><th>kind</th><th>project</th><th>run id</th><th>flows</th><th>started</th>'
+            '<th>build</th><th>footprint</th><th>heat</th></tr>'
+            + "".join(rows) + "</table>" + _inputs_html(data["inputs"]) + "</details>")
 
 
 def _load_legend(data: dict) -> str:

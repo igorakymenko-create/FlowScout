@@ -531,3 +531,29 @@ def test_the_services_section_names_the_gateway_only_when_one_was_checked_agains
     doc = FakeShop(spans).read(no_gateway_check=False)
     assert doc["services"]["entry"]["gateway"] == "gateway"
     assert "gateway" not in FakeShop(shop()).read()["services"]["entry"]
+
+
+def test_the_file_records_how_it_was_read_and_the_heat_reader_carries_it_with_the_files_identity(tmp_path, monkeypatch):
+    from flowscout import heat
+    monkeypatch.setattr(traffic, "check_gateway", lambda *a, **k: "checked (stub)")     # the fake gateway has no URL to compare
+    doc = FakeShop(shop()).read()
+    assert doc["read_options"] == {"service": "web", "gateway": "", "gateway_how": "not checked (--no-gateway-check)",
+                                   "tolerance": traffic.DEFAULT_TOLERANCE, "settle_s": traffic.SETTLE_S, "allow_idle": False,
+                                   "pad_s": traffic.DEFAULT_PAD_S, "kinds": list(tc.KINDS), "excluded_windows_given": 0}
+    named = FakeShop(shop()).read(no_gateway_check=False, check_against="gateway")["read_options"]
+    assert named["gateway"] == "gateway" and named["gateway_how"] == "named (--check-against)"
+    found = FakeShop(shop()).read(no_gateway_check=False, service="web")["read_options"]
+    assert found["gateway"] == "gateway" and found["gateway_how"] == "found in the sampled traces"
+    ignored = FakeShop(shop()).read(no_gateway_check=True, check_against="gateway")["read_options"]
+    assert ignored["gateway"] == "" and ignored["gateway_how"].startswith("not checked")
+    idle = FakeShop(shop()).read(allow_idle=True, tolerance=0.1)["read_options"]
+    assert idle["allow_idle"] is True and idle["tolerance"] == 0.1
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    loaded = heat.load_heat_file(path)
+    assert loaded.read_options == doc["read_options"] and loaded.file_name == "t.json"
+    assert loaded.file_sha256 == __import__("hashlib").sha256(path.read_bytes()).hexdigest()
+    assert loaded.written_by["code_hash"] == doc["flowscout_build"]["code_hash"]
+    old = {k: v for k, v in doc.items() if k != "read_options"}
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert heat.load_heat_file(path).read_options == {}

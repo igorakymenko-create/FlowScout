@@ -53,6 +53,8 @@ then a `method,route,count` table (`traffic` is a header too).
 from __future__ import annotations
 
 import csv
+import dataclasses
+import hashlib
 import io
 import json
 import math
@@ -110,6 +112,10 @@ class HeatFile:
     requests_without_route: int = 0
     components: dict = field(default_factory=dict)        # "services" / "databases" / "queues" sections (plan item 16)
     kinds_missing: dict = field(default_factory=dict)
+    read_options: dict = field(default_factory=dict)      # how `flowscout traffic` read it; {} = not recorded (older file)
+    written_by: dict = field(default_factory=dict)        # the FlowScout build that wrote the file, as it says
+    file_name: str = ""                                   # the file's name only, never its path
+    file_sha256: str = ""
 
 
 # ---------------------------------------------------------------- reading
@@ -158,12 +164,26 @@ def parse_time(value) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def _plain(value) -> dict:
+    """A header block of plain values only (text, numbers, booleans, lists of those): nothing else is carried onto a map."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for k, v in value.items():
+        if isinstance(v, (str, int, float, bool)):
+            out[str(k)] = v
+        elif isinstance(v, list) and all(isinstance(x, (str, int, float, bool)) for x in v):
+            out[str(k)] = list(v)
+    return out
+
+
 def _build(header: dict, raw_rows: list) -> HeatFile:
     heat = HeatFile(
         source=str(header.get("source") or ""), query=str(header.get("query") or ""),
         period_from=str(header.get("period_from") or ""), period_to=str(header.get("period_to") or ""),
         sampled=_sampled(header.get("sampled")), traffic=str(header.get("traffic") or ""),
         gateway_checked=header.get("gateway_checked") if isinstance(header.get("gateway_checked"), bool) else None,
+        read_options=_plain(header.get("read_options")), written_by=_plain(header.get("flowscout_build")),
     )
     if header.get("count_unit") not in (None, "", "requests"):
         raise HeatFileError(f'count_unit must be "requests" (not spans), got {header.get("count_unit")!r}')
@@ -230,11 +250,13 @@ def _build(header: dict, raw_rows: list) -> HeatFile:
 def load_heat_file(path) -> HeatFile:
     path = Path(path)
     try:
-        text = path.read_text(encoding="utf-8-sig")
-    except OSError as exc:
+        raw = path.read_bytes()
+        text = raw.decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
         raise HeatFileError(f"cannot read {path}: {exc}") from exc
+    identity = {"file_name": path.name, "file_sha256": hashlib.sha256(raw).hexdigest()}
     if path.suffix.lower() == ".csv":
-        return _build(*_parse_csv(text))
+        return dataclasses.replace(_build(*_parse_csv(text)), **identity)
     try:
         doc = json.loads(text)
     except ValueError as exc:
@@ -247,7 +269,7 @@ def load_heat_file(path) -> HeatFile:
     if not isinstance(period, dict):
         raise HeatFileError('"period" must be {"from": ..., "to": ...}')
     header = {**doc, "period_from": period.get("from"), "period_to": period.get("to")}
-    heat = _build(header, doc["routes"])
+    heat = dataclasses.replace(_build(header, doc["routes"]), **identity)
     for name, key in (("services", "service"), ("databases", "unit"), ("queues", "unit")):
         section = doc.get(name)
         if section is None:
@@ -569,6 +591,8 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
         "format": FORMAT, "source": heat.source, "query": heat.query,
         "period": {"from": heat.period_from, "to": heat.period_to},
         "sampled": heat.sampled, "traffic": heat.traffic, "gateway_checked": heat.gateway_checked, "rule": RULE,
+        "file": {"name": heat.file_name, "sha256": heat.file_sha256, "read_options": heat.read_options,
+                 "written_by": heat.written_by},
         "excluded_windows": heat.excluded_windows, "warnings": warnings,
         "settings": {"hot_quantile": hot_quantile, "hot_threshold": threshold, "min_count": min_count,
                      "ignore_routes": list(patterns)},

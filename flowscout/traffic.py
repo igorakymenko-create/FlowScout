@@ -512,6 +512,13 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
                                             "callers", "browser_callers")},
         "settle_s": opts.settle_s,
         "gateway_checked": not opts.no_gateway_check,
+        "read_options": {         # how this file was read, so a map can say which read its numbers come from
+            "service": opts.service,
+            "gateway": "" if opts.no_gateway_check else gateway_name,
+            "gateway_how": ("not checked (--no-gateway-check)" if opts.no_gateway_check else
+                            "named (--check-against)" if opts.check_against else "found in the sampled traces"),
+            "tolerance": opts.tolerance, "settle_s": opts.settle_s, "allow_idle": opts.allow_idle,
+            "pad_s": opts.pad_s, "kinds": list(opts.kinds), "excluded_windows_given": len(opts.windows)},
         "checks": {"coverage": coverage,
                    "parts": "requests with and without a route add up to all of them, in every piece",
                    "copies": f"{seen['spans']} spans of the service in {seen['traces_sampled']} sampled traces, none "
