@@ -629,6 +629,10 @@ every run (project, run id, start, flows, sha256 of its `flows.json`), the traff
 whose manifest says "current accepted map" is the one to compare a rebuilt map with: draw the new map from the same
 `--run` folders, and the steps must be the same. Current: `accepted-maps/otel-demo-c7/`.
 
+**These folders are local only.** Git tracks nothing but `MANIFEST.md`; the run folders, the traffic file and the map
+files exist only on the machine that made them, so they need their own backup (copy `accepted-maps/` somewhere that is
+not this checkout). The manifest's sha256 values tell you whether a restored copy is the one the map was drawn from.
+
 ## Project layout
 
 ```
