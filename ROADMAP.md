@@ -10460,3 +10460,13 @@ Code of 397c6f3 (the tree of 7c9ad42), demo as in the earlier live checks: 22 fl
   sample's own learnt keys, whether a `checkout` trace was in the sample (that decides if it is the core case or only the ordinary one).
   A target seen only through `checkout` (`payment`, `email`, `shipping`) with every order absent from the sample is **unresolved** by the
   rule (named in `unresolved` with its count), not counted: a limit of the design, to be recorded if it shows.
+
+**C4 calibration (2026-12-17, 05:19:29-05:19:31Z, one order, load generator off, 22 flags off, code of 397c6f3):** the calls of `checkout` in that
+window, counted from Tempo by (library, rpc.service / address): `cart` 2, `currency` 2, `payment` 1, `product-catalog` 1, `email` 1,
+`shipping` 2, `flagd` 3. So for 3 orders the main run expects `checkout` as a caller of `cart` 6, `currency` 6, `payment` 3, `product-catalog` 3,
+`email` 3, `shipping` 6, `flagd` 9 (exact, from metrics). The tool itself refused to read this window ("2 traces ... at least 30 and 100
+are needed"), so the calibration came from the backend's counts, not from `flowscout traffic`. Demo setup notes: the scratchpad had been
+cleaned since the last live check, so the mounted files were restored (`otelcol-config*.yml`, `otel-config.yml`, `postgresql/init.sql` from the
+public demo repository's `main`, the Jaeger and collector overrides from the saved copy); `checkout` and `product-catalog` hit their 20 MiB
+limit on the first start and were restarted by name, as before. The collector config is therefore `main` of the demo repository, not the
+version of the earlier live checks: noted as a difference.
