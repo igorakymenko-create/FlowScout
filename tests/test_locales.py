@@ -1,6 +1,7 @@
 """Locales (Dec 2026): one locale is crawled in full, the others get a short check only. Switcher controls are named
 in `locales.switcher_labels` and matched together with their role, never by text alone. Needs Chromium."""
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -356,13 +357,13 @@ def test_an_ordinary_run_records_its_primary_locale_into_the_baseline(named, sta
 
 
 class SlowStart(Site):
-    """The switch buttons only work once the app has started, 1.2 s after the document: an early click does nothing."""
+    """The switch buttons only work once the app has started, 0.6 s after the document: an early click does nothing."""
     def do_GET(self):
         path = self.path.split("?")[0]
         if path in ("/en/", "/en", "/en/about"):
             body = page(path, "<nav><a href='/en/about'>About</a><button id=ua>UA</button><button id=ru>RU</button></nav>"
                               "<script>setTimeout(()=>{for (const [id,to] of [['ua','/ua/'],['ru','/ru/']]) "
-                              "document.getElementById(id).onclick=()=>{location=to}}, 1200)</script>").encode()
+                              "document.getElementById(id).onclick=()=>{location=to}}, 600)</script>").encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
@@ -393,14 +394,76 @@ def test_every_switcher_press_has_its_time_since_page_load_and_a_second_press_is
     assert second
     for s in second:
         first_ms, second_ms = s["click_ms"]
-        assert 0 < first_ms < 1200 < second_ms                  # the handlers arrive at 1200 ms: the first press was early
+        assert 0 < first_ms < 600 < second_ms                   # the handlers arrive at 600 ms: the first press was early
     lines = [line for line in loc.summary_lines(run.locales) if "second press on" in line]
     assert len(lines) == len(second) and f"at {second[0]['click_ms'][0]} ms" in lines[0] and f"second at {second[0]['click_ms'][1]} ms" in lines[0]
+    assert f"the URL changed {second[0]['url_change_ms']} ms after the second press" in lines[0]
     from flowscout.report import render_html
-    assert f"{second[0]['click_ms'][0]}, {second[0]['click_ms'][1]}" in render_html(run)
+    html = render_html(run)
+    assert f"{second[0]['click_ms'][0]}, {second[0]['click_ms'][1]}" in html
+    assert "URL changed, ms after the last press" in html and f"<td>{second[0]['url_change_ms']}</td>" in html
 
 
 def test_a_press_that_worked_at_once_has_one_time_and_no_second_press_line(named):
     check = named.locales["check"]
     assert check["switcher"] and all(len(s["click_ms"]) == 1 and s["click_ms"][0] > 0 for s in check["switcher"])
     assert not any("second press on" in line for line in loc.summary_lines(named.locales))
+
+
+class ButtonSite(Site):
+    """UA and RU buttons on /en/ and /en/about; `script` says what a press does (an f-string-free JS body using `to`)."""
+    script = "location=to"
+    counted: dict = {}
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path in ("/en/", "/en", "/en/about"):
+            body = page(path, "<nav><a href='/en/about'>About</a><button id=ua>UA</button><button id=ru>RU</button></nav>"
+                              "<script>for (const [id,to] of [['ua','/ua/'],['ru','/ru/']]) "
+                              f"document.getElementById(id).onclick=()=>{{{self.script}}}</script>").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.headers.get("Referer") and path in ("/ua/", "/ru/"):         # a navigation made by a press, not by the check's own visits
+            type(self).counted[path] = type(self).counted.get(path, 0) + 1
+            time.sleep(getattr(self, "delay", 0))
+        super().do_GET()
+
+
+def test_a_url_that_changes_late_after_the_press_is_not_pressed_again():
+    class Late(ButtonSite):
+        script = "setTimeout(()=>history.pushState({}, '', to), 400)"
+        counted = {}
+    run = run_site(NAMED, site=Late)
+    check = run.locales["check"]
+    assert [s["verdict"] for s in check["switcher"]] == ["ok"] * 4
+    assert not check.get("second_clicks")
+    for s in check["switcher"]:
+        assert len(s["click_ms"]) == 1 and 300 <= s["url_change_ms"] < 700        # the change took about 400 ms and was waited for
+
+
+def test_a_navigation_that_is_on_its_way_is_never_pressed_on_top_of():
+    class Slow(ButtonSite):
+        script = "setTimeout(()=>{location=to}, 300)"      # the request is made after the press has returned, and the answer takes 1.5 s
+        delay = 1.5
+        counted = {}
+    run = run_site(NAMED, site=Slow)
+    check = run.locales["check"]
+    assert [s["verdict"] for s in check["switcher"]] == ["ok"] * 4
+    assert not check.get("second_clicks")
+    assert Slow.counted == {"/ua/": 2, "/ru/": 2}               # one request per press (two pages x one press), none doubled
+    assert all(s["url_change_ms"] >= 1400 for s in check["switcher"])
+
+
+def test_a_press_that_does_nothing_is_pressed_again_after_the_window_and_says_so():
+    class Dead(ButtonSite):
+        script = "if (!window.__armed) { window.__armed = true; return } location=to"      # the first press does nothing, the second works
+        counted = {}
+    run = run_site(NAMED, site=Dead)
+    check = run.locales["check"]
+    assert [s["verdict"] for s in check["switcher"]] == ["ok"] * 4 and check["second_clicks"] == 4
+    for s in check["switcher"]:
+        first_ms, second_ms = s["click_ms"]
+        assert second_ms - first_ms >= 700                      # the second press came after the window, not at once

@@ -23,11 +23,13 @@
   lead to that locale. Failures are listed per page and locale in their own report section, with their own exit code."""
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit, urlunsplit
 
 ROLES = ("button", "link")
 CHECK_TIMEOUT_MS = 20000
+URL_CHANGE_WINDOW_MS = 700      # = actions.DEFAULT_STABLE_QUIET_MS: how long a press may take to show in the URL before it counts as 'did nothing'
 
 
 class LocaleConfigError(ValueError):
@@ -329,36 +331,68 @@ def _switch(page, locales: Locales, url: str, name: str) -> dict:
         return {"verdict": "fail", "detail": f"{total} elements match {sw.label!r}: add a selector for {name}"}
     _role, loc, _count = found[0]
     # A page that has not finished starting ignores an early click (an app that attaches its handlers after the document
-    # loads; seen on a real site: 3 of 4 switches "led nowhere" in a run, and worked at once when tried by hand). The check
-    # presses once more when nothing happened, and SAYS so: a visitor who clicks early sees the same nothing.
+    # loads; seen on a real site: 3 of 4 switches "led nowhere" in a run, and worked at once when tried by hand). A press
+    # that shows in the URL late is not a lost one: after a press the check waits URL_CHANGE_WINDOW_MS for the URL to
+    # change, and only then presses once more and SAYS so (a visitor who clicks early sees the same nothing). It never
+    # presses on top of a navigation that has started: it waits for that one.
     before = page.url
     click_ms = []                       # per press: ms since the page started loading, read just before the press
-    for attempt in (1, 2):
-        click_ms.append(_ms_since_load(page))
+    url_change_ms = None                # ms from the last press until the URL was seen to change
+    started: list = []                  # main-frame navigation requests seen while the presses were made
+
+    def on_request(request):
         try:
-            with page.expect_navigation(wait_until="domcontentloaded", timeout=CHECK_TIMEOUT_MS if attempt == 1 else 3000):
-                loc.first.click(timeout=CHECK_TIMEOUT_MS)
+            if request.is_navigation_request() and request.frame == page.main_frame:
+                started.append(request.url)
         except Exception:
-            # a client-side switch may change the URL without a navigation event
+            pass
+
+    page.on("request", on_request)
+    try:
+        for attempt in (1, 2):
+            click_ms.append(_ms_since_load(page))
+            seen_before = len(started)
+            pressed = time.monotonic()
             try:
-                page.wait_for_url(lambda u: locales.locale_of(u) == name, timeout=3000)
+                loc.first.click(timeout=CHECK_TIMEOUT_MS)
             except Exception:
-                pass
-        if locales.locale_of(page.url) == name or page.url != before:      # arrived, or went somewhere: not a lost click
-            break
-        try:
-            loc = page.get_by_role(_role, name=sw.label, exact=True) if not sw.selector else \
-                page.locator(sw.selector).get_by_role(_role, name=sw.label, exact=True)
-        except Exception:
-            break
+                pass                    # a press that raised (the page was already going away) is judged by the URL below
+            arrived = _url_changed(page, locales, name, before, URL_CHANGE_WINDOW_MS)
+            if not arrived and len(started) > seen_before:     # a navigation is on its way: wait for it, never press again on top of it
+                arrived = _url_changed(page, locales, name, before, CHECK_TIMEOUT_MS)
+            if arrived:
+                url_change_ms = int((time.monotonic() - pressed) * 1000)
+                break
+            try:
+                loc = page.get_by_role(_role, name=sw.label, exact=True) if not sw.selector else \
+                    page.locator(sw.selector).get_by_role(_role, name=sw.label, exact=True)
+            except Exception:
+                break
+    finally:
+        page.remove_listener("request", on_request)
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=3000)
+    except Exception:
+        pass
     there = locales.locale_of(page.url)
     second = attempt == 2
-    timing = {"click_ms": click_ms}
+    timing = {"click_ms": click_ms, "url_change_ms": url_change_ms}
     if there != name:
         return {"verdict": "fail", "detail": f"led to {'locale ' + there if there else 'a page outside every locale'} ({urlsplit(page.url).path})"
                 + (" (after a second click)" if second else ""), **timing, **({"second_click": True} if second else {})}
     return {"verdict": "ok", "detail": f"led to {urlsplit(page.url).path}" + (" (needed a second click)" if second else ""),
             **timing, **({"second_click": True} if second else {})}
+
+
+def _url_changed(page, locales: Locales, name: str, before: str, window_ms: int) -> bool:
+    """True once the page URL is no longer `before` (or is in the locale asked for), within window_ms; polled every 25 ms."""
+    deadline = time.monotonic() + window_ms / 1000
+    while True:
+        if page.url != before or locales.locale_of(page.url) == name:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        page.wait_for_timeout(25)
 
 
 def _fmt_ms(ms) -> str:
@@ -425,7 +459,9 @@ def summary_lines(info: dict) -> list[str]:
         for s in check.get("switcher", []):
             if s.get("second_click"):
                 out.append(f"[flowscout] locale check: second press on {s['page']} to {s['locale']}: first press "
-                           f"{_fmt_ms(s['click_ms'][0])} after the page started loading, second {_fmt_ms(s['click_ms'][-1])}")
+                           f"{_fmt_ms(s['click_ms'][0])} after the page started loading, second {_fmt_ms(s['click_ms'][-1])}; "
+                           + ("the URL changed " + str(s['url_change_ms']) + " ms after the second press" if s.get("url_change_ms") is not None
+                              else "the URL did not change"))
         out.append(f"[flowscout] locale check: {len(check.get('pages', []))} pages x other locales, "
                    f"{len(check.get('switcher', []))} switcher clicks, {len(check.get('skipped', []))} pages skipped, "
                    f"{bad} failed, {warn} warnings" + (" -- exit code 7" if bad else ""))
