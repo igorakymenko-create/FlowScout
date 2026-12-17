@@ -10224,3 +10224,29 @@ verification twice before it worked (a field that does not exist; a `☆` label 
 my errors in the wrapper, both runs were `--state-readonly` and wrote nothing.
 
 All three baselines are now recorded with code 4886bdf1e560, the code of this branch.
+
+**After PR #32 (2026-12-16): code hash unchanged at merge commit b708b30** (4886bdf1e560, the same as
+`last_built_by` of all three baselines). No runs.
+
+### Step timing: design and predictions (2026-12-16, before the code)
+
+Asked: the time of each step (click to stable) in the run output and a "slowest steps" list in the report, so a
+run time can be explained without a wrapper outside the repo.
+
+- **Click to stable**: from just before the click (or `select_option`, or the direct navigation) until the wait
+  for the page to stop changing returns. Locating the element and filling a form are not in it. The quiet
+  window (`stable_quiet_ms`, 700 ms) is in it: no step reads below that, and the report says so.
+- **In `flows.json`**: each clicked transition gets `ms` (the execution that was observed). `timing` holds one row
+  per step (`state_fp`, label without filled values, times run, slowest, total, times failed), replays
+  included, and the run totals: the whole run, start-page loads, steps, page reads.
+- A step that raised is counted too, with the time its attempt took (an 8 s click timeout must be visible),
+  and marked failed.
+- **In the report**: "Slowest steps", the ten with the slowest single execution, and one line saying where the
+  run's time went (start-page loads, steps, page reads, the rest). Replays are what a list of final clicks
+  alone would hide.
+- Collected only while `crawl()` runs: `rerun`, `verify` and resume do not change a loaded run's table.
+- Nothing in identity, dedup, fingerprints, change detection or the baseline reads it.
+
+Predictions for the check after the code (`--state-readonly`, one run per project): 0 new / 0 changed /
+0 missing on all three, identities 77 / 13 / 38; run time within the site's own variation (the clocks cost
+microseconds a step). The code hash changes, so the usual verification runs follow the merge.

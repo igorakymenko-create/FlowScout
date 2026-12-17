@@ -503,6 +503,11 @@ The same rules apply as in the walk (risk, depth, locale, network guard,
 `max_flows`, `max_states`). The report's "Left untried" block names every cut
 control that was not clicked, with the reason.
 
+Every run records where its time went. `flows.json` has `ms` on each clicked step
+(from the click until the page stopped changing, the `stable_quiet_ms` window
+included) and a `timing` block with the totals and one row per step, replays
+included. The report's "Slowest steps" block shows the ten slowest.
+
 ## Regions of a page that hold data
 
 A feed, other visitors' records, a block the site picks at random: such controls

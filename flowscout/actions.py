@@ -2352,6 +2352,7 @@ class ActionOutcome(NamedTuple):
     validation_before: list | None = None
     located: dict | None = None     # how the element was found when only its text could find it (locate)
     focused_first: bool = False     # it was out of reach of scrolling and got focus before the click
+    click_ms: int | None = None     # click (or selection, or direct navigation) until the page stopped changing
 
 
 def _noop():
@@ -2685,11 +2686,13 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         try:
             api_remove = _capture_api_calls(page, api_recorder)
             trace_remove = _capture_trace_context(page, trace_injector)
+            clicked_at = time.monotonic()
             page.goto(el_meta["href"], wait_until="load", timeout=timeout_ms)
             _settle(page)
             _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
                                 also_pending=getattr(trace_remove, "pending", None),
                                 stable_ms=stable_quiet_ms, settle=settle)
+            click_ms = int((time.monotonic() - clicked_at) * 1000)
         finally:
             api_remove()
             trace_remove()
@@ -2699,7 +2702,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         api_calls, api_truncated = _api_fields(api_recorder, trace_injector)
         trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
-                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
+                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id,
+                             click_ms=click_ms)
     loc, located = locate(page, el_meta, timeout_ms)
     # Bounded occlusion recheck (Aug 2026), same grace period for both
     # branches below -- see _wait_until_unoccluded's own docstring for
@@ -2722,6 +2726,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         try:
             api_remove = _capture_api_calls(page, api_recorder)
             trace_remove = _capture_trace_context(page, trace_injector)
+            clicked_at = time.monotonic()
             _click_with_occlusion_retry(
                 lambda t: loc.select_option(value=el_meta["selectValue"], timeout=t), timeout_ms)
             try:
@@ -2732,6 +2737,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
                                 also_pending=getattr(trace_remove, "pending", None),
                                 stable_ms=stable_quiet_ms, settle=settle)
+            click_ms = int((time.monotonic() - clicked_at) * 1000)
         finally:
             api_remove()
             trace_remove()
@@ -2741,7 +2747,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         api_calls, api_truncated = _api_fields(api_recorder, trace_injector)
         trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
-                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id)
+                             page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id,
+                             click_ms=click_ms)
     validation_before = None
     if watch is not None and el_meta.get("inForm"):      # what the page already complained of, before any typing
         try:
@@ -2770,6 +2777,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         trace_remove = _capture_trace_context(page, trace_injector)
         if watch is not None:
             watch.start(page, loc)
+        clicked_at = time.monotonic()
         _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
         try:
             page.wait_for_load_state("load", timeout=timeout_ms)
@@ -2784,6 +2792,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         if watch is not None:
             effect = watch.finish(max(stable_quiet_ms, DEFAULT_STABLE_QUIET_MS),
                                   dialog=bool(dlg_holder["messages"]), new_page=page_holder["url"] is not None)
+        click_ms = int((time.monotonic() - clicked_at) * 1000)
     finally:
         if watch is not None:
             watch.stop()
@@ -2797,7 +2806,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     return ActionOutcome(fill_summary, choice_state, holder["status"],
                          "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note,
                          own_trace_id, kept or None, effect, validation_before, located,
-                         focused_first)
+                         focused_first, click_ms)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

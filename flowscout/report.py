@@ -6,6 +6,7 @@ import json
 from collections import Counter
 
 from . import embeddings, urlscrub
+from .timing import SLOWEST_SHOWN
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .link_clusters import unstable_link_pages
@@ -878,6 +879,32 @@ def _left_untried_html(run: RunResult) -> str:
              f'<th>Pages</th></tr></thead><tbody>{rows}</tbody></table></div>') if rows else ""
     return (f'<h2>Left untried</h2><p class="subhead">The second pass clicked {taken} control(s) that the breadth '
             f'limit had cut. {len(left)} were left.</p>{table}')
+
+
+def _timing_html(run: RunResult) -> str:
+    t = run.timing
+    if not t:
+        return ""
+
+    def s(ms: int) -> str:
+        return f"{ms / 1000:.1f} s"
+
+    rest = max(0, t["total_ms"] - t["load_ms"] - t["step_ms"] - t["read_ms"])
+    rows = "".join(
+        f'<tr><td>{_esc(r["label"])}</td>'
+        f'<td>{_esc(human_page_label(run.states[r["state_fp"]].url_pattern) if r["state_fp"] in run.states else "")}</td>'
+        f'<td class="num">{s(r["max_ms"])}</td><td class="num">{r["runs"]}</td><td class="num">{s(r["total_ms"])}</td>'
+        f'<td class="num">{r["failed"] or ""}</td></tr>' for r in t["steps"][:SLOWEST_SHOWN])
+    table = (f'<div class="table-scroll"><table class="data-table"><thead><tr><th>Action</th><th>Page</th>'
+             f'<th>Slowest</th><th>Times run</th><th>Total</th><th>Failed</th></tr></thead>'
+             f'<tbody>{rows}</tbody></table></div>') if rows else ""
+    quiet = run.settle.get("quiet_ms")
+    window = f", the {quiet} ms in which it had to stay unchanged included" if quiet else ""
+    return (f'<h2>Slowest steps</h2><p class="subhead">The run took {s(t["total_ms"])}: start page loads '
+            f'{s(t["load_ms"])} ({t["loads"]}), steps {s(t["step_ms"])} ({t["steps_run"]}, replays included), '
+            f'reading pages {s(t["read_ms"])} ({t["reads"]}), everything else {s(rest)}.</p>'
+            f'<p class="subhead">Times in the table are from the click until the page stopped changing{window}; a step that '
+            f'failed counts its whole attempt.</p>{table}')
 
 
 def _in_place_html(run: RunResult) -> str:
@@ -1939,6 +1966,7 @@ a {{ color: var(--accent); }}
   {_anchor_clicks_html(run)}
   {_in_place_html(run)}
   {_left_untried_html(run)}
+  {_timing_html(run)}
 
   <h2>Checkpoints</h2>
   <p class="subhead">Events that would page a human operator in the full product: unexpected errors, and replay landing somewhere other than expected.</p>

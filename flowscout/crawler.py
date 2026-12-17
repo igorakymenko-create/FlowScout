@@ -39,6 +39,7 @@ from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
 from .regions import Regions
 from . import locales as locales_module
 from . import urlscrub
+from . import timing
 from .trace_propagation import TraceInjector, new_run_id, step_key
 from .actions import (api_wait_ms_from, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
                       _wait_for_render)
@@ -378,6 +379,7 @@ class PathResult(NamedTuple):
     fields_kept: int = 0
     located: dict | None = None
     focused_first: bool = False
+    click_ms: int | None = None
 
 
 @dataclass
@@ -409,7 +411,7 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     """Copy what _run_path observed on its FINAL step (API calls, trace
     ids) onto the Transition that step was. One place, so a new observed
     field can't be forgotten at one of the several call sites."""
-    t.located, t.focused_first = result.located, result.focused_first
+    t.located, t.focused_first, t.ms = result.located, result.focused_first, result.click_ms
     t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
     t.injected_trace_id = result.injected_trace_id
@@ -613,6 +615,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         else:
             if open_page is not None:
                 open_page.close()
+            load_began = time.monotonic()
             context = guarded_context(browser, config, run_guard_for(run, config), storage_state)
     except Exception as exc:
         _raise_if_browser_gone(browser, path, run, "creating a browser context")
@@ -695,6 +698,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             if not in_place:
                 page.goto(config["start_url"], wait_until="load")
         except Exception as exc:
+            timing.add(run, "load_ms", "loads", load_began)          # a load that timed out costs the most
             # Found live, not assumed: this specific page.goto() -- unlike
             # every step inside the loop below -- ran completely outside
             # any try/except until now, so a transient failure here (a
@@ -715,6 +719,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             return None
         if not in_place:
             page.wait_for_timeout(200)
+            timing.add(run, "load_ms", "loads", load_began)
         if mock_clock and mock_clock.get("fast_forward"):
             try:
                 page.clock.fast_forward(_parse_clock_duration(mock_clock["fast_forward"]))
@@ -751,14 +756,19 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                             if otel_propagation and observe else None)
                 if guard is not None:
                     guard.step, _ = t.action_label, guard.take_blocked()     # what an earlier step blocked is not this one's
+                step_began = time.monotonic()
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
                                              api_recorder=recorder, trace_injector=injector,
                                              stable_quiet_ms=stable_quiet_ms, settle=run.settle if stable_quiet_ms else None,
                                              watch=SubmitWatch(config) if observe else None)
+                except Exception:
+                    timing.step(run, t, el_meta, step_began, None, failed=True)
+                    raise
                 finally:
                     if injector is not None:
                         _report_propagation_issues(run, injector)
+                timing.step(run, t, el_meta, step_began, outcome.click_ms)
                 if step_log is not None:
                     seen = StepObservation(
                         label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
@@ -804,8 +814,10 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 ))
                 return None
         try:
+            read_began = time.monotonic()
             (fp, url_pattern, raw_url, title, candidates, unclassified, disabled, validation_signals,
              captcha_signals, external_domain) = _discover_state(page, config["allowed_domains"], run)
+            timing.add(run, "read_ms", "reads", read_began)
         except Exception as exc:
             # Same "was outside any try/except until now" gap as the
             # initial page.goto() above, for the SAME reason: nothing
@@ -840,7 +852,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             trace_note=last_trace_note, injected_trace_id=last_own_trace_id, blocked_requests=last_blocked,
             verdict=verdict, verdict_detail=verdict_detail, fields_kept=last_fields_kept,
             located=last_outcome.located if last_outcome is not None else None,
-            focused_first=last_outcome.focused_first if last_outcome is not None else False)
+            focused_first=last_outcome.focused_first if last_outcome is not None else False,
+            click_ms=last_outcome.click_ms if last_outcome is not None else None)
     finally:
         try:
             if open_page is not None and ended_well:
@@ -1811,6 +1824,8 @@ def crawl(config: dict) -> RunResult:
         personas = [{"name": "default", "credentials": config.get("credentials", {})}]
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
+    began = time.monotonic()
+    timing.start(run)
     run.masker = redaction.from_config(config, env_refs)
     run.locale_watch = locale_watch
     run.embeddings = embeddings.record(config)
@@ -1872,6 +1887,7 @@ def crawl(config: dict) -> RunResult:
                     if root is None:
                         run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                         _close_quietly(browser)
+                        timing.finish(run, began)
                         return run
                     root_fp, root_url_pat, root_title = root.fp, root.url_pattern, root.title
                     root_candidates = root.candidates
@@ -1902,6 +1918,7 @@ def crawl(config: dict) -> RunResult:
                         ))
                         run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                         _close_quietly(browser)
+                        timing.finish(run, began)
                         return run
 
                 root_node = run.states[root_fp]
@@ -2032,6 +2049,7 @@ def crawl(config: dict) -> RunResult:
 
     run_footprint_pass(run, config)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    timing.finish(run, began)
     return run
 
 
