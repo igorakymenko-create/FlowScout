@@ -95,7 +95,7 @@ LAYER_NOTES = (
     "A line from a step to a service means the step TOUCHES it: the footprint is what the requests of that step "
     "passed through, not who called whom. Lines from a service to a database or queue come from that service's own "
     "spans; footprints read before this existed show step-to-store lines (dotted).",
-    "Service-to-service calls are not drawn (they need the parent span of each call).",
+    "@calls",                       # replaced by _layer_notes: what the service-to-service lines are, or why there are none
     "A step's number is the production count of its own call, only for observed steps. A step's own call is one that changes "
     "something (POST, PUT, PATCH, DELETE) or reads one object (its route has a parameter). Every other read (a header "
     "cart, recommendations, a list) is the page's work and gives no step a number; no number is not 'unused'. Among "
@@ -122,6 +122,25 @@ STEP_X, STEP_W = 34, 470                  # the 34 px on the left are for the ro
 ENTRY_X, SVC_X, SVC_W = 650, 650, 210
 STORE_X, STORE_W = 900, 230
 WIDTH = 1140
+
+
+CALLS_NOTE = ("Lines from a service to a service (an arrow at the callee) are the calls the traffic file counted: client spans by "
+              "caller and target over the period, with the file's own counts. A caller that is not a service of the file (a browser, "
+              "a load generator) is named in words on the service it calls, and is not drawn. Calls that could not be attributed to "
+              "a service are not drawn; the Key findings say how many.")
+NO_CALLS_NOTE = ("Service-to-service calls are not drawn: they come from the caller pairs of a traffic file, and "
+                 "{why}.")
+
+
+def _layer_notes(data: dict) -> list[str]:
+    load = data.get("load")
+    if load and load.get("calls") is not None:
+        calls = CALLS_NOTE
+        if load.get("calls_not_drawn"):
+            calls += f" {len(load['calls_not_drawn'])} counted pair(s) could not be drawn (see the traffic file)."
+    else:
+        calls = NO_CALLS_NOTE.format(why="the traffic file has no caller pairs" if load else "no traffic file was given")
+    return [calls if n == "@calls" else n for n in LAYER_NOTES]
 
 
 class MapError(ValueError):
@@ -943,7 +962,7 @@ def _edges(data, lay) -> list[str]:
             out.append(f'<path class="{cls}" data-a="{s["id"]}" data-b="{_esc(cid)}" data-x1="{x1}" data-x2="{x2}" data-y2="{y2}" '
                        f'd="{_curve(x1, sy, x2, y2)}"><title>{_esc(s["label"])} → {_esc(cid)}'
                        f'{" (the page\'s work or a call other steps make too)" if "page" in cls else ""}</title></path>')
-    out += _store_edges(data, lay) + _every_edges(data, lay)
+    out += _store_edges(data, lay) + _every_edges(data, lay) + _call_edges(data, lay)
     return out
 
 
@@ -951,13 +970,43 @@ def _busiest(load: dict) -> int:
     return max([*load["edges"].values(), *load["consumed"].values()], default=0)
 
 
+def _service_anchors(lay) -> dict:
+    """Where a line leaves or enters a service box on its right side: the services column, the "used by every page" block and
+    the group of services no step reaches."""
+    return {**{c: (SVC_X + SVC_W, y + 12) for c, y in {**lay["svc_y"], **lay["out_y"]}.items() if c.startswith("service:")},
+            **{c: (SVC_X + SVC_W - 4, y) for c, y in lay["crit_y"].items() if c.startswith("service:")}}
+
+
+CALL_BULGE_MAX = 48                     # the arcs of service calls bulge into the gutter before the databases column
+
+
+def _call_edges(data, lay) -> list[str]:
+    """Service -> service calls as arcs on the right of the services column, an arrow at the callee. Width in the three steps of
+    the layer's own scale (its busiest edge); every count is the traffic file's."""
+    load = data["load"]
+    calls = load["calls"] if load else None
+    if not calls:
+        return []
+    busiest = max(calls.values())
+    at = _service_anchors(lay)
+    out = []
+    for (a, b), n in sorted(calls.items()):
+        if a not in at or b not in at:
+            continue
+        (x1, y1), (x2, y2) = at[a], at[b]
+        bulge = min(CALL_BULGE_MAX, 10 + abs(y2 - y1) * 0.06)
+        path = f"M{x1},{y1} C{x1 + bulge:.0f},{y1} {x2 + bulge:.0f},{y2} {x2 + 2},{y2}"
+        out.append(f'<path class="edge calls w{map_load.edge_step(n, busiest)}" data-a="{_esc(a)}" data-b="{_esc(b)}" d="{path}" '
+                   f'marker-end="url(#arrow)"><title>{_esc(a)} calls {_esc(b)}: {n:,} {_esc(load["when"])}</title></path>')
+    return out
+
+
 def _store_edges(data, lay) -> list[str]:
     """The lines between services and databases / queues: those of the footprints, then every one the traffic file has
     and the footprints do not, and from each queue to those who read it. A box that names a queue has its line."""
     load = data["load"]
     busiest = _busiest(load) if load else 0
-    at_service = {**{c: (SVC_X + SVC_W, y + 12) for c, y in {**lay["svc_y"], **lay["out_y"]}.items() if c.startswith("service:")},
-                  **{c: (SVC_X + SVC_W - 4, y) for c, y in lay["crit_y"].items() if c.startswith("service:")}}
+    at_service = _service_anchors(lay)
     at_store = {c: y + 12 for c, y in {**lay["out_y"], **lay["store_y"]}.items() if not c.startswith("service:")}
     pairs = [tuple(p) for p in data["pairs"]]
     out = []
@@ -1007,11 +1056,17 @@ def render(data: dict, title: str = "") -> str:
     every = ('<button id="everylinks" type="button" data-other="hide the lines to &quot;used by every page&quot;">'
              'show the lines to "used by every page"</button> '
              if any(c.startswith("service:") for c in lay["crit_y"]) else "")
-    out.append(f'<div class="bar">{every}<button id="sortheat" type="button">sort steps by how often called</button> '
+    has_calls = bool(data["load"] and data["load"].get("calls"))
+    calls_btn = ('<button id="calllinks" type="button" data-other="show service calls">hide service calls</button> '
+                 if has_calls else "")
+    out.append(f'<div class="bar">{every}{calls_btn}<button id="sortheat" type="button">sort steps by how often called</button> '
                '<span id="sortnote"></span></div>')
     out.append('<div class="wrap"><div class="mapbox">')
     out.append(f'<svg id="map" xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{lay["height"]}" '
                f'viewBox="0 0 {WIDTH} {lay["height"]}" role="img" aria-label="flow map">')
+    if data["load"] and data["load"].get("calls"):
+        out.append('<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto">'
+                   '<path d="M0,0 L8,4 L0,8 z" fill="#35507c"/></marker></defs>')
     out.append(f'<text class="col" x="{STEP_X}" y="30">What users do (steps, by page)</text>'
                f'<text class="col" x="{SVC_X}" y="30">Services</text><text class="col" x="{STORE_X}" y="30">Databases and queues</text>')
     out.append('<g id="edges">' + "".join(_edges(data, lay)) + "</g>")
@@ -1038,7 +1093,7 @@ def render(data: dict, title: str = "") -> str:
                '<div id="panel"><h2>Component panel</h2><p class="hint">Click a component to see which steps stand behind it, '
                "how often they are called, and what happened to them in a fault test. Click a route to see its steps in order.</p></div></aside></div>")
     out.append(_traffic_notes(data))
-    out.append("<h2>What this map does not show</h2><ul>" + "".join(f"<li>{_esc(n)}</li>" for n in LAYER_NOTES) + "</ul>")
+    out.append("<h2>What this map does not show</h2><ul>" + "".join(f"<li>{_esc(n)}</li>" for n in _layer_notes(data)) + "</ul>")
     out.append(f'<script id="data" type="application/json">{_data_json(data, lay)}</script>')
     out.append(_SCRIPT)
     out.append("</body></html>\n")
@@ -1183,7 +1238,8 @@ def _load_svg(c, x: int, y: int, w: int) -> str:
     load = c.get("load")
     if not load:
         return ""
-    out = [f'<text class="load" x="{x}" y="{y + LOAD_LINE * (i + 1) - 2}">{_esc(line)}</text>'
+    first, n = load.get("call_at") or (0, 0)                  # the summary of the service calls: a selection rewrites it
+    out = [f'<text class="load" x="{x}" y="{y + LOAD_LINE * (i + 1) - 2}"{" data-sum" if first <= i < first + n else ""}>{_esc(line)}</text>'
            for i, line in enumerate(load["lines"])]
     if load["share"] is not None:
         out.append(f'<rect class="loadbar" x="{x}" y="{y + LOAD_LINE * len(load["lines"]) + 1}" '
@@ -1204,13 +1260,24 @@ def _comp_height(c, tested: bool = False) -> int:
     return ROW - 2 + (10 if c["kind"] == "queue" or c["critical"] else 0) + (MARK if tested else 0) + _entry_height(c) + _load_height(c)
 
 
+def _blast_words(label: str, e: dict) -> str:
+    """The tooltip line of a component for one run: the flows that touch it and those that do not; a count of zero is not said, and
+    the flows that could not be judged (none of their steps touched it, and a step was not read completely) say so in words, not as a bare "unknown"."""
+    parts = [f'touched by {e["touched"]} flow(s)' if e["touched"] else "touched by no flow"]
+    if e["untouched"]:
+        parts.append(f'not touched by {e["untouched"]} flow(s)')
+    if e["unknown"]:
+        parts.append(f'{e["unknown"]} could not be judged (a step of them was not read completely)')
+    return f'{label}: ' + ", ".join(parts)
+
+
 def _comp_node(data, c, x, y, w) -> str:
     name = c["id"].split(":", 1)[1]
     blast_lines = []
     for label, b in sorted((data["blast"] or {}).items()):
         if b and c["id"] in b:
             e = b[c["id"]]
-            blast_lines.append(f'{label}: touched by {e["touched"]} flow(s), unknown {e["unknown"]}, not touched {e["untouched"]}')
+            blast_lines.append(_blast_words(label, e))
     users = _users_of_store(data, c["id"]) if c["kind"] != "service" else []
     tip = [c["id"]] + ([f"used by service(s): {', '.join(u.split(':', 1)[1] for u in users)}"] if users else []) + \
           (["critical: in the footprint of every observed step"] if c["critical"] else []) + \
@@ -1275,6 +1342,12 @@ def _routes_html(data) -> str:
             f'Note: {_esc(ROUTES_NOTE)}.</p>{body}</div>')
 
 
+def _call_rel(data) -> dict:
+    """For each service, the services it calls or is called by (they stay in view when it is selected) and the words of the
+    relation of each to it (they replace the summary line of the box, and head the tooltip, while it is selected)."""
+    return map_load.relations(data["load"]["calls"])
+
+
 def _data_json(data, lay) -> str:
     by_id = {s["id"]: s for s in data["steps"]}
     # for each tested component, what each step shows when it is selected
@@ -1291,6 +1364,7 @@ def _data_json(data, lay) -> str:
         "groups": [{"label": g["label"], "members": [{"id": m, "label": by_id[m]["label"]} for m in g["members"]]} for g in data["groups"]],
         "comp_to_group": {m: g["label"] for g in data["groups"] for m in g["members"]},
         "inputs": data["inputs"],
+        **({"call_rel": _call_rel(data)} if data["load"] and data["load"].get("calls") else {}),
         "routes": {r["id"]: {"text": r["text"], "origin": r["origin"], "steps": r["steps"], "lit": r["lit"],
                              "effects": r["effects"], "quiet": r["quiet"], "ends_also": r["ends_also"],
                              "states": {sid: [state, _cons_text(name, state, 0)] for sid, (state, name) in r["states"].items()},
@@ -1421,6 +1495,10 @@ def _load_legend(data: dict) -> str:
         low, high = (round(share * max(drawn)) for share in map_load.EDGE_SHARES)
         text += (f'<span class="lg">line to a database or queue: thin under {low:,}, medium up to {high:,}, thick above '
                  f'{high:,} calls or messages {_esc(load["when"])}</span>')
+    if load.get("calls"):
+        low, high = (round(share * max(load["calls"].values())) for share in map_load.EDGE_SHARES)
+        text += (f'<span class="lg"><i class="sw call-sw"></i> line with an arrow from a service to the service it calls: thin under '
+                 f'{low:,}, medium up to {high:,}, thick above {high:,} calls {_esc(load["when"])}</span>')
     if load["consumed"]:
         text += '<span class="lg"><i class="sw consume-sw"></i> from a queue to a service that reads it</span>'
     return '<div class="legend-load">' + text + "</div>"
@@ -1433,8 +1511,9 @@ def _traffic_notes(data: dict) -> str:
         return ""
     missing = "".join(f"<p class=\"hint\">The load of {_esc(k)} is not in the traffic file: {_esc(v)}</p>"
                       for k, v in sorted(load["missing"].items()))
+    no_calls = (f'<p class="hint">{_esc(map_load.NO_PAIRS)}</p>' if load.get("calls") is None else "")
     return ('<p class="hint">Loads are only what the traffic file contains: not an inventory, and nothing here says '
-            f'unused.</p>{missing}')
+            f'unused.</p>{missing}{no_calls}')
 
 
 def _legend(has_heat: bool, has_crit: bool = False, has_tests: bool = False, data: dict | None = None) -> str:
@@ -1499,6 +1578,7 @@ text.entry-n{fill:#1d2330}text.entry-n:hover{text-decoration:underline}text.entr
 .edge{fill:none;stroke:#5d6b82;opacity:.5;stroke-width:1.4}.edge.page{stroke:#c3cad6;opacity:.7}.edge.partial{stroke:#999;stroke-dasharray:5 4}.edge.direct{stroke:#8a6d3b;stroke-dasharray:2 3}
 .edge.pair{stroke:#35507c;opacity:.6;stroke-width:1.8}.edge.pair.consume{stroke:#b36b00}.consume-sw{border-top:2px solid #b36b00;height:0}.edge.every{display:none;stroke:#c2410c;opacity:.35;stroke-width:1}#map.every .edge.every{display:inline}#map.every .edge.every.dim{display:none}.edge.pair.w1{stroke-width:1}.edge.pair.w2{stroke-width:3}.edge.pair.w3{stroke-width:5.5}
 text.load{font-size:10px;fill:#1d2330}rect.loadbar,.comp rect.loadbar,.crit rect.loadbar{fill:#8b93a3;stroke:none}.bar-sw{background:#8b93a3;height:4px}.legend-load{font-size:12px;margin-top:3px}
+.edge.calls{stroke:#35507c;opacity:.35}.edge.calls.w1{stroke-width:1}.edge.calls.w2{stroke-width:2.5}.edge.calls.w3{stroke-width:4.5}.edge.calls.sel{opacity:.95;stroke:#1f4fd8}.edge.calls.dim{display:inline;opacity:.06}#map.nocalls .edge.calls{display:none}.call-sw{border-top:2px solid #35507c;height:0}
 .dim{opacity:.12}.edge.dim{display:none}.edge.sel{opacity:.95;stroke:#1f4fd8}.comp.sel rect{stroke-width:3}
 text.same{fill:#586174;font-size:10px;font-style:italic}text.cons{font-weight:700;font-size:11px}
 .step.f-broken rect.box{stroke:#b3261e;stroke-width:3}.step.f-broken rect.stripe{fill:#b3261e}.step.f-broken text.cons{fill:#b3261e}
@@ -1526,6 +1606,7 @@ function clear(){
   all('.dim,.sel').forEach(function(e){e.classList.remove('dim','sel')});
   all('.step').forEach(function(e){paint(e,null,true)});
   all('.num').forEach(function(e){e.parentNode.removeChild(e)});
+  all('[data-was]').forEach(function(e){e.textContent=e.getAttribute('data-was');e.removeAttribute('data-was')});
   sel=null;selRoute=null;
 }
 function dimTo(lit,comp){
@@ -1536,6 +1617,7 @@ function dimTo(lit,comp){
   all('.cbox,.cwords').forEach(function(e){if(lit.comps.indexOf(e.getAttribute('data-box'))<0)e.classList.add('dim')});
   all('.outbox').forEach(function(e){if(lit.comps.indexOf(e.getAttribute('data-out'))<0)e.classList.add('dim')});
   all('.edge').forEach(function(e){var a=e.getAttribute('data-a'),b=e.getAttribute('data-b');
+    if(e.classList.contains('calls')){if(comp)e.classList.add(a===comp||b===comp?'sel':'dim');return}
     var ok=(lit.steps.indexOf(a)>=0||lit.comps.indexOf(a)>=0)&&lit.comps.indexOf(b)>=0;e.classList.add(ok?'sel':'dim')});
 }
 function stepsTable(p){
@@ -1579,6 +1661,13 @@ function pick(comp){
   clear();sel=comp;
   var lit=D.lit[comp]||{steps:[],comps:[]};
   dimTo(lit,comp);
+  var rel=D.call_rel&&D.call_rel[comp]||{};
+  Object.keys(rel).forEach(function(n){      // the services it calls and is called by stay in view, and say how they relate to it
+    all('.comp,.entry-n,.cbox,.cwords,.outbox').forEach(function(e){
+      if((e.getAttribute('data-comp')||e.getAttribute('data-box')||e.getAttribute('data-out')||e.getAttribute('data-ref'))!==n)return;
+      e.classList.remove('dim');
+      e.querySelectorAll('text[data-sum]').forEach(function(t,i){t.setAttribute('data-was',t.textContent);t.textContent=i?'':rel[n].join('; ')});
+      e.querySelectorAll('title').forEach(function(t){t.setAttribute('data-was',t.textContent);t.textContent=rel[n].join('\\n')+'\\n'+t.textContent})})});
   // a selection shows ITS test only: a component never tested colours nothing, or its panel would seem to claim the colour
   var f=D.faults[comp]||{};
   all('.step').forEach(function(e){paint(e,f[e.getAttribute('data-step')]||null,false)});
@@ -1614,6 +1703,9 @@ function place(order){
 var every=document.getElementById('everylinks');
 if(every)every.addEventListener('click',function(){var on=svg.classList.toggle('every');
   var next=every.getAttribute('data-other');every.setAttribute('data-other',every.textContent);every.textContent=next});
+var callbtn=document.getElementById('calllinks');
+if(callbtn)callbtn.addEventListener('click',function(){svg.classList.toggle('nocalls');
+  var next=callbtn.getAttribute('data-other');callbtn.setAttribute('data-other',callbtn.textContent);callbtn.textContent=next});
 var btn=document.getElementById('sortheat'),note=document.getElementById('sortnote');
 btn.addEventListener('click',function(){heatOrder=!heatOrder;place(heatOrder?D.yheat:D.ypage);
   btn.textContent=heatOrder?'back to pages':'sort steps by how often called';note.textContent=heatOrder?'most called first; steps without a number follow':''});
