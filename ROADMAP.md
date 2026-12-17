@@ -10250,3 +10250,21 @@ run time can be explained without a wrapper outside the repo.
 Predictions for the check after the code (`--state-readonly`, one run per project): 0 new / 0 changed /
 0 missing on all three, identities 77 / 13 / 38; run time within the site's own variation (the clocks cost
 microseconds a step). The code hash changes, so the usual verification runs follow the merge.
+
+**Step timing measured (2026-12-16, 256d9fe, clean tree, `--state-readonly`, projects unchanged, 1698 tests
+passed).** As predicted: 0 new / 0 changed / 0 missing on all three, same numbers of states and flows as the
+runs of the same day (the-internet 76 / 92, amfit 20 / 63, saucedemo 21 / 115); every clicked transition has its
+`ms`. What the new block says about where the time goes:
+
+| | run | start page loads | steps | page reads | what repeats most |
+|---|---|---|---|---|---|
+| the-internet | 433 s | 166 s (94 loads) | 261 s (117 steps) | 5 s | `Open "Advanced Shadow DOM"` 7 times, 35 s; `Accessibility Issues` 6 times, 28 s |
+| amfit | 278 s | 81 s (57) | 179 s (168) | 4 s | `Start Workout` 46 times, 48 s, 1.5 s each |
+| saucedemo | 734 s | 107 s (96) | 624 s (585) | 3 s | `Open Menu` 81 times, 112 s, 1.4 s each |
+
+So the time is replays: saucedemo makes 585 step executions for 115 flows, and the hamburger menu alone is 15 %
+of the run. Page reads cost nothing. The-internet's third run of the day took 433 s (576, 372, 433 with the
+same code and result): its slowest single steps were 7 to 11 s (`Accessibility Issues`, `Advanced Shadow DOM`,
+`The Internet: home`), and the same step differs by several seconds between its runs, which is the site, not
+the crawler. Not acted on here: the replays are the lever (the tiered return of 2026-12-15, not built), and
+this block is what a decision on it would be measured against.
