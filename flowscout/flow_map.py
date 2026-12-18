@@ -959,8 +959,9 @@ def _edges(data, lay) -> list[str]:
                 cls += " direct"
             elif s["split"] is not None and cid not in own:
                 cls += " page"
+            ends = "step,store" if kind == "direct" else "step,svc"           # the column its end is in: the end follows the column
             out.append(f'<path class="{cls}" data-a="{s["id"]}" data-b="{_esc(cid)}" data-x1="{x1}" data-x2="{x2}" data-y2="{y2}" '
-                       f'd="{_curve(x1, sy, x2, y2)}"><title>{_esc(s["label"])} → {_esc(cid)}'
+                       f'd="{_curve(x1, sy, x2, y2)}" data-ends="{ends}"><title>{_esc(s["label"])} → {_esc(cid)}'
                        f'{" (the page\'s work or a call other steps make too)" if "page" in cls else ""}</title></path>')
     out += _store_edges(data, lay) + _every_edges(data, lay) + _call_edges(data, lay)
     return out
@@ -1011,10 +1012,10 @@ def _store_edges(data, lay) -> list[str]:
     pairs = [tuple(p) for p in data["pairs"]]
     out = []
 
-    def line(a, b, path, n, said, kind=""):
+    def line(a, b, path, n, said, kind="", ends="svc,store"):
         width = f" w{map_load.edge_step(n, busiest)}" if n is not None else ""
         said = f': {said}{n:,} {load["when"]}' if n is not None else ""
-        out.append(f'<path class="edge pair{kind}{width}" data-a="{_esc(a)}" data-b="{_esc(b)}" d="{path}">'
+        out.append(f'<path class="edge pair{kind}{width}" data-a="{_esc(a)}" data-b="{_esc(b)}" d="{path}" data-ends="{ends}">'
                    f'<title>{_esc(a)} → {_esc(b)}{_esc(said)}</title></path>')
 
     for service, store in pairs + sorted(set(load["edges"]) - set(pairs) if load else ()):
@@ -1026,7 +1027,7 @@ def _store_edges(data, lay) -> list[str]:
         if service not in at_service or queue not in at_store:
             continue
         x2, y2 = at_service[service]
-        line(queue, service, _curve(STORE_X, at_store[queue] + 8, x2, y2 + 8), n, "consumes ", " consume")
+        line(queue, service, _curve(STORE_X, at_store[queue] + 8, x2, y2 + 8), n, "consumes ", " consume", "store,svc")
     return out
 
 
@@ -1041,7 +1042,7 @@ def _every_edges(data, lay) -> list[str]:
                 continue
             x1, x2, y1 = STEP_X + STEP_W, ENTRY_X + 4, lay["centre"][s["id"]]
             out.append(f'<path class="edge every" data-a="{s["id"]}" data-b="{_esc(cid)}" data-x1="{x1}" data-x2="{x2}" '
-                       f'data-y2="{y2}" d="{_curve(x1, y1, x2, y2)}"><title>{_esc(s["label"])} → {_esc(cid)}</title></path>')
+                       f'data-y2="{y2}" d="{_curve(x1, y1, x2, y2)}" data-ends="step,svc"><title>{_esc(s["label"])} → {_esc(cid)}</title></path>')
     return out
 
 
@@ -1359,7 +1360,7 @@ def _data_json(data, lay) -> str:
                 faults[x["component"]][sid] = [state, _cons_text(x["name"], state, 0)]
     slim = {
         "lit": data["lit"], "panel": data["panel"], "faults": faults,
-        "ypage": lay["pos"], "yheat": lay["heat_pos"], "centre": lay["centre"], "stepx": STEP_X,
+        "ypage": lay["pos"], "yheat": lay["heat_pos"], "centre": lay["centre"], "stepx": STEP_X, "width": WIDTH, "storex": STORE_X, "svcx": SVC_X, "svcw": SVC_W,
         "rows": {s["id"]: _row_height(s) for s in data["steps"]},
         "groups": [{"label": g["label"], "members": [{"id": m, "label": by_id[m]["label"]} for m in g["members"]]} for g in data["groups"]],
         "comp_to_group": {m: g["label"] for g in data["groups"] for m in g["members"]},
@@ -1700,6 +1701,35 @@ function place(order){
   all('.edge[data-x1]').forEach(function(e){var id=e.getAttribute('data-a'),y1=order[id]+D.rows[id]/2,x1=+e.getAttribute('data-x1'),x2=+e.getAttribute('data-x2'),y2=+e.getAttribute('data-y2'),m=(x1+x2)/2;
     e.setAttribute('d','M'+x1+','+y1+' C'+m+','+y1+' '+m+','+y2+' '+x2+','+y2)});
 }
+// the width of the page is not a constant: the databases column stands at the right edge of the map block, the services column
+// in the middle of it, and the lines that end in them follow
+var box=document.querySelector('.mapbox'),shifted=-1;
+function curve(x1,y1,x2,y2){var m=(x1+x2)/2;return 'M'+x1+','+y1+' C'+m+','+y1+' '+m+','+y2+' '+x2+','+y2}
+function fit(){
+  var w=Math.max(D.width,Math.floor(box.clientWidth)),dx=w-D.width;
+  if(dx===shifted)return;
+  shifted=dx;
+  var sx=Math.max(0,Math.floor(w/2-D.svcw/2-D.svcx)),by={step:0,svc:sx,store:dx};
+  svg.setAttribute('width',w);svg.setAttribute('viewBox','0 0 '+w+' '+svg.getAttribute('height'));
+  var isStore=function(c){return /^(db|queue):/.test(c||'')},isSvc=function(c){return /^service:/.test(c||'')};
+  var move=function(e,d){if(d)e.setAttribute('transform','translate('+d+',0)');else e.removeAttribute('transform')};
+  all('.comp').forEach(function(e){var c=e.getAttribute('data-comp');if(isStore(c))move(e,dx);else if(isSvc(c))move(e,sx)});
+  all('.outbox').forEach(function(e){var c=e.getAttribute('data-out');if(isStore(c))move(e,dx);else if(isSvc(c))move(e,sx)});
+  all('#critical').forEach(function(e){move(e,sx)});
+  all('.edge.calls').forEach(function(e){move(e,sx)});
+  all('text.col').forEach(function(e){var x=+e.getAttribute('x');if(x===D.storex)move(e,dx);else if(x===D.svcx)move(e,sx)});
+  all('#unreached > text').forEach(function(e){move(e,sx)});
+  all('#unreached rect.frame').forEach(function(e){var x=e.getAttribute('data-x0');if(x===null){x=e.getAttribute('x');e.setAttribute('data-x0',x);e.setAttribute('data-w0',e.getAttribute('width'))}
+    e.setAttribute('x',+x+sx);e.setAttribute('width',+e.getAttribute('data-w0')+dx-sx)});
+  all('.edge[data-ends]').forEach(function(e){
+    var n=e.getAttribute('d').match(/-?\\d+(\\.\\d+)?/g).map(Number),k=e.getAttribute('data-ends').split(',');
+    if(!e.hasAttribute('data-ox1')){e.setAttribute('data-ox1',n[0]);e.setAttribute('data-ox2',n[6])}
+    var x1=+e.getAttribute('data-ox1')+by[k[0]],x2=+e.getAttribute('data-ox2')+by[k[1]];
+    if(e.hasAttribute('data-x2'))e.setAttribute('data-x2',x2);
+    e.setAttribute('d',curve(x1,n[1],x2,n[7]))});
+}
+fit();
+if(window.ResizeObserver)new ResizeObserver(fit).observe(box);else window.addEventListener('resize',fit);
 var every=document.getElementById('everylinks');
 if(every)every.addEventListener('click',function(){var on=svg.classList.toggle('every');
   var next=every.getAttribute('data-other');every.setAttribute('data-other',every.textContent);every.textContent=next});

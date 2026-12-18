@@ -6,7 +6,7 @@ import re
 import pytest
 
 from flowscout import flow_map, heat, map_load
-from tests.test_flow_map import page, split_run  # noqa: F401
+from tests.test_flow_map import fixture_run, page, split_run  # noqa: F401
 from tests.test_map_load import GATEWAY, heat_file, split
 
 
@@ -173,4 +173,71 @@ def test_in_the_browser_a_selection_rewrites_the_related_boxes_and_a_deselect_re
     assert texts(pg) == before and title("service:product-catalog") == default
     assert pg.query_selector_all("[data-was]") == []
     assert not errors
+    pg.close()
+
+
+def test_in_the_browser_the_databases_column_stands_at_the_right_edge_of_the_map_block_at_any_width(page, tmp_path):
+    out = tmp_path / "m.html"
+    flow_map.write(out, [("r", split_run(), "d")], heat_file=heat_file(tmp_path, sections=WITH_PAIRS))
+    pg = page[0].context.browser.new_page(viewport={"width": 1560, "height": 900})
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(out.as_uri())
+    probe = """() => { const box = document.querySelector('.mapbox').getBoundingClientRect(), svg = document.getElementById('map'),
+        db = document.querySelector('.comp[data-comp^="db:"]').getBoundingClientRect(),
+        frame = document.querySelector('#unreached rect.frame').getBoundingClientRect(),
+        outs = Array.from(document.querySelectorAll('.outbox[data-out^="db:"], .outbox[data-out^="queue:"]')).map(e => frame.right - e.getBoundingClientRect().right),
+        moved = Array.from(document.querySelectorAll('.comp[data-comp^="db:"], .outbox[data-out^="db:"]')).map(e => e.getAttribute('transform')),
+        dx = +svg.getAttribute('width') - 1140,
+        num = (e, i) => +e.getAttribute('d').match(/-?[\\d.]+/g)[i],
+        ends = Array.from(document.querySelectorAll('.edge[data-ends$=",store"]')).map(e => num(e, 6)),
+        starts = Array.from(document.querySelectorAll('.edge[data-ends^="store"]')).map(e => num(e, 0)),
+        svcends = Array.from(document.querySelectorAll('.edge[data-ends$=",svc"]')).map(e => num(e, 6)),
+        svcstarts = Array.from(document.querySelectorAll('.edge[data-ends^="svc"]')).map(e => num(e, 0)),
+        crit = document.querySelector('#critical > rect').getBoundingClientRect(), mapbox = document.querySelector('.mapbox').getBoundingClientRect(),
+        left = q => { const e = document.querySelector(q); return e ? e.getBoundingClientRect().left : null },
+        cols = {crit: crit.left, comp: left('.comp[data-comp^="service:"]'), out: left('.outbox[data-out^="service:"] rect'), frame: left('#unreached rect.frame'),
+                title: left('#unreached text.out-t'), head: Array.from(document.querySelectorAll('text.col')).find(e => e.textContent === 'Services').getBoundingClientRect().left},
+        sx = Math.round(crit.left - mapbox.left - 1 - 580),
+        arcs = Array.from(document.querySelectorAll('.edge.calls')).map(e => e.getAttribute('transform'));
+        return {cols, outs, moved, sx, svcends, svcstarts, arcs, mid: (crit.left + crit.right) / 2 - (mapbox.left + mapbox.right) / 2, gap: box.right - db.right, frame: box.right - frame.right, dx, ends, starts} }"""
+    for width in (1560, 2200, 1700, 1900):                                   # wider, and narrower again, on the same page
+        pg.set_viewport_size({"width": width, "height": 900})
+        pg.wait_for_function("() => +document.getElementById('map').getAttribute('width') === Math.max(1140, document.querySelector('.mapbox').clientWidth)")
+        got = pg.evaluate(probe)
+        assert 0 <= got["gap"] <= 16 and 0 <= got["frame"] <= 16, (width, got)
+        assert got["outs"] and all(0 <= x <= 12 for x in got["outs"]), (width, got)             # the boxes of the dashed group too
+        assert got["dx"] > 0 and got["ends"] and got["starts"] and all(x == 900 + got["dx"] for x in got["ends"] + got["starts"]), (width, got)
+    pg.set_viewport_size({"width": 2200, "height": 900})
+    pg.wait_for_function("() => +document.getElementById('map').getAttribute('width') === Math.max(1140, document.querySelector('.mapbox').clientWidth) && document.querySelector('.mapbox').clientWidth > 1700")
+    got = pg.evaluate(probe)
+    assert abs(got["mid"] - 0) <= 3, got                                   # the services column is in the middle of the map block
+    assert got["sx"] > 0 and got["svcends"] and got["svcstarts"]
+    assert all(x - got["sx"] in (580, 584, 790) for x in got["svcends"]), got           # the lines from the steps end at the moved column
+    assert all(x - got["sx"] in (786, 790) for x in got["svcstarts"]), got         # the lines to the databases start at its right side
+    cols = got["cols"]
+    assert abs(cols["out"] - cols["crit"]) <= 1.5 and abs(cols["frame"] - (cols["out"] - 10)) <= 1.5 and abs(cols["title"] - cols["out"]) <= 3, cols
+    assert abs(cols["head"] - cols["crit"]) <= 3, cols                                                  # and the column's heading
+    assert got["arcs"] and all(a == f"translate({got['sx']},0)" for a in got["arcs"]), got
+    pg.set_viewport_size({"width": 1000, "height": 900})               # narrower than the map: it scrolls, nothing moves
+    pg.wait_for_function("() => +document.getElementById('map').getAttribute('width') === 1140")
+    got = pg.evaluate(probe)
+    assert got["dx"] == 0 and all(x == 900 for x in got["ends"] + got["starts"]) and got["moved"] == [None] * len(got["moved"]), got
+    assert not errors
+    pg.close()
+
+
+def test_in_the_browser_a_service_box_of_the_column_moves_with_it(page, tmp_path):
+    out = tmp_path / "m.html"
+    flow_map.write(out, [("r", fixture_run(), "d")], heat_file=heat_file(tmp_path, sections=WITH_PAIRS))
+    pg = page[0].context.browser.new_page(viewport={"width": 1560, "height": 900})
+    pg.goto(out.as_uri())
+    left = """() => { const b = e => e.getBoundingClientRect().left, boxes = Array.from(document.querySelectorAll('.comp[data-comp^="service:"] rect:not(.loadbar)')).map(b);
+        return {boxes, width: +document.getElementById('map').getAttribute('width'), box: b(document.querySelector('.mapbox'))} }"""
+    narrow = pg.evaluate(left)
+    assert narrow["boxes"] and len({round(x) for x in narrow["boxes"]}) == 1
+    pg.set_viewport_size({"width": 2200, "height": 900})
+    pg.wait_for_function("() => +document.getElementById('map').getAttribute('width') > 1700")
+    wide = pg.evaluate(left)
+    assert round(wide["boxes"][0] - wide["box"] - 1 + 105) == round(wide["width"] / 2) and len({round(x) for x in wide["boxes"]}) == 1, (narrow, wide)
     pg.close()
