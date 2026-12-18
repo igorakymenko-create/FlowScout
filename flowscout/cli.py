@@ -347,9 +347,10 @@ def _component_kinds(text: str) -> tuple:
     """The kinds besides routes, which are always counted."""
     from . import traffic, traffic_components
     names = [n.strip() for n in text.split(",") if n.strip()]
-    unknown = [n for n in names if n not in ("routes", *traffic_components.KINDS)]
+    unknown = [n for n in names if n not in ("routes", "sessions", *traffic_components.KINDS)]
     if unknown:
-        raise traffic.TrafficError(f"--kinds does not know {unknown[0]!r}: routes, {', '.join(traffic_components.KINDS)}")
+        raise traffic.TrafficError(f"--kinds does not know {unknown[0]!r}: routes, {', '.join(traffic_components.KINDS)}, "
+                                   "sessions")
     return tuple(k for k in traffic_components.KINDS if k in names)
 
 
@@ -378,7 +379,8 @@ def cmd_traffic(args) -> None:
             no_gateway_check=args.no_gateway_check,
             tolerance=args.tolerance, allow_idle=args.allow_idle,
             sampled={"yes": True, "no": False}.get(args.sampled, "unknown"), settle_s=args.settle,
-            kinds=_component_kinds(args.kinds))
+            kinds=_component_kinds(args.kinds), sessions="sessions" in [n.strip() for n in args.kinds.split(",")],
+            routes_from=tuple(args.routes_from or ()), session_attribute=args.session_attribute, max_gap=args.max_gap)
         doc, notes = traffic.read(traffic.Tempo(cfg), opts)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(urlscrub.scrub_doc(doc), indent=1) + "\n", encoding="utf-8")
@@ -393,6 +395,11 @@ def cmd_traffic(args) -> None:
           f"{len(doc['excluded_windows'])} window(s) excluded -> {args.out}", file=sys.stderr)
     for kind, why in doc.get("kinds_missing", {}).items():
         print(f"[flowscout] traffic: {kind}: NOT WRITTEN: {why}", file=sys.stderr)
+    if "sessions" in doc:
+        sec = doc["sessions"]
+        print(f"[flowscout] traffic: sessions: {sec['sessions']} session(s), {len(sec['patterns'])} route pattern(s) counted "
+              f"over {sec['slices']} exact slice(s); {sec['requests_without_session']} of "
+              f"{sec['requests_with_session'] + sec['requests_without_session']} requests carry no session", file=sys.stderr)
     for kind in ("services", "databases", "queues"):
         if kind in doc:
             print(f"[flowscout] traffic: {kind}: {len(doc[kind]['rows'])} counted", file=sys.stderr)
@@ -778,6 +785,13 @@ def build_parser() -> argparse.ArgumentParser:
                            help="whether the backend holds only a sample of the traces")
     p_traffic.add_argument("--kinds", default="routes,services,databases,queues",
                            help="what to count besides the routes, which are always counted (default: all)")
+    p_traffic.add_argument("--routes-from", action="append", metavar="DIR",
+                           help="for --kinds sessions: a crawl or handoff directory whose routes are counted (repeat it); the "
+                                "file records which runs these were, and the map must be built from the same ones")
+    p_traffic.add_argument("--session-attribute", default="session.id",
+                           help="the span attribute that carries the session (default session.id)")
+    p_traffic.add_argument("--max-gap", type=float, default=None, metavar="SECONDS",
+                           help="for --kinds sessions: calls of one walk may be at most this far apart (default: no bound)")
     p_traffic.add_argument("--out", required=True, help="the traffic file to write")
     p_traffic.set_defaults(func=cmd_traffic)
 

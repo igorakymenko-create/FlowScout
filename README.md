@@ -201,6 +201,18 @@ verify quickly — it doesn't replace knowing what to point it at.
   may be counted twice. **Limits:** the copy check and the sample are samples,
   not guarantees; the traffic of other clients during an excluded time is left
   out with it.
+- **Counts how often a route is walked, in sessions** (same command; `--kinds routes,sessions --routes-from DIR`,
+  not in the default kinds). A route's pattern is the own requests of its steps, in order; a session walked it when its
+  requests contain the pattern in order (anything between; `--max-gap SECONDS` bounds the time between two of them). The
+  map shows "walked by N sessions (W times)". The session is the value of `session.id` (`--session-attribute`) on the
+  service's server spans, read by trace search; **every slice is exact or the section is refused**: the spans read must
+  equal the metrics count of the same selector (a second in which Tempo's search is short, because it keeps one part of a
+  trace stored in several blocks, is read from the whole traces). Session ids stay in memory: the file holds counts, and
+  the ids and start times of the runs the patterns came from (the map refuses numbers from other runs). Requests without
+  a session are counted per call (a route whose call has some says "at least"); a route with no request of its own gets
+  no number, with the reason; routes with one pattern are marked as indistinguishable. **Limits:** a session counts on
+  every route it matches; a walk counts only inside the period; the order of requests that start within 5 ms of each other
+  (one page load) is the clock's; in generated load a session is the generator's user, not a visit.
 - **Counts the load of services, databases and queues** (same command; `--kinds
   routes,services,databases,queues`, all by default): requests each service
   handled (checked against the client spans of the services that call it; the
