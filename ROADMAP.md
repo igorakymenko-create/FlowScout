@@ -10828,3 +10828,11 @@ say so. Now done: the services column and the "used by every page" block moved *
 between the two services. Page width and height unchanged (1140 x 1865). Full suite by the hook: 1753 passed. Before / after screenshots (default, `checkout` selected): `D:\Games\Mod\FlowScout-review\service-edges-2026-12-17\layout\`.
 Not changed: the order of the services (reordering to cut crossings stays a later task).
 **Process note (Igor's rule for C5):** the answers to the three C5 questions must not be in a report: the check is whether they are found on the map without help. The report of the live read listed them; the later reports only name where the screenshots are.
+
+**Layout, second and third correction (2026-12-18, code `aad2b43`).** My first move of the columns assumed a fixed page width: the map is 1140 px inside a block that fills the row, so on a wide screen the databases column stood
+in the middle of an empty frame (Igor's screenshot). A first fix (the block shrunk to the map) only moved the empty space to the right of the Routes panel: wrong, reverted before it was committed. Now the page measures the block
+(`ResizeObserver`): the databases column and the frame of the dashed group go to its right edge, the services column (the "used by every page" block, the boxes, the dashed group's service boxes, the heading) to its middle, and the lines
+that end in them and the service arcs follow; narrower than 1140 px the block scrolls as before. Checked in a browser at 1560, 1700, 1900, 2200 and 2400 px and on a live resize; browser tests; 13 of 14 mutants killed at first, the
+survivor (the heading) killed by a stronger assertion. Hook: the first run of this commit was refused by `test_step_timing::test_a_replayed_step_is_counted_each_time_it_runs` (`1 >= 2`), which passed 3 of 3 alone, while I was
+taking screenshots with Chromium on the same machine: one more test that depends on machine load (same open item as `test_page_in_place`); the second run of the whole suite passed (1755). I had told Igor the hook was still running
+when it had finished and refused the commit 5 minutes earlier: not checked, my mistake.
