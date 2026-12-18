@@ -9,6 +9,7 @@ SECTIONS = ("services", "databases", "queues")
 EDGE_SHARES = (0.1, 0.5)            # of the busiest drawn service -> store pair: thin below the first, thick above the second
 NOT_COUNTED = "load not counted"
 NO_CALLS = "no database or queue calls seen"
+NO_PAIRS = "service calls not available: the traffic file has no caller pairs"
 SERVICE_CHARS, STORE_CHARS = 36, 38          # characters of one line in a box of the services / the databases column
 
 
@@ -66,6 +67,93 @@ def _silent(sections: dict, services: set, calling: set) -> set:
     if any("service" not in e for e in out_of):
         return set()
     return services - calling - {"service:" + e["service"] for e in out_of}
+
+
+def _label(caller: str, library: str) -> str:
+    """How a caller outside the application is named: a browser says so (what the file's own library name shows)."""
+    return f"browser ({caller})" if "browser" in library.lower() else caller
+
+
+def service_calls(services: dict, databases: dict | None = None, queues: dict | None = None):
+    """Service -> service calls of the traffic file (plan item 14): the `counted` pairs whose caller and callee are both
+    services of the file (its service rows, and the services it names as the caller of a database or the publisher / consumer of a
+    queue: a consumer has no server spans of its own). A caller that is not one (a browser, a load generator) is OUTSIDE the application:
+    it is named on the callee in words and is no node. None when the file has no `pairs` (an older file). The counts are the
+    file's own; two pairs of the same two services (two libraries) are one edge with their sum."""
+    if "pairs" not in services:
+        return None
+    known = {r["service"] for r in services["rows"]} | {e["service"] for e in services.get("excluded", []) if "service" in e}
+    for r in (databases or {}).get("rows", []):                    # a service the file names as a database caller or a queue
+        known |= set(r.get("callers") or {})                       # publisher / consumer is a service too, with or without
+    for r in (queues or {}).get("rows", []):                       # server spans of its own
+        known |= set(r.get("published") or {}) | set(r.get("consumed") or {})
+    edges: dict = {}
+    external: dict = {}
+    not_drawn: list = []
+    for p in services["pairs"]:
+        if p.get("role") != "counted":
+            continue
+        caller, callee, n = p["caller"], p["callee"], p["count"]
+        if callee not in known or caller == callee:
+            not_drawn.append({"caller": caller, "callee": callee, "count": n,
+                              "why": "the callee is not a service of the file" if callee not in known else "a service calling itself"})
+        elif caller in known:
+            key = ("service:" + caller, "service:" + callee)
+            edges[key] = edges.get(key, 0) + n
+        else:
+            by = external.setdefault("service:" + callee, {})
+            label = _label(caller, p.get("library", ""))
+            by[label] = by.get(label, 0) + n
+    return {"edges": edges, "external": {c: sorted(v.items(), key=lambda kv: (-kv[1], kv[0])) for c, v in external.items()},
+            "not_drawn": not_drawn}
+
+
+def _services_word(n: int) -> str:
+    return f"{n} service{'' if n == 1 else 's'}"
+
+
+def _call_words(calls: dict, comps: dict) -> None:
+    """The words of a box and of its panel for the service calls: how many services it calls and is called by (the counts are
+    services only), the lists sorted by count, and the callers outside the application on a line of their own."""
+    out_of: dict = {}
+    into: dict = {}
+    for (a, b), n in calls["edges"].items():
+        out_of.setdefault(a, []).append((b, n))
+        into.setdefault(b, []).append((a, n))
+    ordered = lambda rows: sorted(rows, key=lambda r: (-r[1], r[0]))      # noqa: E731
+    for cid in comps:
+        if not cid.startswith("service:"):
+            continue
+        calls_to, called_by = ordered(out_of.get(cid, [])), ordered(into.get(cid, []))
+        outside = calls["external"].get(cid, [])
+        said = [x for x in (f"calls {_services_word(len(calls_to))}" if calls_to else "",
+                            f"called by {_services_word(len(called_by))}" if called_by else "") if x]
+        lines = _wrap([", ".join(said)], SERVICE_CHARS) if said else []
+        detail = []
+        if calls_to:
+            detail.append("calls: " + ", ".join(f"{_short(b)} {n:,}" for b, n in calls_to))
+        if called_by:
+            detail.append("called by: " + ", ".join(f"{_short(a)} {n:,}" for a, n in called_by))
+        if outside:
+            text = "from outside the application: " + ", ".join(f"{who} {n:,}" for who, n in outside)
+            lines += _wrap(["from", "outside:", *[f"{who} {n:,}" + ("," if i < len(outside) - 1 else "") for i, (who, n) in enumerate(outside)]],
+                           SERVICE_CHARS)
+            detail.append(text)
+        if said:                                                  # which lines are the summary: a selection replaces them
+            comps[cid]["call_at"] = [len(comps[cid]["lines"]), len(_wrap([", ".join(said)], SERVICE_CHARS))]
+        comps[cid]["lines"] = comps[cid]["lines"] + lines
+        comps[cid]["detail"] = comps[cid]["detail"] + detail
+
+
+def relations(edges: dict) -> dict:
+    """What a selection says on the boxes of the other services (plan item 14): for each service, the services it calls or is called
+    by, and for each of them the words of the relation TO THE SELECTED ONE, with the count: "← called by checkout · 6" on a service
+    the selected one calls, "calls checkout · 20 →" on one that calls it (both lines when both)."""
+    out: dict = {}
+    for (a, b), n in sorted(edges.items()):
+        out.setdefault(a, {}).setdefault(b, []).append(f"← called by {_short(a)} · {n:,}")
+        out.setdefault(b, {}).setdefault(a, []).append(f"calls {_short(b)} · {n:,} →")
+    return {sel: {other: sorted(lines, key=lambda t: not t.startswith("←")) for other, lines in rel.items()} for sel, rel in out.items()}
 
 
 def build(sections: dict, missing: dict, when: str, component_ids: set, paired: set = frozenset()) -> dict:
@@ -169,6 +257,9 @@ def build(sections: dict, missing: dict, when: str, component_ids: set, paired: 
     for cid in silent & set(comps):
         comps[cid]["lines"] = comps[cid]["lines"] + [NO_CALLS]
         comps[cid]["detail"] = comps[cid]["detail"] + [NO_CALLS]
+    calls = service_calls(services, databases, queues)
+    if calls:
+        _call_words(calls, comps)
     outside = []
     for cid in sorted((set(comps) | set(used)) - component_ids):
         load = comps.get(cid, {"lines": [], "share": None})
@@ -179,10 +270,30 @@ def build(sections: dict, missing: dict, when: str, component_ids: set, paired: 
 
     return {"components": comps, "edges": edges, "consumed": consumed, "silent": silent, "outside": outside, "when": when,
             "entry": (services.get("entry") or {}), "missing": dict(missing),
-            "findings": _findings(services, databases, outside, when)}
+            "calls": calls["edges"] if calls else None, "calls_not_drawn": calls["not_drawn"] if calls else [],
+            "findings": _findings(services, databases, outside, when, calls)}
 
 
-def _findings(services: dict, databases: dict, outside: list, when: str) -> list[str]:
+def _widest(calls) -> str:
+    """The service called by the most services: what a fault of it can reach (plan item 14, "can" as agreed)."""
+    into: dict = {}
+    for (a, b), _n in (calls or {"edges": {}})["edges"].items():
+        into.setdefault(b, set()).add(a)
+    if not into:
+        return ""
+    most = max(len(v) for v in into.values())
+    top = sorted(b for b, v in into.items() if len(v) == most)
+    if most < 2:
+        return ""
+    if len(top) == 1:
+        who = sorted(_short(a) for a in into[top[0]])
+        return (f"Widest dependency: {_short(top[0])} is called by {_services_word(most)} ({', '.join(who)}): "
+                f"if it fails, they can lose a dependency.")
+    return (f"Widest dependencies: {', '.join(_short(b) for b in top)} are each called by {_services_word(most)}: "
+            f"if one fails, the services that call it can lose a dependency.")
+
+
+def _findings(services: dict, databases: dict, outside: list, when: str, calls=None) -> list[str]:
     out = []
     entry = set((services.get("entry") or {}).get("services") or [])
     gateway = (services.get("entry") or {}).get("gateway")
@@ -213,6 +324,9 @@ def _findings(services: dict, databases: dict, outside: list, when: str) -> list
         if uncounted:
             text += f" Not counted: {', '.join(uncounted)}."
         out.append(text)
+    widest = _widest(calls)
+    if widest:
+        out.append(widest)
     lost = services.get("unresolved") or []
     if lost:                                  # said, not dropped: calls the file could not attribute to a service
         top = sorted(lost, key=lambda u: (-u["count"], u["caller"], u["target"]))[:3]

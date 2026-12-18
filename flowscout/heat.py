@@ -278,6 +278,11 @@ def load_heat_file(path) -> HeatFile:
                 not isinstance(r, dict) or not isinstance(r.get(key), str) or not isinstance(r.get("count"), int)
                 for r in section["rows"]):
             raise HeatFileError(f'"{name}" must be an object with "rows" of {{{key}, count}}')
+        pairs = section.get("pairs") if name == "services" else None
+        if name == "services" and "pairs" in section and (not isinstance(pairs, list) or any(
+                not isinstance(p, dict) or not isinstance(p.get("caller"), str) or not isinstance(p.get("callee"), str)
+                or not isinstance(p.get("count"), int) or not isinstance(p.get("role"), str) for p in pairs)):
+            raise HeatFileError('"services.pairs" must be a list of {caller, callee, count, role}')
         heat.components[name] = section
     missing = doc.get("kinds_missing")
     heat.kinds_missing = dict(missing) if isinstance(missing, dict) else {}

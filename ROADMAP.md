@@ -10694,3 +10694,145 @@ reading artefact of the old waiting is not shown, since no run of the old code w
 in one run and not in another (a handler that is attached a moment later, or a hydration that finishes at different times, are guesses, not findings). Not
 acted on: the check presses again after 700 ms and says so, which is what a visitor would do. A real visitor reaches the switcher later than 300 ms, so this run does
 not show that visitors lose clicks.
+
+**Verification after PR #36 (2026-12-17): baselines checked, no rebase, at merge commit 863d1ee.** Code hash of `main` 3cdaba4c029f against
+4886bdf1e560 in all three baselines. From a clean worktree of `main`, `--state-readonly`, byte copies of the projects first (three runs in parallel):
+the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows; locale check 0 failed, 0 of 4
+switcher clicks needed a second press: `click_ms` 288, 266, 310, 268, URL change 233 to 296 ms after the press). `projects/` unchanged (state.json
+byte-identical to the copies). One run with no second press says nothing about the rate (the three runs of the branch gave 0, 0 and 3 of 4).
+
+### Service → service calls on the map (plan item 14): Part A, in writing before any code (2026-12-17)
+
+Read before writing: the saved C3 file with pairs (`FlowScout-review/callers-2026-12-17/c3_new_code3.json`: 26 `counted`, 3 `database`, 1 `nested library`, 2
+`unresolved` pairs; the file of the accepted map, `accepted-maps/otel-demo-c7/traffic/c3c.json`, is older and has no `pairs`), the accepted map
+(`map_c7.png`) and the map code (`flow_map._layout`, `_store_edges`, `map_load.edge_step`). Nothing is built.
+
+**A1. Which pairs become edges.** As proposed: `counted` pairs whose caller and callee are both services of the file. Not drawn as service edges: `database` (already service → database), queue
+traffic (already producer → queue → consumer), `nested library` (the same call seen by a second library of the caller), `unresolved` (stays the text line on the
+map; the file's total of unresolved calls is kept). Nothing else should be drawn. Two `counted` pairs with the same caller and callee (two libraries) are one edge with their sum; the saved C3 file has none, and a test
+checks every drawn edge against the file's per-callee `callers` totals, which the traffic reader computed itself (B1).
+
+**A2. The gateway and the browser.** "Service" is decided by the file, not by a name: a caller that is not a service row of the file (no server spans counted in the application) is **outside**.
+In C3 these are `frontend-web` (the browser SDK) and `load-generator`. Outside callers are **not nodes and not edges**; they are words on the callee: the
+gateway's box already says "entry - all browser traffic passes through it" and gets one more line, "from outside the application: frontend-web 4,560, load-generator 495", and the same in the
+panel (for `flagd`: "from outside: load-generator 61"). The map therefore never suggests that a browser is a service, and the load generator is named as what the file says it is (a caller
+that is not a service), not as "demo traffic" (the file does not say that). The gateway itself is an ordinary service: `frontend-proxy → frontend 7,339`,
+`→ image-provider 2,682`, `→ flagd 410` are edges, its box keeps its entry mark.
+
+**A3. Readability.** Proposal: the layer is **on by default but light** (thin lines, 35 % opacity, drawn behind the step lines' end points), arcs on the right of the services column, in the gutter
+before the databases column (bulge grows with the distance between the two boxes, capped). **Selecting a component** (click, as today) draws its edges dark with counts on them and dims the rest; a
+button "hide service calls" switches the layer off (as the "used by every page" lines already switch). Width: three steps by count, thin / medium / thick, arrows at the callee. **The scale is the layer's own**:
+shares 0.1 and 0.5 of the busiest service edge (the existing rule, `EDGE_SHARES`), with its own legend line ("line from a service to a service: thin under N, medium up to M, thick above, in 12 min"), because
+the database scale (busiest 3,968) and the service scale (busiest 7,339) differ, and one shared scale would draw almost every service call thick or the database lines thin. Default on is a proposal: the point of the
+task is that the architecture is visible; the first render decides it, and I will show it before the tests are fixed. Risk I see: the gutter is 40 px wide and 23 arcs plus the store lines share it. If it is a tangle in the render, the fallback is
+default off with the words always on (A4), not widening the gutter (that moves the databases column, which the operator knows).
+
+**A4. Words first.** Yes, both. The box gets one short line at the end of its words, "calls 4 services, called by 2" (omitted when both are 0; "calls 0" is not said for a leaf), and the panel lists "calls: cart 698, currency 506, ..." and "called by: frontend 2,644, ..." sorted by count
+and then by name, with the outside callers on a line of their own ("from outside the application: ..."). The box line counts services only, the outside callers are not in it. A service the file counted with no pair is not given "calls 0": it says nothing.
+
+**A5. Layout.** No reordering in this task. The services keep the order the barycentre of the steps gives (the operator knows it, C7); the edges go where the boxes are. The layout moves nothing except that a box with the new line is one text line
+taller (12 px, like the entry and load lines), so the boxes below it move down by that much; I will state the exact shift in the result. Reordering the services to cut crossings is a later task (record, not built).
+
+**A6. Prediction (C3 file with pairs, runs of `accepted-maps/otel-demo-c7`).**
+- **23 service edges** (26 `counted` pairs minus `frontend-web → frontend-proxy`, `load-generator → frontend-proxy`, `load-generator → flagd`, which are outside callers).
+- Busiest edge: **frontend-proxy → frontend, 7,339** (thick; the only one). Medium (737 to 3,669): frontend → product-catalog 3,261; frontend-proxy → image-provider 2,682; cart → flagd 1,057; frontend → cart 1,007; frontend → currency 737. The other 17 are thin.
+- Per service, `calls N / called by M`: frontend calls 7 (ad, cart, checkout, currency, product-catalog, recommendation, shipping) and is called by 1; checkout calls 7 (cart, currency, email, flagd, payment, product-catalog, shipping); flagd calls 0 and is called by 6 (ad, cart, checkout, fraud-detection, frontend-proxy, payment; load-generator is outside and not counted); product-catalog is called by 3 (checkout, frontend, recommendation).
+- B3 Key finding: the widest dependency is **flagd, called by 6 services** (7 with the outside load-generator, which is not counted), then product-catalog (3) and cart (2: checkout, frontend). Wording with "can": "flagd is called by 6 services: if it fails, they can lose a dependency".
+- A map redrawn from the same runs and the same traffic file with the code of `main` and of this branch is identical except: the new edges, the box line, the panel lines, the outside-callers line, the legend line, the Key finding, the sentence "Service-to-service calls are not drawn" in "What this map does not show" (it becomes false and is replaced), and the 12 px shift of the boxes below a box that got the new line. No step, no number, no existing text otherwise.
+- A file without `pairs` (c3c.json): no edges, the map says "service calls not available: the traffic file has no caller pairs" (B2), everything else unchanged.
+
+**B1** accepted as above (counts only from the file, test against the file). **B2** accepted; the gate is the presence of `pairs`. **B3** accepted: counts the callers that are services; the outside callers are said in the box, not counted in "N services".
+**B4** (blast weighting by edges) is recorded here as a later task, not built; so is reordering the services to cut crossings.
+
+Questions for the reviewer: (1) outside callers as words, not nodes (A2): agreed? (2) the layer's own width scale with its own legend line (A3) rather than the database scale: agreed? (3) default on and light, decided by the first render (A3): agreed? (4) the box line and the panel lists (A4): agreed? (5) the sentence "Service-to-service calls are not drawn" is replaced: agreed?
+
+### Service → service calls on the map: built, checked against `main` and without pairs (2026-12-17, code `ace43cc`)
+
+**First render, and what it showed.** A prediction and my code disagreed: the first render drew 22 edges and called `fraud-detection` an outside caller ("from outside: ...
+fraud-detection 1") and `flagd` "called by 5". Cause: my set of "services of the file" was the service rows only, and `fraud-detection` has no server-span row (it only consumes
+the queue). A service the file names as a database caller or a queue publisher / consumer is a service too; after the fix: 23 edges, 1 thick / 5 medium / 17 thin, `flagd` called by 6,
+`checkout` calls 7, as predicted. The first arrowheads grew with the stroke width (fixed: `markerUnits="userSpaceOnUse"`). **Igor's verdict on the first render:** layer on and light by
+default, the selection words as built. The default view is a dense bundle in the narrow gutter right of the service boxes (borderline); it reads by selection, by the words in the boxes and
+by the panel. Reordering the services to cut crossings stays a later task.
+
+**Added by the reviewer after the first render: a selection changes the words.** The selected service keeps its summary line; a service it calls shows `← called by <selected> · n`, one
+that calls it `calls <selected> · n →` (both on one line, `;` between, when both: no such pair in the C3 data, so only a test shows it, and a long line may leave the box by a few
+characters); the tooltip of a related service starts with the same words; an unrelated service keeps its line and is dimmed; a second click restores everything. The boxes of the
+dashed "seen in production" group get the tooltip words but not the line (their lines are re-wrapped and the summary's place is lost there).
+**Also changed, asked for by Igor: the tooltip line of a component per run ("touched by N flow(s), unknown U, not touched M").** `unknown` is a flow in which no step touched the component
+and at least one step was not read completely, so "not touched" cannot be said (blast's third group). Zero counts are now not said, and the rest is in words: "touched by 1 flow(s), not
+touched by 1 flow(s)", "5 could not be judged (a step of them was not read completely)", "touched by no flow". This changes the wording of a tooltip line, not a number.
+
+**Tests:** 14 in `tests/test_service_edges.py` (the pair → edge choice per role, the sum of two libraries, a service known only as a database caller or a queue publisher, outside callers
+and the browser label, every drawn edge equals the file's own count and nothing else is drawn, box and panel words, legend, the B2 message, no traffic file, the Key finding with "can",
+the loader's refusal of malformed pairs, the relation words, the zero-count tooltip, and a browser test of select / dim / rewrite / restore). Mutants: 18 of 18 killed (two survived the
+first test and were killed after it was strengthened: the neighbours stay undimmed, the selected edges are marked and the others dimmed). One mutation run was interrupted and left a mutant
+in the source; the failing browser test showed it, it was restored and the diff checked. Full suite by the hook: 1753 passed.
+
+**C2, identity (map of `accepted-maps/otel-demo-c7` runs + the C3 file with pairs, `main` 863d1ee against this branch).** The 14 step groups are byte-identical. Every text of the `main` map is
+in the new map except: the sentence "Service-to-service calls are not drawn (they need the parent span of each call)" (replaced as agreed), the tooltips of 12 components (they now carry the
+new lines, and the blast line in the new words), and the page data (`call_rel` added). New elements only: the 23 edges and their tooltips, the arrow marker, the box lines ("calls N services,
+called by M", "from outside: ..."), the legend line, the button, the Key finding, the layer note. The map is 216 px taller (1649 → 1865): the boxes got lines. **The file without pairs
+(`c3c.json`):** the same height (1631), no edge, no button, the hint "service calls not available: the traffic file has no caller pairs" and the layer note says the same; the only other
+difference is the tooltip wording above.
+
+### Service → service calls: the live read, expectations written BEFORE the run (2026-12-17)
+
+Code of `ace43cc`. Demo started from the stopped containers (infrastructure first, then the services, then `frontend` and `frontend-proxy`, the load generator last), 22 flags off
+(`flowscout flags`), `flagd-ui` stopped, `check_store.py` with only `tempo` up after every Tempo stop, `--no-state` for any FlowScout run, all containers stopped at the end, Docker Desktop last.
+One `flowscout traffic` read of a clean 12-minute window with the load generator on for about 8 minutes before it; nothing else of mine on the demo in it.
+- The file has `read_options` (service `frontend`, the window, the URL, the options given) and the map shows them in its header: the open check of `map-inputs`.
+- The file has `services.pairs`; the map draws one edge for every (caller, callee) of its `counted` pairs whose two ends are services of the file, with the pairs' own sums, and nothing else: a script compares the
+  edge tooltips with the pairs, equal or the run is not accepted.
+- About 23 edges as in the stored window; `frontend-proxy → frontend` the thickest. The edges that can be missing in a window: `ad → flagd`, `fraud-detection → flagd`, `checkout → flagd` (1 call each in the stored
+  window; the live window of this morning had none for `ad` and `fraud-detection`). `frontend-proxy` says "from outside: load-generator N" and no browser line (no browser SDK sends traces in this demo setup).
+- `flagd` is the widest dependency (called by 5 or 6), as long as the 3 rare callers are in the sample; a different widest service would be a surprise and would be reported.
+- Answers to Igor's three questions, from the box lines and panels: `checkout` calls `currency`, `cart`, `shipping`, `product-catalog`, `email`, `payment` (and `flagd` when its one call is in the window); `product-catalog` is called
+  by `frontend`, `recommendation`, `checkout`; if `cart` fails, `frontend` and `checkout` lose a dependency directly.
+
+### Service → service calls: live read, results (2026-12-17 / 18, code `ace43cc`)
+
+**The first window was not a result.** Demo started from stopped, 22 flags off (`flowscout flags`, `run_notes.json`), `flagd-ui` stopped, `check_store.py` OK before, load generator started 01:53:08Z.
+The read of 02:02-02:14Z found 9 services and 2573 requests (the stored C3 window: 14 and 7339): `product-catalog`, `checkout` and others had no spans in it. `checkout` restarted at 02:14:55Z and
+`product-catalog` at 02:17:28Z, and the latter logged `traces export: processor export timeout` in the window. A slow demo is not a result: the file is kept as `live_read_unhealthy_window.json`, not used, not tuned around.
+**The second window, 02:22:00-02:34:00Z** (no restart after 02:17:28Z, no export timeout in the log of `product-catalog` in the 20 minutes before the read, read at 02:39Z): `live/live_read.json`,
+7222 requests of `frontend`, 15 services counted, 2 databases, 1 queue.
+- **`read_options` is written and shown on the map** (service `frontend`, gateway "not checked (--no-gateway-check)", tolerance 0.02, settle 120 s, kinds, 0 windows given; the header says "service frontend), period 2026-12-18T02:22:00Z to ..." and
+  "NOT CHECKED AGAINST A GATEWAY"). The open check of `map-inputs` is closed.
+- **Edges equal the read's pairs: 21 of 21, exactly** (`verify_edges.py` takes the `counted` pairs of the file whose two ends are services of the file, sums them per pair, and compares with the 21 edge tooltips: equal; nothing else is drawn).
+  1 thick (`frontend-proxy → frontend` 7,222), 4 medium (`frontend → product-catalog` 3,212; `frontend-proxy → image-provider` 2,722; `cart → flagd` 1,016; `frontend → cart` 975), 16 thin.
+- **Misses against my written expectations:** (1) about 23 edges: 21. `ad → flagd` and `fraud-detection → flagd` are absent, which I had named as possible (rare callers, 1 call each in the stored window); `payment → flagd` 3 and `checkout → flagd` 1 are in.
+  (2) "`flagd` called by 5 or 6": **4** (`cart`, `checkout`, `frontend-proxy`, `payment`), the same consequence; the Key finding names it correctly ("flagd is called by 4 services ... can lose a dependency"), and the stored window's 6 stands for that window.
+  (3) **"no browser line": wrong.** The load generator drives a browser, so `frontend-web` sends traces: `frontend-proxy` says "from outside: browser (frontend-web) 4,577, load-generator 478", `flagd` "from outside: load-generator 69".
+  The label "browser (frontend-web)" is what a reader needs there, as Igor asked.
+- Answers to the three questions from this live map: `checkout` calls `currency` 51, `cart` 38, `shipping` 38, `product-catalog` 32, `email` 19, `payment` 19 and `flagd` 1 (7 services, called by `frontend` 19); `product-catalog` is called by `frontend` 3,212,
+  `recommendation` 648, `checkout` 32; if `cart` fails, `frontend` (975) and `checkout` (38) lose a dependency directly.
+- Screenshots: `D:\Games\Mod\FlowScout-review\service-edges-2026-12-17\live\` (`live_default.png`, `live_checkout_selected.png`, `live_product-catalog_selected.png`, `live_cart_selected.png`; the map `map_live.html`).
+  The runs behind the steps are those of the accepted map, not of this demo run.
+- **Store check:** all containers stopped, `tempo` last; started alone, `check_store.py`: "store OK: the known window counts as recorded"; stopped; Docker Desktop stopped. No FlowScout run on the demo besides `traffic` (read only, no state).
+
+**Accepted map updated.** `accepted-maps/otel-demo-c7/traffic/c3_pairs.json` (the C3 file with pairs, sha256 96ff150f...) and `map_c7_calls.html` are in the folder; `MANIFEST.md` has the new row, the options and the map command.
+**Open from the acceptance (C1-C6):** C1 tests, C2 identity, C3 live, C4 mutants, C5 map: done above; C6 Igor's check with the three questions: screenshots sent.
+
+**Later tasks (recorded, not built):** B4, weighting the blast radius by service edges; reordering the services to cut the crossings of the default view; the summary line of the dashed "seen in production" boxes does not
+change on a selection.
+
+**Igor's two step issues, not part of this branch (a separate small task, design first):** (1) every step click opens a step panel (what it does, services touched, requests, fault verdicts), a second click deselects, like
+services; today only a collapsed group opens a panel. (2) the wording "loads page data only (no own action)" of a step whose requests are linked to `cart`, and the question whether a read whose query value the step changed is the step's own action.
+
+### Service → service calls: the layout change of Igor's earlier review (2026-12-18, code `b389162`)
+
+**Not done and not reported before this round (my miss):** the review asked to move the services column toward the centre and the databases column to the right edge, to give the service arcs room. I built the arcs without it and did not
+say so. Now done: the services column and the "used by every page" block moved **70 px to the left** (x 650 → 580; they were 146 px from the steps column, now 76 px: the step lines are shorter); the databases and queues column was
+**already at the right edge** (x 900-1130 of a page 1140 wide) and does not move; the gutter between the two columns grows **from 40 to 110 px**; the arcs may bulge up to 90 px (was 48) and the bulge grows with the distance
+between the two services. Page width and height unchanged (1140 x 1865). Full suite by the hook: 1753 passed. Before / after screenshots (default, `checkout` selected): `D:\Games\Mod\FlowScout-review\service-edges-2026-12-17\layout\`.
+Not changed: the order of the services (reordering to cut crossings stays a later task).
+**Process note (Igor's rule for C5):** the answers to the three C5 questions must not be in a report: the check is whether they are found on the map without help. The report of the live read listed them; the later reports only name where the screenshots are.
+
+**Layout, second and third correction (2026-12-18, code `aad2b43`).** My first move of the columns assumed a fixed page width: the map is 1140 px inside a block that fills the row, so on a wide screen the databases column stood
+in the middle of an empty frame (Igor's screenshot). A first fix (the block shrunk to the map) only moved the empty space to the right of the Routes panel: wrong, reverted before it was committed. Now the page measures the block
+(`ResizeObserver`): the databases column and the frame of the dashed group go to its right edge, the services column (the "used by every page" block, the boxes, the dashed group's service boxes, the heading) to its middle, and the lines
+that end in them and the service arcs follow; narrower than 1140 px the block scrolls as before. Checked in a browser at 1560, 1700, 1900, 2200 and 2400 px and on a live resize; browser tests; 13 of 14 mutants killed at first, the
+survivor (the heading) killed by a stronger assertion. Hook: the first run of this commit was refused by `test_step_timing::test_a_replayed_step_is_counted_each_time_it_runs` (`1 >= 2`), which passed 3 of 3 alone, while I was
+taking screenshots with Chromium on the same machine: one more test that depends on machine load (same open item as `test_page_in_place`); the second run of the whole suite passed (1755). I had told Igor the hook was still running
+when it had finished and refused the commit 5 minutes earlier: not checked, my mistake.
