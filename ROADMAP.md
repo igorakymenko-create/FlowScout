@@ -10841,3 +10841,43 @@ when it had finished and refused the commit 5 minutes earlier: not checked, my m
 `--state-readonly`, byte copies of the projects first (three runs in parallel): the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows; locale check 0 failed, 0 of 4
 switcher clicks needed a second press: `click_ms` 233, 399, 265, 323, URL change 219 to 250 ms after the press; one run says nothing about the rate). `projects/` unchanged (byte-identical to the copies). The amfit config and
 `.env.local` were copied into the worktree unread and deleted afterwards.
+
+### Step panels and the "no own action" wording: design in writing, before any code (2026-12-18, branch `step-panels` from `main` b224bcc)
+
+Igor's two issues: (1) only the collapsed currency step opens a panel when clicked; (2) the currency step says "loads page data only (no own action)" yet its footprint is linked to `cart`. First commit of the branch is the
+post-merge line (it is `3e269af` here, `4a96dbb` before the cherry-pick; the content is the same). Nothing below is built.
+
+**What I read (accepted map, `accepted-maps/otel-demo-c7` runs + the C3 file with pairs).** The two currency steps (`s6` `Select "ISK" in "dropdown"`, `s7` `Select "ZAR" in "dropdown"`, one flow each; the AUD one is blocked and not on the map) record
+**2 requests each: `GET /api/cart` and `GET /api/recommendations`** (status 200). Their footprint: `cart`, `currency`, `flagd`, `frontend`, `frontend-proxy`, `image-provider`, `product-catalog`, `recommendation`, postgresql, redis. So "linked to
+`cart`" is true: the step does cause cart reads. The card says "(no own action)" because `heat.is_own` says a step's own call is a mutating one or a read of ONE object (a route with a parameter); `/api/cart` and `/api/recommendations` are lists, so
+both are the page's work and the step gets no number. The sentence is a statement about a number rule, not about what happened: the wording is wrong for a step that does cause requests. Three steps have it: `s2` `Open "Go to Shopping Cart"`
+(1 request: `GET /api/recommendations`), `s6`, `s7`. **The crawler records no query string, by design** (`api_calls.py`: "never a query string, never a body"), so the run cannot say whether these reads carry the chosen currency. I assume the demo
+frontend sends `currencyCode=ZAR` with `/api/cart` and `/api/recommendations` (the footprint with `cart` and `currency` fits); **this is not verified**: the demo's frontend source is not at hand.
+
+**Part 1: the step panel.** A click on any step selects it; a second click on the same step, or a click on another selection, clears it, like a service. Selected: the step is marked, the components it touches stay lit and the rest dims, its lines are marked
+(the `dimTo` the routes already use, with the step's own components). The panel shows, in this order:
+1. **Action**: the full label, the page (its URL pattern), the state of the observation (observed / no request / no data, with the reason the card already gives); a collapsed group says "one of: ..." with its members (today's group panel, kept as a section).
+2. **Requests it causes**, by path template, one per line: `GET /api/cart` with the traffic file's count of that route when the file has it ("655 calls of the route in 12 min, from every step and every caller") and the role it has for this step: "its number", or "a read of the page (shared with N steps): no number". A call the file does not have says so.
+3. **Services touched** (the footprint), as a list of the components; the databases and queues too; each name selects that component when clicked. When the footprint is split by call, the components of each request are under it.
+4. **The production number** (the existing sentence: "called N times ..." or the reason there is none).
+5. **Fault verdicts**: per experiment, the state of this step ("broken", "degraded", ...) and the component stopped; none run: "not fault-tested: no fault experiment in these runs".
+6. **Where it was seen**: the run and its flow ids.
+Data: one slim object per step in the page data (`D.step_panel`), built in Python from what `build` already holds (`components`, `calls`, `page_calls`, `heat`, `split`, `flows`, `choice`) and from the experiments; no new reading of the runs.
+**Predicted, on the accepted map (14 steps, 0 fault experiments):** all 14 open a panel, a second click closes it (panel back to the hint text), a click on another step moves the selection; `s0`/`s1`/`s3` (no request) say "no request to the backend" with
+no requests and no services; `s2` lists 1 request and 6 components; `s6` and `s7` list 2 requests and 10 components each, with the group note; `s12` lists 7 requests (two `POST /flagservice/...` the file does not have); every step says "not fault-tested".
+A service click still opens the service panel and clears the step. The rest of the page (numbers, lines, boxes) is byte-identical to today's map except what Part 2 changes.
+
+**Part 2: the wording, and the rule.**
+*Wording (no rule change, no new data).* "loads page data only (no own action)" is replaced by what is recorded: **"its N request(s) are reads of the page: no number of its own"** (`s2`: 1, `s6`/`s7`: 2) and the tooltip keeps the names. Applies where the step has requests and none is its own; the other texts
+("no data", "no production data for its own action", "called N times") stay. **Predicted effect on the heat numbers: none.** The 14 step numbers are byte-identical before and after; only the card text of `s2`, `s6`, `s7` changes.
+
+*The proposed rule change (needs one new boolean in the run): a read whose query VALUE the step changed is the step's own action.* What it needs: at capture time, for a **choice action** (a `<select>` option; `replay_meta.selectValue` is known and is public data), the recorder compares in memory each recorded request's query values with the
+chosen value (case-insensitive, whole value) and stores **one boolean per call entry, `carries_choice`**; the value and the query are not stored (the "never a query string" rule holds). Old runs have no flag: they keep the wording above. With the flag, the card says "its 2 requests carry the selected value (...)": what the step really did.
+*Does it give the step a heat number? It should not.* If `carries_choice` made `/api/cart` the step's own call, `s6` and `s7` would show **"called 655 times in 12 min", same API as 6 other steps** (the file's count of `GET /api/cart`, all callers: `GET /api/recommendations` has 661 and 11 steps, so `/api/cart`, used by 7 steps, would win the tie-break), and
+**the Key finding "Most frequent action among the steps" would change** from `GET /api/products/[productId]`, 318, to `GET /api/cart`, 655, "made by 2 steps": false, because 655 is every cart read of every page, not the currency changes. The traffic file counts routes, not query values, so it cannot separate the reads a currency change causes from the others.
+That is exactly what the own-call rule is for (a read of a list is the page's work). **Recommendation: do the wording and the flag (so the card can say the reads carry the choice) and keep such a read out of the step's number; record it in the card as "no number: the file counts these reads together with every other cart view".** The other choice (give the number) is listed
+here with its predicted damage (above) for the reviewer to decide, not built.
+**Verification once it is built:** unit tests (the flag per call: a matching value, a different case, a substring that is not the whole value, a request without the value, a non-choice action gets none, nothing but the boolean stored), mutants on the new branches, the identity check of the map before/after (only `s2`, `s6`, `s7` card texts and the new panel data differ), and one live capture on the
+local demo (flags off, `--no-state`): the 2 reads of a currency change DO carry the selected value, which turns my assumption into a fact or refutes it (prediction: both `GET /api/cart` and `GET /api/recommendations` carry it).
+
+**Questions for the reviewer:** (1) the panel contents and order as above; (2) the wording replacement, and keeping the heat number out (recommended) rather than giving the currency steps 655; (3) a stored boolean `carries_choice` for choice actions only: acceptable under the "never a query string" rule; (4) a group of collapsed options keeps its member list as a section of the step panel.
