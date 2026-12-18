@@ -10819,3 +10819,12 @@ change on a selection.
 
 **Igor's two step issues, not part of this branch (a separate small task, design first):** (1) every step click opens a step panel (what it does, services touched, requests, fault verdicts), a second click deselects, like
 services; today only a collapsed group opens a panel. (2) the wording "loads page data only (no own action)" of a step whose requests are linked to `cart`, and the question whether a read whose query value the step changed is the step's own action.
+
+### Service → service calls: the layout change of Igor's earlier review (2026-12-18, code `b389162`)
+
+**Not done and not reported before this round (my miss):** the review asked to move the services column toward the centre and the databases column to the right edge, to give the service arcs room. I built the arcs without it and did not
+say so. Now done: the services column and the "used by every page" block moved **70 px to the left** (x 650 → 580; they were 146 px from the steps column, now 76 px: the step lines are shorter); the databases and queues column was
+**already at the right edge** (x 900-1130 of a page 1140 wide) and does not move; the gutter between the two columns grows **from 40 to 110 px**; the arcs may bulge up to 90 px (was 48) and the bulge grows with the distance
+between the two services. Page width and height unchanged (1140 x 1865). Full suite by the hook: 1753 passed. Before / after screenshots (default, `checkout` selected): `D:\Games\Mod\FlowScout-review\service-edges-2026-12-17\layout\`.
+Not changed: the order of the services (reordering to cut crossings stays a later task).
+**Process note (Igor's rule for C5):** the answers to the three C5 questions must not be in a report: the check is whether they are found on the map without help. The report of the live read listed them; the later reports only name where the screenshots are.
