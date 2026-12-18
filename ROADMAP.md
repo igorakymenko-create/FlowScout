@@ -10836,3 +10836,8 @@ that end in them and the service arcs follow; narrower than 1140 px the block sc
 survivor (the heading) killed by a stronger assertion. Hook: the first run of this commit was refused by `test_step_timing::test_a_replayed_step_is_counted_each_time_it_runs` (`1 >= 2`), which passed 3 of 3 alone, while I was
 taking screenshots with Chromium on the same machine: one more test that depends on machine load (same open item as `test_page_in_place`); the second run of the whole suite passed (1755). I had told Igor the hook was still running
 when it had finished and refused the commit 5 minutes earlier: not checked, my mistake.
+
+**Baselines checked, no rebase, at merge commit b224bcc (PR #37, service → service calls on the map).** The code hash of `main` is 5fdfbe670d1d against 4886bdf1e560 in all three baselines. From a clean worktree of `main`,
+`--state-readonly`, byte copies of the projects first (three runs in parallel): the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows; locale check 0 failed, 0 of 4
+switcher clicks needed a second press: `click_ms` 233, 399, 265, 323, URL change 219 to 250 ms after the press; one run says nothing about the rate). `projects/` unchanged (byte-identical to the copies). The amfit config and
+`.env.local` were copied into the worktree unread and deleted afterwards.
