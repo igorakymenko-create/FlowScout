@@ -119,7 +119,7 @@ ROW, ROW_TALL, LINE = 30, 58, 15
 LOAD_LINE, BAR, BAR_MIN = 12, 6, 3          # the words and the bar of a component's load
 GAP, MARK = 20, 32                        # between component boxes; the two lines of a fault test inside one
 STEP_X, STEP_W = 34, 470                  # the 34 px on the left are for the route numbers
-ENTRY_X, SVC_X, SVC_W = 650, 650, 210
+ENTRY_X, SVC_X, SVC_W = 580, 580, 210
 STORE_X, STORE_W = 900, 230
 WIDTH = 1140
 
@@ -977,7 +977,7 @@ def _service_anchors(lay) -> dict:
             **{c: (SVC_X + SVC_W - 4, y) for c, y in lay["crit_y"].items() if c.startswith("service:")}}
 
 
-CALL_BULGE_MAX = 48                     # the arcs of service calls bulge into the gutter before the databases column
+CALL_BULGE_MAX = 90                     # the arcs of service calls bulge into the gutter before the databases column
 
 
 def _call_edges(data, lay) -> list[str]:
@@ -994,7 +994,7 @@ def _call_edges(data, lay) -> list[str]:
         if a not in at or b not in at:
             continue
         (x1, y1), (x2, y2) = at[a], at[b]
-        bulge = min(CALL_BULGE_MAX, 10 + abs(y2 - y1) * 0.06)
+        bulge = min(CALL_BULGE_MAX, 12 + abs(y2 - y1) * 0.08)
         path = f"M{x1},{y1} C{x1 + bulge:.0f},{y1} {x2 + bulge:.0f},{y2} {x2 + 2},{y2}"
         out.append(f'<path class="edge calls w{map_load.edge_step(n, busiest)}" data-a="{_esc(a)}" data-b="{_esc(b)}" d="{path}" '
                    f'marker-end="url(#arrow)"><title>{_esc(a)} calls {_esc(b)}: {n:,} {_esc(load["when"])}</title></path>')
