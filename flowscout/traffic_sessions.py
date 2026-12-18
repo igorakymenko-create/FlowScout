@@ -38,6 +38,10 @@ SESSION_CHECK = ("every slice: the spans read (by their start time) are as many 
                  "no trace list reached the limit; no span set held fewer spans than it matched; a second in which the "
                  "search is short of the metrics (Tempo keeps one part of a trace stored in several blocks) is read from "
                  "the whole traces, and refuses if it still differs")
+MERGE_RULE = ("one user action is not always one request: a page can ask for the same thing twice. Two requests of one "
+              "session with the same method GET, the same route and the same concrete path, the second no later than "
+              "the merge threshold after the previous one, are ONE step of a walk. Only reads are merged: two identical "
+              "writes are two actions. The request counts are not touched, and the concrete path is used in memory only")
 EDGE_RULE = ("a walk counts only if all its calls are inside the period (outside the excluded windows); a session that "
              "began before the period is seen from its start")
 
@@ -184,7 +188,7 @@ def read_sessions(backend, opts, pieces: list, excluded: list, rows: Counter, pa
         for t in range(a, b, SLICE_S):
             for session, ns, method, route, path in read_slice(backend, ctx, t, min(t + SLICE_S, b)):
                 key = call_key(method, route, path, templates)
-                by_session[session].append((ns, key))
+                by_session[session].append((ns, key, path))
                 with_session[key] += 1
     total = Counter()
     for (method, _kind, value), n in rows.items():
@@ -195,11 +199,21 @@ def read_sessions(backend, opts, pieces: list, excluded: list, rows: Counter, pa
             raise TrafficError(f"{c}: {with_session[c]} requests have a session but only {total[c]} were counted: the "
                                "route names of the two readings differ, so the requests without a session cannot be told")
     gap = None if opts.max_gap is None else int(opts.max_gap * 10**9)
-    sequences, close = [], 0
+    merge = int(opts.merge_s * 10**9)
+    sequences, close, merged = [], 0, Counter()
     for calls in by_session.values():
         calls.sort()
-        sequences.append(([t for t, _ in calls], [c for _, c in calls]))
-        close += sum(1 for (t0, _), (t1, _) in zip(calls, calls[1:]) if t1 - t0 < CLOSE_NS)
+        close += sum(1 for (t0, _, _), (t1, _, _) in zip(calls, calls[1:]) if t1 - t0 < CLOSE_NS)
+        events, last = [], {}
+        for ns, key, path in calls:
+            ident = (key, path)
+            if merge and path and key.startswith("GET ") and ident in last and ns - last[ident] <= merge:
+                last[ident] = ns                                      # the same read again: the same action
+                merged[key] += 1
+                continue
+            last[ident] = ns
+            events.append((ns, key))
+        sequences.append(([t for t, _ in events], [c for _, c in events]))
     out = []
     seen_patterns: set = set()
     for p in patterns:
@@ -212,13 +226,16 @@ def read_sessions(backend, opts, pieces: list, excluded: list, rows: Counter, pa
             w = walks(times, calls, list(key), gap)
             n_sessions += bool(w)
             n_walks += w
-        out.append({"calls": list(key), "sessions": n_sessions, "walks": n_walks})
+        out.append({"calls": list(key), "sessions": n_sessions, "walks": n_walks,
+                    "merged_requests": sum(merged[c] for c in set(key))})
     all_with = sum(with_session.values())
     return {
         "attribute": attribute, "rule": SESSION_RULE, "check": SESSION_CHECK, "edge": EDGE_RULE,
         "slices": len(ctx.slices), "seconds_from_whole_traces": ctx.whole, "sessions": len(sequences),
         "requests_with_session": all_with, "requests_without_session": sum(total.values()) - all_with,
-        "calls": [{"call": c, "with_session": with_session[c], "without_session": total[c] - with_session[c]} for c in wanted],
+        "calls": [{"call": c, "with_session": with_session[c], "without_session": total[c] - with_session[c],
+                   "merged_requests": merged[c]} for c in wanted],
+        "merge_rule": MERGE_RULE, "merge_s": opts.merge_s,
         "patterns": out, "max_gap_s": opts.max_gap, "close_pairs": close, "routes_from": routes_from,
     }
 

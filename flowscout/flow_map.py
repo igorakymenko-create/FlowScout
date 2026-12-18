@@ -1250,6 +1250,9 @@ def _route_sessions(data, heat_data, runs) -> None:
         if lower:
             lines.append("at least: " + "; ".join(f"{no_session[c]:,} requests of {c} carried no session and cannot be placed"
                                                   for c in lower))
+        if found.get("merged_requests"):
+            lines.append(f"{found['merged_requests']:,} requests of these calls were merged as repeats (identical reads of one "
+                         f"session within {sec.get('merge_s', 0):g} s are one action)")
         if len(calls) < pat["n"]:
             lines.append(f"matched on {len(calls)} of {pat['n']} steps (the others make no request of their own)")
         same = [t for t in texts[calls] if t != r["text"]]

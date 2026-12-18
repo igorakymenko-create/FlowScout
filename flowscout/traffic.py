@@ -95,6 +95,7 @@ class Options:
     routes_from: tuple = ()             # crawl/handoff directories whose routes are counted
     session_attribute: str = "session.id"
     max_gap: float | None = None        # seconds allowed between two calls of one walk (None: no bound)
+    merge_s: float = 1.0                # identical GETs of one session this close are one action (0: never merge)
 
 
 def iso(seconds: int) -> str:
@@ -523,7 +524,8 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
                             "named (--check-against)" if opts.check_against else "found in the sampled traces"),
             "tolerance": opts.tolerance, "settle_s": opts.settle_s, "allow_idle": opts.allow_idle,
             "pad_s": opts.pad_s, "kinds": [*opts.kinds, *(["sessions"] if opts.sessions else [])],
-            "excluded_windows_given": len(opts.windows)},
+            "excluded_windows_given": len(opts.windows),
+            **({"session_merge_s": opts.merge_s, "session_max_gap_s": opts.max_gap} if opts.sessions else {})},
         "checks": {"coverage": coverage,
                    "parts": "requests with and without a route add up to all of them, in every piece",
                    "copies": f"{seen['spans']} spans of the service in {seen['traces_sampled']} sampled traces, none "

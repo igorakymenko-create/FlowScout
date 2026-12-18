@@ -42,7 +42,8 @@ class Backend:
                     {"startTimeUnixNano": str(int(s["t"] * 1e9)), "attributes": [
                         {"key": "session.id", "value": {"stringValue": s["session"]}},
                         {"key": "http.route", "value": {"stringValue": s["route"]}},
-                        {"key": "http.request.method", "value": {"stringValue": s["method"]}}]} for s in spans[:params["spss"]]]}]})
+                        {"key": "http.request.method", "value": {"stringValue": s["method"]}},
+                        {"key": "url.path", "value": {"stringValue": s.get("path", "")}}]} for s in spans[:params["spss"]]]}]})
             return {"traces": out}
         if path.startswith("/api/traces/"):                               # the whole trace, parts put together
             trace = urllib.parse.unquote(path.rsplit("/", 1)[1])
@@ -51,7 +52,8 @@ class Backend:
                                      {"spanId": f"{i}", "kind": "SPAN_KIND_SERVER", "startTimeUnixNano": str(int(s["t"] * 1e9)),
                                       "attributes": [{"key": "session.id", "value": {"stringValue": s["session"]}},
                                                      {"key": "http.route", "value": {"stringValue": s["route"]}},
-                                                     {"key": "http.request.method", "value": {"stringValue": s["method"]}}]}
+                                                     {"key": "http.request.method", "value": {"stringValue": s["method"]}},
+                                                     {"key": "url.path", "value": {"stringValue": s.get("path", "")}}]}
                                      for i, s in enumerate(self.spans) if s["trace"] == trace and "session" in s]}]}]}
         assert path == "/api/metrics/query"
         n = sum(1 for s in self.spans if "session" in s and self._in(s, params["start"], params["end"])) + self.off_by
@@ -250,10 +252,11 @@ def test_the_traffic_file_written_by_the_command_has_no_session_id(tmp_path, mon
                                                                      [{"run_id": "r1", "started_at": "t"}]))
     doc, _ = traffic.read(traffic.Tempo(__import__("tests.test_traffic_components", fromlist=["CFG"]).CFG, get),
                           traffic.Options(service="web", start=T, end=T + 600, traffic="load", no_gateway_check=True,
-                                          sessions=True, routes_from=("x",)))
+                                          sessions=True, routes_from=("x",), merge_s=0.5))
     assert doc["sessions"]["sessions"] == 4 and doc["sessions"]["patterns"][0]["sessions"] == 4
     assert not any(s in json.dumps(doc) for s in SENTINELS)
     assert "sessions" in doc["read_options"]["kinds"]
+    assert doc["read_options"]["session_merge_s"] == 0.5 and doc["sessions"]["merge_s"] == 0.5 and doc["sessions"]["merge_rule"]
 
 
 def test_a_section_that_cannot_be_exact_is_named_in_kinds_missing_and_the_rest_is_written(tmp_path, monkeypatch):
@@ -441,3 +444,75 @@ def test_a_pattern_nobody_walked_is_a_true_zero_said_in_words_and_never_a_findin
     zero = next(r for r in data["routes"] if r["sessions"]["calls"])
     assert zero["sessions"]["text"].startswith("walked by no session in ")
     assert not any(f.startswith("Most sessions") for f in data["findings"])
+
+
+# ------------------------------------------------------------------------------------------------ one action, not one request
+def at(session, t, call, path, trace=None):
+    return {**span(session, t, call, trace=trace or f"x{session}{t}{call}"), "path": path}
+
+
+def test_a_page_asking_for_the_same_read_twice_within_the_threshold_is_one_step():
+    spans = [at("A", 0, PRODUCT, "/api/products/P1"), at("A", 0.01, PRODUCT, "/api/products/P1"), at("A", 5, ADD, "/api/cart")]
+    out = read(spans, [[PRODUCT], [PRODUCT, PRODUCT], [PRODUCT, ADD]])
+    got = {tuple(p["calls"]): (p["sessions"], p["walks"], p["merged_requests"]) for p in out["patterns"]}
+    assert got == {(PRODUCT,): (1, 1, 1), (PRODUCT, PRODUCT): (0, 0, 1), (PRODUCT, ADD): (1, 1, 1)}
+    assert out["requests_with_session"] == 3                             # the request counts are not touched
+
+
+def test_the_same_read_of_another_object_or_after_the_threshold_is_another_action():
+    other = [at("A", 0, PRODUCT, "/api/products/P1"), at("A", 0.5, PRODUCT, "/api/products/P2")]
+    assert read(other, [[PRODUCT, PRODUCT]])["patterns"][0]["sessions"] == 1
+    late = [at("A", 0, PRODUCT, "/api/products/P1"), at("A", 1.5, PRODUCT, "/api/products/P1")]
+    out = read(late, [[PRODUCT, PRODUCT]])
+    assert out["patterns"][0]["sessions"] == 1 and out["patterns"][0]["merged_requests"] == 0
+
+
+def test_identical_writes_are_never_merged_two_adds_are_two_actions():
+    spans = [at("A", 0, ADD, "/api/cart"), at("A", 0.01, ADD, "/api/cart")]
+    out = read(spans, [[ADD, ADD], [ADD]])
+    got = {tuple(p["calls"]): (p["sessions"], p["walks"], p["merged_requests"]) for p in out["patterns"]}
+    assert got == {(ADD, ADD): (1, 1, 0), (ADD,): (1, 2, 0)}
+
+
+def test_the_threshold_is_a_setting_zero_merges_nothing_and_it_is_recorded_with_the_rule():
+    spans = [at("A", 0, PRODUCT, "/api/products/P1"), at("A", 0.01, PRODUCT, "/api/products/P1")]
+    assert read(spans, [[PRODUCT, PRODUCT]], merge_s=0)["patterns"][0]["sessions"] == 1
+    out = read(spans, [[PRODUCT, PRODUCT]], merge_s=0.005)
+    assert out["patterns"][0]["sessions"] == 1 and out["merge_s"] == 0.005 and "ONE step of a walk" in out["merge_rule"]
+    assert read(spans, [[PRODUCT, PRODUCT]])["merge_s"] == 1.0
+
+
+def test_a_request_with_no_path_is_never_merged_there_is_nothing_to_say_it_is_the_same():
+    spans = [at("A", 0, PRODUCT, ""), at("A", 0.01, PRODUCT, "")]
+    assert read(spans, [[PRODUCT, PRODUCT]])["patterns"][0]["sessions"] == 1
+
+
+def test_repeats_chain_each_within_the_threshold_of_the_one_before():
+    spans = [at("A", i * 0.6, PRODUCT, "/api/products/P1") for i in range(4)]
+    out = read(spans, [[PRODUCT]])
+    assert out["patterns"][0]["walks"] == 1 and out["patterns"][0]["merged_requests"] == 3
+
+
+def test_the_concrete_path_stays_in_memory_the_section_and_an_error_do_not_carry_it():
+    secret = "/api/products/SECRETPRODUCT-9"
+    spans = [at("A", 0, PRODUCT, secret), at("A", 0.01, PRODUCT, secret)]
+    out = read(spans, [[PRODUCT]])
+    assert "SECRETPRODUCT" not in json.dumps(out) and out["patterns"][0]["merged_requests"] == 1
+    with pytest.raises(traffic.TrafficError) as exc:
+        read(spans, [[PRODUCT]], backend=Backend(spans, off_by=1))
+    assert "SECRETPRODUCT" not in str(exc.value)
+
+
+def test_the_map_says_how_many_requests_were_merged_and_under_what_rule(tmp_path):
+    data = with_sessions(tmp_path, a_run(), [((PRODUCT, ADD, ORDER), 4, 29)])
+    assert not any("merged as repeats" in l for r in data["routes"] for l in (r["sessions"] or {}).get("lines", []))
+    from tests.test_flow_map import heat_file as hf
+    run = a_run()
+    sec = {"attribute": "session.id", "rule": "r", "check": "c", "edge": "e", "slices": 1, "sessions": 1, "requests_with_session": 1,
+           "requests_without_session": 0, "calls": [], "merge_s": 1.0, "close_pairs": 0, "max_gap_s": None,
+           "patterns": [{"calls": [PRODUCT, ADD, ORDER], "sessions": 4, "walks": 29, "merged_requests": 7}],
+           "routes_from": [{"run_id": run.run_id, "started_at": run.started_at}]}
+    data = flow_map.build([("r", run, "d")], heat_file=hf(tmp_path, sessions=sec))
+    mine = next(r for r in data["routes"] if r["sessions"]["calls"] == [PRODUCT, ADD, ORDER])
+    assert any(l == "7 requests of these calls were merged as repeats (identical reads of one session within 1 s are one action)"
+               for l in mine["sessions"]["lines"])

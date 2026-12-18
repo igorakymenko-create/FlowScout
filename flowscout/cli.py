@@ -380,7 +380,7 @@ def cmd_traffic(args) -> None:
             tolerance=args.tolerance, allow_idle=args.allow_idle,
             sampled={"yes": True, "no": False}.get(args.sampled, "unknown"), settle_s=args.settle,
             kinds=_component_kinds(args.kinds), sessions="sessions" in [n.strip() for n in args.kinds.split(",")],
-            routes_from=tuple(args.routes_from or ()), session_attribute=args.session_attribute, max_gap=args.max_gap)
+            routes_from=tuple(args.routes_from or ()), session_attribute=args.session_attribute, max_gap=args.max_gap, merge_s=args.merge_s)
         doc, notes = traffic.read(traffic.Tempo(cfg), opts)
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(urlscrub.scrub_doc(doc), indent=1) + "\n", encoding="utf-8")
@@ -400,6 +400,9 @@ def cmd_traffic(args) -> None:
         print(f"[flowscout] traffic: sessions: {sec['sessions']} session(s), {len(sec['patterns'])} route pattern(s) counted "
               f"over {sec['slices']} exact slice(s); {sec['requests_without_session']} of "
               f"{sec['requests_with_session'] + sec['requests_without_session']} requests carry no session", file=sys.stderr)
+        for p in sec["patterns"]:
+            print(f"[flowscout] traffic: sessions: {' > '.join(p['calls'])}: {p['sessions']} session(s), {p['walks']} walk(s), "
+                  f"{p['merged_requests']} request(s) merged as repeats within {sec['merge_s']:g} s", file=sys.stderr)
     for kind in ("services", "databases", "queues"):
         if kind in doc:
             print(f"[flowscout] traffic: {kind}: {len(doc[kind]['rows'])} counted", file=sys.stderr)
@@ -792,6 +795,9 @@ def build_parser() -> argparse.ArgumentParser:
                            help="the span attribute that carries the session (default session.id)")
     p_traffic.add_argument("--max-gap", type=float, default=None, metavar="SECONDS",
                            help="for --kinds sessions: calls of one walk may be at most this far apart (default: no bound)")
+    p_traffic.add_argument("--merge-s", type=float, default=1.0, metavar="SECONDS",
+                           help="for --kinds sessions: identical GET requests (same route, same path) of one session no "
+                                "further apart than this are one step of a walk (default 1; 0 = never); writes are never merged")
     p_traffic.add_argument("--out", required=True, help="the traffic file to write")
     p_traffic.set_defaults(func=cmd_traffic)
 
