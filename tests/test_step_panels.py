@@ -28,8 +28,9 @@ def test_a_step_whose_requests_carry_the_chosen_value_says_so_and_has_no_count_o
     s = by_label(data)["Select \"ZAR\" in \"dropdown\""]
     assert s["heat"] is None and s["carries"] == {"GET /api/cart"}
     assert s["number"] == "reloads page data with the chosen value"
-    assert s["what"] == ("Reloads page data (cart) with the chosen value; the same reads happen on every page open, so the step has no count of its own. "
-                         "It also reads recommendations.")
+    assert s["what"].startswith("Reloads cart with the chosen value. It also reads recommendations. This request is made 4,100 times in ")
+    assert s["what"].endswith(" across all pages; how many come from this step is not known, so the step has no count of its own.")
+    assert "called 4,100" not in s["what"] and "4100 calls" not in s["what"]               # never a count of the step itself
     html = flow_map.render(data)
     assert "no own action" not in html and ">reloads page data with the chosen value</text>" in html
     assert s["what"] in html                                                          # the tooltip of the card says it in full
@@ -39,8 +40,33 @@ def test_without_the_flag_it_says_what_it_knows_and_not_that_the_value_is_carrie
     data = shop(tmp_path, run=currency_run(flag=False))
     s = by_label(data)["Select \"ZAR\" in \"dropdown\""]
     assert s["number"] == "page reads: no count of its own"
-    assert s["what"] == "Reads page data (cart, recommendations); the same reads happen on every page open, so the step has no count of its own."
+    assert s["what"].startswith("Reads cart and recommendations (page data). This request is made 4,100 times in ")
     assert "chosen value" not in s["what"]
+
+
+def test_two_counted_reads_are_given_as_counts_across_all_pages_each_with_its_name(tmp_path):
+    from tests.test_flow_map import FILE_ROUTES
+    routes = FILE_ROUTES + [{"method": "GET", "route": "/api/recommendations", "count": 661}]
+    data = flow_map.build([("r", currency_run(), "d")], heat_file=heat_file(tmp_path, routes=routes))
+    s = by_label(data)["Select \"ZAR\" in \"dropdown\""]
+    assert s["what"].startswith("Reloads cart with the chosen value. It also reads recommendations. These requests are made 4,100 (cart) and 661 (recommendations) times in ")
+    assert "how many come from this step is not known" in s["what"]
+
+
+def test_a_service_used_by_every_page_is_marked_in_the_panel_with_why_its_line_is_missing(page, tmp_path):
+    out = tmp_path / "m.html"
+    flow_map.write(out, [("r", shop_run(), "d")], heat_file=heat_file(tmp_path))
+    pg = page[0].context.browser.new_page(viewport={"width": 1700, "height": 900})
+    pg.goto(out.as_uri())
+    pg.click(".step >> nth=1", force=True)
+    text = pg.inner_text("#panel")
+    hidden = pg.eval_on_selector_all("path.edge.every", "els => els.filter(e => getComputedStyle(e).display === 'none').length")
+    assert hidden > 0 and "used by every page (its lines are hidden; turn them on with the toggle" in text
+    pg.click("#everylinks")
+    pg.click(".step >> nth=1", force=True)
+    pg.click(".step >> nth=1", force=True)
+    assert "its lines are shown" in pg.inner_text("#panel")
+    pg.close()
 
 
 def test_no_step_number_changes_because_of_the_flag(tmp_path):
@@ -63,7 +89,7 @@ def test_the_panel_data_of_a_step_has_what_happened_first_then_services_requests
     v = verify_file(tmp_path, "service:cart", [broke(1)])
     data = flow_map.build([("r", currency_run(), "d")], heat_file=heat_file(tmp_path), verifies=[v])
     panels = flow_map._step_panels(data)
-    assert list(panels[next(iter(panels))]) == ["label", "page", "what", "comps", "requests", "number", "faults", "seen", "group"]
+    assert list(panels[next(iter(panels))]) == ["label", "page", "what", "comps", "crit", "crit_note", "requests", "number", "faults", "seen", "group"]
     zar = panels[by_label(data)["Select \"ZAR\" in \"dropdown\""]["id"]]
     assert [(r["call"], r["carries"], r["own"], r["number"]) for r in zar["requests"]] == [("GET /api/cart", True, False, False),
                                                                                            ("GET /api/recommendations", False, False, False)]
@@ -104,7 +130,7 @@ def test_in_the_browser_every_step_opens_a_panel_a_second_click_closes_it_and_a_
     zar = pg.eval_on_selector(".step:has(text.lbl:text-is('▸ Select \"ZAR\" in \"dropdown\"'))", "e => e.getAttribute('data-step')")
     pg.click(f'.step[data-step="{zar}"]', force=True)
     text = pg.inner_text("#panel")
-    assert text.index("Reloads page data (cart) with the chosen value") < text.index("Services touched") and "Group" in text and 'Select "ISK" in "dropdown"' in text
+    assert text.index("Reloads cart with the chosen value") < text.index("Services touched") and "Group" in text and 'Select "ISK" in "dropdown"' in text
     assert pg.eval_on_selector_all(".step.dim", "els => els.length") == len(ids) - 1          # the other steps step back
     assert pg.eval_on_selector(f'.step[data-step="{zar}"]', "e => e.classList.contains('dim')") is False
     other = [i for i in ids if i != zar][0]

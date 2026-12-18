@@ -614,12 +614,27 @@ def _what_happened(st: dict, when: str) -> str:
         return "Makes its own call, " + ", ".join(_no_query(c) for c in st["own_unmatched"]) + ", which the traffic file does not have: no number."
     if st["own_action"]:
         return "Makes its own call, but the traffic file gives no number for it."
-    reads = _read_names(st["calls"])
+    counts = _counts_sentence(st, when)
     if st["carries"]:
         more = sorted(st["calls"] - st["carries"])
-        return (f"Reloads page data ({_read_names(st['carries'])}) with the chosen value; the same reads happen on every page open, "
-                "so the step has no count of its own." + (f" It also reads {_read_names(more)}." if more else ""))
-    return f"Reads page data ({reads}); the same reads happen on every page open, so the step has no count of its own."
+        return (f"Reloads {_and(_read_names(st['carries']))} with the chosen value." + (f" It also reads {_and(_read_names(more))}." if more else "")
+                + counts)
+    return f"Reads {_and(_read_names(st['calls']))} (page data)." + counts
+
+
+def _and(names: str) -> str:
+    head, sep, last = names.rpartition(", ")
+    return f"{head} and {last}" if sep else names
+
+
+def _counts_sentence(st: dict, when: str) -> str:
+    """The counts of the step's reads, labelled for what they are: the traffic file's totals per path template across all pages."""
+    got = [(_read_names([r["call"]]), r["count"]) for r in st["requests"] if not r["own"] and r["count"] is not None]
+    if not got:
+        return " The traffic file has no count for these reads; the step has no count of its own."
+    nums = " and ".join(f"{n:,}" + (f" ({name})" if len(got) > 1 else "") for name, n in got)
+    return (f" {'These requests are' if len(got) > 1 else 'This request is'} made {nums} times {when} across all pages; "
+            "how many come from this step is not known, so the step has no count of its own.")
 
 
 def _number_text(st: dict, when: str, has_heat: bool) -> str:
@@ -1176,17 +1191,22 @@ def _number_lines(s, same_count, with_what: bool = True) -> list[str]:
     return out
 
 
+CRIT_NOTE = {"hidden": "used by every page (its lines are hidden; turn them on with the toggle \"show the lines to used by every page\"):",
+             "shown": "used by every page (its lines are shown):"}
+
+
 def _step_panels(data) -> dict:
     """What a step's panel shows (plan: step panels), in the order agreed: what happened in words, the services touched, the requests by
     path template, the number, the fault verdicts, where the step was seen, and the members of its group as a section of their own."""
     group_of = {m: g for g in data["groups"] for m in g["members"]}
     by_id = {x["id"]: x for x in data["steps"]}
+    crit = {c for tier in data["critical"].values() for c in tier}
     out = {}
     for s in data["steps"]:
         g = group_of.get(s["id"])
         out[s["id"]] = {
             "label": s["full_label"], "page": s["page"], "what": s["what"],
-            "comps": sorted(s["components"]), "requests": s["requests"],
+            "comps": sorted(s["components"]), "crit": sorted(c for c in s["components"] if c in crit), "crit_note": CRIT_NOTE if crit & s["components"] else None, "requests": s["requests"],
             "number": _number_lines(s, data["same_count"], with_what=False),
             "faults": [{"component": x["name"], "mark": x["mark"], "state": STATE_WORD[x["states"][s["id"]]], "dates": x["dates"]}
                        for x in data["experiments"] if s["id"] in x["states"]],
@@ -1761,7 +1781,10 @@ function requestWords(r){
 }
 function stepHtml(id){
   var p=D.step_panel[id],h='<h2>'+esc(p.label)+'</h2><p class="hint">'+esc(p.page)+'</p><p><b>'+esc(p.what)+'</b></p>';
-  h+='<div class="sh"><b>Services touched</b><br>'+(p.comps.length?p.comps.map(function(c){return '<span class="cl" data-comp="'+esc(c)+'">'+esc(c.split(':').slice(1).join(':'))+'</span>'}).join(', '):'none: no backend component in its footprint')+'</div>';
+  var cl=function(c){return '<span class="cl" data-comp="'+esc(c)+'">'+esc(c.split(':').slice(1).join(':'))+'</span>'},
+    own=p.comps.filter(function(c){return p.crit.indexOf(c)<0}),ev=p.comps.filter(function(c){return p.crit.indexOf(c)>=0});
+  h+='<div class="sh"><b>Services touched</b><br>'+(p.comps.length?(own.length?own.map(cl).join(', '):'')
+    +(ev.length?(own.length?'<br>':'')+'<i>'+(svg.classList.contains('every')?p.crit_note.shown:p.crit_note.hidden)+'</i> '+ev.map(cl).join(', '):''):'none: no backend component in its footprint')+'</div>';
   h+='<div class="sh"><b>Requests</b> (by path template)'+(p.requests.length?'<ul>'+p.requests.map(requestWords).join('')+'</ul>':'<br>none recorded')+'</div>';
   h+='<div class="sh"><b>The number</b><br>'+(p.number.length?p.number.map(esc).join('<br>'):'none: '+esc(p.what))+'</div>';
   h+='<div class="sh"><b>Fault verdicts</b><br>'+(p.faults.length?p.faults.map(function(f){return esc(f.mark)+' '+esc(f.component)+': '+esc(f.state)+' ('+f.dates.map(esc).join(', ')+')'}).join('<br>'):'not fault-tested: no fault experiment names this step')+'</div>';
