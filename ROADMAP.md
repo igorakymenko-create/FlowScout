@@ -10789,3 +10789,33 @@ One `flowscout traffic` read of a clean 12-minute window with the load generator
 - `flagd` is the widest dependency (called by 5 or 6), as long as the 3 rare callers are in the sample; a different widest service would be a surprise and would be reported.
 - Answers to Igor's three questions, from the box lines and panels: `checkout` calls `currency`, `cart`, `shipping`, `product-catalog`, `email`, `payment` (and `flagd` when its one call is in the window); `product-catalog` is called
   by `frontend`, `recommendation`, `checkout`; if `cart` fails, `frontend` and `checkout` lose a dependency directly.
+
+### Service → service calls: live read, results (2026-12-17 / 18, code `ace43cc`)
+
+**The first window was not a result.** Demo started from stopped, 22 flags off (`flowscout flags`, `run_notes.json`), `flagd-ui` stopped, `check_store.py` OK before, load generator started 01:53:08Z.
+The read of 02:02-02:14Z found 9 services and 2573 requests (the stored C3 window: 14 and 7339): `product-catalog`, `checkout` and others had no spans in it. `checkout` restarted at 02:14:55Z and
+`product-catalog` at 02:17:28Z, and the latter logged `traces export: processor export timeout` in the window. A slow demo is not a result: the file is kept as `live_read_unhealthy_window.json`, not used, not tuned around.
+**The second window, 02:22:00-02:34:00Z** (no restart after 02:17:28Z, no export timeout in the log of `product-catalog` in the 20 minutes before the read, read at 02:39Z): `live/live_read.json`,
+7222 requests of `frontend`, 15 services counted, 2 databases, 1 queue.
+- **`read_options` is written and shown on the map** (service `frontend`, gateway "not checked (--no-gateway-check)", tolerance 0.02, settle 120 s, kinds, 0 windows given; the header says "service frontend), period 2026-12-18T02:22:00Z to ..." and
+  "NOT CHECKED AGAINST A GATEWAY"). The open check of `map-inputs` is closed.
+- **Edges equal the read's pairs: 21 of 21, exactly** (`verify_edges.py` takes the `counted` pairs of the file whose two ends are services of the file, sums them per pair, and compares with the 21 edge tooltips: equal; nothing else is drawn).
+  1 thick (`frontend-proxy → frontend` 7,222), 4 medium (`frontend → product-catalog` 3,212; `frontend-proxy → image-provider` 2,722; `cart → flagd` 1,016; `frontend → cart` 975), 16 thin.
+- **Misses against my written expectations:** (1) about 23 edges: 21. `ad → flagd` and `fraud-detection → flagd` are absent, which I had named as possible (rare callers, 1 call each in the stored window); `payment → flagd` 3 and `checkout → flagd` 1 are in.
+  (2) "`flagd` called by 5 or 6": **4** (`cart`, `checkout`, `frontend-proxy`, `payment`), the same consequence; the Key finding names it correctly ("flagd is called by 4 services ... can lose a dependency"), and the stored window's 6 stands for that window.
+  (3) **"no browser line": wrong.** The load generator drives a browser, so `frontend-web` sends traces: `frontend-proxy` says "from outside: browser (frontend-web) 4,577, load-generator 478", `flagd` "from outside: load-generator 69".
+  The label "browser (frontend-web)" is what a reader needs there, as Igor asked.
+- Answers to the three questions from this live map: `checkout` calls `currency` 51, `cart` 38, `shipping` 38, `product-catalog` 32, `email` 19, `payment` 19 and `flagd` 1 (7 services, called by `frontend` 19); `product-catalog` is called by `frontend` 3,212,
+  `recommendation` 648, `checkout` 32; if `cart` fails, `frontend` (975) and `checkout` (38) lose a dependency directly.
+- Screenshots: `D:\Games\Mod\FlowScout-review\service-edges-2026-12-17\live\` (`live_default.png`, `live_checkout_selected.png`, `live_product-catalog_selected.png`, `live_cart_selected.png`; the map `map_live.html`).
+  The runs behind the steps are those of the accepted map, not of this demo run.
+- **Store check:** all containers stopped, `tempo` last; started alone, `check_store.py`: "store OK: the known window counts as recorded"; stopped; Docker Desktop stopped. No FlowScout run on the demo besides `traffic` (read only, no state).
+
+**Accepted map updated.** `accepted-maps/otel-demo-c7/traffic/c3_pairs.json` (the C3 file with pairs, sha256 96ff150f...) and `map_c7_calls.html` are in the folder; `MANIFEST.md` has the new row, the options and the map command.
+**Open from the acceptance (C1-C6):** C1 tests, C2 identity, C3 live, C4 mutants, C5 map: done above; C6 Igor's check with the three questions: screenshots sent.
+
+**Later tasks (recorded, not built):** B4, weighting the blast radius by service edges; reordering the services to cut the crossings of the default view; the summary line of the dashed "seen in production" boxes does not
+change on a selection.
+
+**Igor's two step issues, not part of this branch (a separate small task, design first):** (1) every step click opens a step panel (what it does, services touched, requests, fault verdicts), a second click deselects, like
+services; today only a collapsed group opens a panel. (2) the wording "loads page data only (no own action)" of a step whose requests are linked to `cart`, and the question whether a read whose query value the step changed is the step's own action.
