@@ -288,7 +288,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                     order.append(key)
                     steps[key] = {"page": page, "label": _short(t.action_label), "full_label": t.action_label,
                                   "components": set(), "pairs": None, "split": None, "calls": set(), "status": status,
-                                  "flows": {}, "heat": None, "page_calls": [], "own_unmatched": [], "own_action": False,
+                                  "flows": {}, "heat": None, "page_calls": [], "own_unmatched": [], "own_action": False, "carries": set(), "requests": [],
                                   "choice": _choice_key(t, page)}
                 st = steps[key]
                 if _STATUS_RANK[status] > _STATUS_RANK[st["status"]]:
@@ -300,6 +300,8 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                 for c in getattr(t, "api_calls", None) or []:
                     if isinstance(c, dict) and c.get("path"):
                         st["calls"].add(call_key(c))
+                        if c.get("carries_choice") is True:             # the run says a query value of it is the option the step chose
+                            st["carries"].add(call_key(c))
                 pairs = blast_mod.footprint_pairs(fp) if fp else None
                 if pairs is not None:
                     st["pairs"] = (st["pairs"] or set()) | pairs
@@ -347,6 +349,14 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
             method, _, rest = c.partition(" ")
             hit = calls_map.get(f"{method} {rest.split(' ')[0]}")
             st["own_action"] |= heat_mod.is_own(method, hit["route"] if hit else rest.split(" ")[0])
+        st["requests"] = []                         # the step's requests by path template, for its panel
+        for c in sorted(st["calls"]):
+            method, _, rest = c.partition(" ")
+            hit = calls_map.get(f"{method} {rest.split(' ')[0]}")
+            of = identity(c)
+            st["requests"].append({"call": _no_query(of), "count": hit["count"] if hit else None, "carries": c in st["carries"],
+                                   "own": heat_mod.is_own(method, hit["route"] if hit else rest.split(" ")[0]),
+                                   "shared_by": users.get(of, 1), "number": bool(st["heat"] and st["heat"].get("of") == of)})
         if not st["heat"]:
             for c in sorted(st["calls"]):
                 method, _, rest = c.partition(" ")
@@ -419,6 +429,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
     for st in step_list:
         st["number"] = _number_text(st, data["when"], has_heat)
         st["same_api"] = max(data["same_count"].get(st["heat"]["of"], 0) - 1, 0) if st["heat"] else 0
+        st["what"] = _what_happened(st, data["when"])
         found = [(x["component"], x["states"][st["id"]]) for x in data["experiments"] if st["id"] in x["states"]]
         st["tests"] = sorted(found, key=lambda f: (STATES.index(f[1]), f[0]))
     data["routes"], data["route_counts"] = _routes(raw_routes, steps, step_list, runs[0][1].start_url, data, blocked_flows)
@@ -571,6 +582,46 @@ def _minutes(heat) -> int | None:
     return round((end - start).total_seconds() / 60) if start and end else None
 
 
+def _no_query(call: str) -> str:
+    """A call as the page may show it: never with a query string (the recorder keeps none; a file that has one is not shown)."""
+    return re.sub(r"\?\S*", "", call)
+
+
+def _read_names(calls) -> str:
+    """The reads of a step in a few words: the last named segment of each path, "cart, recommendations"."""
+    names = []
+    for c in sorted(calls):
+        path = _no_query(c.partition(" ")[2].split(" ")[0])
+        segs = [x for x in path.split("/") if x and x != "{id}" and not x.startswith("[")]
+        name = segs[-1] if segs else path
+        if name not in names:
+            names.append(name)
+    return ", ".join(names)
+
+
+def _what_happened(st: dict, when: str) -> str:
+    """What the step did, in words, first thing in its panel (and the tooltip of its card)."""
+    if st["status"] == "no_requests":
+        return NO_DATA_LONG[0].upper() + NO_DATA_LONG[1:] + "."
+    if st["status"] != "observed":
+        return STATUS_TEXT[st["status"]][0].upper() + STATUS_TEXT[st["status"]][1:] + "."
+    if st["heat"]:
+        return (f'Makes its own call, {st["heat"]["of"]}: {st["heat"]["count"]:,} calls {when} in the traffic file, from every step and every caller'
+                + (f' (the same count on {st["same_api"] + 1} steps: the total of that call, not this step\'s share).' if st.get("same_api") else "."))
+    if not st["calls"]:
+        return "No request of this step was recorded."
+    if st["own_unmatched"]:
+        return "Makes its own call, " + ", ".join(_no_query(c) for c in st["own_unmatched"]) + ", which the traffic file does not have: no number."
+    if st["own_action"]:
+        return "Makes its own call, but the traffic file gives no number for it."
+    reads = _read_names(st["calls"])
+    if st["carries"]:
+        more = sorted(st["calls"] - st["carries"])
+        return (f"Reloads page data ({_read_names(st['carries'])}) with the chosen value; the same reads happen on every page open, "
+                "so the step has no count of its own." + (f" It also reads {_read_names(more)}." if more else ""))
+    return f"Reads page data ({reads}); the same reads happen on every page open, so the step has no count of its own."
+
+
 def _number_text(st: dict, when: str, has_heat: bool) -> str:
     """What a step says where a number would be, in words."""
     if st["status"] != "observed":
@@ -581,7 +632,9 @@ def _number_text(st: dict, when: str, has_heat: bool) -> str:
         return ""
     if st["own_action"]:
         return "no production data for its own action"
-    return "loads page data only (no own action)" if st["calls"] else "no production data"
+    if st["calls"]:
+        return "reloads page data with the chosen value" if st["carries"] else "page reads: no count of its own"
+    return "no production data"
 
 
 def _flow_states(result: dict, n: int) -> list[str]:
@@ -1105,6 +1158,44 @@ def _cons_text(name: str, state: str, more: int) -> str:
     return f"⚡ {name} test: {STATE_WORD[state]}" + (f" (+{more} more test{'s' if more > 1 else ''})" if more else "")
 
 
+def _number_lines(s, same_count, with_what: bool = True) -> list[str]:
+    """What a step's card says about its number, in sentences (the tooltip of the card, and the number section of its panel)."""
+    heat, out = s["heat"], []
+    if s["status"] != "observed":
+        out.append(STATUS_TEXT[s["status"]] + ((" — " + NO_DATA_LONG) if s["status"] == "no_requests" else ""))
+    elif heat:
+        out.append(f'{heat["count"]} calls of {heat["of"]} in the period of the traffic file, from every step and every caller')
+        if same_count.get(heat["of"], 0) > 1:
+            out.append(f'the same count on {same_count[heat["of"]]} steps: the total of that call, not this step\'s share')
+    elif s["own_unmatched"]:
+        out.append("no number: the traffic file has no route for its own call " + ", ".join(_no_query(c) for c in s["own_unmatched"]))
+    elif s["page_calls"]:
+        if with_what:
+            out.append(s["what"])
+        out.append("no number: its calls are reads of the page, not of one object, so not this step's own: " + ", ".join(_no_query(c) for c in s["page_calls"]))
+    return out
+
+
+def _step_panels(data) -> dict:
+    """What a step's panel shows (plan: step panels), in the order agreed: what happened in words, the services touched, the requests by
+    path template, the number, the fault verdicts, where the step was seen, and the members of its group as a section of their own."""
+    group_of = {m: g for g in data["groups"] for m in g["members"]}
+    by_id = {x["id"]: x for x in data["steps"]}
+    out = {}
+    for s in data["steps"]:
+        g = group_of.get(s["id"])
+        out[s["id"]] = {
+            "label": s["full_label"], "page": s["page"], "what": s["what"],
+            "comps": sorted(s["components"]), "requests": s["requests"],
+            "number": _number_lines(s, data["same_count"], with_what=False),
+            "faults": [{"component": x["name"], "mark": x["mark"], "state": STATE_WORD[x["states"][s["id"]]], "dates": x["dates"]}
+                       for x in data["experiments"] if s["id"] in x["states"]],
+            "seen": [{"run": label, "flows": ids} for label, ids in s["flows"].items()],
+            "group": {"label": g["label"], "members": [by_id[m]["label"] for m in g["members"]]} if g else None,
+        }
+    return out
+
+
 def _step_node(s, lay, levels, group_of, same_count, names) -> str:
     y = lay["pos"][s["id"]]
     h = _row_height(s)
@@ -1114,18 +1205,7 @@ def _step_node(s, lay, levels, group_of, same_count, names) -> str:
     cons = _cons_text(names[worst[0]], worst[1], sum(1 for t in s["tests"][1:] if t[1] in CHANGED)) if worst else ""
     heat = s["heat"]
     fill = _heat_fill(heat["level"], levels) if heat else ""
-    tip = [s["label"], f'on {s["routes"]} route(s)' if s["routes"] else "on no listed route"]
-    if s["status"] != "observed":
-        tip.append(STATUS_TEXT[s["status"]] + ((" — " + NO_DATA_LONG) if s["status"] == "no_requests" else ""))
-    elif heat:
-        tip.append(f'{heat["count"]} calls of {heat["of"]} in the period of the traffic file, from every step and every caller')
-        if same_count.get(heat["of"], 0) > 1:
-            tip.append(f'the same count on {same_count[heat["of"]]} steps: the total of that call, not this step\'s share')
-    elif s["own_unmatched"]:
-        tip.append("no number: the traffic file has no route for its own call " + ", ".join(s["own_unmatched"]))
-    elif s["page_calls"]:
-        tip.append("no number: its calls are reads of the page, not of one object, so not this step's own: "
-                   + ", ".join(s["page_calls"]))
+    tip = [s["label"], f'on {s["routes"]} route(s)' if s["routes"] else "on no listed route"] + _number_lines(s, same_count)
     for comp, state in s["tests"]:
         tip.append(f"fault test of {names[comp]}: {STATE_WORD[state]}")
     g = group_of.get(s["id"])
@@ -1364,7 +1444,7 @@ def _data_json(data, lay) -> str:
         "rows": {s["id"]: _row_height(s) for s in data["steps"]},
         "groups": [{"label": g["label"], "members": [{"id": m, "label": by_id[m]["label"]} for m in g["members"]]} for g in data["groups"]],
         "comp_to_group": {m: g["label"] for g in data["groups"] for m in g["members"]},
-        "inputs": data["inputs"],
+        "inputs": data["inputs"], "when": data["when"], "step_panel": _step_panels(data),
         **({"call_rel": _call_rel(data)} if data["load"] and data["load"].get("calls") else {}),
         "routes": {r["id"]: {"text": r["text"], "origin": r["origin"], "steps": r["steps"], "lit": r["lit"],
                              "effects": r["effects"], "quiet": r["quiet"], "ends_also": r["ends_also"],
@@ -1580,7 +1660,7 @@ text.entry-n{fill:#1d2330}text.entry-n:hover{text-decoration:underline}text.entr
 .edge.pair{stroke:#35507c;opacity:.6;stroke-width:1.8}.edge.pair.consume{stroke:#b36b00}.consume-sw{border-top:2px solid #b36b00;height:0}.edge.every{display:none;stroke:#c2410c;opacity:.35;stroke-width:1}#map.every .edge.every{display:inline}#map.every .edge.every.dim{display:none}.edge.pair.w1{stroke-width:1}.edge.pair.w2{stroke-width:3}.edge.pair.w3{stroke-width:5.5}
 text.load{font-size:10px;fill:#1d2330}rect.loadbar,.comp rect.loadbar,.crit rect.loadbar{fill:#8b93a3;stroke:none}.bar-sw{background:#8b93a3;height:4px}.legend-load{font-size:12px;margin-top:3px}
 .edge.calls{stroke:#35507c;opacity:.35}.edge.calls.w1{stroke-width:1}.edge.calls.w2{stroke-width:2.5}.edge.calls.w3{stroke-width:4.5}.edge.calls.sel{opacity:.95;stroke:#1f4fd8}.edge.calls.dim{display:inline;opacity:.06}#map.nocalls .edge.calls{display:none}.call-sw{border-top:2px solid #35507c;height:0}
-.dim{opacity:.12}.edge.dim{display:none}.edge.sel{opacity:.95;stroke:#1f4fd8}.comp.sel rect{stroke-width:3}
+.cl{color:#1f4fd8;cursor:pointer;text-decoration:underline}.step.sel rect.box{stroke:#1f4fd8;stroke-width:3}.dim{opacity:.12}.edge.dim{display:none}.edge.sel{opacity:.95;stroke:#1f4fd8}.comp.sel rect{stroke-width:3}
 text.same{fill:#586174;font-size:10px;font-style:italic}text.cons{font-weight:700;font-size:11px}
 .step.f-broken rect.box{stroke:#b3261e;stroke-width:3}.step.f-broken rect.stripe{fill:#b3261e}.step.f-broken text.cons{fill:#b3261e}
 .step.f-degraded rect.box{stroke:#e8710a;stroke-width:3}.step.f-degraded rect.stripe{fill:#e8710a}.step.f-degraded text.cons{fill:#a34e00}
@@ -1592,7 +1672,7 @@ text.same{fill:#586174;font-size:10px;font-style:italic}text.cons{font-weight:70
 
 _SCRIPT = """<script>
 (function(){
-var D=JSON.parse(document.getElementById('data').textContent),sel=null,selRoute=null,heatOrder=false,NS='http://www.w3.org/2000/svg';
+var D=JSON.parse(document.getElementById('data').textContent),sel=null,selRoute=null,selStep=null,heatOrder=false,NS='http://www.w3.org/2000/svg';
 var svg=document.getElementById('map'),panel=document.getElementById('panel');
 var HINT='<h2>Component panel</h2><p class="hint">Click a component to see which steps stand behind it. Click a route to see its steps in order.</p>';
 function all(q){return Array.prototype.slice.call(document.querySelectorAll(q))}
@@ -1608,7 +1688,7 @@ function clear(){
   all('.step').forEach(function(e){paint(e,null,true)});
   all('.num').forEach(function(e){e.parentNode.removeChild(e)});
   all('[data-was]').forEach(function(e){e.textContent=e.getAttribute('data-was');e.removeAttribute('data-was')});
-  sel=null;selRoute=null;
+  sel=null;selRoute=null;selStep=null;
 }
 function dimTo(lit,comp){
   all('.step').forEach(function(e){if(lit.steps.indexOf(e.getAttribute('data-step'))<0)e.classList.add('dim')});
@@ -1674,6 +1754,30 @@ function pick(comp){
   all('.step').forEach(function(e){paint(e,f[e.getAttribute('data-step')]||null,false)});
   panel.innerHTML=panelHtml(comp);
 }
+function requestWords(r){
+  var role=r.number?'the number of this step':(r.carries?'carries the chosen value':(r.own?'its own call':'a read of the page'));
+  return '<li><b>'+esc(r.call)+'</b> — '+role+(r.count==null?'; the traffic file has no route for it':'; the file counts '+r.count.toLocaleString('en-US')+' calls of this route '+D.when+', from every step and every caller')
+    +(r.shared_by>1?'; '+r.shared_by+' steps make it':'')+'</li>';
+}
+function stepHtml(id){
+  var p=D.step_panel[id],h='<h2>'+esc(p.label)+'</h2><p class="hint">'+esc(p.page)+'</p><p><b>'+esc(p.what)+'</b></p>';
+  h+='<div class="sh"><b>Services touched</b><br>'+(p.comps.length?p.comps.map(function(c){return '<span class="cl" data-comp="'+esc(c)+'">'+esc(c.split(':').slice(1).join(':'))+'</span>'}).join(', '):'none: no backend component in its footprint')+'</div>';
+  h+='<div class="sh"><b>Requests</b> (by path template)'+(p.requests.length?'<ul>'+p.requests.map(requestWords).join('')+'</ul>':'<br>none recorded')+'</div>';
+  h+='<div class="sh"><b>The number</b><br>'+(p.number.length?p.number.map(esc).join('<br>'):'none: '+esc(p.what))+'</div>';
+  h+='<div class="sh"><b>Fault verdicts</b><br>'+(p.faults.length?p.faults.map(function(f){return esc(f.mark)+' '+esc(f.component)+': '+esc(f.state)+' ('+f.dates.map(esc).join(', ')+')'}).join('<br>'):'not fault-tested: no fault experiment names this step')+'</div>';
+  h+='<div class="sh"><b>Where it was seen</b><br>'+p.seen.map(function(x){return esc(x.run)+': flow '+x.flows.map(esc).join(', ')}).join('<br>')+'</div>';
+  if(p.group)h+='<div class="sh"><b>Group</b> — collapsed: the steps that pick one option of the same control on the same page.<br><b>'+esc(p.group.label)+'</b><ul>'+p.group.members.map(function(m){return '<li>'+esc(m)+'</li>'}).join('')+'</ul></div>';
+  return h;
+}
+function pickStep(id){
+  if(selStep===id){clear();panel.innerHTML=HINT;return}
+  clear();selStep=id;
+  var p=D.step_panel[id];
+  all('.step').forEach(function(e){if(e.getAttribute('data-step')===id)e.classList.add('sel')});
+  dimTo({steps:[id],comps:p.comps},null);
+  panel.innerHTML=stepHtml(id);
+  panel.querySelectorAll('.cl').forEach(function(a){a.addEventListener('click',function(){pick(a.getAttribute('data-comp'))})});
+}
 function pickRoute(id){
   if(selRoute===id){clear();panel.innerHTML=HINT;return}
   clear();selRoute=id;
@@ -1691,9 +1795,7 @@ all('.comp').forEach(function(e){e.addEventListener('click',function(){pick(e.ge
 all('.cbox').forEach(function(e){e.addEventListener('click',function(){pick(e.getAttribute('data-box'))})});
 all('.entry-n').forEach(function(e){e.addEventListener('click',function(){pick(e.getAttribute('data-comp')||e.getAttribute('data-ref'))})});
 all('.route').forEach(function(e){e.addEventListener('click',function(){pickRoute(e.getAttribute('data-route'))})});
-all('.step').forEach(function(e){var g=D.comp_to_group[e.getAttribute('data-step')];if(!g)return;
-  e.addEventListener('click',function(){var gr=D.groups.filter(function(x){return x.label===g})[0];
-    panel.innerHTML='<h2>'+esc(g)+'</h2><p class="hint">Collapsed: the steps that pick one option of the same control on the same page.</p><ul>'+gr.members.map(function(m){return '<li>'+esc(m.label)+'</li>'}).join('')+'</ul>'})});
+all('.step').forEach(function(e){e.addEventListener('click',function(){pickStep(e.getAttribute('data-step'))})});
 function place(order){
   all('.step').forEach(function(e){var id=e.getAttribute('data-step'),y=order[id];
     var dy=y-parseFloat(e.getAttribute('data-y'));e.setAttribute('transform','translate(0,'+dy+')')});

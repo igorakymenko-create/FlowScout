@@ -137,7 +137,7 @@ def test_a_call_several_steps_make_is_not_attributed_to_any_one_step_and_is_list
     assert [e["call"] for e in data["shared_calls"]] == ["GET /api/recommendations"]
     assert data["shared_calls"][0]["count"] == 152 and data["shared_calls"][0]["shared_by"] == 3
     html = flow_map.render(data)
-    assert "called 152 times in" not in html.split("<svg")[1].split("</svg>")[0] and "loads page data only (no own action)" in html
+    assert "called 152 times in" not in html.split("<svg")[1].split("</svg>")[0] and "page reads: no count of its own" in html
     assert len(re.findall(r'"call": "GET /api/recommendations"', flow_map._data_json(data, flow_map._layout(data)))) >= 1
 
 
@@ -152,7 +152,7 @@ def test_a_step_says_in_words_how_often_it_is_called_and_nothing_is_ranked():
 
 def test_a_step_with_no_number_says_which_kind_of_no_number_it_is_never_zero():
     html = flow_map.render(build())
-    assert "loads page data only (no own action)" in html and "no production data for its own action" not in html
+    assert "page reads: no count of its own" in html and "no production data for its own action" not in html
     assert not re.search(r"called 0 times", html)
 
 
@@ -691,7 +691,7 @@ def test_a_route_carries_no_number_only_its_actions_do():
     data = flow_map.build([("r", run, "d")])
     long = next(r for r in data["routes"] if r["text"].startswith("Home"))
     assert long["actions"] == [{"label": "Cart icon", "number": "called 900 times in the period"},
-                               {"label": "Go to Shopping Cart", "number": "loads page data only (no own action)"},
+                               {"label": "Go to Shopping Cart", "number": "page reads: no count of its own"},
                                {"label": "Place Order", "number": "called 40 times in the period"}]
     html = flow_map.render(data)
     assert "≤" not in html and "bounded by" not in html and "only one action" not in html
@@ -956,7 +956,7 @@ def test_a_step_that_only_reads_the_page_has_no_number_and_the_call_is_counted_o
     data = shop(tmp_path)
     s = by_label(data)
     assert s['Open "Cart icon"']["heat"] is None and s['Open "Cart icon"']["page_calls"] == ["GET /api/cart"]
-    assert s['Open "Cart icon"']["number"] == "loads page data only (no own action)" and s['Open "Cart icon"']["same_api"] == 0
+    assert s['Open "Cart icon"']["number"] == "page reads: no count of its own" and s['Open "Cart icon"']["same_api"] == 0
     [entry] = [e for e in data["shared_calls"] if e["call"] == "GET /api/cart"]
     assert entry["shared_by"] == 6 and entry["count"] == 4100
     assert "4100 times in 32 min</text>" not in flow_map.render(data)
@@ -1032,7 +1032,7 @@ def test_a_step_whose_own_call_the_file_lacks_is_not_called_a_page_only_step(tmp
     s = by_label(data)
     assert s["Open a product"]["own_unmatched"] == ["POST /flags/Resolve"] and s["Open cart"]["own_unmatched"] == []
     assert s["Open a product"]["number"] == "no production data for its own action"
-    assert s["Open cart"]["number"] == "loads page data only (no own action)"
+    assert s["Open cart"]["number"] == "page reads: no count of its own"
     assert s["Direct product"]["number"] == "called 1985 times in 32 min"            # its own call that the file HAS
     assert "no number: the traffic file has no route for its own call POST /flags/Resolve" in flow_map.render(data)
     [entry] = [e for e in data["shared_calls"] if e["call"] == "GET /api/cart"]

@@ -41,6 +41,8 @@ MAX_TRACE_IDS_PER_CALL = 10
 MAX_RAW_REQUESTS = 2000
 PLACEHOLDER = "{id}"
 ANONYMOUS_OPERATION = "(anonymous)"
+# A choice whose value is this short, or only digits ("2", "10": a quantity), is too common to be told from another parameter's value.
+MIN_CHOICE_CHARS = 2
 
 _HEX_TOKEN = re.compile(r"^[0-9a-f]{16,}$", re.I)       # md5/sha/ObjectId-like
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -69,6 +71,19 @@ def _is_identifier_segment(seg: str) -> bool:
     if len(seg) >= 20 and digits >= 1 and re.fullmatch(r"[A-Za-z0-9_\-]+", seg):
         return True
     return False
+
+
+def carries_choice(query: str, choice: str | None) -> bool:
+    """Whether a request's query string holds the option the step has just chosen: one parameter VALUE equal to it, whole and
+    case-insensitive. Only this boolean is ever kept: neither the query nor the value is stored or returned. A value too short
+    or only digits to be told from another parameter's is never matched (a quantity "2" would match "?page=2")."""
+    choice = (choice or "").strip().lower()
+    if len(choice) < MIN_CHOICE_CHARS or choice.isdigit() or not query:
+        return False
+    try:
+        return any(value.strip().lower() == choice for _, value in parse_qsl(query))
+    except Exception:
+        return False
 
 
 def is_asset_path(path: str, extensions=DEFAULT_IGNORED_EXTENSIONS) -> bool:
@@ -171,6 +186,9 @@ class ApiCallRecorder:
         self._clock = clock
         self._last_activity: float | None = None
         self._seen_keys: set = set()
+        # The option a <select> action is choosing (set by the action before it runs; None for any other action). It is compared with
+        # each request's query values in memory and is not kept in a record.
+        self.choice: str | None = None
 
     # -- event handlers (each swallows everything: a side channel only) --
     def on_request(self, request) -> None:
@@ -188,7 +206,8 @@ class ApiCallRecorder:
                 return
             method = (request.method or "GET").upper()
             record = {"method": method, "path": normalize_api_path(url), "request": request,
-                      "status": None, "failed": False, "operation": None, "repeat": False}
+                      "status": None, "failed": False, "operation": None, "repeat": False,
+                      "carries_choice": carries_choice(parts.query, self.choice)}
             if is_graphql_path(parts.path, self.graphql_paths):
                 post_data = None
                 if method != "GET":
@@ -287,6 +306,8 @@ class ApiCallRecorder:
             tid = trace_of(r.get("request")) if trace_of is not None else None
             if entry is not None:
                 entry["count"] += 1
+                if r.get("carries_choice"):
+                    entry["carries_choice"] = True
                 if tid and tid not in entry.setdefault("trace_ids", []) and len(entry["trace_ids"]) < MAX_TRACE_IDS_PER_CALL:
                     entry["trace_ids"].append(tid)
                 continue
@@ -304,5 +325,7 @@ class ApiCallRecorder:
                 entry["pending"] = True
             if tid:
                 entry["trace_ids"] = [tid]
+            if r.get("carries_choice"):
+                entry["carries_choice"] = True             # only when true: an entry of any other action stays as it was
             entries[key] = entry
         return list(entries.values()), truncated
