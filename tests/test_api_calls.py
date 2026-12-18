@@ -340,3 +340,56 @@ def test_a_cancelled_and_a_really_failed_request_to_one_path_stay_two_entries():
         rec.on_failed(r)
     entries, _ = rec.result()
     assert sorted(bool(e.get("aborted")) for e in entries) == [False, True]
+
+
+# ---- carries_choice: does a request hold the option a <select> step just chose (a boolean; the value is never kept) ----
+
+CHOSEN = "ZARX-LEAK-9"
+
+
+def _recorder(choice):
+    rec = ApiCallRecorder(["app.test"])
+    rec.choice = choice
+    return rec
+
+
+def test_a_request_whose_query_holds_the_chosen_value_is_flagged_and_nothing_else_is_kept():
+    rec = _recorder(CHOSEN)
+    _record(rec, FakeRequest(f"https://app.test/api/cart?sessionId=abc&currencyCode={CHOSEN}"))
+    _record(rec, FakeRequest("https://app.test/api/products?currencyCode=EUR"))
+    entries, _ = rec.result()
+    assert entries == [{"method": "GET", "path": "/api/cart", "status": 200, "count": 1, "carries_choice": True},
+                       {"method": "GET", "path": "/api/products", "status": 200, "count": 1}]
+    dumped = json.dumps(entries) + json.dumps([{k: v for k, v in r.items() if k != "request"} for r in rec._records]) + repr(rec.__dict__.get("_seen_keys"))
+    assert CHOSEN not in dumped and "currencyCode" not in dumped and "sessionId" not in dumped and "abc" not in dumped
+
+
+def test_the_match_is_the_whole_value_without_regard_to_case():
+    for url, flagged in ((f"https://app.test/api/a?c={CHOSEN.lower()}", True), (f"https://app.test/api/a?c={CHOSEN}x", False),
+                         (f"https://app.test/api/a?c=x{CHOSEN}", False), (f"https://app.test/api/a?{CHOSEN}=1", False),     # a NAME is not a value
+                         (f"https://app.test/api/a/{CHOSEN}", False), ("https://app.test/api/a", False)):
+        rec = _recorder(CHOSEN)
+        _record(rec, FakeRequest(url))
+        assert bool(rec.result()[0][0].get("carries_choice")) is flagged, url
+
+
+def test_without_a_chosen_value_or_with_one_too_common_nothing_is_flagged():
+    for choice in (None, "", "2", "10", "a"):                                  # no choice, a number, one character
+        rec = _recorder(choice)
+        _record(rec, FakeRequest(f"https://app.test/api/a?page={choice or 'x'}&n=2&q=a&l=10"))
+        assert "carries_choice" not in rec.result()[0][0], choice
+
+
+def test_repeats_of_one_call_are_one_entry_that_carries_the_choice_if_any_of_them_did():
+    rec = _recorder(CHOSEN)
+    _record(rec, FakeRequest("https://app.test/api/cart?c=other"))
+    _record(rec, FakeRequest(f"https://app.test/api/cart?c={CHOSEN}"))
+    _record(rec, FakeRequest("https://app.test/api/cart?c=other"))
+    entries, _ = rec.result()
+    assert entries == [{"method": "GET", "path": "/api/cart", "status": 200, "count": 3, "carries_choice": True}]
+
+
+def test_an_action_that_is_not_a_choice_leaves_every_entry_as_it_was():
+    rec = ApiCallRecorder(["app.test"])                                         # choice is None
+    _record(rec, FakeRequest(f"https://app.test/api/cart?c={CHOSEN}"))
+    assert rec.result()[0] == [{"method": "GET", "path": "/api/cart", "status": 200, "count": 1}]

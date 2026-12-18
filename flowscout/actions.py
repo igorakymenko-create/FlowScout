@@ -2723,6 +2723,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         dlg_holder, dlg_remove = _capture_dialog(page)
         page_holder, page_remove = _capture_new_page(page)
         api_remove = trace_remove = _noop
+        if api_recorder is not None:
+            api_recorder.choice = el_meta.get("selectValue")     # compared with each request's query values, never stored
         try:
             api_remove = _capture_api_calls(page, api_recorder)
             trace_remove = _capture_trace_context(page, trace_injector)
