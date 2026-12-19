@@ -112,6 +112,7 @@ class HeatFile:
     requests_without_route: int = 0
     components: dict = field(default_factory=dict)        # "services" / "databases" / "queues" sections (plan item 16)
     kinds_missing: dict = field(default_factory=dict)
+    sessions: dict = field(default_factory=dict)          # route frequency from sessions (plan item 17), counts only
     read_options: dict = field(default_factory=dict)      # how `flowscout traffic` read it; {} = not recorded (older file)
     written_by: dict = field(default_factory=dict)        # the FlowScout build that wrote the file, as it says
     file_name: str = ""                                   # the file's name only, never its path
@@ -284,6 +285,13 @@ def load_heat_file(path) -> HeatFile:
                 or not isinstance(p.get("count"), int) or not isinstance(p.get("role"), str) for p in pairs)):
             raise HeatFileError('"services.pairs" must be a list of {caller, callee, count, role}')
         heat.components[name] = section
+    sess = doc.get("sessions")
+    if sess is not None:
+        if (not isinstance(sess, dict) or not isinstance(sess.get("patterns"), list) or not isinstance(sess.get("routes_from"), list)
+                or any(not isinstance(p, dict) or not isinstance(p.get("calls"), list) or not isinstance(p.get("sessions"), int)
+                       or not isinstance(p.get("walks"), int) for p in sess["patterns"])):
+            raise HeatFileError('"sessions" must be an object with "patterns" of {calls, sessions, walks} and "routes_from"')
+        heat.sessions = sess
     missing = doc.get("kinds_missing")
     heat.kinds_missing = dict(missing) if isinstance(missing, dict) else {}
     return heat

@@ -91,6 +91,11 @@ class Options:
     sampled: object = "unknown"
     settle_s: int = SETTLE_S
     kinds: tuple = ()                   # besides the routes: traffic_components.KINDS
+    sessions: bool = False              # route frequency from sessions (traffic_sessions): needs routes_from
+    routes_from: tuple = ()             # crawl/handoff directories whose routes are counted
+    session_attribute: str = "session.id"
+    max_gap: float | None = None        # seconds allowed between two calls of one walk (None: no bound)
+    merge_s: float = 1.0                # identical GETs of one session this close are one action (0: never merge)
 
 
 def iso(seconds: int) -> str:
@@ -518,7 +523,9 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
             "gateway_how": ("not checked (--no-gateway-check)" if opts.no_gateway_check else
                             "named (--check-against)" if opts.check_against else "found in the sampled traces"),
             "tolerance": opts.tolerance, "settle_s": opts.settle_s, "allow_idle": opts.allow_idle,
-            "pad_s": opts.pad_s, "kinds": list(opts.kinds), "excluded_windows_given": len(opts.windows)},
+            "pad_s": opts.pad_s, "kinds": [*opts.kinds, *(["sessions"] if opts.sessions else [])],
+            "excluded_windows_given": len(opts.windows),
+            **({"session_merge_s": opts.merge_s, "session_max_gap_s": opts.max_gap} if opts.sessions else {})},
         "checks": {"coverage": coverage,
                    "parts": "requests with and without a route add up to all of them, in every piece",
                    "copies": f"{seen['spans']} spans of the service in {seen['traces_sampled']} sampled traces, none "
@@ -527,6 +534,7 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
         "flowscout_build": build_info.describe(),
         "routes": routes,
     }
+    missing: dict = {}
     if opts.kinds:
         from . import traffic_components
         sections, missing = traffic_components.read_components(
@@ -534,8 +542,16 @@ def read(backend, opts: Options) -> tuple[dict, list[str]]:
         doc.update(sections)
         if gateway_name and "services" in sections:
             doc["services"]["entry"]["gateway"] = gateway_name      # the map says more of the gateway than of an entry service
-        if missing:
-            doc["kinds_missing"] = missing
+    if opts.sessions:
+        from . import traffic_sessions
+        try:
+            patterns, routes_from = traffic_sessions.patterns_from_runs(opts.routes_from, doc)
+            doc["sessions"] = traffic_sessions.read_sessions(backend, opts, pieces, seen["excluded_as_only_nested"], rows,
+                                                             patterns, routes_from)
+        except TrafficError as exc:
+            missing["sessions"] = str(exc)
+    if missing:
+        doc["kinds_missing"] = missing
     if applied:
         doc["excluded_how"] = (f"the period was cut around the windows (each widened by {opts.pad_s} s) and the pieces "
                                "added; ALL requests of those times are left out, not FlowScout's alone")
