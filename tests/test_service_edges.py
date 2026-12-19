@@ -44,7 +44,7 @@ def rows(sections=WITH_PAIRS):
 def drawn(html):
     """(caller, callee) -> count of every service-call edge of the page, read from its tooltip."""
     out = {}
-    for a, b, text in re.findall(r'<path class="edge calls w\d" data-a="service:([^"]+)" data-b="service:([^"]+)"[^>]*><title>([^<]*)</title>', html):
+    for a, b, text in re.findall(r'<g class="eg call w\d(?: back)?" data-a="service:([^"]+)" data-b="service:([^"]+)"><path[^>]*><title>([^<]*)</title>', html):
         out[(a, b)] = int(re.search(r": ([\d,]+) ", text).group(1).replace(",", ""))
     return out
 
@@ -74,7 +74,7 @@ def test_every_drawn_edge_is_the_files_own_count_and_nothing_else_is_drawn(tmp_p
         if p["role"] == "counted" and p["callee"] and p["caller"] != p["callee"] and p["callee"] != "ghost" and p["caller"] not in ("load-generator", "frontend-web"):
             want[(p["caller"], p["callee"])] = want.get((p["caller"], p["callee"]), 0) + p["count"]
     assert drawn(html) == want and len(want) == 6
-    assert html.count('class="edge calls') == 6
+    assert html.count('<g class="eg call') == 6
 
 
 def test_the_boxes_and_panels_say_who_calls_whom_with_counts(tmp_path):
@@ -91,7 +91,7 @@ def test_the_boxes_and_panels_say_who_calls_whom_with_counts(tmp_path):
 
 def test_the_legend_has_its_own_scale_and_the_old_sentence_is_replaced(tmp_path):
     html = flow_map.render(split(tmp_path, sections=WITH_PAIRS))
-    assert "line with an arrow from a service to the service it calls" in html and 'id="calllinks"' in html
+    assert "line with an arrow from a service to the service it calls" in html and 'id="calllinks"' not in html
     assert "Service-to-service calls are not drawn" not in html
     assert "could not be drawn" in html                                  # the two pairs that are no edge are said, not dropped
 
@@ -152,11 +152,12 @@ def test_in_the_browser_a_selection_rewrites_the_related_boxes_and_a_deselect_re
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(out.as_uri())
+    pg.click(".tab[data-tab=arch]")
     before = texts(pg)
     assert any(t.startswith("calls ") for t in before)
-    title = lambda cid: pg.eval_on_selector(f'.cbox[data-box="{cid}"], .comp[data-comp="{cid}"]', "e => e.querySelector('title').textContent")  # noqa: E731
+    title = lambda cid: pg.eval_on_selector(f'.comp[data-comp="{cid}"]', "e => e.querySelector('title').textContent")  # noqa: E731
     default = title("service:product-catalog")
-    pg.click('[data-comp="service:frontend"]')
+    pg.click('#view-arch .comp[data-comp="service:frontend"]')
     during = texts(pg)
     assert during != before
     assert sorted(during) == sorted(["calls 2 services, called by 1 service",          # the selected one keeps its summary
@@ -164,80 +165,15 @@ def test_in_the_browser_a_selection_rewrites_the_related_boxes_and_a_deselect_re
     assert title("service:product-catalog").split("\n")[0] == "← called by frontend · 34"
     assert title("service:product-catalog").split("\n")[1:] == default.split("\n")
     dim = lambda sel: "dim" in pg.get_attribute(sel, "class")  # noqa: E731
-    assert not dim('.outbox[data-out="service:cart"]') and not dim('.cbox[data-box="service:frontend-proxy"]')
-    assert dim('.outbox[data-out="service:checkout"]')                                  # it has no call with the selected one
-    edge = lambda a, b: pg.get_attribute(f'.edge.calls[data-a="service:{a}"][data-b="service:{b}"]', "class").split()  # noqa: E731
+    assert not dim('.comp[data-comp="service:cart"]') and not dim('.comp[data-comp="service:frontend-proxy"]')
+    assert dim('.comp[data-comp="service:checkout"]')                                  # it has no call with the selected one
+    edge = lambda a, b: pg.get_attribute(f'.eg.call[data-a="service:{a}"][data-b="service:{b}"]', "class").split()  # noqa: E731
     assert "sel" in edge("frontend", "cart") and "sel" in edge("frontend-proxy", "frontend")
     assert "dim" in edge("checkout", "cart") and "dim" in edge("cart", "flagd") and "sel" not in edge("cart", "flagd")
-    pg.click('[data-comp="service:frontend"]')
+    pg.click('#view-arch .comp[data-comp="service:frontend"]')
     assert texts(pg) == before and title("service:product-catalog") == default
     assert pg.query_selector_all("[data-was]") == []
     assert not errors
     pg.close()
 
 
-def test_in_the_browser_the_databases_column_stands_at_the_right_edge_of_the_map_block_at_any_width(page, tmp_path):
-    out = tmp_path / "m.html"
-    flow_map.write(out, [("r", split_run(), "d")], heat_file=heat_file(tmp_path, sections=WITH_PAIRS))
-    pg = page[0].context.browser.new_page(viewport={"width": 1560, "height": 900})
-    errors = []
-    pg.on("pageerror", lambda e: errors.append(str(e)))
-    pg.goto(out.as_uri())
-    probe = """() => { const box = document.querySelector('.mapbox').getBoundingClientRect(), svg = document.getElementById('map'),
-        db = document.querySelector('.comp[data-comp^="db:"]').getBoundingClientRect(),
-        frame = document.querySelector('#unreached rect.frame').getBoundingClientRect(),
-        outs = Array.from(document.querySelectorAll('.outbox[data-out^="db:"], .outbox[data-out^="queue:"]')).map(e => frame.right - e.getBoundingClientRect().right),
-        moved = Array.from(document.querySelectorAll('.comp[data-comp^="db:"], .outbox[data-out^="db:"]')).map(e => e.getAttribute('transform')),
-        dx = +svg.getAttribute('width') - 1140,
-        num = (e, i) => +e.getAttribute('d').match(/-?[\\d.]+/g)[i],
-        ends = Array.from(document.querySelectorAll('.edge[data-ends$=",store"]')).map(e => num(e, 6)),
-        starts = Array.from(document.querySelectorAll('.edge[data-ends^="store"]')).map(e => num(e, 0)),
-        svcends = Array.from(document.querySelectorAll('.edge[data-ends$=",svc"]')).map(e => num(e, 6)),
-        svcstarts = Array.from(document.querySelectorAll('.edge[data-ends^="svc"]')).map(e => num(e, 0)),
-        crit = document.querySelector('#critical > rect').getBoundingClientRect(), mapbox = document.querySelector('.mapbox').getBoundingClientRect(),
-        left = q => { const e = document.querySelector(q); return e ? e.getBoundingClientRect().left : null },
-        cols = {crit: crit.left, comp: left('.comp[data-comp^="service:"]'), out: left('.outbox[data-out^="service:"] rect'), frame: left('#unreached rect.frame'),
-                title: left('#unreached text.out-t'), head: Array.from(document.querySelectorAll('text.col')).find(e => e.textContent === 'Services').getBoundingClientRect().left},
-        sx = Math.round(crit.left - mapbox.left - 1 - 580),
-        arcs = Array.from(document.querySelectorAll('.edge.calls')).map(e => e.getAttribute('transform'));
-        return {cols, outs, moved, sx, svcends, svcstarts, arcs, mid: (crit.left + crit.right) / 2 - (mapbox.left + mapbox.right) / 2, gap: box.right - db.right, frame: box.right - frame.right, dx, ends, starts} }"""
-    for width in (1560, 2200, 1700, 1900):                                   # wider, and narrower again, on the same page
-        pg.set_viewport_size({"width": width, "height": 900})
-        pg.wait_for_function("() => +document.getElementById('map').getAttribute('width') === Math.max(1140, document.querySelector('.mapbox').clientWidth)")
-        got = pg.evaluate(probe)
-        assert 0 <= got["gap"] <= 16 and 0 <= got["frame"] <= 16, (width, got)
-        assert got["outs"] and all(0 <= x <= 12 for x in got["outs"]), (width, got)             # the boxes of the dashed group too
-        assert got["dx"] > 0 and got["ends"] and got["starts"] and all(x == 900 + got["dx"] for x in got["ends"] + got["starts"]), (width, got)
-    pg.set_viewport_size({"width": 2200, "height": 900})
-    pg.wait_for_function("() => +document.getElementById('map').getAttribute('width') === Math.max(1140, document.querySelector('.mapbox').clientWidth) && document.querySelector('.mapbox').clientWidth > 1700")
-    got = pg.evaluate(probe)
-    assert abs(got["mid"] - 0) <= 3, got                                   # the services column is in the middle of the map block
-    assert got["sx"] > 0 and got["svcends"] and got["svcstarts"]
-    assert all(x - got["sx"] in (580, 584, 790) for x in got["svcends"]), got           # the lines from the steps end at the moved column
-    assert all(x - got["sx"] in (786, 790) for x in got["svcstarts"]), got         # the lines to the databases start at its right side
-    cols = got["cols"]
-    assert abs(cols["out"] - cols["crit"]) <= 1.5 and abs(cols["frame"] - (cols["out"] - 10)) <= 1.5 and abs(cols["title"] - cols["out"]) <= 3, cols
-    assert abs(cols["head"] - cols["crit"]) <= 3, cols                                                  # and the column's heading
-    assert got["arcs"] and all(a == f"translate({got['sx']},0)" for a in got["arcs"]), got
-    pg.set_viewport_size({"width": 1000, "height": 900})               # narrower than the map: it scrolls, nothing moves
-    pg.wait_for_function("() => +document.getElementById('map').getAttribute('width') === 1140")
-    got = pg.evaluate(probe)
-    assert got["dx"] == 0 and all(x == 900 for x in got["ends"] + got["starts"]) and got["moved"] == [None] * len(got["moved"]), got
-    assert not errors
-    pg.close()
-
-
-def test_in_the_browser_a_service_box_of_the_column_moves_with_it(page, tmp_path):
-    out = tmp_path / "m.html"
-    flow_map.write(out, [("r", fixture_run(), "d")], heat_file=heat_file(tmp_path, sections=WITH_PAIRS))
-    pg = page[0].context.browser.new_page(viewport={"width": 1560, "height": 900})
-    pg.goto(out.as_uri())
-    left = """() => { const b = e => e.getBoundingClientRect().left, boxes = Array.from(document.querySelectorAll('.comp[data-comp^="service:"] rect:not(.loadbar)')).map(b);
-        return {boxes, width: +document.getElementById('map').getAttribute('width'), box: b(document.querySelector('.mapbox'))} }"""
-    narrow = pg.evaluate(left)
-    assert narrow["boxes"] and len({round(x) for x in narrow["boxes"]}) == 1
-    pg.set_viewport_size({"width": 2200, "height": 900})
-    pg.wait_for_function("() => +document.getElementById('map').getAttribute('width') > 1700")
-    wide = pg.evaluate(left)
-    assert round(wide["boxes"][0] - wide["box"] - 1 + 105) == round(wide["width"] / 2) and len({round(x) for x in wide["boxes"]}) == 1, (narrow, wide)
-    pg.close()

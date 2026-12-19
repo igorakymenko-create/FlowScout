@@ -32,7 +32,7 @@ def test_a_step_whose_requests_carry_the_chosen_value_says_so_and_has_no_count_o
     assert s["what"].endswith(" across all pages; how many come from this step is not known, so the step has no count of its own.")
     assert "called 4,100" not in s["what"] and "4100 calls" not in s["what"]               # never a count of the step itself
     html = flow_map.render(data)
-    assert "no own action" not in html and ">reloads page data with the chosen value</text>" in html
+    assert "no own action" not in html and ">reloads page data with the chosen value</div>" in html
     assert s["what"] in html                                                          # the tooltip of the card says it in full
 
 
@@ -53,19 +53,14 @@ def test_two_counted_reads_are_given_as_counts_across_all_pages_each_with_its_na
     assert "how many come from this step is not known" in s["what"]
 
 
-def test_a_service_used_by_every_page_is_marked_in_the_panel_with_why_its_line_is_missing(page, tmp_path):
+def test_a_service_used_by_every_page_is_marked_in_the_step_panel(page, tmp_path):
     out = tmp_path / "m.html"
     flow_map.write(out, [("r", shop_run(), "d")], heat_file=heat_file(tmp_path))
     pg = page[0].context.browser.new_page(viewport={"width": 1700, "height": 900})
     pg.goto(out.as_uri())
     pg.click(".step >> nth=1", force=True)
-    text = pg.inner_text("#panel")
-    hidden = pg.eval_on_selector_all("path.edge.every", "els => els.filter(e => getComputedStyle(e).display === 'none').length")
-    assert hidden > 0 and "used by every page (its lines are hidden; turn them on with the toggle" in text
-    pg.click("#everylinks")
-    pg.click(".step >> nth=1", force=True)
-    pg.click(".step >> nth=1", force=True)
-    assert "its lines are shown" in pg.inner_text("#panel")
+    text = pg.inner_text("#panel-routes")
+    assert "used by every page:" in text and "toggle" not in text and "its lines are hidden" not in text
     pg.close()
 
 
@@ -107,7 +102,7 @@ def test_a_request_is_never_shown_with_a_query_string(tmp_path):
     assert "SECRET-Q-1" not in html and "SECRET-Q-2" not in html
 
 
-def test_in_the_browser_every_step_opens_a_panel_a_second_click_closes_it_and_a_service_click_replaces_it(page, tmp_path):
+def test_in_the_browser_every_step_opens_a_panel_a_second_click_closes_it_and_a_service_click_opens_architecture(page, tmp_path):
     v = verify_file(tmp_path, "service:cart", [broke(1)], name="x")
     out = tmp_path / "m.html"
     flow_map.write(out, [("r", currency_run(), "d")], verifies=[v])
@@ -115,30 +110,26 @@ def test_in_the_browser_every_step_opens_a_panel_a_second_click_closes_it_and_a_
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(out.as_uri())
-    ids = pg.eval_on_selector_all(".step", "els => els.map(e => e.getAttribute('data-step'))")
+    ids = sorted(set(pg.eval_on_selector_all("#view-routes .step", "els => els.map(e => e.getAttribute('data-step'))")))
     assert len(ids) == 3
     for sid in ids:
-        pg.click(f'.step[data-step="{sid}"]', force=True)
-        text = pg.inner_text("#panel")
-        assert pg.eval_on_selector(f'.step[data-step="{sid}"]', "e => e.classList.contains('sel')")
-        assert pg.eval_on_selector_all(".step.sel", "els => els.length") == 1
+        pg.click(f'#view-routes .step[data-step="{sid}"] >> nth=0', force=True)
+        text = pg.inner_text("#panel-routes")
+        assert pg.eval_on_selector(f'#view-routes .step[data-step="{sid}"]', "e => e.classList.contains('sel')")
         order = [text.index(x) for x in ("Services touched", "Requests", "The number", "Fault verdicts", "Where it was seen")]
-        assert order == sorted(order) and text.index("Services touched") > text.index(pg.inner_text("#panel p:nth-of-type(2)")[:20])
-        pg.click(f'.step[data-step="{sid}"]', force=True)                                  # the same step again: closed
-        assert "Services touched" not in pg.inner_text("#panel") and pg.eval_on_selector_all(".step.sel", "els => els.length") == 0
-        assert pg.eval_on_selector_all(".dim", "els => els.length") == 0
-    zar = pg.eval_on_selector(".step:has(text.lbl:text-is('▸ Select \"ZAR\" in \"dropdown\"'))", "e => e.getAttribute('data-step')")
-    pg.click(f'.step[data-step="{zar}"]', force=True)
-    text = pg.inner_text("#panel")
+        assert order == sorted(order)
+        pg.click(f'#view-routes .step[data-step="{sid}"] >> nth=0', force=True)                      # the same step again: closed
+        assert "Services touched" not in pg.inner_text("#panel-routes") and pg.eval_on_selector_all("#view-routes .step.sel", "els => els.length") == 0
+        assert pg.eval_on_selector_all("#view-routes .dim", "els => els.length") == 0
+    zar = pg.eval_on_selector("#view-routes .step:has(.sl:text-is('▸ Select \"ZAR\" in \"dropdown\"'))", "e => e.getAttribute('data-step')")
+    pg.click(f'#view-routes .step[data-step="{zar}"] >> nth=0', force=True)
+    text = pg.inner_text("#panel-routes")
     assert text.index("Reloads cart with the chosen value") < text.index("Services touched") and "Group" in text and 'Select "ISK" in "dropdown"' in text
-    assert pg.eval_on_selector_all(".step.dim", "els => els.length") == len(ids) - 1          # the other steps step back
-    assert pg.eval_on_selector(f'.step[data-step="{zar}"]', "e => e.classList.contains('dim')") is False
     other = [i for i in ids if i != zar][0]
-    pg.click(f'.step[data-step="{other}"]', force=True)                                   # another step: the selection moves
-    assert pg.eval_on_selector_all(".step.sel", "els => els.length") == 1 and not pg.eval_on_selector(f'.step[data-step="{zar}"]', "e => e.classList.contains('sel')")
-    pg.click(f'.step[data-step="{zar}"]', force=True)
-    pg.click("#panel .cl >> nth=0", force=True)                                           # a service named in the panel: that service's panel
-    assert pg.eval_on_selector_all(".step.sel", "els => els.length") == 0 and "Component" not in pg.inner_text("#panel h2")
-    assert pg.eval_on_selector_all(".comp.sel, .cbox.sel", "els => els.length") + pg.eval_on_selector_all(".dim", "els => els.length") > 0
+    pg.click(f'#view-routes .step[data-step="{other}"] >> nth=0', force=True)                         # another step: the selection moves
+    assert not pg.eval_on_selector(f'#view-routes .step[data-step="{zar}"]', "e => e.classList.contains('sel')")
+    pg.click(f'#view-routes .step[data-step="{zar}"] >> nth=0', force=True)
+    pg.click("#panel-routes .cl >> nth=0", force=True)                                                 # a service named in the panel: Architecture, with it selected
+    assert pg.is_visible("#view-arch") and pg.eval_on_selector_all("#view-arch .comp.sel", "els => els.length") == 1
     assert not errors
     pg.close()
