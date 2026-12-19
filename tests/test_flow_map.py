@@ -584,7 +584,7 @@ def test_a_step_names_how_many_routes_it_is_on_instead_of_raw_flow_numbers():
 def test_the_blind_spot_note_of_a_queue_is_inside_its_block_so_it_dims_with_it():
     html = flow_map.render(build())
     block = re.search(r'<g class="comp queue" data-comp="queue:kafka:orders">.*?</g>', html, re.S)
-    assert block and "consumers in separate traces, not in the footprint" in block.group(0)
+    assert block and "consumers in separate traces," in block.group(0) and ">not in the footprint<" in block.group(0)
 
 
 @pytest.fixture(scope="module")

@@ -704,8 +704,33 @@ def test_no_count_label_sits_under_a_box(tmp_path, sections):
 def test_a_label_moves_off_the_middle_of_its_line_when_a_box_is_there():
     pts = [(0, 100), (200, 100), (200, 100), (400, 100)]
     assert map_views.label_spot(pts, "12", [], [])[0] == 200
-    x, y, free = map_views.label_spot(pts, "12", [(150, 80, 250, 120)], [])
+    x, y, free, _ = map_views.label_spot(pts, "12", [(150, 80, 250, 120)], [])
     assert free and abs(x - 200) >= 50
-    x2, _, free2 = map_views.label_spot(pts, "12", [(150, 80, 250, 120)], [(x - 20, y - 10, x + 20, y + 10)])
-    assert free2 and x2 != x
+    x2, y2, free2, _ = map_views.label_spot(pts, "12", [(150, 80, 250, 120)], [(x - 20, y - 10, x + 20, y + 10)])
+    assert free2 and (x2, y2) != (x, y) and abs(x2 - x) + abs(y2 - y) >= 10
     assert map_views.label_spot(pts, "12", [(-10, 0, 410, 200)], [])[2] is False
+
+
+def test_no_text_runs_out_of_its_box(lpage):
+    over = lpage.evaluate("""() => [...document.querySelectorAll('#view-arch .comp')].flatMap(g => {
+        const r = g.querySelector('rect.b').getBBox();
+        return [...g.querySelectorAll('text')].filter(t => { const b = t.getBBox(); return b.x < r.x || b.x + b.width > r.x + r.width; })
+            .map(t => g.getAttribute('data-comp') + ': ' + t.textContent); })""")
+    assert over == []
+
+
+def test_labels_of_lines_that_cannot_be_selected_together_do_not_push_each_other_away():
+    pos = {c: (0 if c in "ace" else 500, y) for c, y in zip("abcdef", (0, 0, 0, 0, 0, 0))}
+    lay = {"pos": pos, "height": {c: 40 for c in pos}, "back": set(),
+           "edges": {("a", "b"): {"n": 5, "kind": "call"}, ("c", "d"): {"n": 5, "kind": "call"}, ("e", "f"): {"n": 5, "kind": "call"}}}
+    _, labels = map_views._arch_edges({"load": None}, lay)
+    spots = re.findall(r'data-a="(\w)" data-b="(\w)" data-free="1"><text class="elabel" x="(\d+)" y="(\d+)"', labels)
+    at = {(a, b): (int(x), int(y)) for a, b, x, y in spots}
+    assert len(at) == 3
+    assert at[("a", "b")] == at[("e", "f")]                           # nothing connects them: same spot, not pushed apart
+
+
+def test_a_label_prefers_lying_over_another_label_to_lying_under_a_box():
+    pts = [(0, 100), (130, 100), (270, 100), (400, 100)]
+    x, y, free, _ = map_views.label_spot(pts, "12", [(-10, -100, 200, 300)], [(200, -100, 410, 300)])
+    assert not free and x > 200

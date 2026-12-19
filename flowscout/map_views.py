@@ -112,7 +112,7 @@ def box_lines(data: dict, c: dict, tested: bool) -> list[tuple[str, str]]:
     if c.get("critical"):
         lines.append(("tag", "used by every page"))
     if c["kind"] == "queue":
-        lines.append(("blind", "consumers in separate traces, not in the footprint"))
+        lines += [("blind", "consumers in separate traces,"), ("blind", "not in the footprint")]   # two lines: the box is 290 px wide
     lines += [("entry", t) for t in (c.get("entry") or ())]
     load = c.get("load")
     if load:
@@ -185,25 +185,23 @@ LABEL_H = 20
 def label_spot(points, text, boxes, placed):
     """Where an edge's count label goes: a point on the line whose label rectangle touches no box and no label already placed,
     the nearest to the middle of the line. A line that runs behind a box (it crosses layers) gets its label in a gap between columns.
-    Returns (x, y, free): free is False only when no spot on the line is clear (the least-covered one is used)."""
+    Returns (x, y, free, rectangle): free is False only when no spot on the line is clear (the least-covered one is used)."""
     w = 8.4 * len(text) + 12
     best, best_key = None, None
-    for i in range(0, 41):
-        t = 0.5 + (i + 1) // 2 * 0.02 * (1 if i % 2 else -1) if i else 0.5
-        if not 0.03 <= t <= 0.97:
-            continue
-        x, y = _bez(points, t)
-        r = (x - w / 2, y - LABEL_H / 2, x + w / 2, y + LABEL_H / 2)
-        hit = sum(1 for b in boxes if r[0] < b[2] and r[2] > b[0] and r[1] < b[3] and r[3] > b[1])
-        hit += sum(1 for b in placed if r[0] < b[2] and r[2] > b[0] and r[1] < b[3] and r[3] > b[1])
-        key = (hit, abs(t - 0.5))
-        if best_key is None or key < best_key:
-            best, best_key = (x, y, r), key
-        if hit == 0:
+    for t in sorted((k / 100 for k in range(4, 97)), key=lambda k: abs(k - 0.5)):
+        for dy in (0, -13, 13, -26, 26):                     # on the line, or just above / below it
+            x, y = _bez(points, t)
+            y += dy
+            r = (x - w / 2, y - LABEL_H / 2, x + w / 2, y + LABEL_H / 2)
+            hit = 10 * sum(1 for b in boxes if r[0] < b[2] and r[2] > b[0] and r[1] < b[3] and r[3] > b[1])     # under a box is worse than
+            hit += sum(1 for b in placed if r[0] < b[2] and r[2] > b[0] and r[1] < b[3] and r[3] > b[1])      # over another label
+            key = (hit, abs(t - 0.5) + abs(dy) / 100)
+            if best_key is None or key < best_key:
+                best, best_key = (x, y, r), key
+        if best_key[0] == 0:
             break
     x, y, r = best
-    placed.append(r)
-    return x, y, best_key[0] == 0
+    return x, y, best_key[0] == 0, r
 
 
 def _arch_edges(data, lay) -> tuple[str, str]:
@@ -238,7 +236,9 @@ def _arch_edges(data, lay) -> tuple[str, str]:
                    f'<path class="edge" d="{path}" marker-end="url(#arrow)">'
                    f'<title>{fm._esc(a)} {verb} {fm._esc(b)}{fm._esc(said)}{" (a cycle: this line goes back)" if back else ""}</title></path></g>')
         if words:
-            lx, ly, free = label_spot(pts, words, boxes, placed)
+            near = [r for r, ends in placed if ends & {a, b}]       # only labels that can be on screen with this one (a selection shows the lines of one component)
+            lx, ly, free, rect = label_spot(pts, words, boxes, near)
+            placed.append((rect, {a, b}))
             labels.append(f'<g class="el" data-a="{fm._esc(a)}" data-b="{fm._esc(b)}" data-free="{int(free)}">'
                           f'<text class="elabel" x="{lx:.0f}" y="{ly + 5:.0f}" text-anchor="middle">{fm._esc(words)}</text></g>')
     return "".join(out), "".join(labels)
