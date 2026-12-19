@@ -77,7 +77,8 @@ def _search(backend, query: str, a: int, b: int, attribute: str):
 
 def _row(span: dict, ns: int, attribute: str) -> tuple:
     return (_text(span, attribute), ns, (_text(span, "http.request.method") or _text(span, "http.method")).upper(),
-            _text(span, "http.route"), _text(span, "url.path") or _text(span, "http.target"))
+            _text(span, "http.route"), _text(span, "url.path") or _text(span, "http.target"),
+            _text(span, "http.response.status_code"))
 
 
 def _whole_traces(backend, ids: list, ctx, a: int, b: int) -> list:
@@ -133,19 +134,33 @@ def call_key(method: str, route: str, path: str, templates: list) -> str:
     return f"{method} ?"
 
 
-def walks(times: list, calls: list, pattern: list, max_gap_ns: int | None) -> int:
-    """How many times, one after the other without sharing a call, the pattern is in the calls (in order, anything
-    between; with a gap bound, two neighbouring calls of the pattern no further apart than it)."""
+def status_kind(status: str) -> str:
+    """The response status of a request in one word: 2xx ok, 3xx redirected, 4xx/5xx failed, no status (or no number) unknown."""
+    try:
+        code = int(float(status))
+    except (TypeError, ValueError):
+        return "unknown"
+    return "failed" if code >= 400 else "redirected" if code >= 300 else "ok" if code >= 200 else "unknown"
+
+
+def walk_ends(times: list, calls: list, pattern: list, max_gap_ns: int | None) -> list:
+    """The position of the last call of each walk: the pattern found one time after the other without sharing a call, in
+    order, anything between; with a gap bound, two neighbouring calls of the pattern no further apart than it."""
     if not pattern:
-        return 0
-    n, start, found = len(calls), 0, 0
+        return []
+    n, start, found = len(calls), 0, []
     while start < n:
         end = _earliest_end(times, calls, pattern, start, max_gap_ns)
         if end is None:
             break
-        found += 1
+        found.append(end)
         start = end + 1
     return found
+
+
+def walks(times: list, calls: list, pattern: list, max_gap_ns: int | None) -> int:
+    """How many times the pattern is walked (see walk_ends)."""
+    return len(walk_ends(times, calls, pattern, max_gap_ns))
 
 
 def _earliest_end(times, calls, pattern, start, max_gap_ns):
@@ -178,7 +193,7 @@ def read_sessions(backend, opts, pieces: list, excluded: list, rows: Counter, pa
     without = [f"instrumentation:name != {_quoted(n)}" for n in excluded]
     counted = selector(opts.service, *without, f"span.{attribute} != \"\"")
     query = (counted + f" | select(span.{attribute}, span.http.route, span.http.request.method, span.http.method, "
-                       "span.url.path, span.http.target)")
+                       "span.url.path, span.http.target, span.http.response.status_code)")
     names = {v for _, kind, v in rows if kind == "route"}
     templates = [(r, _template_segments(r)) for r in sorted(names) if r.startswith("/")]
     ctx = Ctx(opts.service, excluded, attribute, query, counted)
@@ -186,9 +201,9 @@ def read_sessions(backend, opts, pieces: list, excluded: list, rows: Counter, pa
     with_session: Counter = Counter()
     for a, b in pieces:
         for t in range(a, b, SLICE_S):
-            for session, ns, method, route, path in read_slice(backend, ctx, t, min(t + SLICE_S, b)):
+            for session, ns, method, route, path, status in read_slice(backend, ctx, t, min(t + SLICE_S, b)):
                 key = call_key(method, route, path, templates)
-                by_session[session].append((ns, key, path))
+                by_session[session].append((ns, key, path, status))
                 with_session[key] += 1
     total = Counter()
     for (method, _kind, value), n in rows.items():
@@ -203,17 +218,17 @@ def read_sessions(backend, opts, pieces: list, excluded: list, rows: Counter, pa
     sequences, close, merged = [], 0, Counter()
     for calls in by_session.values():
         calls.sort()
-        close += sum(1 for (t0, _, _), (t1, _, _) in zip(calls, calls[1:]) if t1 - t0 < CLOSE_NS)
+        close += sum(1 for (t0, *_), (t1, *_) in zip(calls, calls[1:]) if t1 - t0 < CLOSE_NS)
         events, last = [], {}
-        for ns, key, path in calls:
+        for ns, key, path, status in calls:
             ident = (key, path)
             if merge and path and key.startswith("GET ") and ident in last and ns - last[ident] <= merge:
                 last[ident] = ns                                      # the same read again: the same action
                 merged[key] += 1
                 continue
             last[ident] = ns
-            events.append((ns, key))
-        sequences.append(([t for t, _ in events], [c for _, c in events]))
+            events.append((ns, key, status))
+        sequences.append(([t for t, _, _ in events], [c for _, c, _ in events], [x for _, _, x in events]))
     out = []
     seen_patterns: set = set()
     for p in patterns:
@@ -222,11 +237,15 @@ def read_sessions(backend, opts, pieces: list, excluded: list, rows: Counter, pa
             continue
         seen_patterns.add(key)
         n_sessions = n_walks = 0
-        for times, calls in sequences:
-            w = walks(times, calls, list(key), gap)
-            n_sessions += bool(w)
-            n_walks += w
+        outcome = Counter()                                           # the last call of each walk: ok / redirected / failed / unknown
+        for times, calls, statuses in sequences:
+            ends = walk_ends(times, calls, list(key), gap)
+            n_sessions += bool(ends)
+            n_walks += len(ends)
+            for j in ends:
+                outcome[status_kind(statuses[j])] += 1
         out.append({"calls": list(key), "sessions": n_sessions, "walks": n_walks,
+                    "last_status": {k: outcome[k] for k in ("ok", "redirected", "failed", "unknown")},
                     "merged_requests": sum(merged[c] for c in set(key))})
     all_with = sum(with_session.values())
     return {

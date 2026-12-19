@@ -273,9 +273,16 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
             if flow.status.value != "unique" or not flow.transitions:
                 continue
             keys = []
+            toggles = []                             # positions of the steps that only go back to a state of this flow
+            before = set()
             for t in flow.transitions:
                 node = run.states.get(t.from_fp)
                 page = node.url_pattern if node else "(entry: direct URL)"
+                back = run.states.get(t.to_fp) if t.to_fp else None
+                if t.outcome == "revisit" and t.to_fp in before and back is not None and node is not None \
+                        and back.url_pattern == node.url_pattern:
+                    toggles.append(len(keys))
+                before.add(t.from_fp)
                 if page not in pages:
                     pages.append(page)
                 key = (page, t.action_norm_signature)
@@ -316,12 +323,14 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                     st["heat"] = {k: row.get(k) for k in ("call", "count", "confidence", "route", "shared_by")}
                     st["heat"]["of"] = row.get("of") or row.get("call")      # what the count counts
             if is_scenario:                          # the flows of a handoff scenario are one journey, in order
+                scenario["toggles"] = scenario.get("toggles", []) + [len(scenario["keys"]) + i for i in toggles]
                 scenario["keys"] += keys
                 scenario["flows"].append(flow.id)
             else:
-                raw_routes.append({"label": label, "kind": "crawler", "flows": [flow.id], "keys": keys})
+                raw_routes.append({"label": label, "kind": "crawler", "flows": [flow.id], "keys": keys, "toggles": toggles})
         if scenario["keys"]:
-            raw_routes.append({"label": label, "kind": "scenario", "flows": scenario["flows"], "keys": scenario["keys"]})
+            raw_routes.append({"label": label, "kind": "scenario", "flows": scenario["flows"], "keys": scenario["keys"],
+                               "toggles": scenario.get("toggles", [])})
 
     ordered = sorted(order, key=lambda k: (pages.index(k[0]), order.index(k)))
     for n, key in enumerate(ordered):
@@ -477,12 +486,16 @@ def _tiers(every: set, observed: list, comps: dict):
 
 
 def _human(label: str) -> str:
-    """A step's action in words for a route: Open "Cart icon" -> Cart icon; Open URL directly: "/cart" -> /cart."""
+    """A step's action in words for a route, one verb form for all: `Open page /cart` (a page opened by its address, or a
+    link known only by its address), `Click Add To Cart` (a link or a button), `Select EUR in currency`, `Fill form and submit ...`."""
     text = " ".join((label or "").split())
-    for pattern in (r'^Open URL directly: "(.*)"$', r'^(?:Open|Click) "(.*)"$'):
-        m = re.match(pattern, text)
-        if m:
-            return _short(m.group(1), 60)
+    m = re.match(r'^Open URL directly: "(.*)"$', text)
+    if m:
+        return "Open page " + _short(m.group(1), 60)
+    m = re.match(r'^(?:Open|Click) "(.*?)"( \(.*\))?$', text)
+    if m:
+        name = m.group(1)
+        return ("Open page " if name.startswith(("/", "http://", "https://")) else "Click ") + _short(name, 60) + (m.group(2) or "")
     return _short(text, 60)
 
 
@@ -495,7 +508,8 @@ def _routes(raw, steps, step_list, start_url: str, data: dict, blocked: int):
     merged: dict[tuple, dict] = {}
     for r in raw:
         ids = tuple(key_id[k] for k in r["keys"])
-        cur = merged.setdefault(ids, {"kinds": set(), "origins": {}, "flows": {}})
+        cur = merged.setdefault(ids, {"kinds": set(), "origins": {}, "flows": {}, "toggles": set()})
+        cur["toggles"] |= set(r.get("toggles") or [])
         cur["kinds"].add(r["kind"])
         cur["origins"].setdefault(r["label"], r["kind"])
         cur["flows"].setdefault(r["label"], [])
@@ -507,7 +521,9 @@ def _routes(raw, steps, step_list, start_url: str, data: dict, blocked: int):
     routes = []
     for ids in (s for s in seqs if s not in folded):
         m = merged[ids]
-        text = " → ".join((["Home"] if home(ids) else []) + [_human(by_id[sid]["full_label"]) for sid in ids])
+        shown = [i for i in range(len(ids)) if i not in m["toggles"]]       # a click that only goes back is not a step
+        at_shown = {i: n for n, i in enumerate(shown)}
+        text = " → ".join((["Home"] if home(ids) else []) + [_human(by_id[ids[i]]["full_label"]) for i in shown])
         crawler = "crawler" in m["kinds"]
         scen = sorted(lab for lab, k in m["origins"].items() if k == "scenario")
         origin = ("found by the crawler" + ("; also from " + "; ".join(scen) if scen else "")) if crawler else "from " + "; ".join(scen)
@@ -532,16 +548,19 @@ def _routes(raw, steps, step_list, start_url: str, data: dict, blocked: int):
             worst = min(at.values(), key=STATES.index)
             if worst in CHANGED:
                 first = min(p for p, state in at.items() if state == worst)
+                first = max((n for i, n in at_shown.items() if i <= first), default=0) if first in m["toggles"] else at_shown[first]
                 effects.append({"component": x["component"], "state": worst, "position": first + 1,
-                                "text": f'{head} → step {first + 1} ({_human(by_id[ids[first]]["full_label"])}) {STATE_WORD[worst]}'})
+                                "text": f'{head} → step {first + 1} ({_human(by_id[ids[shown[first]]]["full_label"])}) {STATE_WORD[worst]}'})
             else:
                 quiet.append(f"{head}: {STATE_WORD[worst]} on this route")
         effects.sort(key=lambda e: (STATES.index(e["state"]), e["component"]))
         changes = any(by_id[sid]["heat"] and heat_mod._is_mutating(by_id[sid]["heat"]["of"].split(" ")[0]) for sid in ids)
-        ends_also = [{"after": len(a), "label": _human(by_id[a[-1]]["full_label"])} for a in seqs if is_prefix(a, ids)]
+        ends_also = [{"after": len(a) - len([i for i in merged[a]["toggles"] if i < len(a)]), "label": _human(by_id[a[-1]]["full_label"])}
+                     for a in seqs if is_prefix(a, ids)]
         comps_on = sorted(set().union(*(by_id[sid]["components"] for sid in ids)))
-        routes.append({"text": text, "kind": "crawler" if crawler else "scenario", "origin": origin, "steps": list(ids), "flows": m["flows"],
-                       "actions": [{"label": _human(by_id[sid]["full_label"]), "number": by_id[sid]["number"]} for sid in ids],
+        routes.append({"text": text, "kind": "crawler" if crawler else "scenario", "origin": origin, "steps": [ids[i] for i in shown], "flows": m["flows"],
+                       "actions": [{"label": _human(by_id[ids[i]]["full_label"]), "number": by_id[ids[i]]["number"]} for i in shown],
+                       "toggled_back": len(m["toggles"]),
                        "effects": effects, "quiet": quiet, "changes": changes, "states": states, "ends_also": ends_also,
                        "lit": {"steps": sorted(set(ids)), "comps": comps_on}})
     routes.sort(key=lambda r: (STATES.index(r["effects"][0]["state"]) if r["effects"] else len(STATES) + (not r["changes"]), r["text"]))
@@ -1245,8 +1264,12 @@ def _route_sessions(data, heat_data, runs) -> None:
         lower = [c for c in dict.fromkeys(calls) if no_session.get(c)]
         least = "at least " if lower else ""
         s, w = found["sessions"], found["walks"]
-        count = (f"walked by {least}{s:,} session{'s' if s != 1 else ''} ({least}{w:,} time{'s' if w != 1 else ''}) {when}"
-                 if s else f"walked by no session {when}")
+        outcome, note = _outcome(found.get("last_status"), pat["last"], w)
+        count = (f"{least}{s:,} visitor{'s' if s != 1 else ''} (session{'s' if s != 1 else ''}) walked it, {least}{w:,} "
+                 f"time{'s' if w != 1 else ''} in total{outcome} {when}"
+                 if s else f"no visitor (session) walked it {when}")
+        if note:
+            lines.append(note)
         if lower:
             lines.append("at least: " + "; ".join(f"{no_session[c]:,} requests of {c} carried no session and cannot be placed"
                                                   for c in lower))
@@ -1257,9 +1280,28 @@ def _route_sessions(data, heat_data, runs) -> None:
             lines.append(f"matched on {len(calls)} of {pat['n']} steps (the others make no request of their own)")
         same = [t for t in texts[calls] if t != r["text"]]
         if same:
-            lines.append("same request pattern as " + "; ".join(same) + ": cannot be told apart, one number for all")
+            lines.append("same requests as " + "; ".join(same) + ": traffic cannot tell these routes apart, so this is the number of "
+                         "their common request pattern, not of this route alone")
         lines.append("pattern: " + " → ".join(calls) + f"; traffic: {traffic}; a session counts on every route it matches")
         r["sessions"] = {"text": count, "lines": lines, "calls": list(calls), "n": s, "walks": w, "least": bool(lower)}
+
+
+def _outcome(last_status, last_step_has_call: bool, walks: int) -> tuple[str, str]:
+    """(what is added to the count, a line saying why not) for the success of a route's walks: the status of the request of the
+    last step. 400 and more failed; 3xx redirected, never failed; no status: not known."""
+    if not last_step_has_call:
+        return "", "success not checked: the last step of this route makes no request of its own"
+    if not last_status:
+        return "", "success not checked: this traffic file has no response statuses"
+    known = walks - last_status.get("unknown", 0)
+    if walks and not known:
+        return "", "success not checked: the last request of these walks carried no response status"
+    text = f", of which {last_status.get('failed', 0):,} failed (status 400 or more)"
+    if last_status.get("redirected"):
+        text += f" and {last_status['redirected']:,} redirected"
+    if last_status.get("unknown"):
+        return text, f"success unknown for {last_status['unknown']:,} of the {walks:,} (no status on the request)"
+    return text, ""
 
 
 def _session_findings(data) -> list[str]:
@@ -1275,9 +1317,9 @@ def _session_findings(data) -> list[str]:
     out = []
     for calls, routes in sorted(patterns.items()):
         least = "at least " if any(r["sessions"]["least"] for r in routes) else ""
-        out.append(f'Most sessions ({least}{top:,}) walked the request pattern {" → ".join(calls)} '
+        out.append(f'Most visitors (sessions), {least}{top:,}, walked the request pattern {" → ".join(calls)} '
                    f'({len(routes)} route{"s" if len(routes) != 1 else ""}: {_listed([r["text"] for r in routes], 3)}'
-                   + ("; they have the same pattern and cannot be told apart" if len(routes) > 1 else "") + ").")
+                   + ("; these routes make the same requests, so traffic cannot tell them apart" if len(routes) > 1 else "") + ").")
     return out
 
 
@@ -1286,7 +1328,7 @@ def route_patterns(data) -> list[dict]:
     `n` steps are in it; the others make no request of their own and cannot be told apart in a stream of requests."""
     by_id = {s["id"]: s for s in data["steps"]}
     return [{"route": r["id"], "calls": [by_id[sid]["heat"]["of"] for sid in r["steps"] if by_id[sid]["heat"]],
-             "n": len(r["steps"])} for r in data["routes"]]
+             "n": len(r["steps"]), "last": bool(r["steps"]) and bool(by_id[r["steps"][-1]]["heat"])} for r in data["routes"]]
 
 
 def _step_panels(data) -> dict:

@@ -413,7 +413,7 @@ _DISCOVER_JS = r"""
         // the two can never disagree.
         const pickedText = [
             ['text', n.innerText], ['text', n.value], ['aria-label', n.getAttribute('aria-label')],
-            ['alt', (n.querySelector('img[alt]') || {}).alt], ['title', n.getAttribute('title')],
+            ['title', n.getAttribute('title')], ['alt', (n.querySelector('img[alt]') || {}).alt],
         ].find(([, v]) => v) || ['text', ''];
         return {
             ...regionFlags(n),
@@ -1020,7 +1020,10 @@ def describe_action(el_meta: dict, fill_summary: dict | None, kept: int = 0) -> 
     what was typed can be a password or a card number."""
     if el_meta.get("tag") == "direct-nav":
         return f'Open URL directly: "{el_meta.get("text") or el_meta["href"]}"'
-    text = el_meta.get("text") or el_meta.get("dataTest") or el_meta.get("id") or el_meta.get("tag", "element")
+    # A link's name: what it shows, aria-label, title, the alt of its image (the page's own order, see the picker in
+    # the page script), then where it goes; the bare tag only when nothing else is left.
+    text = (el_meta.get("text") or el_meta.get("dataTest") or el_meta.get("id")
+            or (el_meta.get("href") if el_meta.get("tag") == "a" else "") or el_meta.get("tag", "element"))
     if fill_summary is not None:
         parts = []
         if fill_summary:

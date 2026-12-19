@@ -204,13 +204,16 @@ verify quickly — it doesn't replace knowing what to point it at.
 - **Counts how often a route is walked, in sessions** (same command; `--kinds routes,sessions --routes-from DIR`,
   not in the default kinds). A route's pattern is the own requests of its steps, in order; a session walked it when its
   requests contain the pattern in order (anything between; `--max-gap SECONDS` bounds the time between two of them). The
-  map shows "walked by N sessions (W times)". The session is the value of `session.id` (`--session-attribute`) on the
+  map shows "N visitors (sessions) walked it, W times in total, of which F failed (status 400 or more)" (3xx are
+  counted apart as redirected; a route whose last step makes no request of its own says the success is not checked). The session is the value of `session.id` (`--session-attribute`) on the
   service's server spans, read by trace search; **every slice is exact or the section is refused**: the spans read must
   equal the metrics count of the same selector (a second in which Tempo's search is short, because it keeps one part of a
   trace stored in several blocks, is read from the whole traces). Session ids stay in memory: the file holds counts, and
   the ids and start times of the runs the patterns came from (the map refuses numbers from other runs). Requests without
   a session are counted per call (a route whose call has some says "at least"); a route with no request of its own gets
-  no number, with the reason; routes with one pattern are marked as indistinguishable. **Limits:** a session counts on
+  no number, with the reason; routes with one pattern say that traffic cannot tell them apart and that the number is the pattern's. A click that only
+  goes back to an earlier state of the same page is not a step of a route; steps read "Open page /cart" / "Click Add To Cart";
+  a link with no name is named by its address. **Limits:** a session counts on
   every route it matches; a walk counts only inside the period; the order of requests that start within 5 ms of each other
   (one page load) is the clock's; in generated load a session is the generator's user, not a visit.
 - **Counts the load of services, databases and queues** (same command; `--kinds

@@ -654,9 +654,9 @@ def routes_run():
 
 def test_a_route_is_its_steps_in_words_and_a_beginning_of_a_longer_route_is_folded_into_it():
     data = flow_map.build([("autonomous crawl", routes_run(), "d")])
-    assert [r["text"] for r in data["routes"]] == ["/cart → Place Order", "Home → Cart icon → Go to Shopping Cart → Place Order"]
-    long = data["routes"][1]
-    assert long["ends_also"] == [{"after": 1, "label": "Cart icon"}, {"after": 2, "label": "Go to Shopping Cart"}]
+    assert [r["text"] for r in data["routes"]] == ["Home → Click Cart icon → Click Go to Shopping Cart → Click Place Order", "Open page /cart → Click Place Order"]
+    long = data["routes"][0]
+    assert long["ends_also"] == [{"after": 1, "label": "Click Cart icon"}, {"after": 2, "label": "Click Go to Shopping Cart"}]
     assert data["route_counts"] == {"total": 2, "crawler": 2, "scenario": 0, "folded": 2, "blocked_flows": 0}
     assert long["origin"] == "found by the crawler" and len(long["steps"]) == 3
 
@@ -667,7 +667,7 @@ def test_the_flows_of_a_handoff_scenario_are_one_route_in_order():
     run.config["handoff"] = {"steps": [{"action": "Add To Cart"}, {"action": "Place Order"}]}
     data = flow_map.build([("scenario: Add To Cart → Place Order", run, "d")])
     assert len(data["routes"]) == 1 and data["routes"][0]["kind"] == "scenario"
-    assert data["routes"][0]["text"] == "Home → Add To Cart → Place Order" and data["routes"][0]["flows"] == {"scenario: Add To Cart → Place Order": [1, 2]}
+    assert data["routes"][0]["text"] == "Home → Click Add To Cart → Click Place Order" and data["routes"][0]["flows"] == {"scenario: Add To Cart → Place Order": [1, 2]}
     assert data["routes"][0]["origin"] == "from scenario: Add To Cart → Place Order"
     assert data["route_counts"]["scenario"] == 1 and data["route_counts"]["crawler"] == 0
     assert "routes: 1 (0 found by the crawler, 1 from scenarios)" in flow_map.render(data)
@@ -690,25 +690,25 @@ def test_a_route_carries_no_number_only_its_actions_do():
     run.production_heat = trusted(('Open "Cart icon"', [3], "GET /a", 900), ('Click "Place Order"', [3, 4], "POST /checkout", 40))
     data = flow_map.build([("r", run, "d")])
     long = next(r for r in data["routes"] if r["text"].startswith("Home"))
-    assert long["actions"] == [{"label": "Cart icon", "number": "called 900 times in the period"},
-                               {"label": "Go to Shopping Cart", "number": "page reads: no count of its own"},
-                               {"label": "Place Order", "number": "called 40 times in the period"}]
+    assert long["actions"] == [{"label": "Click Cart icon", "number": "called 900 times in the period"},
+                               {"label": "Click Go to Shopping Cart", "number": "page reads: no count of its own"},
+                               {"label": "Click Place Order", "number": "called 40 times in the period"}]
     html = flow_map.render(data)
     assert "≤" not in html and "bounded by" not in html and "only one action" not in html
-    assert "<li>Cart icon — called 900 times in the period</li>" in html
+    assert "<li>Click Cart icon — called 900 times in the period</li>" in html
     assert flow_map.ORDER_RULE in html and flow_map.ROUTES_NOTE in html
 
 
 def test_routes_that_change_something_come_before_the_rest_which_are_alphabetical():
     run = routes_run()
-    assert [r["text"][:5] for r in flow_map.build([("r", run, "d")])["routes"]] == ["/cart", "Home "]
+    assert [r["text"][:5] for r in flow_map.build([("r", run, "d")])["routes"]] == ["Home ", "Open "]
     run.production_heat = trusted(('Click "Place Order"', [3], "POST /checkout", 40))       # only on the long route
     run.production_heat["steps"][0]["flows"] = [3]
     data = flow_map.build([("r", run, "d")])
     assert [r["changes"] for r in data["routes"]] == [True, True]                            # the same step is on both
     run.production_heat = trusted(('Open "Cart icon"', [3], "POST /icon", 5))
     data = flow_map.build([("r", run, "d")])
-    assert [(r["text"][:5], r["changes"]) for r in data["routes"]] == [("Home ", True), ("/cart", False)]
+    assert [(r["text"][:5], r["changes"]) for r in data["routes"]] == [("Home ", True), ("Open ", False)]
     run.production_heat = trusted(('Open "Cart icon"', [3], "GET /icon/{id}", 5))           # a read changes nothing
     assert [r["changes"] for r in flow_map.build([("r", run, "d")])["routes"]] == [False, False]
 
@@ -721,8 +721,8 @@ def test_a_route_a_fault_broke_comes_first_and_names_its_step(tmp_path):
     first = data["routes"][0]
     assert first["text"].startswith("Home")
     assert first["effects"] == [{"component": "service:cart", "state": "broken", "position": 3,
-                                 "text": "Fault test: cart returned errors → step 3 (Place Order) broke"}]
-    assert '<div class="fx fx-broken">Fault test: cart returned errors → step 3 (Place Order) broke</div>' in flow_map.render(data)
+                                 "text": "Fault test: cart returned errors → step 3 (Click Place Order) broke"}]
+    assert '<div class="fx fx-broken">Fault test: cart returned errors → step 3 (Click Place Order) broke</div>' in flow_map.render(data)
     quiet = verify_file(tmp_path, "service:cart", [broke(4, at=1, impact="backend_only")], name="q")
     worse = verify_file(tmp_path, "service:ad", [broke(3, at=0, impact="degraded")])
     data = flow_map.build([("r", run, "dirA")], verifies=[quiet, worse])
@@ -870,7 +870,7 @@ def test_in_the_browser_selecting_a_route_numbers_its_steps_and_dims_the_rest(ro
     pg.click(f'.route[data-route="{long_id}"]')
     assert pg.eval_on_selector_all(".num", "els => els.map(e => e.textContent)") == ["1", "2", "3"]
     assert pg.eval_on_selector_all(".num", "els => els.map(e => +e.getAttribute('x'))") == [flow_map.STEP_X - 6] * 3     # in the gutter left of the boxes
-    assert "Home → Cart icon → Go to Shopping Cart → Place Order" in pg.inner_text("#panel")
+    assert "Home → Click Cart icon → Click Go to Shopping Cart → Click Place Order" in pg.inner_text("#panel")
     assert "Place Order — called 40 times in the period" in pg.inner_text("#panel")
     assert "Also ends here" in pg.inner_text("#panel")
     lit_steps = pg.eval_on_selector_all(".step:not(.dim)", "els => els.length")
@@ -949,7 +949,7 @@ def test_three_product_opens_carry_the_same_count_of_the_same_call(tmp_path):
     assert "1985 calls of GET /api/products/[productId] in the period of the traffic file" in html
     assert "the same count on 3 steps: the total of that call, not this step" in html
     assert data["findings"][0] == ("Most frequent action among the steps on this map: GET /api/products/[productId], "
-                                   "called 1985 times in 32 min, made by 3 steps: Eclipsmart, The Comet Book, Solar System Color Imager.")
+                                   "called 1985 times in 32 min, made by 3 steps: Click Eclipsmart, Click The Comet Book, Click Solar System Color Imager.")
 
 
 def test_a_step_that_only_reads_the_page_has_no_number_and_the_call_is_counted_once_per_step(tmp_path):
@@ -1081,7 +1081,7 @@ def test_in_the_browser_selecting_shows_only_that_test_and_green_only_when_selec
     pg.click('.entry-n[data-comp="service:cart"]' if pg.query_selector('.entry-n[data-comp="service:cart"]')
              else '.comp[data-comp="service:cart"]')
     assert classes() == ["f-broken", "f-consistent", "f-no_change", "f-no_change"]
-    direct = pg.eval_on_selector_all(".route", "els => els.filter(e => e.innerText.startsWith('/cart')).map(e => e.getAttribute('data-route'))")[0]
+    direct = pg.eval_on_selector_all(".route", "els => els.filter(e => e.innerText.startsWith('Open page /cart')).map(e => e.getAttribute('data-route'))")[0]
     pg.click(f'.route[data-route="{direct}"]')                                       # this route's own flows only
     assert classes().count("f-consistent") >= 1 and "f-broken" not in classes()
     pg.close()
@@ -1101,7 +1101,7 @@ def test_the_step_a_route_names_is_counted_across_the_flows_of_a_scenario(tmp_pa
     run.config["handoff"] = {"steps": [{"action": "Add"}, {"action": "Order"}]}
     v = verify_file(tmp_path, "service:flagd", [same(1), broke(2, at=1)])
     [route] = flow_map.build([("s", run, "dirA")], verifies=[v])["routes"]
-    assert route["effects"][0]["position"] == 3 and route["effects"][0]["text"].endswith("step 3 (Order) broke")
+    assert route["effects"][0]["position"] == 3 and route["effects"][0]["text"].endswith("step 3 (Click Order) broke")
     assert [route["states"][sid][0] for sid in route["steps"]] == ["consistent", "no_change", "broken"]
 
 
@@ -1120,7 +1120,7 @@ def test_a_broken_route_comes_before_one_that_only_changes_something_and_its_wor
     a = verify_file(tmp_path, "service:ad", [broke(4, at=0, impact="degraded")])
     c = verify_file(tmp_path, "service:cart", [broke(4, at=1)])
     data = flow_map.build([("r", run, "dirA")], verifies=[a, c])
-    assert [(r["text"][:5], r["changes"], len(r["effects"])) for r in data["routes"]] == [("/cart", False, 2), ("Home ", True, 0)]
+    assert [(r["text"][:5], r["changes"], len(r["effects"])) for r in data["routes"]] == [("Open ", False, 2), ("Home ", True, 0)]
     assert [(e["component"], e["state"]) for e in data["routes"][0]["effects"]] == [("service:cart", "broken"), ("service:ad", "degraded")]
 
 
@@ -1251,3 +1251,67 @@ def test_two_runs_drawn_with_one_traffic_file_list_it_once_and_a_single_step_is_
     one = flow_map._inputs_html({"runs": [{}], "steps": 1, "traffic_files": []})
     assert "inputs: 1 run, 1 step drawn" in one
     assert "inputs: 2 runs, 3 steps drawn" in flow_map._inputs_html({"runs": [{}, {}], "steps": 3, "traffic_files": []})
+
+
+# ------------------------------------------------------------------------------- uniform labels, toggles, link names
+from flowscout import actions                                                       # noqa: E402
+from flowscout.models import StateNode                                              # noqa: E402
+
+
+@pytest.mark.parametrize("label,words", [
+    ('Open URL directly: "/cart"', "Open page /cart"),
+    ('Open "/cart"', "Open page /cart"),
+    ('Open "/"', "Open page /"),
+    ('Open "Go to Shopping Cart"', "Click Go to Shopping Cart"),
+    ('Click "Add To Cart"', "Click Add To Cart"),
+    ('Click "Menu" (menu)', "Click Menu (menu)"),
+    ('Select "EUR" in "currency"', 'Select "EUR" in "currency"'),
+])
+def test_a_step_is_named_with_one_verb_form_and_never_a_bare_address(label, words):
+    assert flow_map._human(label) == words
+
+
+@pytest.mark.parametrize("meta,words", [
+    ({"tag": "a", "text": "", "href": "/"}, 'Open "/"'),
+    ({"tag": "a", "text": "Cart icon", "href": "/x"}, 'Open "Cart icon"'),
+    ({"tag": "a", "text": "", "dataTest": "logo", "href": "/"}, 'Open "logo"'),
+    ({"tag": "button", "text": "", "href": ""}, 'Click "button"'),
+    ({"tag": "a", "text": "", "href": ""}, 'Open "a"'),
+])
+def test_a_link_with_no_name_is_named_by_where_it_goes_the_tag_is_the_last_resort(meta, words):
+    assert actions.describe_action(meta, None) == words
+
+
+def test_the_page_script_names_a_control_by_text_then_aria_label_then_title_then_image_alt():
+    src = open(actions.__file__, encoding="utf-8").read()
+    order = [src.index(f"['{k}'") for k in ("text", "aria-label", "title", "alt")]
+    assert order == sorted(order)
+
+
+def toggle_run(second_outcome="revisit", back_to="s1", same_url=True):
+    """Home (s1) -> Cart icon opens a panel (s2) -> Cart icon again goes back to s1."""
+    f = lambda: with_pairs(fp(COMMON + ["cart"], dbs=["redis"], instances=["redis@v:6379"]), [("cart", "db:redis@v:6379")])   # noqa: E731
+    call = [{"method": "GET", "path": "/api/cart", "status": 200, "count": 1}]
+    first = step('Open "Cart icon"', f(), call, sig="icon")
+    second = step('Open "Cart icon"', f(), call, sig="icon")
+    first.from_fp, first.to_fp = "s1", "s2"
+    second.from_fp, second.to_fp, second.outcome = "s2", back_to, second_outcome
+    run = make_run([first, second])
+    run.states["s2"] = StateNode(fingerprint="s2", url_pattern="https://app.test/" if same_url else "https://app.test/other",
+                                 raw_url="https://app.test/", title="h", candidates=[])
+    return run
+
+
+def test_a_click_that_only_goes_back_to_an_earlier_state_of_the_flow_is_not_a_step_of_the_route():
+    [route] = flow_map.build([("r", toggle_run(), "d")])["routes"]
+    assert route["text"] == "Home → Click Cart icon" and len(route["steps"]) == 1 and route["toggled_back"] == 1
+    assert [a["label"] for a in route["actions"]] == ["Click Cart icon"]
+
+
+@pytest.mark.parametrize("kwargs", [{"second_outcome": "ok"}, {"back_to": "s3"}, {"same_url": False}])
+def test_only_a_revisit_of_a_state_the_flow_was_in_on_the_same_page_is_dropped(kwargs):
+    run = toggle_run(**kwargs)
+    if kwargs.get("back_to") == "s3":
+        run.states["s3"] = StateNode(fingerprint="s3", url_pattern="https://app.test/", raw_url="https://app.test/", title="h", candidates=[])
+    [route] = flow_map.build([("r", run, "d")])["routes"]
+    assert route["text"] == "Home → Click Cart icon → Click Cart icon" and route["toggled_back"] == 0

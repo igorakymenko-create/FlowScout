@@ -17,6 +17,10 @@ PRODUCT, ADD, ORDER, CART = "GET /api/products/[productId]", "POST /api/cart", "
 SENTINELS = ("SESS-AAA-111", "SESS-BBB-222", "SESS-CCC-333", "SESS-DDD-444")
 
 
+def status_attr(s):
+    return [{"key": "http.response.status_code", "value": {"intValue": str(s["status"])}}] if s.get("status") else []
+
+
 class Backend:
     """Tempo's search with `select` and its metrics count over spans we know. `overlap`: a search returns every span of
     a trace that has one inside the window (as Tempo does), not only the ones inside it."""
@@ -43,7 +47,8 @@ class Backend:
                         {"key": "session.id", "value": {"stringValue": s["session"]}},
                         {"key": "http.route", "value": {"stringValue": s["route"]}},
                         {"key": "http.request.method", "value": {"stringValue": s["method"]}},
-                        {"key": "url.path", "value": {"stringValue": s.get("path", "")}}]} for s in spans[:params["spss"]]]}]})
+                        {"key": "url.path", "value": {"stringValue": s.get("path", "")}}]
+                       + status_attr(s)} for s in spans[:params["spss"]]]}]})
             return {"traces": out}
         if path.startswith("/api/traces/"):                               # the whole trace, parts put together
             trace = urllib.parse.unquote(path.rsplit("/", 1)[1])
@@ -53,7 +58,8 @@ class Backend:
                                       "attributes": [{"key": "session.id", "value": {"stringValue": s["session"]}},
                                                      {"key": "http.route", "value": {"stringValue": s["route"]}},
                                                      {"key": "http.request.method", "value": {"stringValue": s["method"]}},
-                                                     {"key": "url.path", "value": {"stringValue": s.get("path", "")}}]}
+                                                     {"key": "url.path", "value": {"stringValue": s.get("path", "")}}]
+                                      + status_attr(s)}
                                      for i, s in enumerate(self.spans) if s["trace"] == trace and "session" in s]}]}]}
         assert path == "/api/metrics/query"
         n = sum(1 for s in self.spans if "session" in s and self._in(s, params["start"], params["end"])) + self.off_by
@@ -293,10 +299,10 @@ def test_a_route_says_how_many_sessions_walked_it_and_how_many_times_in_the_same
     full = (PRODUCT, ADD, ORDER)
     data = with_sessions(tmp_path, a_run(), [(full, 4, 29), ((PRODUCT, PRODUCT), 7, 9)], traffic="demo load generator")
     r = next(r for r in data["routes"] if r["sessions"] and r["sessions"]["calls"] == list(full))
-    assert r["sessions"]["text"].startswith("walked by 4 sessions (29 times) in ")
+    assert r["sessions"]["text"].startswith("4 visitors (sessions) walked it, 29 times in total in ")
     assert any("traffic: demo load generator" in l and "a session counts on every route it matches" in l for l in r["sessions"]["lines"])
     html = flow_map.render(data)
-    assert "walked by 4 sessions (29 times)" in html and "walked by 7 sessions (9 times)" in html
+    assert "4 visitors (sessions) walked it, 29 times in total" in html and "7 visitors (sessions) walked it, 9 times in total" in html
 
 
 def test_a_route_with_no_request_of_its_own_says_why_and_is_never_zero(tmp_path):
@@ -340,10 +346,10 @@ def test_two_routes_with_an_identical_template_are_one_number_marked_cannot_be_t
     a, b = data["routes"]
     assert a["sessions"]["n"] == b["sessions"]["n"] == 5
     for me, other in ((a, b), (b, a)):
-        line = next(l for l in me["sessions"]["lines"] if l.startswith("same request pattern as"))
-        assert other["text"] in line and "cannot be told apart, one number for all" in line
-    top = [f for f in data["findings"] if f.startswith("Most sessions")]
-    assert len(top) == 1 and "2 routes" in top[0] and "cannot be told apart" in top[0]
+        line = next(l for l in me["sessions"]["lines"] if l.startswith("same requests as"))
+        assert other["text"] in line and "traffic cannot tell these routes apart" in line and "not of this route alone" in line
+    top = [f for f in data["findings"] if f.startswith("Most visitors (sessions)")]
+    assert len(top) == 1 and "2 routes" in top[0] and "cannot tell them apart" in top[0]
 
 
 def test_requests_without_a_session_make_the_number_at_least_and_the_line_says_why(tmp_path):
@@ -351,9 +357,9 @@ def test_requests_without_a_session_make_the_number_at_least_and_the_line_says_w
     data = with_sessions(tmp_path, a_run(), [(full, 4, 29)], calls=[{"call": ORDER, "with_session": 29, "without_session": 3},
                                                                    {"call": ADD, "with_session": 30, "without_session": 0}])
     r = next(r for r in data["routes"] if r["sessions"]["calls"] == list(full))
-    assert r["sessions"]["text"].startswith("walked by at least 4 sessions (at least 29 times)")
+    assert r["sessions"]["text"].startswith("at least 4 visitors (sessions) walked it, at least 29 times in total")
     assert any("3 requests of POST /api/checkout carried no session" in l for l in r["sessions"]["lines"])
-    assert any(f.startswith("Most sessions (at least 4)") for f in data["findings"])
+    assert any(f.startswith("Most visitors (sessions), at least 4,") for f in data["findings"])
     assert "so the numbers do not add up" in data["routes_note"] and "needs session data" not in data["routes_note"]
 
 
@@ -362,7 +368,7 @@ def test_a_file_read_for_other_runs_shows_no_route_numbers_and_says_so_in_words(
                          routes_from=[{"run_id": "other", "started_at": "2026-01-01T00:00:00Z"}])
     assert all(r["sessions"] is None for r in data["routes"])
     assert "read for other runs than the ones this map is built from" in data["routes_note"] and "other at 2026-01-01" in data["routes_note"]
-    assert not any(f.startswith("Most sessions") for f in data["findings"])
+    assert not any(f.startswith("Most visitors (sessions)") for f in data["findings"])
 
 
 def test_a_section_that_could_not_be_read_is_named_on_the_map_and_no_section_keeps_the_old_note(tmp_path):
@@ -375,13 +381,13 @@ def test_a_section_that_could_not_be_read_is_named_on_the_map_and_no_section_kee
 
 def test_the_key_finding_names_the_most_walked_pattern_with_every_route_that_shares_it(tmp_path):
     data = with_sessions(tmp_path, a_run(), [((PRODUCT, ADD, ORDER), 4, 29), ((PRODUCT, PRODUCT), 7, 9)])
-    top = [f for f in data["findings"] if f.startswith("Most sessions")]
-    assert len(top) == 1 and "(7)" in top[0] and f"{PRODUCT} → {PRODUCT}" in top[0]
+    top = [f for f in data["findings"] if f.startswith("Most visitors (sessions)")]
+    assert len(top) == 1 and ", 7," in top[0] and f"{PRODUCT} → {PRODUCT}" in top[0]
 
 
 def test_a_tie_between_two_patterns_names_both(tmp_path):
     data = with_sessions(tmp_path, a_run(), [((PRODUCT, ADD, ORDER), 7, 29), ((PRODUCT, PRODUCT), 7, 9)])
-    assert len([f for f in data["findings"] if f.startswith("Most sessions")]) == 2
+    assert len([f for f in data["findings"] if f.startswith("Most visitors (sessions)")]) == 2
 
 
 def test_the_patterns_a_traffic_run_computes_are_the_ones_the_map_looks_up(tmp_path):
@@ -442,8 +448,8 @@ def test_more_requests_with_a_session_than_counted_means_the_two_readings_name_r
 def test_a_pattern_nobody_walked_is_a_true_zero_said_in_words_and_never_a_finding(tmp_path):
     data = with_sessions(tmp_path, a_run(), [((PRODUCT, ADD, ORDER), 0, 0)])
     zero = next(r for r in data["routes"] if r["sessions"]["calls"])
-    assert zero["sessions"]["text"].startswith("walked by no session in ")
-    assert not any(f.startswith("Most sessions") for f in data["findings"])
+    assert zero["sessions"]["text"].startswith("no visitor (session) walked it in ")
+    assert not any(f.startswith("Most visitors (sessions)") for f in data["findings"])
 
 
 # ------------------------------------------------------------------------------------------------ one action, not one request
@@ -516,3 +522,67 @@ def test_the_map_says_how_many_requests_were_merged_and_under_what_rule(tmp_path
     mine = next(r for r in data["routes"] if r["sessions"]["calls"] == [PRODUCT, ADD, ORDER])
     assert any(l == "7 requests of these calls were merged as repeats (identical reads of one session within 1 s are one action)"
                for l in mine["sessions"]["lines"])
+
+
+# ------------------------------------------------------------------------------------------------ success of the last step
+def test_the_last_call_of_each_walk_is_counted_ok_redirected_failed_or_unknown():
+    spans = []
+    for i, status in enumerate([200, 500, 308, None, 404, 201]):
+        spans += [span(f"S{i}", 0, PRODUCT), span(f"S{i}", 10, ORDER, **({"status": status} if status else {}))]
+    got = read(spans, [[PRODUCT, ORDER]])["patterns"][0]
+    assert got["walks"] == 6 and got["last_status"] == {"ok": 2, "redirected": 1, "failed": 2, "unknown": 1}
+
+
+def test_a_status_is_taken_from_the_last_call_of_the_walk_not_from_an_earlier_one():
+    spans = [span("S", 0, PRODUCT, status=500), span("S", 10, ORDER, status=200), span("T", 0, PRODUCT, status=200),
+             span("T", 10, ORDER, status=503)]
+    assert read(spans, [[PRODUCT, ORDER]])["patterns"][0]["last_status"] == {"ok": 1, "redirected": 0, "failed": 1, "unknown": 0}
+
+
+def test_a_status_read_from_whole_traces_is_counted_too():
+    spans = [span("S", 0, PRODUCT, trace="a"), span("S", 10, ORDER, trace="b", status=500, lost=True)]
+    got = read(spans, [[PRODUCT, ORDER]])
+    assert got["seconds_from_whole_traces"] >= 1 and got["patterns"][0]["last_status"]["failed"] == 1
+
+
+@pytest.mark.parametrize("code,kind", [("200", "ok"), ("204", "ok"), ("300", "redirected"), ("301", "redirected"), ("308", "redirected"), ("399", "redirected"),
+                                       ("400", "failed"), ("500", "failed"), ("", "unknown"), ("x", "unknown"), ("100", "unknown")])
+def test_status_kind_boundaries(code, kind):
+    assert ts.status_kind(code) == kind
+
+
+def with_status(tmp_path, status, last=None):
+    run = a_run()
+    full = (PRODUCT, ADD, ORDER)
+    section = {"attribute": "session.id", "rule": "r", "check": "c", "edge": "e", "slices": 5, "sessions": 9,
+               "requests_with_session": 10, "requests_without_session": 0, "calls": [],
+               "patterns": [{"calls": list(full), "sessions": 4, "walks": 29, **({"last_status": status} if status is not None else {})}],
+               "max_gap_s": None, "close_pairs": 0, "routes_from": [{"run_id": run.run_id, "started_at": run.started_at}]}
+    data = flow_map.build([("r", run, "d")], heat_file=heat_file(tmp_path, sessions=section))
+    return next(r for r in data["routes"] if r["sessions"]["calls"] == list(full))
+
+
+def test_the_count_says_how_many_of_the_walks_failed_and_how_many_were_redirected(tmp_path):
+    r = with_status(tmp_path, {"ok": 24, "redirected": 3, "failed": 2, "unknown": 0})
+    assert r["sessions"]["text"].startswith("4 visitors (sessions) walked it, 29 times in total, of which 2 failed (status 400 or more) and 3 redirected in ")
+    r = with_status(tmp_path, {"ok": 29, "redirected": 0, "failed": 0, "unknown": 0})
+    assert ", of which 0 failed (status 400 or more) in " in r["sessions"]["text"] and "redirected" not in r["sessions"]["text"]
+
+
+def test_a_success_that_cannot_be_known_is_said_not_shown_as_zero_failures(tmp_path):
+    r = with_status(tmp_path, {"ok": 0, "redirected": 0, "failed": 0, "unknown": 29})
+    assert "failed" not in r["sessions"]["text"] and any("carried no response status" in l for l in r["sessions"]["lines"])
+    r = with_status(tmp_path, None)
+    assert "failed" not in r["sessions"]["text"] and any("no response statuses" in l for l in r["sessions"]["lines"])
+    r = with_status(tmp_path, {"ok": 20, "redirected": 0, "failed": 1, "unknown": 8})
+    assert "of which 1 failed" in r["sessions"]["text"] and any("success unknown for 8 of the 29" in l for l in r["sessions"]["lines"])
+
+
+def test_a_route_whose_last_step_makes_no_request_of_its_own_is_not_checked(tmp_path):
+    run = a_run()
+    data = flow_map.build([("r", run, "d")], heat_file=heat_file(tmp_path))
+    pats = flow_map.route_patterns(data)
+    by_id = {x["id"]: x for x in data["steps"]}
+    assert pats and all(p["last"] is (by_id[r["steps"][-1]]["heat"] is not None) for p, r in zip(pats, data["routes"]))
+    text, note = flow_map._outcome({"ok": 5, "redirected": 0, "failed": 0, "unknown": 0}, False, 5)
+    assert text == "" and "last step of this route makes no request of its own" in note
