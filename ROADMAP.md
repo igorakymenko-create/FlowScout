@@ -11043,3 +11043,72 @@ The change that can touch a baseline is the link name (title/alt order in the pa
 **Result (2026-12-18, clean worktree at 6725166, `--state-readonly`, three runs in parallel, byte copies of `projects/` first):** the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows); saucedemo 0/0/0 (21 states, 115 flows); amfit 0/0/0 (20 states, 62 flows; locale check 0 failed, 4 switcher clicks, 0 second presses (`second_clicks` 0), `click_ms` 271, 300, 305, 261). `projects/` byte-identical to the copies. Prediction for the counts held. **The label prediction did not**: I expected a few changed labels on the-internet; the labels and signatures of every transition (109, 704, 182) are identical to the runs at 71950e2 (`after-merge-pr38\out-*`): no baseline link has both a title and an image alt, or is a textless link without data-test/id. So the link-name change is not exercised by any baseline (only by unit tests); nothing needs a rebase. The amfit config and `.env.local` copied into the worktree were deleted afterwards. The worktree `main-e382172` is now at 6725166 (detached).
 
 Baselines checked, no rebase, at merge commit c32a2d1 (PR #39, route sessions). Code hash of `main` `3e8317021042` vs `last_built_by` `4886bdf1e560` of the-internet, saucedemo and amfit: it differs, but it is the code hash of the three `--state-readonly` runs already made from a clean worktree at 6725166 (the branch's last code commit; the merge commit adds no code): the-internet, saucedemo, amfit 0 new / 0 changed / 0 missing, labels and signatures identical to 71950e2, `projects/` byte-identical (see "Route sessions fixes: baseline impact check"). A second run of the same code was not made; if the reviewer wants one from `main` itself it is one command per project.
+### Map in two views: Routes, and Architecture & load. Part A, in writing before any code (2026-12-18)
+
+Draft for ROADMAP.md. It goes in as the first design commit of the new branch, after the post-merge line of `route-sessions` (which is the first commit of the branch). Nothing below is built.
+
+**What changes and what does not.** One file, two tabs. Nothing is counted anew: every number comes from the same field as today. The step-to-service lines go away (a step lists the services it touches by name); the component load numbers leave the Routes view.
+
+#### A1. Every element of today's map and where it goes
+
+| Today's element | Routes | Architecture & load | Note |
+|---|---|---|---|
+| Title, start URL | yes | yes | one header above the tabs |
+| Key findings box | route findings | architecture findings | split by what each sentence is about, see below |
+| Numbers line (heat period, source), "routes: N" line | yes | the heat/traffic line | |
+| Run details, inputs (runs, traffic file, read options, `--routes-from` run ids) | yes | yes | one block, shown in both |
+| Legend | step, grey, pale, partial, heat, fault colours, session | bar, call line, store line, queue line, critical, fault icon | each view shows only its own |
+| Button "sort steps by how often called" | yes | no | |
+| Buttons "show lines to used by every page", "hide service calls" | no | the second one yes; the first becomes the "used by every page" group (no step lines remain) | |
+| Steps column (page groups, step boxes, labels, own number, grey / no-data reasons, "same API as N other steps", choice groups `▸`) | yes | no | |
+| Fault colours on steps and routes (stripe, outline, "broke at step N") | yes | no | |
+| Step tooltip | yes | no | |
+| Lines step to service ("touches"), dotted step to store | no | no | replaced by the names of the services/stores a step touches, on the step and in its panel |
+| Route cards, folded routes ("also ends here"), route sessions, "cannot be told apart", failed/redirected | yes | no | |
+| Step panel (what happened, services, requests by template, number, fault verdicts, group members) | yes | no | the requests of a step are from the crawler |
+| Services column: boxes, names, load words and bar, entry marks, "used by every page" block with tiers | no | yes | |
+| Databases and queues column, queue "consumers in separate traces" | no | yes | |
+| Service to service arcs, service to store lines, queue to consumer lines, line thickness legend | no | yes | |
+| Component panel (callers, load, unresolved lines, entry reasons) | no | yes | |
+| Component panel: "steps behind it", "touched by N steps", blast words (touched / unknown / untouched flows) | link | yes, as the list the click-through opens | these are step facts shown in the Architecture panel on purpose: they are what the link to Routes carries; the numbers stay where they are |
+| Fault markers on components (⚡ outline, label, date, kind) | no | yes, as icon + label + date | |
+| "Seen in production traffic, no crawled step reaches them" group | no | yes | |
+| Traffic notes ("loads are only what the traffic file contains", missing kinds, no pairs) | no | yes | |
+| "What this map does not show" | the notes about steps, numbers, sessions | the notes about layers, queues, browser telemetry, faults | LAYER_NOTES are split one by one; the note "a step's number counts all calls of that route" stays with the steps |
+
+Nothing fits neither view. Two things fit both: the header (inputs) and the "used by every page" idea (Routes: a note that a service is on every step; Architecture: the group).
+
+**Findings split.** Routes: most frequent action; most-walked route (sessions); routes touched by most fault consequences (new sentence from the existing per-route effects, no new count); the fault-test sentences; "no backend data for N of M steps". Architecture: "every step touches" (names only), busiest service after the entry services; busiest database and its callers; widest dependency. The three architecture sentences are new text over existing numbers (load words, caller pairs): no new counting, but they are new claims, so each says what it is computed from. **Answered:** "widest dependency" — I propose the service that calls the most distinct other components (callees, from the pairs); the other reading is the component with the most distinct callers. Which?
+
+#### A2. Architecture layout: layered, left to right
+Nodes: services, databases, queues. Edges: service to service (the caller pairs of the traffic file), service to database, service to queue (produces), queue to service (consumes). Only edges the traffic file has; nothing is drawn from the crawl.
+1. Break cycles: a depth-first search from the entry services (then any unvisited node by name); an edge to a node on the current path is a back edge. Back edges are removed for the layering only and drawn as arcs going back, marked "cycle". Order of visiting is fixed (by name), so the result is the same every time.
+2. Layer = the longest path from a start node (entry services, and any node with no incoming edge). A database or queue sits one layer after its deepest user; so entry, frontend, back ends, databases/queues read in one direction.
+3. Inside a layer: one barycentre pass down and one up (the mean row of the neighbours), ties by name.
+4. No pairs in the file (no service calls): no layering is claimed; one column of services as today and the existing "not drawn" note.
+Cost: the picture gets as many columns as the longest call chain (OpenTelemetry demo: about 5).
+
+#### A3. Routes layout
+One row per route, steps left to right with an arrow between them; routes ordered as now (affected by a fault first, then those that change data, then by text). A step shared by several routes is drawn once per route (each copy is the same step id): selecting any copy lights every copy and the routes that contain it; each shared box carries "on N routes". A prefix tree would save space but hide which route a step belongs to, and the reader asks "which route reaches Place Order", so lanes are chosen. Per step box: the uniform label, the own number if it has one, the names of the services it touches (small), the fault stripe. The requests by template are in the step panel, not in the box. A route row starts with the route's own text line: sessions line, "cannot be told apart", failed/redirected, fault effect.
+
+#### A4. First view, state
+Routes opens first (the findings the reviewer reads first are about routes). The tab and the selected route/component are kept in the URL hash (`#routes/r3`, `#arch/service:cart`), which also makes a link to a selection; if no hash, the last tab and selection are read from `localStorage` under a key of the map's title, in a try/catch (a blocked storage changes nothing). A stored id that is not in this file is ignored. Nothing else is stored.
+
+#### A5. Font size
+Today the body is 13 px, the svg text 10 to 12 px (load words and notes 10 to 11 px), and the whole svg is scaled to the window, so it is smaller still. Proposal: no scaling below 1 (the svg is laid out in real pixels and the page scrolls sideways if it is wider than the window); body 15 px; labels 14 px; secondary lines 13 px; nothing under 12 px anywhere (the 10 px notes become 12 px or move into the panel). Both views are tested for the smallest computed font.
+
+#### B. Proposals
+B1. A test collects every number of the old map from the data fields (step numbers, component load, call counts, edge counts, session counts, blast counts, route counts) and checks that each one appears unchanged in the text of one of the views. Counts that today live only in a tooltip (the call lines) are written on the line's label when it is selected, with the same value. B2 as in the brief. B3 later.
+
+#### Acceptance (C): expectations to be written before the runs
+Rebuild from `accepted-maps/otel-demo-c7` with its traffic file; parity report: every old element, its new place. The reviewer's questions are answered from screenshots by him; the report gives only where the screenshots are.
+
+#### Questions for the reviewer
+1. "Widest dependency": most callees, or most callers?
+2. Routes as lanes with repeated shared steps (recommended), or a shared-prefix tree?
+3. The blast words (touched / unknown / untouched flows) stay in the Architecture panel as the list behind the link: right?
+4. No scaling, sideways scroll when wide: right?
+5. Routes first: right?
+
+#### Answers (reviewer, 2026-12-18)
+1. Widest dependency = the component with the most distinct callers ("flagd is called by 6 services: if it fails, they can lose a dependency"); a separate line "depends on the most services" (most distinct callees) may be added, not as a replacement. 2. Routes as rows with repeated shared steps, all copies highlighted on selection. 3. Blast words stay in the Architecture panel behind the link. 4. Horizontal scroll, no down-scaling. 5. Routes opens first.
