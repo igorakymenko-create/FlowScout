@@ -644,7 +644,7 @@ load** answers "what carries the load": services, databases and queues in layers
 the load of each in words, who calls whom, the fault test made on each component, and the services seen in traffic that
 no crawled step reaches. Clicking a component lists the routes and steps that touch it and opens Routes with those steps
 lit; clicking a step lists its services and opens Architecture with them lit. The tab and the selection are kept in the
-address (`#arch/service:cart`). Nothing is scaled down: the page scrolls sideways when a view is wider than the window.
+address (`#arch/service:cart`). A line `A → B` means A calls B, so A depends on B (to a database or queue: A uses it). Services are plain boxes, databases cylinders marked "database", queues rounded boxes with slots. Selecting a component lights every line of it, also to the services seen only in traffic, and its panel lists them; the count of a selected line is drawn where no box covers it. Nothing is scaled down: the page scrolls sideways when a view is wider than the window.
 
 ## Accepted maps: keep the runs behind them
 

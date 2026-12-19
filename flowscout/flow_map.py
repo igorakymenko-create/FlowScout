@@ -935,11 +935,6 @@ def _heat_fill(level, levels) -> str:
     return f"#{r:02x}{g:02x}{b:02x}"
 
 
-def _curve(x1, y1, x2, y2) -> str:
-    mid = (x1 + x2) / 2
-    return f"M{x1},{y1} C{mid},{y1} {mid},{y2} {x2},{y2}"
-
-
 def render(data: dict, title: str = "") -> str:
     """The map as one page of two views (see map_views)."""
     from . import map_views

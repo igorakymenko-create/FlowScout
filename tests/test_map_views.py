@@ -616,3 +616,96 @@ def test_in_the_browser_every_component_and_route_can_be_selected_without_an_err
         page.click(f'#view-routes .route[data-route="{r}"] .rt')
     page.close()
     assert errors == []
+
+
+# ----------------------------------------------------------------------------------------------- review fixes: every line of a selection, kinds, labels
+@pytest.fixture(scope="module")
+def lpage(vpage, tmp_path_factory):
+    pg, _, _, first = vpage                      # one browser at a time: the same page shows another file for these tests
+    tmp = tmp_path_factory.mktemp("lviews")
+    out = tmp / "map.html"
+    more = json.loads(json.dumps({**LOAD, "queues": QUEUES}))
+    more["databases"]["rows"][1]["callers"]["accounting"] = 31            # the service seen only in traffic also uses postgresql
+    html = flow_map.render(build_load(tmp, sections=more))
+    # the selection must not depend on the step footprints alone: take the service out of the "lit" set of the database
+    m = re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S)
+    d = json.loads(m.group(1))
+    d["lit"]["db:postgresql@pg:5432"]["comps"].remove("service:accounting")
+    html = html.replace(m.group(1), json.dumps(d, sort_keys=True))
+    out.write_text(html, encoding="utf-8")
+    pg.goto(out.as_uri())
+    pg.click(".tab[data-tab=arch]")
+    yield pg
+    pg.goto(first.as_uri())
+
+
+def test_selecting_a_database_shows_every_line_of_it_including_a_service_seen_only_in_traffic(lpage):
+    pg = lpage
+    assert pg.evaluate("() => !!document.querySelector('#unreached') && !!document.querySelector('.comp.outbox[data-comp=\"service:accounting\"]')")
+    pg.evaluate("() => document.querySelector('.comp[data-comp=\"db:postgresql@pg:5432\"]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+    gone = dim(pg, "#view-arch .comp")
+    assert "service:accounting" not in gone and "service:product-catalog" not in gone and "db:redis@v:6379" in gone
+    live = pg.eval_on_selector_all("#view-arch .eg.sel", "els => els.map(e => e.getAttribute('data-a') + '>' + e.getAttribute('data-b'))")
+    assert sorted(live) == ["service:accounting>db:postgresql@pg:5432", "service:product-catalog>db:postgresql@pg:5432"]
+    shown = pg.eval_on_selector_all("#view-arch .el.sel", "els => els.map(e => getComputedStyle(e).display)")
+    assert shown and set(shown) == {"block"}
+    panel = pg.inner_text("#panel-arch")
+    assert "called by" in panel or "used by" in panel
+    assert "accounting" in panel and "product-catalog" in panel
+    pg.evaluate("() => document.querySelector('.comp[data-comp=\"db:postgresql@pg:5432\"]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+
+
+def test_a_service_seen_only_in_traffic_lists_its_own_lines_in_the_panel(lpage):
+    pg = lpage
+    pg.evaluate("() => document.querySelector('.comp[data-comp=\"service:accounting\"]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+    panel = pg.inner_text("#panel-arch")
+    assert "uses" in panel and "redis" in panel
+    assert "service:accounting" not in dim(pg, "#view-arch .comp") and "db:redis@v:6379" not in dim(pg, "#view-arch .comp")
+    pg.evaluate("() => document.querySelector('.comp[data-comp=\"service:accounting\"]').dispatchEvent(new MouseEvent('click', {bubbles: true}))")
+
+
+def test_services_databases_and_queues_differ_in_shape_not_only_in_colour(tmp_path):
+    _, arch = parts(flow_map.render(build_load(tmp_path, sections={**LOAD, "queues": QUEUES})))
+    box = lambda cid: re.search(rf'<g class="comp [^"]*" data-comp="{re.escape(cid)}">(.*?)</g>', arch, re.S).group(1)  # noqa: E731
+    svc, db, q = box("service:cart"), box("db:redis@v:6379"), box("queue:kafka:orders")
+    assert "<ellipse" not in svc and "slot" not in svc and 'rx="5"' in svc
+    assert "<ellipse" in db and ">database</text>" in db and "slot" not in db
+    assert q.count('class="slot"') == 4 and "<ellipse" not in q and 'rx="26"' in q
+    html = flow_map.render(build_load(tmp_path, sections={**LOAD, "queues": QUEUES}))
+    assert "cylinder" in html and "rounded box with slots" in html
+
+
+def test_the_legend_says_what_a_line_means():
+    _, arch = parts(flow_map.render(build()))
+    assert "A → B</b>: A calls B, so A depends on B" in arch
+
+
+def boxes_and_labels(arch):
+    boxes = [tuple(map(float, m)) for m in re.findall(r'<rect class="b" x="(\d+)" y="(\d+)" width="(\d+)" height="(\d+)"', arch)]
+    boxes = [(x, y, x + w, y + h) for x, y, w, h in boxes]
+    labels = [(float(x), float(y), t) for x, y, t in re.findall(r'<text class="elabel" x="(-?\d+)" y="(-?\d+)" text-anchor="middle">([^<]*)</text>', arch)]
+    return boxes, labels
+
+
+@pytest.mark.parametrize("sections", [LOAD, {**LOAD, "queues": QUEUES}, GATEWAY])
+def test_no_count_label_sits_under_a_box(tmp_path, sections):
+    data = build_load(tmp_path, sections=sections) if sections is not GATEWAY else None
+    if data is None:
+        data = flow_map.build([("autonomous crawl", fixture_run(), "dirA")], heat_file=heat_file(tmp_path, sections=GATEWAY))
+    _, arch = parts(flow_map.render(data))
+    boxes, labels = boxes_and_labels(arch)
+    assert labels and 'data-free="0"' not in arch
+    for x, y, text in labels:
+        w = 8.4 * len(text) + 12
+        for b in boxes:
+            assert not (x - w / 2 < b[2] and x + w / 2 > b[0] and y - 5 < b[3] and y + 15 > b[1]), (text, (x, y), b)
+
+
+def test_a_label_moves_off_the_middle_of_its_line_when_a_box_is_there():
+    pts = [(0, 100), (200, 100), (200, 100), (400, 100)]
+    assert map_views.label_spot(pts, "12", [], [])[0] == 200
+    x, y, free = map_views.label_spot(pts, "12", [(150, 80, 250, 120)], [])
+    assert free and abs(x - 200) >= 50
+    x2, _, free2 = map_views.label_spot(pts, "12", [(150, 80, 250, 120)], [(x - 20, y - 10, x + 20, y + 10)])
+    assert free2 and x2 != x
+    assert map_views.label_spot(pts, "12", [(-10, 0, 410, 200)], [])[2] is False

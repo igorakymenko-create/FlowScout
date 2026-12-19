@@ -22,6 +22,10 @@
   },
   "record_api_calls": true,
   "otel_propagation": true,
+  "otel_backend": {
+    "kind": "tempo",
+    "url": "http://localhost:3200"
+  },
   "handoff": {
     "steps": [
       {

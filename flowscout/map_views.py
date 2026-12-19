@@ -172,17 +172,48 @@ def arch_layout(data: dict) -> dict:
 
 
 # ----------------------------------------------------------------------------------------------- drawing
-def _curve(x1, y1, x2, y2) -> str:
-    mid = (x1 + x2) / 2
-    return f"M{x1:.0f},{y1:.0f} C{mid:.0f},{y1:.0f} {mid:.0f},{y2:.0f} {x2:.0f},{y2:.0f}"
+def _bez(p, t):
+    (x0, y0), (x1, y1), (x2, y2), (x3, y3) = p
+    u = 1 - t
+    return (u ** 3 * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t ** 3 * x3,
+            u ** 3 * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t ** 3 * y3)
 
 
-def _arch_edges(data, lay) -> str:
+LABEL_H = 20
+
+
+def label_spot(points, text, boxes, placed):
+    """Where an edge's count label goes: a point on the line whose label rectangle touches no box and no label already placed,
+    the nearest to the middle of the line. A line that runs behind a box (it crosses layers) gets its label in a gap between columns.
+    Returns (x, y, free): free is False only when no spot on the line is clear (the least-covered one is used)."""
+    w = 8.4 * len(text) + 12
+    best, best_key = None, None
+    for i in range(0, 41):
+        t = 0.5 + (i + 1) // 2 * 0.02 * (1 if i % 2 else -1) if i else 0.5
+        if not 0.03 <= t <= 0.97:
+            continue
+        x, y = _bez(points, t)
+        r = (x - w / 2, y - LABEL_H / 2, x + w / 2, y + LABEL_H / 2)
+        hit = sum(1 for b in boxes if r[0] < b[2] and r[2] > b[0] and r[1] < b[3] and r[3] > b[1])
+        hit += sum(1 for b in placed if r[0] < b[2] and r[2] > b[0] and r[1] < b[3] and r[3] > b[1])
+        key = (hit, abs(t - 0.5))
+        if best_key is None or key < best_key:
+            best, best_key = (x, y, r), key
+        if hit == 0:
+            break
+    x, y, r = best
+    placed.append(r)
+    return x, y, best_key[0] == 0
+
+
+def _arch_edges(data, lay) -> tuple[str, str]:
+    """The lines (drawn under the boxes) and their count labels (drawn over the boxes, shown when the line is selected)."""
     load = data["load"]
     calls = [e["n"] for e in lay["edges"].values() if e["kind"] == "call"]
     others = [e["n"] for e in lay["edges"].values() if e["kind"] != "call" and e["n"] is not None]
     busy = {"call": max(calls, default=0), "store": max(others, default=0), "consume": max(others, default=0)}
-    out = []
+    boxes = [(x - 3, y - 3, x + W + 3, y + lay["height"][c] + 3) for c, (x, y) in lay["pos"].items()]
+    out, labels, placed = [], [], []
     for (a, b), e in sorted(lay["edges"].items()):
         if a not in lay["pos"] or b not in lay["pos"]:
             continue
@@ -192,22 +223,25 @@ def _arch_edges(data, lay) -> str:
         back = (a, b) in lay["back"]
         if back or xb <= xa:
             x1, x2 = xa + W, xb
-            path = f"M{x1},{ya:.0f} C{x1 + 70},{ya - 40:.0f} {x2 - 70},{yb - 40:.0f} {x2},{yb:.0f}"
-            mx, my = (x1 + x2) / 2, min(ya, yb) - 30
+            pts = [(x1, ya), (x1 + 70, ya - 40), (x2 - 70, yb - 40), (x2, yb)]
         else:
-            x1, x2 = xa + W, xb
-            path = _curve(x1, ya, x2 - 2, yb)
-            mx, my = (x1 + x2) / 2, (ya + yb) / 2 - 4
+            x1, x2 = xa + W, xb - 2
+            mid = (x1 + x2) / 2
+            pts = [(x1, ya), (mid, ya), (mid, yb), (x2, yb)]
+        path = f"M{pts[0][0]:.0f},{pts[0][1]:.0f} C" + " ".join(f"{x:.0f},{y:.0f}" for x, y in pts[1:])
         n = e["n"]
         width = f" w{map_load.edge_step(n, busy[e['kind']])}" if n is not None and busy[e["kind"]] else ""
         verb = {"call": "calls", "store": "uses", "consume": "consumes"}[e["kind"]]
         said = f": {n:,} {load['when']}" if n is not None and load else ""
-        words = f"{n:,}" if n is not None else ""
+        words = (f"{n:,}" if n is not None else "") + (" · cycle" if back else "")
         out.append(f'<g class="eg {e["kind"]}{width}{" back" if back else ""}" data-a="{fm._esc(a)}" data-b="{fm._esc(b)}">'
                    f'<path class="edge" d="{path}" marker-end="url(#arrow)">'
-                   f'<title>{fm._esc(a)} {verb} {fm._esc(b)}{fm._esc(said)}{" (a cycle: this line goes back)" if back else ""}</title></path>'
-                   f'<text class="elabel" x="{mx:.0f}" y="{my:.0f}" text-anchor="middle">{fm._esc(words)}{" · cycle" if back else ""}</text></g>')
-    return "".join(out)
+                   f'<title>{fm._esc(a)} {verb} {fm._esc(b)}{fm._esc(said)}{" (a cycle: this line goes back)" if back else ""}</title></path></g>')
+        if words:
+            lx, ly, free = label_spot(pts, words, boxes, placed)
+            labels.append(f'<g class="el" data-a="{fm._esc(a)}" data-b="{fm._esc(b)}" data-free="{int(free)}">'
+                          f'<text class="elabel" x="{lx:.0f}" y="{ly + 5:.0f}" text-anchor="middle">{fm._esc(words)}</text></g>')
+    return "".join(out), "".join(labels)
 
 
 def _box(data, lay, cid) -> str:
@@ -227,8 +261,17 @@ def _box(data, lay, cid) -> str:
         tip += [fm._blast_words(label, b[cid]) for label, b in sorted((data["blast"] or {}).items()) if b and cid in b]
         tip += fm._fault_label(data, cid)
     tip += (c.get("load") or {}).get("detail", []) if not outside else [c["load"]["text"]]
-    parts = [f'<g class="{cls}" data-comp="{fm._esc(cid)}"><rect class="b" x="{x}" y="{y}" width="{W}" height="{h}" rx="5"/>',
-             f'<text class="name" x="{x + 10}" y="{y + 21}">{fm._esc(name)}</text>']
+    kind = c["kind"]
+    rx = {"queue": 26, "db": 3}.get(kind, 5)
+    parts = [f'<g class="{cls}" data-comp="{fm._esc(cid)}"><rect class="b" x="{x}" y="{y}" width="{W}" height="{h}" rx="{rx}"/>']
+    if kind == "db":                                   # a cylinder: the top is an ellipse
+        parts.append(f'<ellipse class="cap" cx="{x + W / 2}" cy="{y + 6}" rx="{W / 2}" ry="6"/>')
+    elif kind == "queue":                              # a queue: slots at the right end of the name line
+        parts += [f'<rect class="slot" x="{x + W - 62 + 12 * i}" y="{y + 9}" width="8" height="14" rx="2"/>' for i in range(4)]
+    word = {"db": "database", "queue": "queue"}.get(kind, "")
+    parts.append(f'<text class="name" x="{x + (16 if kind == "queue" else 10)}" y="{y + (26 if kind == "db" else 21)}">{fm._esc(name)}</text>')
+    if word and kind == "db":
+        parts.append(f'<text class="kind" x="{x + W - 10}" y="{y + 26}" text-anchor="end">{word}</text>')
     ly = y + HEAD
     load = c.get("load")
     first, n_sum = (load or {}).get("call_at") or (0, 0)             # the summary of the service calls: a selection rewrites it
@@ -239,7 +282,7 @@ def _box(data, lay, cid) -> str:
         if kind == "load":
             mark = " data-sum" if first <= at < first + n_sum else ""
             at += 1
-        parts.append(f'<text class="{kind}" x="{x + 10}" y="{ly - 4}"{mark}>{fm._esc(text)}</text>')
+        parts.append(f'<text class="{kind}" x="{x + (16 if c["kind"] == "queue" else 10)}" y="{ly - 4}"{mark}>{fm._esc(text)}</text>')
     if load and load.get("share") is not None:
         parts.append(f'<rect class="loadbar" x="{x + 10}" y="{ly + 2}" width="{max(fm.BAR_MIN, round(load["share"] * (W - 20)))}" height="5"/>')
     parts.append(f'<title>{fm._esc(chr(10).join(tip))}</title></g>')
@@ -257,8 +300,10 @@ def arch_svg(data: dict) -> tuple[str, dict]:
         out.append(f'<g id="unreached"><rect class="frame" x="{PAD - 10}" y="{top}" width="{lay["width"] - 2 * PAD + 20}" height="{tall}" rx="6"/>'
                    f'<text class="out-t" x="{PAD}" y="{top + 22}">{fm._esc(fm.OUT_TITLE)}</text>'
                    f'<text class="note" x="{PAD}" y="{top + 42}">{fm._esc(fm.OUT_NOTE)}</text></g>')
-    out.append('<g id="edges">' + _arch_edges(data, lay) + "</g>")
+    edges, labels = _arch_edges(data, lay)
+    out.append('<g id="edges">' + edges + "</g>")
     out.append('<g id="components">' + "".join(_box(data, lay, cid) for cid in sorted(lay["pos"], key=lambda c: (lay["pos"][c], c))) + "</g>")
+    out.append('<g id="labels">' + labels + "</g>")
     out.append("</svg>")
     return "".join(out), lay
 
@@ -387,9 +432,11 @@ def routes_legend(data: dict) -> str:
 
 
 def arch_legend(data: dict) -> str:
-    items = ['<span class="lg"><i class="sw comp-sw"></i> service</span>', '<span class="lg"><i class="sw db-sw"></i> database</span>',
-             '<span class="lg"><i class="sw queue-sw"></i> queue</span>',
-             '<span class="lg">lines run left to right by call direction; a dashed line goes back (a cycle)</span>']
+    items = ['<span class="lg"><i class="sw comp-sw"></i> service (a plain box)</span>',
+             '<span class="lg"><i class="sw db-sw"></i> database (a cylinder, marked "database")</span>',
+             '<span class="lg"><i class="sw queue-sw"></i> queue (a rounded box with slots)</span>',
+             '<span class="lg"><b>A → B</b>: A calls B, so A depends on B (to a database or queue: A uses it); '
+             'lines run left to right by call direction, a dashed line goes back (a cycle)</span>']
     if any(c["critical"] for c in data["components"]):
         items.append('<span class="lg"><i class="sw crit-sw"></i> used by every page: a candidate for a single point of failure</span>')
     if data["experiments"]:
@@ -419,6 +466,7 @@ def views_json(data: dict, lay: dict) -> str:
     slim = {
         "lit": data["lit"], "panel": data["panel"], "faults": faults, "when": data["when"], "step_panel": panels,
         "touching": touching,
+        "edges": [[a, b, e["kind"], e["n"]] for (a, b), e in sorted(lay["edges"].items())],
         "comp_steps": {c["id"]: sorted(data["lit"][c["id"]]["steps"]) for c in data["components"]},
         "inputs": data["inputs"],
         **({"call_rel": fm._call_rel(data)} if data["load"] and data["load"].get("calls") else {}),
@@ -449,7 +497,7 @@ table.hdr{border-collapse:collapse;margin:4px 0 8px}table.hdr td,table.hdr th{bo
 .sw{display:inline-block;width:22px;height:10px;vertical-align:middle;margin-right:4px}
 .step-sw{background:#e8f0fe;border:1px solid #5b7bd5}.grey-sw{background:#ececec;border:1px solid #aaa}
 .heat-sw{background:linear-gradient(90deg,#e8f0fe,#4e86d6);border:1px solid #5b7bd5}.crit-sw{background:#fff7ed;border:2px solid #c2410c;height:6px}
-.comp-sw{background:#fff;border:1px solid #35507c}.db-sw{background:#f3f8ee;border:1px solid #5c7f3a}.queue-sw{background:#fff6e6;border:1px solid #b36b00}
+.comp-sw{background:#fff;border:1px solid #35507c;border-radius:2px}.db-sw{background:#f3f8ee;border:1px solid #5c7f3a;border-radius:50%/45%;height:12px}.queue-sw{background:#fff6e6;border:1px solid #b36b00;border-radius:7px;width:30px}
 .bar-sw{background:#8b93a3;height:4px}.call-sw{border-top:2px solid #35507c;height:0}.consume-sw{border-top:2px solid #b36b00;height:0}
 .s-broken{background:#b3261e}.s-degraded{background:#e8710a}.s-backend_only{background:#e6bd00}.s-consistent{background:#2e7d32}
 .layout{display:flex;gap:12px;align-items:flex-start}.scroll{overflow:auto;flex:1 1 auto;min-width:0;border:1px solid #d9dee7;background:#fcfdff;padding:8px}
@@ -476,12 +524,12 @@ table.hdr{border-collapse:collapse;margin:4px 0 8px}table.hdr td,table.hdr th{bo
 svg{display:block}text{font-size:13px;fill:#1d2330}text.name{font-size:15px;font-weight:700}
 text.tag{font-size:13px;font-weight:600;fill:#9a3412}text.entry{font-size:13px;font-weight:600;fill:#9a3412}text.blind{font-size:13px;fill:#8a5a00}text.load{font-size:13px}
 text.fault{font-size:13px;font-weight:700;fill:#111}text.note{fill:#6a7385}text.out-t{font-weight:700;font-size:15px}
-.comp{cursor:pointer}.comp rect.b{fill:#fff;stroke:#35507c;stroke-width:1.4}.comp.db rect.b{fill:#f3f8ee;stroke:#5c7f3a}.comp.queue rect.b{fill:#fff6e6;stroke:#b36b00}
+.comp{cursor:pointer}.comp ellipse.cap{fill:#e4efd8;stroke:#5c7f3a;stroke-width:1.4}.comp rect.slot{fill:#f1c98a;stroke:#b36b00;stroke-width:1}text.kind{font-size:13px;font-weight:600;fill:#4a6a2c}.comp rect.b{fill:#fff;stroke:#35507c;stroke-width:1.4}.comp.db rect.b{fill:#f3f8ee;stroke:#5c7f3a}.comp.queue rect.b{fill:#fff6e6;stroke:#b36b00}
 .comp.crit rect.b{fill:#fff7ed;stroke:#c2410c;stroke-width:2}.comp.tested rect.b{stroke:#111;stroke-width:3.5}.comp.sel rect.b{stroke:#1f4fd8;stroke-width:4}
 .comp.hl rect.b{stroke:#1f4fd8;stroke-width:4}.comp rect.loadbar{fill:#8b93a3}#unreached rect.frame{fill:none;stroke:#6a7385;stroke-width:1.5;stroke-dasharray:7 4}
-.comp.dim{opacity:.18}.eg.dim{display:none}.edge{fill:none;stroke:#35507c;opacity:.45;stroke-width:1.8}.eg.consume .edge{stroke:#b36b00}
+.comp.dim{opacity:.18}.eg.dim,.el.dim{display:none}.edge{fill:none;stroke:#35507c;opacity:.45;stroke-width:1.8}.eg.consume .edge{stroke:#b36b00}
 .eg.w1 .edge{stroke-width:1.2}.eg.w2 .edge{stroke-width:3}.eg.w3 .edge{stroke-width:5.5}.eg.back .edge{stroke-dasharray:7 5}
-.eg.sel .edge{opacity:.95;stroke:#1f4fd8}.elabel{display:none;font-size:13px;font-weight:700;fill:#1f4fd8;paint-order:stroke;stroke:#fcfdff;stroke-width:4px}.eg.sel .elabel{display:block}
+.eg.sel .edge{opacity:.95;stroke:#1f4fd8}.el{display:none}.el.sel{display:block}.elabel{font-size:13px;font-weight:700;fill:#1f4fd8;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round}
 </style>"""
 
 SCRIPT = """<script>
@@ -586,14 +634,26 @@ function pickRoute(id,quiet){
 function comps(){return all('#view-arch .comp')}
 function dimTo(list,main){
   comps().forEach(function(e){var c=e.getAttribute('data-comp');if(list.indexOf(c)<0)e.classList.add('dim');else if(c===main)e.classList.add('sel');else e.classList.add('hl')});
-  all('#view-arch .eg').forEach(function(e){var a=e.getAttribute('data-a'),b=e.getAttribute('data-b');
+  all('#view-arch .eg,#view-arch .el').forEach(function(e){var a=e.getAttribute('data-a'),b=e.getAttribute('data-b');
     var on=main?(a===main||b===main):(list.indexOf(a)>=0&&list.indexOf(b)>=0);e.classList.add(on?'sel':'dim')});
+}
+var REL={call:['calls','called by'],store:['uses','used by'],consume:['consumes','consumed by']};
+function linesHtml(comp){
+  var out=[],inn=[];
+  D.edges.forEach(function(e){
+    var w=REL[e[2]],n=e[3]==null?'':' · '+e[3].toLocaleString('en-US');
+    if(e[0]===comp)out.push([w[0],e[1],n]);else if(e[1]===comp)inn.push([w[1],e[0],n]);
+  });
+  var rows=out.concat(inn);
+  if(!rows.length)return '';
+  return '<div class="sh"><b>Lines of this component</b>'+rows.map(function(r){return '<br>'+r[0]+' <span class="cl" data-comp="'+esc(r[1])+'">'+esc(short(r[1]))+'</span>'+esc(r[2])}).join('')+'</div>';
 }
 function panelHtml(comp){
   var p=D.panel[comp],h='<h2>'+esc(comp)+'</h2>';
   if(p.entry)h+='<p><b>'+esc(p.entry)+'</b><br><span class="hint">"entry": '+esc(p.entry_rule)+'</span></p>';
   p.why.forEach(function(s){h+='<p>'+esc(s)+'</p>'});
   if(p.load.length)h+='<div class="sh">'+p.load.map(function(s,i){return i?esc(s):'<b>'+esc(s)+'</b>'}).join('<br>')+'</div>';
+  h+=linesHtml(comp);
   p.tests.forEach(function(s){h+='<p><b>'+esc(s)+'</b></p>'});
   if(p.critical){
     h+='<div class="crit-line"><b>touched by all '+p.observed+' observed steps</b> — a single point of failure candidate ('+(p.tests.length?'tested':'not tested')+')'+(p.no_data?' <span class="hint">('+p.no_data+' more steps have no data)</span>':'')+'</div>';
@@ -616,6 +676,8 @@ function pickComp(comp,quiet){
   clearArch();selComp=comp;
   var lit=D.lit[comp]||{comps:[comp]},list=lit.comps.slice(),rel=D.call_rel&&D.call_rel[comp]||{};
   Object.keys(rel).forEach(function(n){if(list.indexOf(n)<0)list.push(n)});
+  D.edges.forEach(function(e){      // every line of the component: the box at its other end is lit too, also one of the group seen only in traffic
+    var o=e[0]===comp?e[1]:(e[1]===comp?e[0]:null);if(o&&list.indexOf(o)<0)list.push(o)});
   dimTo(list,comp);
   Object.keys(rel).forEach(function(n){      // the services it calls and is called by say how they relate to it, in place of their summary line
     comps().forEach(function(e){
@@ -623,7 +685,8 @@ function pickComp(comp,quiet){
       e.classList.remove('dim');
       e.querySelectorAll('text[data-sum]').forEach(function(t,i){t.setAttribute('data-was',t.textContent);t.textContent=i?'':rel[n].join('; ')});
       e.querySelectorAll('title').forEach(function(t){t.setAttribute('data-was',t.textContent);t.textContent=rel[n].join('\\n')+'\\n'+t.textContent})})});
-  pa.innerHTML=D.panel[comp]?panelHtml(comp):'<h2>'+esc(comp)+'</h2><p class="hint">Seen in the traffic file only: no crawled step reaches it.</p>';
+  pa.innerHTML=D.panel[comp]?panelHtml(comp):'<h2>'+esc(comp)+'</h2><p class="hint">Seen in the traffic file only: no crawled step reaches it.</p>'+linesHtml(comp);
+  pa.querySelectorAll('.cl').forEach(function(a){a.addEventListener('click',function(){pickComp(a.getAttribute('data-comp'))})});
   pa.querySelectorAll('[data-route]').forEach(function(a){a.addEventListener('click',function(){goRoute(a.getAttribute('data-route'))})});
   pa.querySelectorAll('[data-showsteps]').forEach(function(a){a.addEventListener('click',function(){goSteps(a.getAttribute('data-showsteps'))})});
   remember();
