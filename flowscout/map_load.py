@@ -293,6 +293,23 @@ def _widest(calls) -> str:
             f"if one fails, the services that call it can lose a dependency.")
 
 
+def _deepest(calls) -> str:
+    """The service that calls the most distinct other services: what a fault of any of them can reach from it."""
+    out: dict = {}
+    for (a, b), _n in (calls or {"edges": {}})["edges"].items():
+        out.setdefault(a, set()).add(b)
+    if not out:
+        return ""
+    most = max(len(v) for v in out.values())
+    top = sorted(a for a, v in out.items() if len(v) == most)
+    if most < 2:
+        return ""
+    if len(top) == 1:
+        who = sorted(_short(b) for b in out[top[0]])
+        return f"Depends on the most services: {_short(top[0])} calls {_services_word(most)} ({', '.join(who)})."
+    return f"Depend on the most services: {', '.join(_short(a) for a in top)} each call {_services_word(most)}."
+
+
 def _findings(services: dict, databases: dict, outside: list, when: str, calls=None) -> list[str]:
     out = []
     entry = set((services.get("entry") or {}).get("services") or [])
@@ -327,6 +344,9 @@ def _findings(services: dict, databases: dict, outside: list, when: str, calls=N
     widest = _widest(calls)
     if widest:
         out.append(widest)
+    deepest = _deepest(calls)
+    if deepest:
+        out.append(deepest)
     lost = services.get("unresolved") or []
     if lost:                                  # said, not dropped: calls the file could not attribute to a service
         top = sorted(lost, key=lambda u: (-u["count"], u["caller"], u["target"]))[:3]

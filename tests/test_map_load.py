@@ -65,44 +65,12 @@ def test_what_was_not_counted_is_said_never_left_blank(tmp_path):
     assert "spans were lost" in flow_map.render(part)
 
 
-def test_traffic_on_no_crawled_route_is_on_the_map_only(tmp_path):
-    data = build(tmp_path)
-    (found,) = data["load"]["outside"]
-    assert (found["id"], found["text"]) == (
-        "service:accounting", "40 requests in 20 min; 10 calls to redis@v:6379; 12 messages from kafka:orders")
-    html = flow_map.render(data)
-    assert "<th>component</th><th>kind</th><th>load</th>" not in html and "nothing here says unused" in html
-    assert 'data-comp="service:accounting"' not in html
-
-
 def test_key_findings_name_the_busiest_after_the_entry_services_and_the_busiest_database(tmp_path):
     found = " ".join(build(tmp_path)["findings"])
     assert "Busiest after entry services (frontend): cart, accounting, 40 requests in 20 min." in found
     assert "Not counted, so it may be busier: flagd." in found
     assert "Busiest database: redis@v:6379, 1,000 calls in 20 min, from cart 990, accounting 10." in found
     assert "1 service with production traffic that no crawled step reaches: accounting." in found
-
-
-def test_lines_to_databases_and_queues_have_three_widths_with_their_numbers_in_the_legend(tmp_path):
-    html = flow_map.render(build(tmp_path))
-    widths = dict(re.findall(r'class="edge pair (w\d)" data-a="(service:[^"]+)"', html))
-    assert 'class="edge pair w3" data-a="service:cart" data-b="db:redis@v:6379"' in html
-    assert 'class="edge pair w1" data-a="service:product-catalog"' in html
-    assert 'class="edge pair w1" data-a="service:checkout"' in html and widths
-    assert "thin under 99, medium up to 495, thick above 495 calls or messages in 20 min" in html
-    assert ": 990 in 20 min</title>" in html
-    assert [map_load.edge_step(n, 1000) for n in (99, 100, 500, 501)] == [1, 2, 2, 3]
-
-
-def test_the_bar_is_relative_and_never_invisible(tmp_path):
-    html = flow_map.render(build(tmp_path))
-    bar = lambda comp: int(re.search(rf'data-comp="{comp}">.*?class="loadbar"[^>]*width="(\d+)"', html).group(1))  # noqa: E731
-    assert bar("db:redis@v:6379") == flow_map.STORE_W - 16
-    assert bar("db:postgresql@pg:5432") == round(0.05 * (flow_map.STORE_W - 16))
-    tiny = json.loads(json.dumps(LOAD))
-    tiny["databases"]["rows"][1]["count"] = 1
-    html = flow_map.render(build(tmp_path, sections=tiny))
-    assert bar("db:postgresql@pg:5432") == flow_map.BAR_MIN
 
 
 def test_a_file_without_the_sections_draws_the_map_as_before(tmp_path):
@@ -131,18 +99,6 @@ def split(tmp_path, sections=GATEWAY, **kw):
 
 def svg(data):
     return flow_map.render(data).split("<svg")[1].split("</svg>")[0]
-
-
-def test_services_no_step_reaches_are_drawn_on_the_map_with_their_lines(tmp_path):
-    data = build(tmp_path)
-    drawn = svg(data)
-    group = drawn.split('<g id="unreached">')[1]
-    assert flow_map._esc(flow_map.OUT_TITLE) in group and flow_map._esc(flow_map.OUT_NOTE) in group and 'data-out="service:accounting"' in group
-    for line in ("40 requests in 20 min", "10 calls to redis@v:6379", "12 messages from"):
-        assert f">{line}" in group, line
-    assert re.search(r'class="edge pair w1" data-a="service:accounting" data-b="db:redis@v:6379"', drawn)
-    assert 'id="unreached"' not in svg(build(tmp_path, sections={"services": {
-        **LOAD["services"], "rows": [r for r in LOAD["services"]["rows"] if r["service"] != "accounting"]}}))
 
 
 def test_selecting_a_database_keeps_the_caller_no_step_reaches_and_names_it(tmp_path):
@@ -199,40 +155,6 @@ def test_what_was_not_counted_is_not_said_to_be_absent_from_the_gateway(tmp_path
     assert len(split(tmp_path, sections=called)["panel"]["service:frontend-proxy"]["why"]) == 1
 
 
-def test_in_the_browser_the_new_boxes_do_not_overlap_and_follow_a_selection(page, tmp_path):
-    out = tmp_path / "m.html"
-    flow_map.write(out, [("r", split_run(), "d")], heat_file=heat_file(tmp_path, sections={
-        **GATEWAY, "databases": {**LOAD["databases"], "rows": [{"unit": "db:postgresql@pg:5432", "count": 50,
-                                                                "callers": {"product-catalog": 40, "accounting": 10}}]}}))
-    pg = page[0].context.browser.new_page()
-    errors = []
-    pg.on("pageerror", lambda e: errors.append(str(e)))
-    pg.goto(out.as_uri())
-    box = "els => els.map(e => { const b = e.getBBox(); return [b.x, b.y, b.x + b.width, b.y + b.height] })"
-    for selector in (".cbox", ".outbox rect:not(.loadbar)"):
-        rects = sorted(pg.eval_on_selector_all(selector, box), key=lambda r: (r[0], r[1]))
-        assert rects and all(b[1] >= a[3] for a, b in zip(rects, rects[1:]) if a[0] == b[0]), (selector, rects)
-    frame = pg.eval_on_selector_all("#unreached rect.frame", box)[0]
-    for inner in pg.eval_on_selector_all("#unreached text, .outbox rect", box):
-        assert frame[0] <= inner[0] and inner[2] <= frame[2] and frame[1] <= inner[1] and inner[3] <= frame[3] + 1, inner
-    others = pg.eval_on_selector_all(".comp rect:not(.loadbar)", box)
-    assert all(r[3] <= frame[1] for r in others)
-    words = pg.eval_on_selector_all(".cbox", box), pg.eval_on_selector_all("#critical text.entry-mark, #critical text.load", box)
-    assert all(any(c[0] <= t[0] and t[2] <= c[2] and c[1] <= t[1] and t[3] <= c[3] + 1 for c in words[0]) for t in words[1])
-    dimmed = lambda q: "dim" in pg.get_attribute(q, "class")                          # noqa: E731
-    pg.click('.comp[data-comp="db:postgresql@pg:5432"]')
-    assert not dimmed('.outbox[data-out="service:accounting"]') and not dimmed('.cbox[data-box="service:product-catalog"]')
-    assert dimmed('.cbox[data-box="service:search"]') and "accounting" in pg.inner_text("#panel")
-    assert dimmed('.cwords[data-box="service:search"]') and not dimmed('.cwords[data-box="service:product-catalog"]')
-    on_top = """p => { p.scrollIntoView({block: 'center'}); const at = p.getPointAtLength(6), m = p.getScreenCTM();
-        return document.elementFromPoint(at.x * m.a + m.e, at.y * m.d + m.f) === p }"""
-    assert pg.eval_on_selector('.edge.pair[data-a="service:accounting"]', on_top)          # nothing covers the line
-    pg.click('.cbox[data-box="service:frontend-proxy"]', position={"x": 190, "y": 4})
-    assert dimmed('.outbox[data-out="service:accounting"]') and "It is the gateway" in pg.inner_text("#panel")
-    assert not errors
-    pg.close()
-
-
 QUEUES = {"rows": [{"unit": "queue:kafka:orders", "count": 12, "published": {"checkout": 10, "emitter": 2},
                     "consumed": {"accounting": 12, "cart": 7}},
                    {"unit": "queue:kafka:audit", "count": 3, "published": {"accounting": 3}, "consumed": {}}],
@@ -242,26 +164,6 @@ QUEUES = {"rows": [{"unit": "queue:kafka:orders", "count": 12, "published": {"ch
 def queue_edges(html):
     return {(a, b) for a, b in re.findall(r'class="edge pair[^"]*" data-a="([^"]+)" data-b="([^"]+)"', html)
             if "queue:" in a + b}
-
-
-def test_every_queue_named_in_a_box_has_its_line(tmp_path):
-    data = build(tmp_path, sections={**LOAD, "queues": QUEUES})
-    drawn = svg(data)
-    edges = queue_edges(drawn)
-    said = set()
-    for cid, name, body in re.findall(r'data-(?:comp|out)="((?:service|queue):[^"]+)">(?:<rect[^>]*/>)<text[^>]*>([^<]*)</text>(.*?)<title>', drawn):
-        text = " ".join(re.findall(r">([^<]+)</text>", body))           # a box wraps its words over lines
-        for way, queue in re.findall(r"messages? (from|to) (kafka:\w+)", text):
-            said.add(("queue:" + queue, cid) if way == "from" else (cid, "queue:" + queue))
-        if cid.startswith("queue:"):
-            said |= {(cid, "service:" + s) for s in re.findall(r"to ([\w-]+): [\d,]+", text)}
-    assert said == {("queue:kafka:orders", "service:accounting"), ("queue:kafka:orders", "service:cart"),
-                    ("service:emitter", "queue:kafka:orders"), ("service:accounting", "queue:kafka:audit")}
-    assert said <= edges and ("service:checkout", "queue:kafka:orders") in edges
-    assert 'data-out="service:emitter"' in drawn                        # a producer no step reaches has its box
-    assert re.search(r'class="edge pair consume w1" data-a="queue:kafka:orders" data-b="service:accounting"', drawn)
-    assert "<title>queue:kafka:orders → service:cart: consumes 7 in 20 min</title>" in drawn
-    assert "from a queue to a service that reads it" in flow_map.render(data)
 
 
 def test_selecting_a_queue_or_its_reader_lights_the_other(tmp_path):
@@ -294,13 +196,6 @@ def test_no_calls_is_said_of_a_service_with_none_and_only_when_that_is_known(tmp
     assert not kept & {"cart", "product-catalog", "checkout"} and "ad" in kept      # the footprints show those three calling
 
 
-def test_an_unreached_service_without_calls_says_so_in_its_box(tmp_path):
-    lonely = json.loads(json.dumps(LOAD))
-    lonely["services"]["rows"].append({"service": "docs", "count": 9, "check": "c"})
-    box = re.search(r'data-out="service:docs">.*?</g>', svg(build(tmp_path, sections=lonely)), re.S).group(0)
-    assert f">{map_load.NO_CALLS}</text>" in box and ">9 requests in 20 min</text>" in box
-
-
 def test_entry_services_are_not_ranked_and_the_gateway_has_its_mark_instead(tmp_path):
     sections = json.loads(json.dumps(GATEWAY))
     sections["services"]["rows"].append({"service": "frontend-proxy", "count": 9000, "check": "c"})
@@ -309,40 +204,6 @@ def test_entry_services_are_not_ranked_and_the_gateway_has_its_mark_instead(tmp_
     assert got["service:frontend"][1] == "entry"
     ranked = build(tmp_path, sections=sections)["load"]["components"]
     assert ranked["service:cart"]["lines"][1] == "1st of 2 services"
-
-
-def test_the_panel_of_an_every_page_service_says_what_a_failure_can_reach(tmp_path):
-    data = split(tmp_path)
-    assert data["panel"]["service:search"]["reach"] == flow_map.REACH
-    assert data["panel"]["db:postgresql@pg:5432"]["reach"] == ""
-    assert 'id="everylinks"' in flow_map.render(data) and 'id="everylinks"' not in flow_map.render(build_plain_small())
-
-
-def test_in_the_browser_the_lines_to_every_page_services_are_off_until_asked_for(page, tmp_path):
-    out = tmp_path / "m.html"
-    data = flow_map.write(out, [("r", split_run(), "d")], heat_file=heat_file(tmp_path, sections=GATEWAY))
-    critical = [c["id"] for c in data["components"] if c["critical"] and c["kind"] == "service"]
-    expected = sum(1 for s in data["steps"] for c in critical if c in s["components"])
-    pg = page[0].context.browser.new_page()
-    errors = []
-    pg.on("pageerror", lambda e: errors.append(str(e)))
-    pg.goto(out.as_uri())
-    shown = lambda: pg.eval_on_selector_all(".edge.every", "els => els.filter(e => getComputedStyle(e).display !== 'none').length")   # noqa: E731
-    assert expected and pg.locator(".edge.every").count() == expected and shown() == 0
-    pg.click("#everylinks")
-    assert shown() == expected and pg.inner_text("#everylinks").startswith("hide")
-    pg.click('.cbox[data-box="service:search"]', position={"x": 190, "y": 4})
-    assert 0 < shown() < expected and "can affect every step" in pg.inner_text("#panel")
-    pg.click('.cbox[data-box="service:search"]', position={"x": 190, "y": 4})
-    pg.click("#sortheat")
-    moved = pg.eval_on_selector_all(".edge.every", """els => els.every(e => { const id = e.getAttribute('data-a'),
-        s = document.querySelector('.step[data-step="' + id + '"] rect.box'), dy = new DOMMatrix(getComputedStyle(s.parentNode).transform).m42;
-        return Math.abs(e.getPointAtLength(0).y - (+s.getAttribute('y') + dy + +s.getAttribute('height') / 2)) < 3 })""")
-    assert moved, "the hidden lines follow the steps when they are sorted"
-    pg.click("#everylinks")
-    assert shown() == 0 and pg.inner_text("#everylinks").startswith("show")
-    assert not errors
-    pg.close()
 
 
 def test_a_service_that_only_reads_a_queue_is_not_said_to_make_no_call(tmp_path):
