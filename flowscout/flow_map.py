@@ -570,12 +570,55 @@ def _routes(raw, steps, step_list, start_url: str, data: dict, blocked: int):
                        "toggled_back": len(m["toggles"]), "home": home(ids),
                        "effects": effects, "quiet": quiet, "changes": changes, "states": states, "ends_also": ends_also,
                        "lit": {"steps": sorted(set(ids)), "comps": comps_on}})
+    routes = _one_card_per_route(routes)
     routes.sort(key=lambda r: (not r["changes"], r["text"]))        # no fault test ranks a route: the map opens with no failure shown
     for n, r in enumerate(routes):
         r["id"] = f"r{n}"
     counts = {"total": len(routes), "crawler": sum(1 for r in routes if r["kind"] == "crawler"),
               "scenario": sum(1 for r in routes if r["kind"] == "scenario"), "folded": len(folded), "blocked_flows": blocked}
     return routes, counts
+
+
+def _one_card_per_route(routes: list) -> list:
+    """Routes with the same shown steps are one card. They differ only in clicks that go back to an earlier state (not steps of
+    a route, so not shown): the crawler walked the same route with different detours. The card says how many variants it holds."""
+    groups: dict[tuple, list] = {}
+    for r in routes:
+        groups.setdefault((r["text"], tuple(r["steps"])), []).append(r)
+    out = []
+    for rs in groups.values():
+        first = rs[0]
+        if len(rs) == 1:
+            out.append(first)
+            continue
+        flows: dict = {}
+        for r in rs:
+            for lab, fl in r["flows"].items():
+                flows.setdefault(lab, [])
+                flows[lab] += [f for f in fl if f not in flows[lab]]
+        best: dict = {}
+        for r in rs:
+            for e in r["effects"]:
+                if e["component"] not in best or STATES.index(e["state"]) < STATES.index(best[e["component"]]["state"]):
+                    best[e["component"]] = e
+        states: dict = {}
+        for r in rs:
+            for sid, (state, name) in r["states"].items():
+                if sid not in states or STATES.index(state) < STATES.index(states[sid][0]):
+                    states[sid] = (state, name)
+        ends = {(e["after"], e["label"]): e for r in rs for e in r["ends_also"]}
+        origin = first["origin"]
+        for r in rs[1:]:
+            more = ("also walked by the scenario: " + r["origin"][5:]) if r["origin"].startswith("from ") else r["origin"]
+            if more not in origin and r["origin"] not in origin:
+                origin += "; " + more
+        origin += f". {len(rs)} variants of this route, which differ only in clicks that return to an earlier state, are shown as one"
+        out.append({**first, "flows": flows, "effects": sorted(best.values(), key=lambda e: (STATES.index(e["state"]), e["component"])),
+                    "quiet": sorted({q for r in rs for q in r["quiet"]}), "states": states, "ends_also": sorted(ends.values(), key=lambda e: (e["after"], e["label"])),
+                    "kind": "crawler" if any(r["kind"] == "crawler" for r in rs) else "scenario", "changes": any(r["changes"] for r in rs),
+                    "toggled_back": max(r["toggled_back"] for r in rs), "variants": len(rs), "origin": origin,
+                    "lit": {"steps": sorted({x for r in rs for x in r["lit"]["steps"]}), "comps": sorted({x for r in rs for x in r["lit"]["comps"]})}})
+    return out
 
 
 def _groups(step_list) -> list[dict]:

@@ -110,7 +110,7 @@ def test_a_step_can_break_only_when_its_footprint_holds_the_failed_component(sta
 
 
 def test_no_backend_requests_and_footprint_not_read_are_said_in_different_words():
-    assert cascade.STEP_WORDS[cascade.NONE] == "no backend requests seen (likely not affected by a back-end failure)"
+    assert cascade.STEP_WORDS[cascade.NONE] == "made no backend requests: counts as not affected"
     assert cascade.STEP_WORDS[cascade.UNREAD] == "footprint not read (cannot tell)"
     assert len(set(cascade.STEP_WORDS.values())) == 5
 
@@ -306,12 +306,13 @@ def test_the_steps_and_routes_say_in_words_whether_they_can_break_and_why_not(fp
         assert f"pw-{want[sid]}" in cls.split() and f"p-{want[sid]}" in k.split(), sid
     words = {sid: text for sid, _, text, _ in got}
     assert words["s1"] == "can break via product-catalog → postgresql@pg:5432."
-    assert words["s6"] == "no backend requests seen (likely not affected by a back-end failure)"
+    assert words["s6"] == "made no backend requests: counts as not affected"
     assert words["s7"] == "footprint not read (cannot tell)" and words["s2"].startswith("not in its footprint")
     rp = pg.eval_on_selector_all("#view-routes .route .rp", "els => els.map(e => e.textContent)")
     assert "If postgresql@pg:5432 fails: 1 of 1 steps can break" in rp
-    assert "If postgresql@pg:5432 fails: no step of it has the failed component in its footprint" in rp
-    assert any("cannot tell: 1 of 1 steps have no footprint read" in t for t in rp)
+    assert "If postgresql@pg:5432 fails: no step of this route reaches postgresql@pg:5432 — expected to keep working" in rp
+    assert any(t.endswith("expected to keep working, except 1 step whose footprint could not be read") for t in rp)
+    assert not any("cannot tell" in t or "in its footprint" in t for t in rp)
     outlined = pg.eval_on_selector_all("#view-routes .step.p-can", "els => els.map(e => getComputedStyle(e).outlineStyle)")
     assert outlined and set(outlined) == {"dashed"}
 
@@ -765,3 +766,31 @@ def test_a_step_predicted_via_page_data_is_confirmed_when_the_test_broke_it_and_
     c = cascade.compare(data, pred, x)
     assert c["steps"]["confirmed"] == ["s1"] and c["steps"]["not_affected"] == ["s4"] and c["steps"]["not_predicted"] == ["s2"]
     assert c["steps"]["not_testable"] == ["s0", "s5"]
+
+
+def test_the_prediction_names_the_failed_components_own_dependencies_as_not_affected():
+    edges = [e("a", "b"), e("b", "c"), e("b", "db:x", STORE)]
+    p = cascade.predict(synthetic(), edges, "service:b")
+    assert list(p["levels"]) == ["service:a"] and p["deps"] == ["db:x", "service:c"]
+    assert p["explain"] == ("Can be affected: those who call b, directly or through others. b's own dependencies (x, c) are not affected: "
+                            "b depends on them, not the other way round.")
+    leaf = cascade.predict(synthetic(), [e("a", "b")], "service:b")
+    assert leaf["deps"] == [] and leaf["explain"] == "Can be affected: those who call b, directly or through others."
+    cyc = cascade.predict(synthetic(), [e("a", "b"), e("b", "a")], "service:b")
+    assert cyc["deps"] == []                                                      # a depends on b and b on a: a can be affected
+
+
+def test_the_failure_panel_says_who_can_be_affected_and_marks_the_dependencies_not_affected(fpage):
+    pg, errors, data, out = fpage
+    fresh(pg, out)
+    simulate(pg, "service:frontend")
+    p = [x for x in [page_data(out.read_text(encoding="utf-8"))["cascade"]["service:frontend"]]][0]
+    assert p["deps"]
+    bar = pg.inner_text("#failbar")
+    assert "Can be affected: those who call frontend, directly or through others." in bar and "are not affected" in bar
+    tags = pg.eval_on_selector_all("#view-arch text.ptag.nd", "els => els.map(e => e.textContent)")
+    assert tags and set(tags) == {"frontend depends on it — not affected"}
+    boxes = pg.eval_on_selector_all("#view-arch .comp.pn", "els => els.map(e => e.getAttribute('data-comp'))")
+    assert sorted(boxes) == p["deps"] and not set(boxes) & set(p["levels"])
+    click(pg, "#clearfail")
+    assert pg.eval_on_selector_all("#view-arch .comp.pn, #view-arch .ptag", "els => els.length") == 0

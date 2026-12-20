@@ -652,8 +652,8 @@ that depend on X, tagged "direct", "one hop further" or "two or more hops", the 
 Routes, the steps whose footprint holds X and the routes with such a step. The graph is the map's own lines: if B fails,
 everything that calls or uses B can be affected, and what depends on that; a queue decouples (a failed consumer affects
 nobody upstream; a failed queue affects its producers and its consumers). A step is marked only when its footprint holds
-the failed component, or when a call its page made leads to it ("via page data", dotted); a step with no backend request ("likely not affected by a back-end failure") and a step whose
-footprint was not read ("cannot tell") are said apart, in words. The page says when the graph may be incomplete
+the failed component, or when a call its page made leads to it ("via page data", dotted); a step with no backend request (counts as not affected) and a step whose
+footprint was not read is said apart ("expected to keep working, except K steps whose footprint could not be read"). A route with no step that reaches the component says "expected to keep working". The failure panel also names the failed component's own dependencies as not affected. The page says when the graph may be incomplete
 (client calls that could not be attributed to a service). One failure at a time, kept in the address (`&fail=...`); a
 component that was also fault-tested shows the prediction against the test: predicted and confirmed, predicted but not
 affected, affected but not predicted, not testable.

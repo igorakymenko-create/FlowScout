@@ -951,3 +951,37 @@ def test_only_a_revisit_of_a_state_the_flow_was_in_on_the_same_page_is_dropped(k
         run.states["s3"] = StateNode(fingerprint="s3", url_pattern="https://app.test/", raw_url="https://app.test/", title="h", candidates=[])
     [route] = flow_map.build([("r", run, "d")])["routes"]
     assert route["text"] == "Home → Click Cart icon → Click Cart icon" and route["toggled_back"] == 0
+
+
+def _route(steps, text="Home → A", kind="crawler", origin="found by the crawler", effects=(), changes=False, toggled=0, flows=None, ends=()):
+    return {"text": text, "steps": list(steps), "kind": kind, "origin": origin, "effects": list(effects), "quiet": [], "states": {},
+            "ends_also": list(ends), "changes": changes, "toggled_back": toggled, "flows": flows or {"r": ["f1"]},
+            "lit": {"steps": list(steps), "comps": ["service:a"]}}
+
+
+def test_routes_with_the_same_shown_steps_are_one_card_that_says_how_many_variants_it_holds():
+    a = _route(["s1", "s4"], toggled=0, flows={"r": ["f1"]}, effects=[{"component": "service:cart", "state": "degraded", "position": 1, "text": "t"}])
+    b = _route(["s1", "s4"], toggled=2, flows={"r": ["f2"]}, effects=[{"component": "service:cart", "state": "broken", "position": 1, "text": "t"}], changes=True)
+    c = _route(["s1", "s4"], kind="scenario", origin="from handoff X", flows={"r": ["f3"]})
+    other = _route(["s1", "s5"], text="Home → B")
+    got = flow_map._one_card_per_route([a, b, c, other])
+    assert [r["text"] for r in got] == ["Home → A", "Home → B"]
+    card = got[0]
+    assert card["variants"] == 3 and card["toggled_back"] == 2 and card["changes"] is True and card["kind"] == "crawler"
+    assert card["flows"] == {"r": ["f1", "f2", "f3"]}
+    assert [(e["component"], e["state"]) for e in card["effects"]] == [("service:cart", "broken")]          # the worst of the variants
+    assert "found by the crawler; also walked by the scenario: handoff X" in card["origin"]
+    assert "3 variants of this route" in card["origin"] and "variants" not in got[1]
+
+
+def test_a_single_route_keeps_its_card_unchanged():
+    r = _route(["s1"])
+    assert flow_map._one_card_per_route([r]) == [r]
+
+
+def test_the_build_folds_duplicate_cards_before_the_routes_are_numbered(monkeypatch):
+    seen = []
+    real = flow_map._one_card_per_route
+    monkeypatch.setattr(flow_map, "_one_card_per_route", lambda routes: seen.append(len(routes)) or real(routes + [dict(routes[0])]))
+    data = flow_map.build([("r", toggle_run(), "d")])
+    assert seen == [1] and len(data["routes"]) == 1 and data["routes"][0]["variants"] == 2 and data["routes"][0]["id"] == "r0"

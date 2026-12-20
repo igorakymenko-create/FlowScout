@@ -36,7 +36,7 @@ STEP_WORDS = {
     CAN: "can break: its footprint holds the failed component",
     PAGE: "can break via page data: a call of its page leads to the failed component (its own footprint does not hold it)",
     ABSENT: "not in its footprint: the footprint was read and the failed component is not in it",
-    NONE: "no backend requests seen (likely not affected by a back-end failure)",
+    NONE: "made no backend requests: counts as not affected",
     UNREAD: "footprint not read (cannot tell)",
 }
 LEVEL_WORDS = {1: "directly", 2: "one hop further", 3: "two or more hops further"}
@@ -222,12 +222,16 @@ def predict(data: dict, edges, failed: str, every_step_note: bool = False) -> di
     n_routes = sum(1 for v in routes.values() if v[0] == CAN)
     n_services = sum(1 for c in levels if c.startswith("service:"))        # databases and queues depend on nobody: only services are dependents
     find = f"If {_short(failed)} fails: {_plural(n_services, 'service')}, {_plural(n_steps, 'step')}{f' ({n_page} via page data)' if n_page else ''}, {_plural(n_routes, 'route')} can be affected."
+    deps = sorted(needs(edges)[failed] - set(levels) - {failed})
+    explain = f"Can be affected: those who call {_short(failed)}, directly or through others."
+    if deps:
+        explain += f" {_short(failed)}'s own dependencies ({', '.join(_short(d) for d in deps)}) are not affected: {_short(failed)} depends on them, not the other way round."
     entry = any(failed in tier for tier in (data.get("critical") or {}).values())
     return {
         "failed": failed, "levels": {c: [v["hop"], v["via"]] for c, v in sorted(levels.items())},
         "cycle": cycle, "chain": chain_edges(edges, failed, levels), "steps": steps, "routes": routes,
         "step_chain": {sid: t for sid, t in ((s["id"], _step_chain(s, failed, levels, skip, pages)) for s in data["steps"] if steps[s["id"]] in (CAN, PAGE)) if t},
-        "words": words(failed, levels), "find": find, "every": entry,
+        "words": words(failed, levels), "find": find, "deps": deps, "explain": explain, "every": entry,
         "counts": {"services": n_services, "steps": n_steps, "page": n_page, "routes": n_routes},
     }
 

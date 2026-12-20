@@ -583,6 +583,7 @@ text.fault{font-size:13px;font-weight:700;fill:#111}text.note{fill:#6a7385}text.
 .comp.pr.sel rect.b,.comp.failed.sel rect.b{stroke:#1f4fd8}
 .eg.pc .edge{stroke:#6d28d9;stroke-dasharray:7 5;opacity:.95;stroke-width:3}
 rect.ptag{fill:#fff;stroke:#6d28d9;stroke-width:1.5}text.ptag{font-size:13px;font-weight:700;fill:#5b21b6}
+rect.ptag.nd{stroke:#6a7385;stroke-dasharray:3 3}text.ptag.nd{fill:#4a5568;font-weight:600}.comp.pn rect.b{stroke:#6a7385;stroke-width:2.5;stroke-dasharray:3 4}
 .step.p-can,.step.p-page{outline:3px dashed #6d28d9;outline-offset:2px}.step.p-page{outline-style:dotted}.step.sel.p-can,.step.hl.p-can{outline:3px solid #1f4fd8}
 .pw{font-size:13px;font-weight:600;margin-top:3px;color:#5b21b6}.pw.pw-absent,.pw.pw-none,.pw.pw-unread{color:#4a5568;font-weight:400;font-style:italic}
 .rp{font-size:14px;font-weight:600;color:#5b21b6}.rp:empty{display:none}
@@ -678,13 +679,14 @@ function failStepTest(id){
 function failRoute(id){
   if(!selFail)return '';
   var x=expOf(selFail);
-  return '<div class="sh cmp"><b>If '+esc(short(selFail))+' fails (a prediction)</b><br>'+esc(routeWords(D.cascade[selFail].routes[id]))
+  return '<div class="sh cmp"><b>If '+esc(short(selFail))+' fails (a prediction)</b><br>'+esc(routeWords(D.cascade[selFail].routes[id],selFail))
     +(x?'<br><b>The test:</b> '+esc(routeTest(x,id)):'')+'</div>';
 }
-function routeWords(v){
+function routeWords(v,id){
   if(v[0]==='can')return v[1]+' of '+v[2]+' steps can break'+(v[4]?' ('+v[4]+' via page data)':'');
-  if(v[0]==='unread')return 'cannot tell: '+v[3]+' of '+v[2]+' steps have no footprint read, and none of the others can break';
-  return 'no step of it has the failed component in its footprint';
+  var keep='no step of this route reaches '+short(id)+' — expected to keep working';
+  if(v[0]==='unread')return keep+', except '+v[3]+(v[3]===1?' step':' steps')+' whose footprint could not be read';
+  return keep;
 }
 function routeHtml(r,rid){
   var h='<h2>Route</h2><p><b>'+esc(r.text)+'</b></p><p class="hint">'+esc(r.origin)+'</p>';
@@ -821,17 +823,17 @@ function scrollToFail(){      // the failed box may be far to the right: bring i
 }
 // ---- a simulated failure: a prediction from the dependency graph; the word is "can"
 var bar=document.getElementById('failbar'),SVGNS=NS;
-function ptag(e,text,y){
+function ptag(e,text,cls){
   var r=e.querySelector('rect.b'),x=+r.getAttribute('x')+ +r.getAttribute('width')-8,w=Math.round(text.length*7.4+16),
     g=document.createElementNS(NS,'rect'),t=document.createElementNS(NS,'text');
-  g.setAttribute('class','ptag pj');g.setAttribute('x',x-w);g.setAttribute('y',+r.getAttribute('y')-13);g.setAttribute('width',w);g.setAttribute('height',17);g.setAttribute('rx',8);
-  t.setAttribute('class','ptag pj');t.setAttribute('x',x-w/2);t.setAttribute('y',+r.getAttribute('y')+0);t.setAttribute('text-anchor','middle');t.textContent=text;
+  g.setAttribute('class','ptag pj '+(cls||''));g.setAttribute('x',x-w);g.setAttribute('y',+r.getAttribute('y')-13);g.setAttribute('width',w);g.setAttribute('height',17);g.setAttribute('rx',8);
+  t.setAttribute('class','ptag pj '+(cls||''));t.setAttribute('x',x-w/2);t.setAttribute('y',+r.getAttribute('y')+0);t.setAttribute('text-anchor','middle');t.textContent=text;
   e.appendChild(g);e.appendChild(t);
 }
 var LV={1:'can · direct',2:'can · one hop further',3:'can · two or more hops'};
 function clearFail(quiet){
   all('.pj').forEach(function(e){e.parentNode.removeChild(e)});
-  all('.pr,.failed,.pc,.p-can,.p-page,.p-absent,.p-none,.p-unread').forEach(function(e){e.classList.remove('pr','failed','pc','p-can','p-page','p-absent','p-none','p-unread')});
+  all('.pr,.pn,.failed,.pc,.p-can,.p-page,.p-absent,.p-none,.p-unread').forEach(function(e){e.classList.remove('pr','pn','failed','pc','p-can','p-page','p-absent','p-none','p-unread')});
   all('#view-routes .step').forEach(function(e){paint(e,null,true)});
   all('.rp').forEach(function(e){e.textContent=''});
   bar.className='';bar.innerHTML='';selFail=null;
@@ -873,6 +875,7 @@ function setFail(id,quiet){
     var c=e.getAttribute('data-comp');
     if(c===id){e.classList.add('failed');ptag(e,'fails (simulated)')}
     else if(P.levels[c]){e.classList.add('pr');ptag(e,LV[Math.min(P.levels[c][0],3)])}
+    else if(P.deps.indexOf(c)>=0){e.classList.add('pn');ptag(e,short(id)+' depends on it — not affected','nd')}
   });
   var chain={};P.chain.forEach(function(p){chain[p[0]+'|'+p[1]]=1});
   all('#view-arch .eg').forEach(function(e){if(chain[e.getAttribute('data-a')+'|'+e.getAttribute('data-b')])e.classList.add('pc')});
@@ -882,12 +885,12 @@ function setFail(id,quiet){
     d.textContent=(c==='can'||c==='page')&&P.step_chain[e.getAttribute('data-step')]?'can break '+P.step_chain[e.getAttribute('data-step')]:(c==='can'?'can break if '+short(id)+' fails':D.pwords[c]);e.appendChild(d)});
   all('#view-routes .route').forEach(function(e){
     var rid=e.getAttribute('data-route'),v=P.routes[rid],rp=e.querySelector('.rp'),x=expOf(id);
-    if(rp&&v)rp.textContent='If '+short(id)+' fails: '+routeWords(v)+(x?' · test: '+routeTest(x,rid):'')});
+    if(rp&&v)rp.textContent='If '+short(id)+' fails: '+routeWords(v,id)+(x?' · test: '+routeTest(x,rid):'')});
   paintExperiment();
   var x=expOf(id),cm=x?'<div class="hint">'+esc(x.line)+'</div><div>'+setCounts(x)+'</div><details><summary>the five sets, with names</summary>'+cmpHtml(id)+'</details>':'';
   bar.className='on';
   bar.innerHTML='<b>Simulated failure: '+esc(short(id))+'</b> <span class="hint">a prediction from the dependency graph, not a test</span><button type="button" id="clearfail">Clear failure</button>'
-    +'<div class="find">'+esc(P.find)+'</div><div>'+esc(P.words)+'</div>'
+    +'<div class="find">'+esc(P.find)+'</div><div>'+esc(P.words)+'</div><div>'+esc(P.explain)+'</div>'
     +(P.every?'<div class="hint">It is on the path of every request: every step that reached the backend can break.</div>':'')
     +(P.cycle.length?'<div class="hint">On a cycle with it (it depends on them too): '+P.cycle.map(short).map(esc).join(', ')+'.</div>':'')
     +cm+'<div class="hint">'+esc(D.pnote)+'</div>';
