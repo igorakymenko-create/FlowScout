@@ -604,6 +604,7 @@ function known(tab,id){
 function show(tab){
   all('.view').forEach(function(v){v.classList.toggle('on',v.id==='view-'+tab)});
   all('.tab').forEach(function(t){t.classList.toggle('on',t.getAttribute('data-tab')===tab)});
+  if(tab==='arch')scrollToFail();
 }
 function remember(){
   var tab=document.getElementById('view-arch').classList.contains('on')?'arch':'routes';
@@ -725,6 +726,7 @@ function cmpHtml(comp){
       +'<b>Predicted, not affected</b> — '+S.not_affected.length+' steps, '+R.not_affected.length+' routes (a fallback, cache or retry may be why; the reason is not known from the data)'+nameList(S.not_affected,sl)
       +'<b>Affected, not predicted</b> — '+S.not_predicted.length+' steps, '+R.not_predicted.length+' routes'+nameList(S.not_predicted,sl)
       +'<b>Predicted, not testable</b> — '+S.not_testable.length+' steps, '+R.not_testable.length+' routes (not run, or could not be judged)'+nameList(S.not_testable,sl)
+      +'<b>Not reached</b> — '+S.not_reached.length+' steps (the flow stopped at an earlier step that broke, so these never ran: they neither confirm nor refute the prediction)'+nameList(S.not_reached,sl)
       +'<details><summary>routes</summary>confirmed: '+nameList(R.confirmed,rl)+'not affected: '+nameList(R.not_affected,rl)+'not predicted: '+nameList(R.not_predicted,rl)+'not testable: '+nameList(R.not_testable,rl)+'</details></div>';
   }).join('');
 }
@@ -795,6 +797,13 @@ function goSteps(comp){
   remember();
 }
 function goRoute(id){show('routes');pickRoute(id,true)}
+function scrollToFail(){      // the failed box may be far to the right: bring it into the visible part of the map
+  if(!selFail)return;
+  var e=document.querySelector('#view-arch .comp[data-comp="'+selFail+'"]'),sc=document.querySelector('#view-arch .scroll');
+  if(!e||!sc||!sc.clientWidth)return;
+  var r=e.querySelector('rect.b'),x=+r.getAttribute('x'),w=+r.getAttribute('width');
+  if(x<sc.scrollLeft||x+w>sc.scrollLeft+sc.clientWidth)sc.scrollLeft=Math.max(0,x-60);
+}
 // ---- a simulated failure: a prediction from the dependency graph; the word is "can"
 var bar=document.getElementById('failbar'),SVGNS=NS;
 function ptag(e,text,y){
@@ -840,6 +849,7 @@ function setFail(id,quiet){
     +(P.cycle.length?'<div class="hint">On a cycle with it (it depends on them too): '+P.cycle.map(short).map(esc).join(', ')+'.</div>':'')
     +cm+'<div class="hint">'+esc(D.pnote)+'</div>';
   document.getElementById('clearfail').addEventListener('click',function(){clearFail()});
+  scrollToFail();
   if(!quiet){refreshPanels();remember()}
 }
 // ---- wiring

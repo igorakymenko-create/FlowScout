@@ -39,7 +39,7 @@ LEVEL_WORDS = {1: "directly", 2: "one hop further", 3: "two or more hops further
 LEVEL_TAG = {1: "direct", 2: "+1", 3: "+2…"}                      # the corner tag of a box
 FAULT_WORD = {"broken": "broken", "degraded": "degraded", "backend_only": "quiet failure", "not_reached": "not reached",
               "unknown": "could not be judged", "no_change": "no change", "consistent": "consistent"}
-CHANGED = ("broken", "degraded", "backend_only", "not_reached")
+CHANGED = ("broken", "degraded", "backend_only")          # "not_reached" is not one of them: see `compare`
 UNCHANGED = ("no_change", "consistent")
 # the order of the verdicts, worst first (the same as the map's own)
 STATES = ("broken", "degraded", "backend_only", "not_reached", "unknown", "no_change", "consistent")
@@ -202,22 +202,26 @@ def compare(data: dict, pred: dict, experiment: dict) -> dict:
                         reason is not known from the data and is not guessed)
       not_predicted     the test shows an effect the prediction did not name (a gap in the graph or in the footprints)
       not_testable      predicted, but the test could not judge the step, or did not run it
+      not_reached       the flow stopped at an earlier step that broke, so this step never ran: it neither confirms nor
+                        refutes a prediction (its own cause is the earlier step), and is listed apart, predicted or not
     """
     states = experiment["states"]
     by_id = {s["id"]: s for s in data["steps"]}
     out = {"component": pred["failed"], "name": experiment["name"], "dates": experiment["dates"], "kind": experiment["kind"],
-           "steps": {"confirmed": [], "not_affected": [], "not_predicted": [], "not_testable": []},
+           "steps": {"confirmed": [], "not_affected": [], "not_predicted": [], "not_testable": [], "not_reached": []},
            "routes": {"confirmed": [], "not_affected": [], "not_predicted": [], "not_testable": []}}
     for sid in by_id:
         can = pred["steps"][sid] == CAN
         st = states.get(sid)
-        if st in CHANGED:
+        if st == "not_reached":
+            out["steps"]["not_reached"].append(sid)
+        elif st in CHANGED:
             out["steps"]["confirmed" if can else "not_predicted"].append(sid)
         elif can:
             out["steps"]["not_affected" if st in UNCHANGED else "not_testable"].append(sid)
     for r in data["routes"]:
         can = pred["routes"][r["id"]][0] == CAN
-        verdict = _route_verdict([states.get(sid) for sid in r["steps"]])
+        verdict = _route_verdict([None if states.get(sid) == "not_reached" else states.get(sid) for sid in r["steps"]])
         if verdict in CHANGED:
             out["routes"]["confirmed" if can else "not_predicted"].append(r["id"])
         elif can:

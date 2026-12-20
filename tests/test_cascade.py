@@ -174,7 +174,7 @@ def test_the_prediction_is_compared_with_a_fault_test_in_four_sets(tmp_path):
     assert x["component"] == "service:cart"
     p = cascade.predict(data, edges_of(data), "service:cart")
     c = cascade.compare(data, p, x)
-    assert set(c["steps"]) == {"confirmed", "not_affected", "not_predicted", "not_testable"}
+    assert set(c["steps"]) == {"confirmed", "not_affected", "not_predicted", "not_testable", "not_reached"}
     # the flows of the fixture: 1 = Open cart (s0), 5 = Open shop (s5, partial: not predicted), 2 = Place order (s1)
     assert c["steps"]["confirmed"] == ["s0"]
     assert c["steps"]["not_predicted"] == ["s5"]                                       # affected, not predicted: a gap
@@ -428,7 +428,7 @@ def test_a_step_the_test_could_not_judge_is_not_testable_and_not_confirmed_and_a
     x = {"component": "service:x", "name": "x", "dates": ["d"], "kind": "stopped",
          "states": {"s0": "no_change", "s1": "broken", "s2": "unknown", "s3": "consistent"}}
     c = cascade.compare(data, pred, x)
-    assert c["steps"] == {"confirmed": ["s1"], "not_affected": ["s0", "s3"], "not_predicted": [], "not_testable": ["s2"]}
+    assert c["steps"] == {"confirmed": ["s1"], "not_affected": ["s0", "s3"], "not_predicted": [], "not_testable": ["s2"], "not_reached": []}
     assert c["routes"] == {"confirmed": ["r0"], "not_affected": ["r2"], "not_predicted": [], "not_testable": ["r1"]}   # r0: the worst of no change and broken
 
 
@@ -490,7 +490,7 @@ def test_a_component_on_a_cycle_with_the_failed_one_is_named(fpage, tmp_path):
 
 
 def sets_of(panel):
-    heads = ["Predicted and confirmed", "Predicted, not affected", "Affected, not predicted", "Predicted, not testable"]
+    heads = ["Predicted and confirmed", "Predicted, not affected", "Affected, not predicted", "Predicted, not testable", "Not reached"]
     cuts = [panel.index(h) for h in heads] + [len(panel)]
     assert cuts == sorted(cuts)
     return {h: panel[cuts[i] + len(h):cuts[i + 1]].split("\nroutes")[0] for i, h in enumerate(heads)}
@@ -505,6 +505,7 @@ def test_the_four_sets_of_the_panel_hold_the_right_steps_and_counts(fpage):
     assert got[1].startswith(" — 2 steps, 2 routes") and "Place order" in got[1] and "Open B" in got[1] and "Open cart" not in got[1]
     assert got[2].startswith(" — 0 steps, 0 routes")
     assert got[3].startswith(" — 3 steps, 3 routes") and "Open A" in got[3] and "Place order" not in got[3] and "Open B" not in got[3]
+    assert got[4].startswith(" — 0 steps")
 
 
 def test_the_bar_repeats_the_tested_line_of_the_failed_component(fpage):
@@ -514,3 +515,64 @@ def test_the_bar_repeats_the_tested_line_of_the_failed_component(fpage):
     assert "Tested on 2026-12-10 (cart stopped), steps: 1 broken, 1 degraded, 0 not affected." in pg.inner_text("#failbar")
     simulate(pg, "service:ad")
     assert "Tested on" not in pg.inner_text("#failbar")
+
+
+def test_a_step_that_never_ran_because_an_earlier_step_broke_is_listed_apart_and_does_not_confirm_a_prediction():
+    data = synthetic()
+    pred = cascade.predict(data, [], "service:x")                                          # every step can break
+    x = {"component": "service:x", "name": "x", "dates": ["d"], "kind": "stopped",
+         "states": {"s0": "broken", "s1": "not_reached", "s2": "not_reached", "s3": "no_change"}}
+    c = cascade.compare(data, pred, x)
+    assert c["steps"]["confirmed"] == ["s0"] and c["steps"]["not_reached"] == ["s1", "s2"] and c["steps"]["not_affected"] == ["s3"]
+    assert c["routes"]["confirmed"] == ["r0"] and c["routes"]["not_testable"] == ["r1"] and c["routes"]["not_affected"] == ["r2"]
+    y = {**x, "component": "service:y", "name": "y"}
+    other = cascade.compare(data, cascade.predict(data, [], "service:y"), y)                # nothing predicted: not_reached is no gap either
+    assert other["steps"]["not_reached"] == ["s1", "s2"] and other["steps"]["not_predicted"] == ["s0"]
+    assert "not reached" in cascade.tested_line(c)
+
+
+def test_a_route_with_a_step_that_never_ran_is_judged_by_the_steps_that_did():
+    data = {"steps": [{"id": "s0", "status": "observed", "components": {"service:x"}}, {"id": "s1", "status": "observed", "components": {"service:x"}}],
+            "routes": [{"id": "r0", "steps": ["s0", "s1"]}], "critical": {}}
+    x = {"component": "service:x", "name": "x", "dates": ["d"], "kind": "stopped", "states": {"s0": "no_change", "s1": "not_reached"}}
+    c = cascade.compare(data, cascade.predict(data, [], "service:x"), x)
+    assert c["routes"]["not_affected"] == ["r0"] and c["routes"]["not_testable"] == []          # the step that never ran says nothing
+
+
+def test_the_panel_lists_the_steps_that_never_ran_apart_from_the_ones_the_test_could_not_judge(fpage, tmp_path):
+    pg, errors, data, out = fpage
+    html = out.read_text(encoding="utf-8")
+    m = re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S)
+    d = json.loads(m.group(1))
+    c = d["compare"]["service:cart"][0]
+    c["steps"]["not_reached"], c["steps"]["not_testable"] = ["s2"], ["s3"]
+    patched = tmp_path / "nr.html"
+    patched.write_text(html.replace(m.group(1), json.dumps(d, sort_keys=True)), encoding="utf-8")
+    pg.goto(patched.as_uri())
+    pg.click(".tab[data-tab=arch]")
+    click(pg, '#view-arch .comp[data-comp="service:cart"]')
+    got = sets_of(pg.inner_text("#panel-arch"))
+    assert got["Predicted, not testable"].startswith(" — 1 steps") and "Open B" in got["Predicted, not testable"] and "Open A" not in got["Predicted, not testable"]
+    assert got["Not reached"].startswith(" — 1 steps") and "Open A" in got["Not reached"] and "Open B" not in got["Not reached"]
+    pg.goto(out.as_uri())
+
+
+def test_the_failed_box_is_scrolled_into_view_when_the_map_is_wider_than_the_window(fpage):
+    pg, errors, data, out = fpage
+    pg.set_viewport_size({"width": 950, "height": 900})
+    try:
+        fresh(pg, out)
+        simulate(pg, "db:postgresql@pg:5432")
+        inside = pg.evaluate("""() => {
+          const b = document.querySelector('#view-arch .comp.failed rect.b').getBoundingClientRect(), s = document.querySelector('#view-arch .scroll').getBoundingClientRect();
+          return [b.left >= s.left - 1, b.right <= s.right + 1, document.querySelector('#view-arch .scroll').scrollLeft];
+        }""")
+        assert inside[0] and inside[1] and inside[2] > 0
+        pg.goto(out.as_uri())
+        pg.goto(out.as_uri() + "#routes&fail=db:postgresql@pg:5432")                # opened on Routes: Architecture is hidden, nothing can be scrolled yet
+        pg.reload()
+        assert pg.evaluate("() => document.querySelector('#view-arch .scroll').scrollLeft") == 0
+        pg.click(".tab[data-tab=arch]")
+        assert pg.evaluate("() => document.querySelector('#view-arch .scroll').scrollLeft") > 0
+    finally:
+        pg.set_viewport_size({"width": 1500, "height": 900})
