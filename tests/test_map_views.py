@@ -670,9 +670,9 @@ def test_services_databases_and_queues_differ_in_shape_not_only_in_colour(tmp_pa
     svc, db, q = box("service:cart"), box("db:redis@v:6379"), box("queue:kafka:orders")
     assert "<ellipse" not in svc and "slot" not in svc and 'rx="5"' in svc
     assert "<ellipse" in db and ">database</text>" in db and "slot" not in db
-    assert q.count('class="slot"') == 4 and "<ellipse" not in q and 'rx="26"' in q
+    assert q.count('class="slot"') == 4 and ">queue</text>" in q and "<ellipse" not in q and 'rx="26"' in q
     html = flow_map.render(build_load(tmp_path, sections={**LOAD, "queues": QUEUES}))
-    assert "cylinder" in html and "rounded box with slots" in html
+    assert "cylinder" in html and "queue: messages wait in it" in html and 'class="qsym"' in html
 
 
 def test_the_legend_says_what_a_line_means():

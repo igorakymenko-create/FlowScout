@@ -278,7 +278,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                 if t.outcome == "revisit" and t.to_fp in before and back is not None and node is not None \
                         and back.url_pattern == node.url_pattern:
                     toggles.append(len(keys))
-                before.add(t.from_fp)
+                before.update((t.from_fp, t.to_fp))          # a state the flow was in: where a step started, and where it arrived
                 if page not in pages:
                     pages.append(page)
                 key = (page, t.action_norm_signature)

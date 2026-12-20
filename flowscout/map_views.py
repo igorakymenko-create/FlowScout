@@ -267,11 +267,11 @@ def _box(data, lay, cid) -> str:
     if kind == "db":                                   # a cylinder: the top is an ellipse
         parts.append(f'<ellipse class="cap" cx="{x + W / 2}" cy="{y + 6}" rx="{W / 2}" ry="6"/>')
     elif kind == "queue":                              # a queue: slots at the right end of the name line
-        parts += [f'<rect class="slot" x="{x + W - 62 + 12 * i}" y="{y + 9}" width="8" height="14" rx="2"/>' for i in range(4)]
+        parts += [f'<rect class="slot" x="{x + W - 112 + 12 * i}" y="{y + 9}" width="8" height="14" rx="2"/>' for i in range(4)]
     word = {"db": "database", "queue": "queue"}.get(kind, "")
     parts.append(f'<text class="name" x="{x + (16 if kind == "queue" else 10)}" y="{y + (26 if kind == "db" else 21)}">{fm._esc(name)}</text>')
-    if word and kind == "db":
-        parts.append(f'<text class="kind" x="{x + W - 10}" y="{y + 26}" text-anchor="end">{word}</text>')
+    if word:
+        parts.append(f'<text class="kind" x="{x + W - (18 if kind == "queue" else 10)}" y="{y + (21 if kind == "queue" else 26)}" text-anchor="end">{word}</text>')
     ly = y + HEAD
     load = c.get("load")
     first, n_sum = (load or {}).get("call_at") or (0, 0)             # the summary of the service calls: a selection rewrites it
@@ -434,7 +434,7 @@ def routes_legend(data: dict) -> str:
 def arch_legend(data: dict) -> str:
     items = ['<span class="lg"><i class="sw comp-sw"></i> service (a plain box)</span>',
              '<span class="lg"><i class="sw db-sw"></i> database (a cylinder, marked "database")</span>',
-             '<span class="lg"><i class="sw queue-sw"></i> queue (a rounded box with slots)</span>',
+             '<span class="lg"><i class="qsym"><b></b><b></b><b></b><b></b></i> queue: messages wait in it (a rounded box with slots, marked "queue")</span>',
              '<span class="lg"><b>A → B</b>: A calls B, so A depends on B (to a database or queue: A uses it); '
              'lines run left to right by call direction, a dashed line goes back (a cycle)</span>']
     if any(c["critical"] for c in data["components"]):
@@ -497,7 +497,7 @@ table.hdr{border-collapse:collapse;margin:4px 0 8px}table.hdr td,table.hdr th{bo
 .sw{display:inline-block;width:22px;height:10px;vertical-align:middle;margin-right:4px}
 .step-sw{background:#e8f0fe;border:1px solid #5b7bd5}.grey-sw{background:#ececec;border:1px solid #aaa}
 .heat-sw{background:linear-gradient(90deg,#e8f0fe,#4e86d6);border:1px solid #5b7bd5}.crit-sw{background:#fff7ed;border:2px solid #c2410c;height:6px}
-.comp-sw{background:#fff;border:1px solid #35507c;border-radius:2px}.db-sw{background:#f3f8ee;border:1px solid #5c7f3a;border-radius:50%/45%;height:12px}.queue-sw{background:#fff6e6;border:1px solid #b36b00;border-radius:7px;width:30px}
+.comp-sw{background:#fff;border:1px solid #35507c;border-radius:2px}.db-sw{background:#f3f8ee;border:1px solid #5c7f3a;border-radius:50%/45%;height:12px}.qsym{display:inline-flex;gap:3px;align-items:center;vertical-align:middle;margin-right:4px;padding:2px 8px;background:#fff6e6;border:1px solid #b36b00;border-radius:10px}.qsym b{display:block;width:6px;height:9px;background:#f1c98a;border:1px solid #b36b00;border-radius:2px}
 .bar-sw{background:#8b93a3;height:4px}.call-sw{border-top:2px solid #35507c;height:0}.consume-sw{border-top:2px solid #b36b00;height:0}
 .s-broken{background:#b3261e}.s-degraded{background:#e8710a}.s-backend_only{background:#e6bd00}.s-consistent{background:#2e7d32}
 .layout{display:flex;gap:12px;align-items:flex-start}.scroll{overflow:auto;flex:1 1 auto;min-width:0;border:1px solid #d9dee7;background:#fcfdff;padding:8px}

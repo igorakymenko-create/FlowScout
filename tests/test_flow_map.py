@@ -889,14 +889,14 @@ def test_the_page_script_names_a_control_by_text_then_aria_label_then_title_then
     assert order == sorted(order)
 
 
-def toggle_run(second_outcome="revisit", back_to="s1", same_url=True):
+def toggle_run(second_outcome="revisit", back_to="s1", same_url=True, start_of_second="s2"):
     """Home (s1) -> Cart icon opens a panel (s2) -> Cart icon again goes back to s1."""
     f = lambda: with_pairs(fp(COMMON + ["cart"], dbs=["redis"], instances=["redis@v:6379"]), [("cart", "db:redis@v:6379")])   # noqa: E731
     call = [{"method": "GET", "path": "/api/cart", "status": 200, "count": 1}]
     first = step('Open "Cart icon"', f(), call, sig="icon")
     second = step('Open "Cart icon"', f(), call, sig="icon")
     first.from_fp, first.to_fp = "s1", "s2"
-    second.from_fp, second.to_fp, second.outcome = "s2", back_to, second_outcome
+    second.from_fp, second.to_fp, second.outcome = start_of_second, back_to, second_outcome
     run = make_run([first, second])
     run.states["s2"] = StateNode(fingerprint="s2", url_pattern="https://app.test/" if same_url else "https://app.test/other",
                                  raw_url="https://app.test/", title="h", candidates=[])
@@ -907,6 +907,12 @@ def test_a_click_that_only_goes_back_to_an_earlier_state_of_the_flow_is_not_a_st
     [route] = flow_map.build([("r", toggle_run(), "d")])["routes"]
     assert route["text"] == "Home → Click Cart icon" and len(route["steps"]) == 1 and route["toggled_back"] == 1
     assert [a["label"] for a in route["actions"]] == ["Click Cart icon"]
+
+
+def test_a_click_that_leaves_the_state_it_arrived_in_unchanged_is_not_a_step_either():
+    """The same control clicked again in the state the first click reached: from s2 to s2 (seen on the demo: Cart icon, Cart icon)."""
+    [route] = flow_map.build([("r", toggle_run(back_to="s2"), "d")])["routes"]
+    assert route["text"] == "Home → Click Cart icon" and route["toggled_back"] == 1
 
 
 @pytest.mark.parametrize("kwargs", [{"second_outcome": "ok"}, {"back_to": "s3"}, {"same_url": False}])
