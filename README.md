@@ -646,6 +646,18 @@ no crawled step reaches. Clicking a component lists the routes and steps that to
 lit; clicking a step lists its services and opens Architecture with them lit. The tab and the selection are kept in the
 address (`#arch/service:cart`). A line `A → B` means A calls B, so A depends on B (to a database or queue: A uses it). Services are plain boxes, databases cylinders marked "database", queues rounded boxes with slots. Selecting a component lights every line of it, also to the services seen only in traffic, and its panel lists them; the count of a selected line is drawn where no box covers it. Nothing is scaled down: the page scrolls sideways when a view is wider than the window.
 
+**What if X fails.** The panel of every component in Architecture has "Simulate failure of X". It marks what *can* be
+affected, never what will: a dashed violet outline (no fill: filled colours are what a fault test showed) on the boxes
+that depend on X, tagged "direct", "one hop further" or "two or more hops", the lines that carry the failure, and, in
+Routes, the steps whose footprint holds X and the routes with such a step. The graph is the map's own lines: if B fails,
+everything that calls or uses B can be affected, and what depends on that; a queue decouples (a failed consumer affects
+nobody upstream; a failed queue affects its producers and its consumers). A step is marked only when its footprint holds
+the failed component; a step with no backend request ("likely not affected by a back-end failure") and a step whose
+footprint was not read ("cannot tell") are said apart, in words. The page says when the graph may be incomplete
+(client calls that could not be attributed to a service). One failure at a time, kept in the address (`&fail=...`); a
+component that was also fault-tested shows the prediction against the test: predicted and confirmed, predicted but not
+affected, affected but not predicted, not testable.
+
 ## Accepted maps: keep the runs behind them
 
 A map is drawn from runs and a traffic file; a map drawn from other ones shows other steps. Its header ("run details")

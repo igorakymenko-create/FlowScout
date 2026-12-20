@@ -271,6 +271,7 @@ def build(sections: dict, missing: dict, when: str, component_ids: set, paired: 
     return {"components": comps, "edges": edges, "consumed": consumed, "silent": silent, "outside": outside, "when": when,
             "entry": (services.get("entry") or {}), "missing": dict(missing),
             "calls": calls["edges"] if calls else None, "calls_not_drawn": calls["not_drawn"] if calls else [],
+            "unresolved": [{"caller": u["caller"], "target": u.get("target", ""), "count": u["count"]} for u in (services.get("unresolved") or [])],
             "findings": _findings(services, databases, outside, when, calls)}
 
 
