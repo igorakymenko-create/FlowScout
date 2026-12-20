@@ -61,6 +61,11 @@ def test_each_view_has_its_own_findings_legend_and_notes():
     assert html.count('class="routesline"') == 1 and html.count("run details") == 1          # the header is shared, once
 
 
+def visible(html):
+    """The page without its data block, styles and script: what the operator sees before clicking anything."""
+    return re.sub(r"<(script|style)\b.*?</\1>", "", html, flags=re.S)
+
+
 def test_the_findings_are_split_by_what_they_are_about(tmp_path):
     data = flow_map.build([("r", split_run(), "dirA")],
                           verifies=[verify_file(tmp_path, "service:search", [broke(1, impact="backend_only")], kind="stopped")])
@@ -71,7 +76,13 @@ def test_the_findings_are_split_by_what_they_are_about(tmp_path):
     assert set(data["findings_routes"]) | set(data["findings_arch"]) == set(data["findings"])
     html = flow_map.render(data)
     assert html.index("Key findings: routes") < html.index("Key findings: architecture")
-    assert "No fault test was run." in flow_map.render(build()) and "None of them was fault-tested." in flow_map.render(flow_map.build([("r", split_run(), "d")]))
+    shown = visible(flow_map.render(data))                          # the map opens with no failure: the fault sentences are not on it
+    assert "Fault test, 2026-12-10" not in shown and "Most affected by fault tests" not in shown and "Fault-tested:" not in shown
+    assert "Fault tests exist for: search." in shown.replace("&#x27;", "'") and "Simulate failure" in shown
+    plain = visible(flow_map.render(build()))
+    assert "No fault test was run." not in plain and "Fault tests exist for" not in plain
+    assert "None of them was fault-tested." not in visible(flow_map.render(flow_map.build([("r", split_run(), "d")])))
+    assert any(f.startswith("Every step with backend data touches: ") and f.endswith("search.") is False for f in data["findings_arch"])
 
 
 def test_the_routes_that_the_most_fault_tests_changed_are_a_finding(tmp_path):
@@ -164,7 +175,8 @@ def test_a_step_in_several_experiments_shows_the_worst_and_says_there_are_more(t
     icon = by_label(data)['Open "Cart icon"']
     assert [t[1] for t in icon["tests"]] == ["degraded", "backend_only", "no_change"]
     routes, _ = parts(flow_map.render(data))
-    assert ">⚡ ad test: degraded (+1 more test)</div>" in routes and f'data-step="{icon["id"]}" data-f="f-degraded"' in routes
+    assert "more test" not in visible(routes) and 'data-f="f-' not in routes and "⚡" not in visible(routes)     # nothing of it on the default map
+    assert all(c.startswith("cons") for c in re.findall(r'<div class="(cons)[^>]*data-default=""></div>', routes)) and 'class="cons" data-default=""' in routes
 
 
 def test_only_the_step_that_broke_is_coloured_not_the_whole_flow(tmp_path):
@@ -174,7 +186,7 @@ def test_only_the_step_that_broke_is_coloured_not_the_whole_flow(tmp_path):
     assert s['Click "Place Order"']["tests"] == [("service:cart", "broken")]
     assert s['Open URL directly: "/cart"']["tests"] == [("service:cart", "no_change")] and s['Open "Cart icon"']["tests"] == []
     routes, _ = parts(flow_map.render(data))
-    assert set(re.findall(r'data-step="(s\d+)" data-f="f-broken"', routes)) == {s['Click "Place Order"']["id"]}
+    assert not re.findall(r'data-f="f-', routes) and "f-broken" not in routes.split("</style>")[-1]     # no colour on the default map
 
 
 def test_one_fault_tried_on_two_runs_is_one_experiment_and_two_kinds_are_two(tmp_path):
@@ -190,7 +202,7 @@ def test_one_fault_tried_on_two_runs_is_one_experiment_and_two_kinds_are_two(tmp
     data = flow_map.build([("one", a, "d1"), ("two", b, "d2")], verifies=[two, stopped])
     assert [x["kind"] for x in data["experiments"]] == ["errors", "stopped"]
     _, arch = parts(flow_map.render(data))
-    assert "⚡ fault test: returned errors</text>" in arch and ">2026-12-11 (+1)</text>" in arch
+    assert "⚡" not in visible(arch) and "(+1)" not in visible(arch) and "returned errors" not in visible(arch)
 
 
 # ----------------------------------------------------------------------------------------------- Architecture
@@ -198,12 +210,12 @@ def test_the_tested_component_carries_its_kind_and_date_as_a_label_and_an_outlin
     for kind, words in (("stopped", "stopped"), ("errors", "returned errors"), ("", "type not recorded")):
         v = verify_file(tmp_path, "service:cart", [broke(1)], kind=kind, name=kind or "none")
         _, arch = parts(flow_map.render(build(verifies=[v])))
-        box = re.search(r'<g class="comp service tested" data-comp="service:cart">.*?</g>', arch, re.S).group(0)
-        assert f"⚡ fault test: {words}</text>" in box and ">2026-12-10</text>" in box
+        box = re.search(r'<g class="comp service" data-comp="service:cart">.*?</g>', arch, re.S).group(0)
+        assert "⚡" not in box and "fault test" not in box.lower() and "tested" not in box      # no label, no outline, no tooltip line
+        assert "⚡" not in visible(arch)
     old = verify_file(tmp_path, "service:cart", [broke(1)], kind="", date="", name="old")
     html = flow_map.render(build(verifies=[old]))
-    assert "⚡ fault test: type not recorded</text>" in html and ">date not recorded</text>" in html and "broken in a test (type not recorded)" in html
-    assert 'class="comp service tested"' not in flow_map.render(build()) and flow_map.FAULT_NOTE in html.replace("&#x27;", "'")
+    assert "⚡" not in visible(html) and "thick black outline" not in html and 'class="comp service tested"' not in html
 
 
 def test_a_critical_component_is_one_box_marked_used_by_every_page_and_a_small_run_has_none():

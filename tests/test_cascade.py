@@ -112,7 +112,7 @@ def test_a_step_can_break_only_when_its_footprint_holds_the_failed_component(sta
 def test_no_backend_requests_and_footprint_not_read_are_said_in_different_words():
     assert cascade.STEP_WORDS[cascade.NONE] == "no backend requests seen (likely not affected by a back-end failure)"
     assert cascade.STEP_WORDS[cascade.UNREAD] == "footprint not read (cannot tell)"
-    assert len(set(cascade.STEP_WORDS.values())) == 4
+    assert len(set(cascade.STEP_WORDS.values())) == 5
 
 
 @pytest.mark.parametrize("codes,want", [
@@ -137,9 +137,9 @@ def test_postgresql_cascade_on_the_fixture_levels_steps_and_routes(tmp_path):
     assert p["steps"] == {"s0": "absent", "s1": "can", "s2": "absent", "s3": "absent", "s4": "absent", "s5": "unread",
                           "s6": "none", "s7": "unread", "s8": "unread"}
     assert p["routes"]["r8"][:3] == ["can", 1, 1] and p["routes"]["r6"][0] == "none" and p["routes"]["r7"][0] == "unread"
-    assert p["counts"] == {"services": 3, "steps": 1, "routes": 1}
+    assert p["counts"] == {"services": 3, "steps": 1, "page": 0, "routes": 1}
     assert p["find"] == "If postgresql@pg:5432 fails: 3 services, 1 step, 1 route can be affected."
-    assert p["step_chain"] == {"s1": "In this step's footprint: postgresql@pg:5432 (fails), then product-catalog (direct), frontend (+1) can be affected."}
+    assert p["step_chain"] == {"s1": "via product-catalog → postgresql@pg:5432."}
 
 
 def test_a_failed_cart_cascades_to_its_callers_and_a_queue_or_database_is_counted_apart(tmp_path):
@@ -212,8 +212,8 @@ def test_the_page_carries_the_prediction_of_every_component_and_the_legend_and_a
     ids = {c["id"] for c in data["components"]} | {x["id"] for x in data["load"]["outside"]}
     assert set(d["cascade"]) == ids
     assert html.count('<div class="rp"></div>') == len(data["routes"])
-    assert html.count("dashed violet outline: CAN be affected") == 2 and html.count("filled colours: what a fault test showed") == 2
-    assert 'id="failbar"' in html and set(d["pwords"]) == {"can", "absent", "none", "unread"}
+    assert html.count("dashed violet outline: CAN be affected") == 2 and html.count("the step stripe shows the test") == (2 if data["experiments"] else 0)
+    assert 'id="failbar"' in html and set(d["pwords"]) == {"can", "page", "absent", "none", "unread"}
     assert "will" not in " ".join(d["pwords"].values()).lower().split()
 
 
@@ -274,14 +274,15 @@ def simulate(pg, comp):
     click(pg, f'[data-simfail="{comp}"]')
 
 
-def test_simulating_a_failure_outlines_the_dependents_tags_their_level_and_dims_the_rest(fpage):
+def test_simulating_a_failure_outlines_the_dependents_tags_their_level_and_dims_nothing(fpage):
     pg, errors, data, out = fpage
     fresh(pg, out)
     simulate(pg, "db:postgresql@pg:5432")
     cls = pg.eval_on_selector_all("#view-arch .comp", "els => els.map(e => [e.getAttribute('data-comp'), e.getAttribute('class')])")
-    got = {c: ("failed" if "failed" in k.split() else "pr" if "pr" in k.split() else "pdim" if "pdim" in k.split() else "") for c, k in cls}
+    got = {c: ("failed" if "failed" in k.split() else "pr" if "pr" in k.split() else "") for c, k in cls}
+    assert not any({"dim", "pdim"} & set(k.split()) for _, k in cls)                 # nothing is dimmed: the unaffected stay visible
     assert got["db:postgresql@pg:5432"] == "failed" and got["service:product-catalog"] == "pr" and got["service:frontend"] == "pr"
-    assert got["service:cart"] == "pdim" and got["db:redis@v:6379"] == "pdim"
+    assert got["service:cart"] == "" and got["db:redis@v:6379"] == ""
     tags = set(pg.eval_on_selector_all("#view-arch text.ptag", "els => els.map(e => e.textContent)"))
     assert tags == {"fails (simulated)", "can · direct", "can · one hop further", "can · two or more hops"}
     bar = pg.inner_text("#failbar")
@@ -304,7 +305,7 @@ def test_the_steps_and_routes_say_in_words_whether_they_can_break_and_why_not(fp
     for sid, cls, _, k in got:
         assert f"pw-{want[sid]}" in cls.split() and f"p-{want[sid]}" in k.split(), sid
     words = {sid: text for sid, _, text, _ in got}
-    assert words["s1"] == "can break if postgresql@pg:5432 fails"
+    assert words["s1"] == "can break via product-catalog → postgresql@pg:5432."
     assert words["s6"] == "no backend requests seen (likely not affected by a back-end failure)"
     assert words["s7"] == "footprint not read (cannot tell)" and words["s2"].startswith("not in its footprint")
     rp = pg.eval_on_selector_all("#view-routes .route .rp", "els => els.map(e => e.textContent)")
@@ -323,7 +324,7 @@ def test_a_step_panel_and_a_route_panel_repeat_the_prediction_in_words(fpage):
     click(pg, '#view-routes .step[data-step="s1"]')
     panel = pg.inner_text("#panel-routes")
     assert "If postgresql@pg:5432 fails (a prediction)" in panel and "can break: its footprint holds the failed component" in panel
-    assert "product-catalog (direct), frontend (+1)" in panel
+    assert "via product-catalog → postgresql@pg:5432." in panel
     click(pg, '#view-routes .route[data-route="r8"] .rt')
     assert "1 of 1 steps can break" in pg.inner_text("#panel-routes")
 
@@ -461,8 +462,10 @@ def test_the_lines_that_carry_the_failure_stay_drawn_when_another_component_is_s
     fresh(pg, out)
     simulate(pg, "service:cart")
     click(pg, '#view-arch .comp[data-comp="service:ad"]')
-    shown = pg.eval_on_selector_all("#view-arch .eg.pc.dim", "els => els.map(e => getComputedStyle(e).display)")
-    assert shown and set(shown) == {"block"}
+    shown = pg.eval_on_selector_all("#view-arch .eg.pc", "els => els.map(e => [getComputedStyle(e).display, e.className.baseVal])")
+    assert shown and "none" not in {d for d, _ in shown} and not any("dim" in c.split() for _, c in shown)
+    assert not pg.eval_on_selector_all("#view-arch .comp.dim", "els => els.map(e => 1)")     # selecting another box dims nothing while failing
+    assert "sel" in pg.get_attribute('#view-arch .comp[data-comp="service:ad"]', "class").split()
 
 
 def test_a_failure_of_a_component_on_every_request_says_so_and_another_does_not(fpage):
@@ -576,3 +579,189 @@ def test_the_failed_box_is_scrolled_into_view_when_the_map_is_wider_than_the_win
         assert pg.evaluate("() => document.querySelector('#view-arch .scroll').scrollLeft") > 0
     finally:
         pg.set_viewport_size({"width": 1500, "height": 900})
+
+
+# ----------------------------------------------------------------------------------------------- "via page data" and the path
+def paged():
+    """Two steps on the page /p: s0 records the page's own call GET /api/recs, whose footprint holds the database; s1
+    records nothing; s2 is on another page; s3 on /p made no backend request."""
+    recs = {"service:front", "service:cat", "service:rec", "db:pg"}
+    steps = [
+        {"id": "s0", "page": "/p", "status": "observed", "components": set(recs), "page_calls": ["GET /api/recs"], "split": {"GET /api/recs": recs}},
+        {"id": "s1", "page": "/p", "status": "observed", "components": {"service:front"}, "page_calls": [], "split": None},
+        {"id": "s2", "page": "/q", "status": "observed", "components": {"service:front"}, "page_calls": [], "split": None},
+        {"id": "s3", "page": "/p", "status": "no_requests", "components": set(), "page_calls": [], "split": None},
+        {"id": "s4", "page": "/p", "status": "untraced", "components": set(), "page_calls": [], "split": None},
+        {"id": "s5", "page": "/q", "status": "observed", "components": {"service:front", "service:cat", "db:pg"}, "page_calls": [],
+         "split": {"GET /api/products/{id}": {"service:front", "service:cat", "db:pg"}, "GET /api/data": {"service:front", "service:ad"}}},
+    ]
+    routes = [{"id": "r0", "steps": ["s1"]}, {"id": "r1", "steps": ["s2"]}, {"id": "r2", "steps": ["s3", "s4"]}]
+    return {"steps": steps, "routes": routes, "critical": {"every": ["service:front"]}}
+
+
+PAGE_EDGES = [e("front", "cat"), e("cat", "db:pg", STORE), e("front", "rec"), e("rec", "cat"), e("rec", "db:pg", STORE)]
+
+
+def test_a_step_can_break_via_page_data_when_a_call_its_page_recorded_leads_to_the_failed_component():
+    data = paged()
+    pages = cascade.page_data(data)
+    assert pages == {"/p": {"GET /api/recs": {"service:front", "service:cat", "service:rec", "db:pg"}}}
+    got = {s["id"]: cascade.step_state(s, "db:pg", pages) for s in data["steps"]}
+    assert got == {"s0": "can", "s1": "page", "s2": "absent", "s3": "none", "s4": "page", "s5": "can"}
+    assert cascade.step_state(data["steps"][1], "db:pg") == "absent"                         # without the page data it is not marked
+
+
+def test_a_step_that_made_no_backend_request_is_not_marked_via_page_data_even_on_a_page_that_has_some():
+    data = paged()
+    assert cascade.step_state(data["steps"][3], "db:pg", cascade.page_data(data)) == "none"
+
+
+def test_the_page_data_of_another_page_does_not_count():
+    data = paged()
+    assert cascade.step_state(data["steps"][2], "db:pg", cascade.page_data(data)) == "absent"
+    assert cascade.page_data({"steps": [{"id": "x", "page": "/p", "page_calls": ["GET /a"], "split": {}}]}) == {}      # a call with no footprint says nothing
+
+
+def test_the_chain_follows_the_real_request_path_of_each_call_and_leaves_out_what_every_page_uses():
+    data = paged()
+    p = cascade.predict(data, PAGE_EDGES, "db:pg")
+    assert p["step_chain"]["s0"] == "via rec → pg (GET /api/recs)."
+    assert p["step_chain"]["s5"] == "via cat → pg (GET /api/products/{id})."                     # only the call that holds the database; front is "every page"
+    assert p["step_chain"]["s1"] == "via page data: rec → pg (GET /api/recs)." == p["step_chain"]["s4"]
+    assert "s2" not in p["step_chain"] and "s3" not in p["step_chain"]
+
+
+def test_a_step_without_a_per_call_footprint_gets_the_path_through_its_whole_footprint():
+    data = {"steps": [{"id": "s0", "page": "/p", "status": "observed", "components": {"service:front", "service:cat", "db:pg"}, "page_calls": [], "split": None}],
+            "routes": [{"id": "r0", "steps": ["s0"]}], "critical": {"every": ["service:front"]}}
+    assert cascade.predict(data, PAGE_EDGES, "db:pg")["step_chain"] == {"s0": "via cat → pg."}
+
+
+def test_the_findings_count_the_page_steps_apart_and_a_route_counts_them_as_able_to_break():
+    p = cascade.predict(paged(), PAGE_EDGES, "db:pg")
+    assert p["counts"] == {"services": 3, "steps": 4, "page": 2, "routes": 2}
+    assert p["find"] == "If pg fails: 3 services, 4 steps (2 via page data), 2 routes can be affected."
+    assert p["routes"] == {"r0": ["can", 1, 1, 0, 1], "r1": ["none", 0, 1, 0, 0], "r2": ["can", 1, 2, 0, 1]}
+
+
+# ----------------------------------------------------------------------------------------------- the review: nothing by default, the test only with its component
+def _step_classes(pg):
+    return dict(pg.eval_on_selector_all("#view-routes .step", "els => els.map(e => [e.getAttribute('data-step'), e.getAttribute('class')])"))
+
+
+def test_the_map_opens_with_no_failure_and_no_fault_colour_anywhere(fpage):
+    pg, errors, data, out = fpage
+    fresh(pg, out)
+    assert pg.evaluate("() => document.getElementById('failbar').className") == ""
+    assert not any(re.search(r"\bf-|\bp-", k) for k in _step_classes(pg).values())
+    assert pg.eval_on_selector_all("#view-routes .cons", "els => els.map(e => e.textContent).filter(Boolean)") == []
+    assert pg.eval_on_selector_all("#view-routes .fx, #view-routes .pw", "els => els.length") == 0
+    assert pg.eval_on_selector_all("#view-arch .comp", "els => els.filter(e => /tested|pr|failed|dim/.test(e.getAttribute('class'))).length") == 0
+    assert pg.eval_on_selector_all("#view-arch text.fault", "els => els.length") == 0
+    assert "Fault tests exist for: cart, frontend" in pg.inner_text(".findings")
+    assert errors == []
+
+
+def test_the_fault_test_shows_only_with_the_component_it_tested(fpage):
+    pg, errors, data, out = fpage
+    fresh(pg, out)
+    simulate(pg, "service:cart")
+    pg.click(".tab[data-tab=routes]")
+    x = data["experiments"][0] if data["experiments"][0]["component"] == "service:cart" else data["experiments"][1]
+    coloured = {sid for sid, k in _step_classes(pg).items() if re.search(r"\bf-", k)}
+    changed = {sid for sid, st in x["states"].items() if st in ("broken", "degraded", "backend_only", "consistent", "not_reached")}
+    assert coloured and coloured == changed
+    notes = pg.eval_on_selector_all("#view-routes .pe", "els => els.map(e => e.textContent)")
+    assert notes and all(n.startswith("test: ") for n in notes)
+    assert any("predicted and confirmed" in n or "affected, not predicted" in n for n in notes)
+    rp = " ".join(pg.eval_on_selector_all("#view-routes .rp", "els => els.map(e => e.textContent)"))
+    assert "test: " in rp
+    assert "predicted and confirmed" in pg.inner_text("#failbar") and "the five sets, with names" in pg.inner_text("#failbar")
+    simulate(pg, "service:ad")                                                              # no test of ad: the colours of cart are gone
+    pg.click(".tab[data-tab=routes]")
+    assert not any(re.search(r"\bf-", k) for k in _step_classes(pg).values())
+    assert pg.eval_on_selector_all("#view-routes .pe", "els => els.length") == 0
+    click(pg, "#clearfail")
+    assert not any(re.search(r"\bf-|\bp-", k) for k in _step_classes(pg).values())
+    assert errors == []
+
+
+def test_a_selected_route_or_step_does_not_bring_back_a_test_colour(fpage):
+    pg, errors, data, out = fpage
+    fresh(pg, out)
+    pg.click(".tab[data-tab=routes]")
+    click(pg, '#view-routes .route[data-route="r8"] .rt')
+    assert not any(re.search(r"\bf-", k) for k in _step_classes(pg).values())
+    assert "Fault test" not in pg.inner_text("#panel-routes")
+    simulate(pg, "service:cart")
+    pg.click(".tab[data-tab=routes]")
+    if "The test:" not in pg.inner_text("#panel-routes"):
+        click(pg, '#view-routes .route[data-route="r8"] .rt')
+    assert "The test:" in pg.inner_text("#panel-routes")
+    assert any(re.search(r"\bf-", k) for k in _step_classes(pg).values())                   # the overlay survives selecting and clearing a selection
+    click(pg, '#view-routes .route[data-route="r8"] .rt')
+    assert any(re.search(r"\bf-", k) for k in _step_classes(pg).values())
+
+
+def test_calm_findings_drop_the_fault_sentences_and_name_what_was_tested():
+    data = {"experiments": [{"component": "service:cart"}, {"component": "db:pg"}]}
+    items = ["Fault test, 2026-12-10: x", "No fault test was run.", "Most affected by fault tests: a (1 test changed it).", "keep me",
+             "Every step with backend data touches: a, b. Fault-tested: a (below). Not tested: b. Only a fault test shows what breaks without them.",
+             "Every step with backend data touches: a. None of them was fault-tested. Only a fault test shows what breaks without them."]
+    got = map_views.calm_findings(data, items)
+    assert got[0] == "keep me" and got[1] == "Every step with backend data touches: a, b." and got[2] == "Every step with backend data touches: a."
+    assert got[3].startswith("Fault tests exist for: cart, pg.") and len(got) == 4
+    assert map_views.calm_findings({"experiments": []}, ["No fault test was run.", "x"]) == ["x"]
+
+
+def test_the_step_panel_repeats_the_test_of_the_simulated_component_with_its_set(fpage):
+    pg, errors, data, out = fpage
+    fresh(pg, out)
+    simulate(pg, "service:cart")
+    pg.click(".tab[data-tab=routes]")
+    x = next(e for e in data["experiments"] if e["component"] == "service:cart")
+    sid = next(s for s, st in x["states"].items() if st == "broken")
+    click(pg, f'#view-routes .step[data-step="{sid}"]')
+    panel = pg.inner_text("#panel-routes")
+    assert "The test: broke — " in panel and ("predicted and confirmed" in panel or "affected, not predicted" in panel)
+    assert any(re.search(r"\bf-broken\b", k) for k in _step_classes(pg).values())           # selecting a step leaves the overlay
+
+
+def test_a_step_that_can_break_via_page_data_is_drawn_dotted_and_says_so_with_its_chain(fpage, tmp_path):
+    pg, errors, data, out = fpage
+    d = page_data(out.read_text(encoding="utf-8"))
+    pgid = "db:postgresql@pg:5432"
+    sid = next(s for s, c in d["cascade"][pgid]["steps"].items() if c == "absent")
+    rid = next(r for r, v in d["cascade"][pgid]["routes"].items() if v[0] == "none")
+    d["cascade"][pgid]["steps"][sid] = "page"
+    d["cascade"][pgid]["step_chain"][sid] = "via page data: rec → pg (GET /api/recs)."
+    d["cascade"][pgid]["routes"][rid] = ["can", 1, 1, 0, 1]
+    html = re.sub(r'(<script id="data" type="application/json">).*?(</script>)', lambda m: m.group(1) + json.dumps(d).replace("</", "<\\/") + m.group(2),
+                  out.read_text(encoding="utf-8"), flags=re.S)
+    alt = tmp_path / "alt.html"
+    alt.write_text(html, encoding="utf-8")
+    pg.goto(alt.as_uri())
+    pg.evaluate("() => { try { localStorage.clear() } catch (e) {} }")
+    pg.goto(alt.as_uri())
+    pg.click(".tab[data-tab=arch]")
+    simulate(pg, pgid)
+    pg.click(".tab[data-tab=routes]")
+    step = f'#view-routes .step[data-step="{sid}"]'
+    assert "p-page" in pg.get_attribute(step, "class").split()
+    assert pg.eval_on_selector(step, "e => getComputedStyle(e).outlineStyle") == "dotted"
+    assert pg.inner_text(step + " .pw") == "can break via page data: rec → pg (GET /api/recs)."
+    assert "(1 via page data)" in pg.inner_text(f'#view-routes .route[data-route="{rid}"] .rp')
+    click(pg, "#clearfail")
+    assert "p-page" not in pg.get_attribute(step, "class").split() and pg.eval_on_selector_all(step + " .pw", "els => els.length") == 0
+    assert errors == []
+
+
+def test_a_step_predicted_via_page_data_is_confirmed_when_the_test_broke_it_and_refuted_when_it_did_not():
+    data = paged()
+    data["experiments"] = []
+    pred = cascade.predict(data, PAGE_EDGES, "db:pg")
+    x = {"component": "db:pg", "name": "pg", "dates": ["2026-12-20"], "kind": "stopped",
+         "states": {"s1": "broken", "s4": "no_change", "s2": "degraded"}}
+    c = cascade.compare(data, pred, x)
+    assert c["steps"]["confirmed"] == ["s1"] and c["steps"]["not_affected"] == ["s4"] and c["steps"]["not_predicted"] == ["s2"]
+    assert c["steps"]["not_testable"] == ["s0", "s5"]

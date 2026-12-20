@@ -16,8 +16,11 @@ the failed one itself depends on, directly or not, is also marked: it is on a cy
 Steps. A step's footprint is what the requests of that step passed through, so a step can break when its footprint holds
 the failed component (a chain of dependents inside the same trace is in the footprint by construction). A step whose
 footprint holds only a dependent of the failed component is NOT marked: the entry service depends, through a chain, on
-nearly everything, and marking every step for every failure would say nothing. Four states, never two:
+nearly everything, and marking every step for every failure would say nothing. Five states, never two:
   can      the footprint has the failed component;
+  page     "via page data": the step's own footprint does not hold it, but a call of the step's page does (a call that
+           other steps on the same page recorded as the page's own, e.g. the header's cart read, and whose footprint
+           holds the failed component). Only what the runs recorded: a page read that no step recorded is not known;
   absent   the footprint was read and the component is not in it (the same evidence rule as `blast`);
   none     no backend request was seen in the step (a click served from the page's cache);
   unread   the footprint was not read, not found or partial (nothing can be said).
@@ -28,9 +31,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-CAN, ABSENT, NONE, UNREAD = "can", "absent", "none", "unread"
+CAN, PAGE, ABSENT, NONE, UNREAD = "can", "page", "absent", "none", "unread"
 STEP_WORDS = {
     CAN: "can break: its footprint holds the failed component",
+    PAGE: "can break via page data: a call of its page leads to the failed component (its own footprint does not hold it)",
     ABSENT: "not in its footprint: the footprint was read and the failed component is not in it",
     NONE: "no backend requests seen (likely not affected by a back-end failure)",
     UNREAD: "footprint not read (cannot tell)",
@@ -107,30 +111,71 @@ def chain_edges(edges, failed: str, levels: dict) -> list:
     return sorted(out)
 
 
-def step_state(step: dict, failed: str) -> str:
-    """can / absent / none / unread for one step of the map (its `components` set and its reading `status`)."""
+def page_data(data: dict) -> dict:
+    """{page: {call: components}}: the calls the steps of a page recorded as the page's own (not one step's), each with
+    the components its own footprint held. Only what the runs recorded."""
+    out: dict = {}
+    for s in data["steps"]:
+        split = s.get("split") or {}
+        for call in s.get("page_calls") or []:
+            if split.get(call):
+                out.setdefault(s.get("page"), {}).setdefault(call, set()).update(split[call])
+    return out
+
+
+def step_state(step: dict, failed: str, pages: dict | None = None) -> str:
+    """can / page / absent / none / unread for one step of the map (its `components` set, its reading `status`, and
+    the calls recorded for its page)."""
     if failed in step["components"]:
         return CAN
     status = step["status"]
+    if status == "no_requests":
+        return NONE                                             # the click made no backend request: nothing of the page's is its own
+    if pages and any(failed in comps for comps in pages.get(step.get("page"), {}).values()):
+        return PAGE
     if status == "observed":
         return ABSENT
-    if status == "no_requests":
-        return NONE
     return UNREAD                                               # partial, not read, not found, untraced, unrecorded, not run
 
 
-def _step_chain(step: dict, failed: str, levels: dict) -> str:
-    """In words: what of the failure's cascade this step's own footprint holds."""
-    ids = sorted((c for c in step["components"] if c in levels), key=lambda c: (levels[c]["hop"], c))
-    if not ids:
-        return ""
-    return (f"In this step's footprint: {_short(failed)} (fails), then "
-            + ", ".join(f"{_short(c)} ({LEVEL_TAG[min(levels[c]['hop'], 3)]})" for c in ids) + " can be affected.")
+def _path(failed: str, levels: dict, comps: set, skip: set) -> list:
+    """The chain of dependents along one real request path: the components of `comps` (what that call's trace passed
+    through), from the topmost dependent that is not "used by every page" down to the failed component."""
+    inside = [c for c in comps if c in levels and c not in skip]
+    if not inside:
+        return [failed]
+    top = max(inside, key=lambda c: (levels[c]["hop"], c))
+    chain = [top]
+    while chain[-1] != failed:
+        nearer = levels[chain[-1]]["via"] if chain[-1] in levels else []
+        here = sorted(v for v in nearer if v in comps) or sorted(nearer)
+        if not here:
+            break
+        chain.append(here[0])
+    return chain if chain[-1] == failed else chain + [failed]
+
+
+def _step_chain(step: dict, failed: str, levels: dict, skip: set, pages: dict) -> str:
+    """In words, along the real request path: "via product-catalog → postgresql (GET /api/products/{id})". For a step that
+    reaches the component through its page's data, "via page data" and the call."""
+    own = [(call, comps) for call, comps in sorted((step.get("split") or {}).items()) if failed in comps]
+    page = [] if own or failed in step["components"] else [(call, comps) for call, comps in sorted(pages.get(step.get("page"), {}).items()) if failed in comps]
+    calls = own or page
+    seen: dict = {}
+    for call, comps in calls:
+        seen.setdefault(tuple(_path(failed, levels, comps, skip)), []).append(call)
+    if not calls:                                            # no per-call footprint: the whole footprint of the step
+        seen[tuple(_path(failed, levels, step["components"], skip))] = []
+    parts = []
+    for path, cs in list(seen.items())[:3]:
+        parts.append(" → ".join(_short(c) for c in path) + (f" ({', '.join(cs)})" if cs else ""))
+    head = "via page data: " if page else "via "
+    return head + "; ".join(parts) + "."
 
 
 def route_state(codes: list) -> str:
     """can / none / unread for a route from the states of its steps (see the module text)."""
-    if CAN in codes:
+    if CAN in codes or PAGE in codes:
         return CAN
     return UNREAD if UNREAD in codes else NONE
 
@@ -163,24 +208,27 @@ def predict(data: dict, edges, failed: str, every_step_note: bool = False) -> di
     edges = sorted(edges)
     levels = dependents(edges, failed)
     cycle = on_cycle(edges, failed, levels)
-    steps = {s["id"]: step_state(s, failed) for s in data["steps"]}
+    pages = page_data(data)
+    steps = {s["id"]: step_state(s, failed, pages) for s in data["steps"]}
+    skip = {c for tier in (data.get("critical") or {}).values() for c in tier}
     by_id = {s["id"]: s for s in data["steps"]}
     routes = {}
     for r in data["routes"]:
         codes = [steps[sid] for sid in r["steps"]]
-        routes[r["id"]] = [route_state(codes), sum(1 for c in codes if c == CAN), len(codes),
-                           sum(1 for c in codes if c == UNREAD)]
-    n_steps = sum(1 for c in steps.values() if c == CAN)
+        routes[r["id"]] = [route_state(codes), sum(1 for c in codes if c in (CAN, PAGE)), len(codes),
+                           sum(1 for c in codes if c == UNREAD), sum(1 for c in codes if c == PAGE)]
+    n_steps = sum(1 for c in steps.values() if c in (CAN, PAGE))
+    n_page = sum(1 for c in steps.values() if c == PAGE)
     n_routes = sum(1 for v in routes.values() if v[0] == CAN)
     n_services = sum(1 for c in levels if c.startswith("service:"))        # databases and queues depend on nobody: only services are dependents
-    find = f"If {_short(failed)} fails: {_plural(n_services, 'service')}, {_plural(n_steps, 'step')}, {_plural(n_routes, 'route')} can be affected."
+    find = f"If {_short(failed)} fails: {_plural(n_services, 'service')}, {_plural(n_steps, 'step')}{f' ({n_page} via page data)' if n_page else ''}, {_plural(n_routes, 'route')} can be affected."
     entry = any(failed in tier for tier in (data.get("critical") or {}).values())
     return {
         "failed": failed, "levels": {c: [v["hop"], v["via"]] for c, v in sorted(levels.items())},
         "cycle": cycle, "chain": chain_edges(edges, failed, levels), "steps": steps, "routes": routes,
-        "step_chain": {sid: t for sid, t in ((s["id"], _step_chain(s, failed, levels)) for s in data["steps"] if steps[s["id"]] == CAN) if t},
+        "step_chain": {sid: t for sid, t in ((s["id"], _step_chain(s, failed, levels, skip, pages)) for s in data["steps"] if steps[s["id"]] in (CAN, PAGE)) if t},
         "words": words(failed, levels), "find": find, "every": entry,
-        "counts": {"services": n_services, "steps": n_steps, "routes": n_routes},
+        "counts": {"services": n_services, "steps": n_steps, "page": n_page, "routes": n_routes},
     }
 
 
@@ -211,7 +259,7 @@ def compare(data: dict, pred: dict, experiment: dict) -> dict:
            "steps": {"confirmed": [], "not_affected": [], "not_predicted": [], "not_testable": [], "not_reached": []},
            "routes": {"confirmed": [], "not_affected": [], "not_predicted": [], "not_testable": []}}
     for sid in by_id:
-        can = pred["steps"][sid] == CAN
+        can = pred["steps"][sid] in (CAN, PAGE)
         st = states.get(sid)
         if st == "not_reached":
             out["steps"]["not_reached"].append(sid)
@@ -226,6 +274,8 @@ def compare(data: dict, pred: dict, experiment: dict) -> dict:
             out["routes"]["confirmed" if can else "not_predicted"].append(r["id"])
         elif can:
             out["routes"]["not_affected" if verdict in UNCHANGED else "not_testable"].append(r["id"])
+    out["route_verdict"] = {r["id"]: _route_verdict([None if states.get(sid) == "not_reached" else states.get(sid) for sid in r["steps"]])
+                            for r in data["routes"]}
     tested = [states[sid] for sid in by_id if sid in states]
     out["tested"] = {k: sum(1 for s in tested if s == k) for k in STATES if any(s == k for s in tested)}
     return out
