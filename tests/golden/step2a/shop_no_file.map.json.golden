@@ -1,0 +1,1135 @@
+{
+ "app": "app.test",
+ "blast": {
+  "r": {
+   "service:cart": {
+    "touched": 3,
+    "unknown": 0,
+    "untouched": 0
+   },
+   "service:catalog": {
+    "touched": 3,
+    "unknown": 0,
+    "untouched": 0
+   },
+   "service:flagd": {
+    "touched": 3,
+    "unknown": 0,
+    "untouched": 0
+   },
+   "service:frontend": {
+    "touched": 3,
+    "unknown": 0,
+    "untouched": 0
+   }
+  }
+ },
+ "call_users": {
+  "GET /api/cart": 6,
+  "GET /api/products/HQTGWGPNH4": 1,
+  "GET /api/products/{id}": 2,
+  "POST /api/cart": 1,
+  "POST /api/checkout": 1
+ },
+ "components": [
+  {
+   "critical": true,
+   "entry": [],
+   "id": "service:cart",
+   "kind": "service",
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5"
+   ],
+   "tier": "every"
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "service:catalog",
+   "kind": "service",
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s5"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": true,
+   "entry": [],
+   "id": "service:flagd",
+   "kind": "service",
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5"
+   ],
+   "tier": "every"
+  },
+  {
+   "critical": true,
+   "entry": [],
+   "id": "service:frontend",
+   "kind": "service",
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5"
+   ],
+   "tier": "every"
+  }
+ ],
+ "critical": {
+  "business": [],
+  "entry": [],
+  "every": [
+   "service:cart",
+   "service:flagd",
+   "service:frontend"
+  ]
+ },
+ "experiments": [],
+ "findings": [
+  "No production numbers were given: which action is the most frequent is unknown.",
+  "Every step with backend data touches: cart, flagd, frontend. None of them was fault-tested. Only a fault test shows what breaks without them.",
+  "No fault test was run."
+ ],
+ "findings_arch": [
+  "Every step with backend data touches: cart, flagd, frontend. None of them was fault-tested. Only a fault test shows what breaks without them."
+ ],
+ "findings_routes": [
+  "No production numbers were given: which action is the most frequent is unknown.",
+  "No fault test was run."
+ ],
+ "flow_steps": {
+  "('r', 1)": [
+   "s0",
+   "s1"
+  ],
+  "('r', 2)": [
+   "s2",
+   "s3",
+   "s4"
+  ],
+  "('r', 3)": [
+   "s5"
+  ]
+ },
+ "groups": [],
+ "inputs": {
+  "runs": [
+   {
+    "flows": 3,
+    "kind": "autonomous crawl",
+    "label": "r",
+    "project": "p",
+    "run_id": "",
+    "started_at": ""
+   }
+  ],
+  "steps": 6,
+  "traffic_files": []
+ },
+ "levels": 0,
+ "lit": {
+  "service:cart": {
+   "comps": [
+    "service:cart"
+   ],
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5"
+   ]
+  },
+  "service:catalog": {
+   "comps": [
+    "service:catalog"
+   ],
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s5"
+   ]
+  },
+  "service:flagd": {
+   "comps": [
+    "service:flagd"
+   ],
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5"
+   ]
+  },
+  "service:frontend": {
+   "comps": [
+    "service:frontend"
+   ],
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5"
+   ]
+  }
+ },
+ "load": null,
+ "no_backend_data": 0,
+ "observed_steps": 6,
+ "pages": [
+  "https://app.test/"
+ ],
+ "pairs": [],
+ "panel": {
+  "service:cart": {
+   "component": "service:cart",
+   "critical": true,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 0,
+   "observed": 6,
+   "reach": "Every step with backend data passes through it, so a failure here can affect every step. Only a fault test shows what it does to each.",
+   "rows": [
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s3",
+     "label": "Click \"Add To Cart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s4",
+     "label": "Click \"Place Order\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       3
+      ]
+     },
+     "id": "s5",
+     "label": "Open \"Cart icon\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       1
+      ]
+     },
+     "id": "s0",
+     "label": "Open \"Eclipsmart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s2",
+     "label": "Open \"Solar System Color Imager\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       1
+      ]
+     },
+     "id": "s1",
+     "label": "Open \"The Comet Book\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "every",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in the period",
+   "why": []
+  },
+  "service:catalog": {
+   "component": "service:catalog",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 0,
+   "observed": 6,
+   "reach": "",
+   "rows": [
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s3",
+     "label": "Click \"Add To Cart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       3
+      ]
+     },
+     "id": "s5",
+     "label": "Open \"Cart icon\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       1
+      ]
+     },
+     "id": "s0",
+     "label": "Open \"Eclipsmart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s2",
+     "label": "Open \"Solar System Color Imager\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       1
+      ]
+     },
+     "id": "s1",
+     "label": "Open \"The Comet Book\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in the period",
+   "why": []
+  },
+  "service:flagd": {
+   "component": "service:flagd",
+   "critical": true,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 0,
+   "observed": 6,
+   "reach": "Every step with backend data passes through it, so a failure here can affect every step. Only a fault test shows what it does to each.",
+   "rows": [
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s3",
+     "label": "Click \"Add To Cart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s4",
+     "label": "Click \"Place Order\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       3
+      ]
+     },
+     "id": "s5",
+     "label": "Open \"Cart icon\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       1
+      ]
+     },
+     "id": "s0",
+     "label": "Open \"Eclipsmart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s2",
+     "label": "Open \"Solar System Color Imager\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       1
+      ]
+     },
+     "id": "s1",
+     "label": "Open \"The Comet Book\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "every",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in the period",
+   "why": []
+  },
+  "service:frontend": {
+   "component": "service:frontend",
+   "critical": true,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 0,
+   "observed": 6,
+   "reach": "Every step with backend data passes through it, so a failure here can affect every step. Only a fault test shows what it does to each.",
+   "rows": [
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s3",
+     "label": "Click \"Add To Cart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s4",
+     "label": "Click \"Place Order\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       3
+      ]
+     },
+     "id": "s5",
+     "label": "Open \"Cart icon\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       1
+      ]
+     },
+     "id": "s0",
+     "label": "Open \"Eclipsmart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       2
+      ]
+     },
+     "id": "s2",
+     "label": "Open \"Solar System Color Imager\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "r": [
+       1
+      ]
+     },
+     "id": "s1",
+     "label": "Open \"The Comet Book\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "every",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in the period",
+   "why": []
+  }
+ },
+ "route_counts": {
+  "blocked_flows": 0,
+  "crawler": 3,
+  "folded": 0,
+  "scenario": 0,
+  "total": 3
+ },
+ "routes": [
+  {
+   "actions": [
+    {
+     "label": "Click Cart icon",
+     "number": ""
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "r": [
+     3
+    ]
+   },
+   "home": true,
+   "id": "r0",
+   "kind": "crawler",
+   "lit": {
+    "comps": [
+     "service:cart",
+     "service:catalog",
+     "service:flagd",
+     "service:frontend"
+    ],
+    "steps": [
+     "s5"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s5"
+   ],
+   "text": "Home → Click Cart icon",
+   "toggled_back": 0
+  },
+  {
+   "actions": [
+    {
+     "label": "Click Eclipsmart",
+     "number": ""
+    },
+    {
+     "label": "Click The Comet Book",
+     "number": ""
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "r": [
+     1
+    ]
+   },
+   "home": true,
+   "id": "r1",
+   "kind": "crawler",
+   "lit": {
+    "comps": [
+     "service:cart",
+     "service:catalog",
+     "service:flagd",
+     "service:frontend"
+    ],
+    "steps": [
+     "s0",
+     "s1"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s0",
+    "s1"
+   ],
+   "text": "Home → Click Eclipsmart → Click The Comet Book",
+   "toggled_back": 0
+  },
+  {
+   "actions": [
+    {
+     "label": "Click Solar System Color Imager",
+     "number": ""
+    },
+    {
+     "label": "Click Add To Cart",
+     "number": ""
+    },
+    {
+     "label": "Click Place Order",
+     "number": ""
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "r": [
+     2
+    ]
+   },
+   "home": true,
+   "id": "r2",
+   "kind": "crawler",
+   "lit": {
+    "comps": [
+     "service:cart",
+     "service:catalog",
+     "service:flagd",
+     "service:frontend"
+    ],
+    "steps": [
+     "s2",
+     "s3",
+     "s4"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s2",
+    "s3",
+    "s4"
+   ],
+   "text": "Home → Click Solar System Color Imager → Click Add To Cart → Click Place Order",
+   "toggled_back": 0
+  }
+ ],
+ "routes_note": "how often a whole route is taken is unknown (needs session data: `flowscout traffic --kinds sessions --routes-from`)",
+ "runs": [
+  {
+   "built_by": {},
+   "flows": 3,
+   "heat": null,
+   "kind": "autonomous crawl",
+   "label": "r",
+   "otel_status": "not run",
+   "project": "p",
+   "run_id": "",
+   "started_at": ""
+  }
+ ],
+ "same_count": {},
+ "shared_calls": [],
+ "shares": {},
+ "start_url": "https://app.test/",
+ "steps": [
+  {
+   "calls": [
+    "GET /api/cart",
+    "GET /api/products/{id}"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "service:cart",
+    "service:catalog",
+    "service:flagd",
+    "service:frontend"
+   ],
+   "flows": {
+    "r": [
+     1
+    ]
+   },
+   "full_label": "Open \"Eclipsmart\"",
+   "heat": null,
+   "id": "s0",
+   "label": "Open \"Eclipsmart\"",
+   "number": "",
+   "own_action": true,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [],
+   "requests": [
+    {
+     "call": "GET /api/cart",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 6
+    },
+    {
+     "call": "GET /api/products/{id}",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": true,
+     "shared_by": 2
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Makes its own call, but the traffic file gives no number for it."
+  },
+  {
+   "calls": [
+    "GET /api/cart",
+    "GET /api/products/HQTGWGPNH4"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "service:cart",
+    "service:catalog",
+    "service:flagd",
+    "service:frontend"
+   ],
+   "flows": {
+    "r": [
+     1
+    ]
+   },
+   "full_label": "Open \"The Comet Book\"",
+   "heat": null,
+   "id": "s1",
+   "label": "Open \"The Comet Book\"",
+   "number": "",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [],
+   "requests": [
+    {
+     "call": "GET /api/cart",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 6
+    },
+    {
+     "call": "GET /api/products/HQTGWGPNH4",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 1
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Reads cart and HQTGWGPNH4 (page data). The traffic file has no count for these reads; the step has no count of its own."
+  },
+  {
+   "calls": [
+    "GET /api/cart",
+    "GET /api/products/{id}"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "service:cart",
+    "service:catalog",
+    "service:flagd",
+    "service:frontend"
+   ],
+   "flows": {
+    "r": [
+     2
+    ]
+   },
+   "full_label": "Open \"Solar System Color Imager\"",
+   "heat": null,
+   "id": "s2",
+   "label": "Open \"Solar System Color Imager\"",
+   "number": "",
+   "own_action": true,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [],
+   "requests": [
+    {
+     "call": "GET /api/cart",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 6
+    },
+    {
+     "call": "GET /api/products/{id}",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": true,
+     "shared_by": 2
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Makes its own call, but the traffic file gives no number for it."
+  },
+  {
+   "calls": [
+    "GET /api/cart",
+    "POST /api/cart"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "service:cart",
+    "service:catalog",
+    "service:flagd",
+    "service:frontend"
+   ],
+   "flows": {
+    "r": [
+     2
+    ]
+   },
+   "full_label": "Click \"Add To Cart\"",
+   "heat": null,
+   "id": "s3",
+   "label": "Click \"Add To Cart\"",
+   "number": "",
+   "own_action": true,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [],
+   "requests": [
+    {
+     "call": "GET /api/cart",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 6
+    },
+    {
+     "call": "POST /api/cart",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": true,
+     "shared_by": 1
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Makes its own call, but the traffic file gives no number for it."
+  },
+  {
+   "calls": [
+    "GET /api/cart",
+    "POST /api/checkout"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "service:cart",
+    "service:flagd",
+    "service:frontend"
+   ],
+   "flows": {
+    "r": [
+     2
+    ]
+   },
+   "full_label": "Click \"Place Order\"",
+   "heat": null,
+   "id": "s4",
+   "label": "Click \"Place Order\"",
+   "number": "",
+   "own_action": true,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [],
+   "requests": [
+    {
+     "call": "GET /api/cart",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 6
+    },
+    {
+     "call": "POST /api/checkout",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": true,
+     "shared_by": 1
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Makes its own call, but the traffic file gives no number for it."
+  },
+  {
+   "calls": [
+    "GET /api/cart"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "service:cart",
+    "service:catalog",
+    "service:flagd",
+    "service:frontend"
+   ],
+   "flows": {
+    "r": [
+     3
+    ]
+   },
+   "full_label": "Open \"Cart icon\"",
+   "heat": null,
+   "id": "s5",
+   "label": "Open \"Cart icon\"",
+   "number": "",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [],
+   "requests": [
+    {
+     "call": "GET /api/cart",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 6
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Reads cart (page data). The traffic file has no count for these reads; the step has no count of its own."
+  }
+ ],
+ "verify": [],
+ "when": "in the period"
+}

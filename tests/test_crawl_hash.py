@@ -147,7 +147,8 @@ def _closure(start: str) -> set[str]:
 
 
 DECISION_MODULES = ["crawler", "actions", "change_detection", "project_state", "identity", "fingerprint",
-                    "state_rebase", "gap_analysis", "run_loading", "rerun", "verify", "blast", "heat"]
+                    "state_rebase", "gap_analysis", "run_loading", "rerun", "verify", "blast", "heat", "routes",
+                    "traffic_sessions", "traffic"]
 VIEWS = {m[:-3] for m in build_info.VIEW_MODULES}
 
 

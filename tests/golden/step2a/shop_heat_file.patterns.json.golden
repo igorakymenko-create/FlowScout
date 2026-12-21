@@ -1,0 +1,27 @@
+[
+ {
+  "calls": [
+   "GET /api/products/[productId]",
+   "POST /api/cart",
+   "POST /api/checkout"
+  ],
+  "last": true,
+  "n": 3,
+  "route": "r0"
+ },
+ {
+  "calls": [],
+  "last": false,
+  "n": 1,
+  "route": "r1"
+ },
+ {
+  "calls": [
+   "GET /api/products/[productId]",
+   "GET /api/products/[productId]"
+  ],
+  "last": true,
+  "n": 2,
+  "route": "r2"
+ }
+]

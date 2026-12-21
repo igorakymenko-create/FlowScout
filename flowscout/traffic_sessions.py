@@ -1,7 +1,7 @@
 """Route frequency from sessions for `flowscout traffic --kinds sessions` (plan item 17).
 
 What is counted: for each ROUTE PATTERN (the ordered own calls of a route's steps, in the route templates of the same
-traffic file; see `flow_map.route_patterns`), the sessions that made those calls in that order (other calls in between
+traffic file; see `routes.pattern_rows`), the sessions that made those calls in that order (other calls in between
 allowed), and how many times, without overlap, they walked it.
 
 - A session is the value of one span attribute (`session.id` by default) on the SERVER spans of the service (the outer
@@ -261,18 +261,18 @@ def read_sessions(backend, opts, pieces: list, excluded: list, rows: Counter, pa
 
 def patterns_from_runs(dirs, doc: dict) -> tuple[list, list]:
     """(route patterns, which runs they came from) for the routes of crawl/handoff directories, in the route templates
-    of the traffic document read so far: the same code the map uses, so the file and the map agree by construction."""
+    of the traffic document read so far: the route builder the map uses (`routes.py`), so the file and the map agree by construction."""
     import json
     import tempfile
     from pathlib import Path
 
-    from . import flow_map, heat
+    from . import heat, routes
     if not dirs:
         raise TrafficError("--kinds sessions needs --routes-from: the routes whose sessions are counted")
     runs, info = [], []
     try:
         for i, d in enumerate(dirs, 1):
-            run = flow_map.load_run(d)
+            run = routes.load_run(d)
             if not run.run_id or not run.started_at:
                 raise TrafficError(f"{Path(d).name}: the run has no run id or start time, so the map cannot tell later "
                                    "that it is the same run")
@@ -281,7 +281,7 @@ def patterns_from_runs(dirs, doc: dict) -> tuple[list, list]:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "heat.json"
             path.write_text(json.dumps({k: v for k, v in doc.items() if k != "sessions"}), encoding="utf-8")
-            data = flow_map.build(runs, heat_file=path)
-    except (flow_map.MapError, heat.HeatFileError, OSError, ValueError) as exc:
+            patterns = routes.patterns(runs, heat_file=path)
+    except (routes.MapError, heat.HeatFileError, OSError, ValueError) as exc:
         raise TrafficError(f"the routes could not be read: {exc}") from exc
-    return flow_map.route_patterns(data), info
+    return patterns, info

@@ -50,15 +50,15 @@ from . import urlscrub
 from . import heat as heat_mod
 from . import map_load
 from . import rerun as rerun_mod
+from . import routes as routes_mod
+from .routes import (LABEL_MAX, MapError, _STATUS_RANK, _choice_key, _heat_rows, _human, _short, _status,   # noqa: F401
+                     is_scenario, load_run)
 from .models import RunResult
 from .otel import call_key
 
-LABEL_MAX = 44
 ENTRY_MIN_STEPS = 5                      # a component is "used by every page" only when at least this many steps were observed
 ENTRY_SHARE = 2 / 3                      # an every-page service is "entry" when on the path of this share of the named requests
 IMPACT_ORDER = ("broken", "degraded", "backend_only")
-# how good a step's reading is; the best reading of a step seen twice is the one drawn
-_STATUS_RANK = {"observed": 5, "partial": 4, "not_found": 3, "not_read": 2, "untraced": 2, "no_requests": 1, "unrecorded": 1, "not_run": 0}
 STATUS_TEXT = {
     "observed": "",
     "partial": "partial: a request had not finished",
@@ -139,22 +139,6 @@ def _layer_notes(data: dict) -> list[str]:
     return [calls if n == "@calls" else n for n in LAYER_NOTES]
 
 
-class MapError(ValueError):
-    """The inputs cannot be drawn."""
-
-
-def _short(text: str, n: int = LABEL_MAX) -> str:
-    text = " ".join((text or "").split())
-    return text if len(text) <= n else text[:n - 1] + "…"
-
-
-def load_run(path) -> RunResult:
-    try:
-        return RunResult.from_json(json.loads((Path(path) / "flows.json").read_text(encoding="utf-8")))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise MapError(f"cannot read {Path(path).name}/flows.json: {exc!r}") from exc
-
-
 # ------------------------------------------------------------------------------------------------ names
 def _title_prefix(run_list) -> str:
     """The part of the page titles every (or most) pages share: 'Otel Demo - Home', 'Otel Demo - Cart' -> 'Otel Demo'."""
@@ -185,13 +169,6 @@ def app_name(run_list, explicit: str = "") -> str:
     return host or run_list[0][1].project
 
 
-def is_scenario(run) -> bool:
-    """A handoff scenario is told by what the run RECORDED: its flows carry the crawler's own note ("Multi-actor handoff
-    scenario", or "continued exploring after the handoff"). The `handoff` section of the config says only what a
-    handoff command would run: an autonomous crawl taken with such a config is still a crawl."""
-    return any(rerun_mod.is_handoff_flow(f) or rerun_mod.continues_a_handoff(f) for f in run.flows)
-
-
 def default_label(run) -> str:
     handoff = (run.config or {}).get("handoff")
     if is_scenario(run):
@@ -201,42 +178,11 @@ def default_label(run) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ the data model
-def _status(t, seen, why: str) -> str:
-    if not why:
-        return "observed"
-    if why.startswith("not executed"):
-        return "not_run"
-    if why.startswith("no trace ids"):
-        calls = getattr(t, "api_calls", None)
-        return "unrecorded" if calls is None else ("no_requests" if calls == [] else "untraced")
-    if why == "footprint not read":
-        return "not_read"
-    if why == "no trace found":
-        return "not_found"
-    return "partial"                                       # a request had not finished / a partial reading
-
-
-def _choice_key(t, page: str):
-    """Steps that pick an option of one control on one page are one group (`select` + its name); None for the rest."""
-    if not getattr(t, "is_choice", False):
-        return None
-    try:
-        meta = json.loads(t.replay_meta or "{}")
-    except ValueError:
-        return None
-    name = meta.get("selectName") or meta.get("className") or ""
-    return (page, meta.get("tag", ""), meta.get("type", ""), name) if name or meta.get("tag") else None
-
-
 def _group_label(key, count: int) -> str:
     name = key[3]
     base = {"select-option": "Select", "radio": "Choose", "checkbox": "Toggle"}.get(key[2], "Choose")
     pretty = name.split("-")[0] if name and "__" in name else name
     return f"{base} {pretty or 'option'} ({count} options)"
-
-
-def _heat_rows(run) -> dict:
-    return {(row["label"], fid): row for row in ((run.production_heat or {}).get("steps") or []) for fid in row.get("flows", [])}
 
 
 def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
@@ -245,100 +191,11 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
     if not runs:
         raise MapError("no run given")
     heat_data = heat_mod.load_heat_file(heat_file) if heat_file is not None else None
-    steps: dict[tuple, dict] = {}
-    order: list[tuple] = []
-    pages: list[str] = []
-    shared_calls: dict[str, dict] = {}
-    calls_map: dict[str, dict] = {}               # "METHOD path" -> the route of the traffic file it matches
-    blast_per_run, heat_per_run = {}, {}
-    raw_routes: list[dict] = []                    # one per flow (crawler) / per scenario (all its flows)
-    flow_steps: dict[tuple, list] = {}             # (run label, flow id) -> its step keys, in order
-    blocked_flows = 0
-    for label, run, _ in runs:
-        if heat_data is not None:                  # a file given for this map wins over what the run stored
-            run.production_heat = heat_mod.analyze(run, heat_data)
-        heat_per_run[label] = run.production_heat or None
-        try:
-            blast_per_run[label] = run.blast or blast_mod.analyze(run)
-        except blast_mod.BlastError:
-            blast_per_run[label] = None
-        index = _heat_rows(run)
-        ph = run.production_heat or {}
-        calls_map.update(ph.get("calls") or {})
-        for e in ph.get("shared_calls") or []:
-            of = e.get("of") or e["call"]
-            shared_calls.setdefault(of, {"call": of, "count": e["count"], "shared_by": e["shared_by"], "steps": set(),
-                                         "route": e.get("route", "")})["steps"] |= set(e.get("steps", []))
-        scenario_run = is_scenario(run)
-        scenario = {"keys": [], "flows": []}
-        blocked_flows += sum(1 for f in run.flows if f.status.value == "blocked")
-        for flow in run.flows:
-            if flow.status.value != "unique" or not flow.transitions:
-                continue
-            keys = []
-            toggles = []                             # positions of the steps that only go back to a state of this flow
-            before = set()
-            for t in flow.transitions:
-                node = run.states.get(t.from_fp)
-                page = node.url_pattern if node else "(entry: direct URL)"
-                back = run.states.get(t.to_fp) if t.to_fp else None
-                if t.outcome == "revisit" and t.to_fp in before and back is not None and node is not None \
-                        and back.url_pattern == node.url_pattern:
-                    toggles.append(len(keys))
-                before.update((t.from_fp, t.to_fp))          # a state the flow was in: where a step started, and where it arrived
-                if page not in pages:
-                    pages.append(page)
-                key = (page, t.action_norm_signature)
-                keys.append(key)
-                flow_steps.setdefault((label, flow.id), []).append(key)
-                seen, why = blast_mod.classify_step(t)
-                status = _status(t, seen, why)
-                fp = t.backend_footprint or {}
-                if key not in steps:
-                    order.append(key)
-                    steps[key] = {"page": page, "label": _short(t.action_label), "full_label": t.action_label,
-                                  "components": set(), "pairs": None, "split": None, "calls": set(), "status": status,
-                                  "flows": {}, "heat": None, "page_calls": [], "own_unmatched": [], "own_action": False, "carries": set(), "requests": [],
-                                  "choice": _choice_key(t, page)}
-                st = steps[key]
-                if _STATUS_RANK[status] > _STATUS_RANK[st["status"]]:
-                    st["status"] = status
-                ids = st["flows"].setdefault(label, [])
-                if flow.id not in ids:
-                    ids.append(flow.id)
-                st["components"] |= seen
-                for c in getattr(t, "api_calls", None) or []:
-                    if isinstance(c, dict) and c.get("path"):
-                        st["calls"].add(call_key(c))
-                        if c.get("carries_choice") is True:             # the run says a query value of it is the option the step chose
-                            st["carries"].add(call_key(c))
-                pairs = blast_mod.footprint_pairs(fp) if fp else None
-                if pairs is not None:
-                    st["pairs"] = (st["pairs"] or set()) | pairs
-                by_call = fp.get("by_call") if fp else None
-                if by_call:
-                    st["split"] = st["split"] or {}
-                    for call, piece in by_call["calls"].items():
-                        st["split"].setdefault(call, set()).update(blast_mod.footprint_components(piece))
-                    st["split"].setdefault("(page)", set()).update(blast_mod.footprint_components(by_call.get("unattributed") or {}))
-                row = index.get((t.action_label, flow.id))
-                if row is not None and st["heat"] is None:
-                    st["heat"] = {k: row.get(k) for k in ("call", "count", "confidence", "route", "shared_by")}
-                    st["heat"]["of"] = row.get("of") or row.get("call")      # what the count counts
-            if scenario_run:                         # the flows of a handoff scenario are one journey, in order
-                scenario["toggles"] = scenario.get("toggles", []) + [len(scenario["keys"]) + i for i in toggles]
-                scenario["keys"] += keys
-                scenario["flows"].append(flow.id)
-            else:
-                raw_routes.append({"label": label, "kind": "crawler", "flows": [flow.id], "keys": keys, "toggles": toggles})
-        if scenario["keys"]:
-            raw_routes.append({"label": label, "kind": "scenario", "flows": scenario["flows"], "keys": scenario["keys"],
-                               "toggles": scenario.get("toggles", [])})
-
-    ordered = sorted(order, key=lambda k: (pages.index(k[0]), order.index(k)))
-    for n, key in enumerate(ordered):
-        steps[key]["id"] = f"s{n}"
-    step_list = [steps[k] for k in ordered]
+    c = routes_mod.collect(runs, heat_data)
+    steps, pages, shared_calls, calls_map = c["steps"], c["pages"], c["shared_calls"], c["calls_map"]
+    blast_per_run, heat_per_run, raw_routes = c["blast_per_run"], c["heat_per_run"], c["raw_routes"]
+    flow_steps, blocked_flows, step_list = c["flow_steps"], c["blocked_flows"], c["step_list"]
+    routes_mod.settle_heat(step_list)
 
     # Calls are counted over the steps of the whole map, all runs together, by the route they match: two ids of one
     # object are one call.
@@ -352,11 +209,8 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
         for c in {identity(c) for c in st["calls"]}:
             users[c] = users.get(c, 0) + 1
     for st in step_list:
-        if st["status"] != "observed":               # a step that was not observed never carries heat
-            st["heat"] = None
+        if st["status"] != "observed":               # (a step that was not observed carries no heat: `routes.settle_heat`)
             continue
-        if st["heat"] is not None and st["heat"].get("confidence") not in ("high", "medium"):
-            st["heat"] = None                        # shared / page / low / none: no step-specific match
         for c in st["calls"]:
             method, _, rest = c.partition(" ")
             hit = calls_map.get(f"{method} {rest.split(' ')[0]}")
@@ -492,48 +346,13 @@ def _tiers(every: set, observed: list, comps: dict):
     return tiers, shares
 
 
-def _human(label: str) -> str:
-    """A step's action in words for a route, one verb form for all: `Open page /cart` (a page opened by its address, or a
-    link known only by its address), `Click Add To Cart` (a link or a button), `Select EUR in currency`, `Fill form and submit ...`."""
-    text = " ".join((label or "").split())
-    m = re.match(r'^Open URL directly: "(.*)"$', text)
-    if m:
-        return "Open page " + _short(m.group(1), 60)
-    m = re.match(r'^(?:Open|Click) "(.*?)"( \(.*\))?$', text)
-    if m:
-        name = m.group(1)
-        return ("Open page " if name.startswith(("/", "http://", "https://")) else "Click ") + _short(name, 60) + (m.group(2) or "")
-    return _short(text, 60)
-
-
 def _routes(raw, steps, step_list, start_url: str, data: dict, blocked: int):
-    """One set of routes for the reader. A route is an ordered list of steps; the same sequence found in two runs is one
-    route; the flows of a handoff scenario are one route; a route that is the beginning of a longer one is not listed
-    but noted on the longer ("also ends here"). A route has no number: only its actions have one."""
-    key_id = {k: s["id"] for k, s in steps.items()}
-    by_id = {s["id"]: s for s in step_list}
-    merged: dict[tuple, dict] = {}
-    for r in raw:
-        ids = tuple(key_id[k] for k in r["keys"])
-        cur = merged.setdefault(ids, {"kinds": set(), "origins": {}, "flows": {}, "toggles": set()})
-        cur["toggles"] |= set(r.get("toggles") or [])
-        cur["kinds"].add(r["kind"])
-        cur["origins"].setdefault(r["label"], r["kind"])
-        cur["flows"].setdefault(r["label"], [])
-        cur["flows"][r["label"]] += [f for f in r["flows"] if f not in cur["flows"][r["label"]]]
-    seqs = sorted(merged)
-    is_prefix = lambda a, b: len(a) < len(b) and b[:len(a)] == a                      # noqa: E731
-    folded = {a for a in seqs if any(is_prefix(a, b) for b in seqs)}
-    home = lambda ids: by_id[ids[0]]["page"].rstrip("/") == (start_url or "").rstrip("/") and by_id[ids[0]]["page"] != "(entry: direct URL)"   # noqa: E731
+    """One set of routes for the reader: the shapes of `routes.shape_routes`, each with the fault tests that reached it,
+    the number of each action and the components it lights. A route has no number: only its actions have one."""
+    shapes, n_folded, by_id = routes_mod.shape_routes(raw, steps, step_list, start_url)
     routes = []
-    for ids in (s for s in seqs if s not in folded):
-        m = merged[ids]
-        shown = [i for i in range(len(ids)) if i not in m["toggles"]]       # a click that only goes back is not a step
-        at_shown = {i: n for n, i in enumerate(shown)}
-        text = " → ".join((["Home"] if home(ids) else []) + [_human(by_id[ids[i]]["full_label"]) for i in shown])
-        crawler = "crawler" in m["kinds"]
-        scen = sorted(lab for lab, k in m["origins"].items() if k == "scenario")
-        origin = ("found by the crawler" + ("; also from " + "; ".join(scen) if scen else "")) if crawler else "from " + "; ".join(scen)
+    for sh in shapes:
+        ids, m, shown, at_shown, text = sh["ids"], sh["m"], sh["shown"], sh["at_shown"], sh["text"]
         effects, quiet, states = [], [], {}
         for x in data["experiments"]:
             at: dict[int, str] = {}                       # position on the route -> the worst state seen there
@@ -561,21 +380,18 @@ def _routes(raw, steps, step_list, start_url: str, data: dict, blocked: int):
             else:
                 quiet.append(f"{head}: {STATE_WORD[worst]} on this route")
         effects.sort(key=lambda e: (STATES.index(e["state"]), e["component"]))
-        changes = any(by_id[sid]["heat"] and heat_mod._is_mutating(by_id[sid]["heat"]["of"].split(" ")[0]) for sid in ids)
-        ends_also = [{"after": len(a) - len([i for i in merged[a]["toggles"] if i < len(a)]), "label": _human(by_id[a[-1]]["full_label"])}
-                     for a in seqs if is_prefix(a, ids)]
-        comps_on = sorted(set().union(*(by_id[sid]["components"] for sid in ids)))
-        routes.append({"text": text, "kind": "crawler" if crawler else "scenario", "origin": origin, "steps": [ids[i] for i in shown], "flows": m["flows"],
+        routes.append({"text": text, "kind": sh["kind"], "origin": sh["origin"], "steps": sh["steps"], "flows": m["flows"],
                        "actions": [{"label": _human(by_id[ids[i]]["full_label"]), "number": by_id[ids[i]]["number"]} for i in shown],
-                       "toggled_back": len(m["toggles"]), "home": home(ids),
-                       "effects": effects, "quiet": quiet, "changes": changes, "states": states, "ends_also": ends_also,
-                       "lit": {"steps": sorted(set(ids)), "comps": comps_on}})
+                       "toggled_back": len(m["toggles"]), "home": sh["home"],
+                       "effects": effects, "quiet": quiet, "changes": sh["changes"], "states": states, "ends_also": sh["ends_also"],
+                       "lit": {"steps": sorted(set(ids)), "comps": sh["comps_on"]}})
     routes = _one_card_per_route(routes)
-    routes.sort(key=lambda r: (not r["changes"], r["text"]))        # no fault test ranks a route: the map opens with no failure shown
+    routes.sort(key=routes_mod.card_order)        # no fault test ranks a route: the map opens with no failure shown
     for n, r in enumerate(routes):
         r["id"] = f"r{n}"
+        r["key"] = routes_mod.route_key([by_id[sid]["key"] for sid in r["steps"]])
     counts = {"total": len(routes), "crawler": sum(1 for r in routes if r["kind"] == "crawler"),
-              "scenario": sum(1 for r in routes if r["kind"] == "scenario"), "folded": len(folded), "blocked_flows": blocked}
+              "scenario": sum(1 for r in routes if r["kind"] == "scenario"), "folded": n_folded, "blocked_flows": blocked}
     return routes, counts
 
 
@@ -584,7 +400,7 @@ def _one_card_per_route(routes: list) -> list:
     a route, so not shown): the crawler walked the same route with different detours. The card says how many variants it holds."""
     groups: dict[tuple, list] = {}
     for r in routes:
-        groups.setdefault((r["text"], tuple(r["steps"])), []).append(r)
+        groups.setdefault(routes_mod.card_key(r), []).append(r)
     out = []
     for rs in groups.values():
         first = rs[0]
@@ -1126,11 +942,8 @@ def _session_findings(data) -> list[str]:
 
 
 def route_patterns(data) -> list[dict]:
-    """The pattern of each route: the number call (`heat["of"]`) of the steps that have one, in order. `k` of the route's
-    `n` steps are in it; the others make no request of their own and cannot be told apart in a stream of requests."""
-    by_id = {s["id"]: s for s in data["steps"]}
-    return [{"route": r["id"], "calls": [by_id[sid]["heat"]["of"] for sid in r["steps"] if by_id[sid]["heat"]],
-             "n": len(r["steps"]), "last": bool(r["steps"]) and bool(by_id[r["steps"][-1]]["heat"])} for r in data["routes"]]
+    """The pattern of each route of a built map (see `routes.pattern_rows`)."""
+    return routes_mod.pattern_rows(data["routes"], data["steps"])
 
 
 def _step_panels(data) -> dict:

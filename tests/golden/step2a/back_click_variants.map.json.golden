@@ -1,0 +1,574 @@
+{
+ "app": "app.test",
+ "blast": {
+  "autonomous crawl": {
+   "db:redis@v:6379": {
+    "touched": 2,
+    "unknown": 0,
+    "untouched": 0
+   },
+   "service:cart": {
+    "touched": 2,
+    "unknown": 0,
+    "untouched": 0
+   },
+   "service:flagd": {
+    "touched": 2,
+    "unknown": 0,
+    "untouched": 0
+   },
+   "service:frontend": {
+    "touched": 2,
+    "unknown": 0,
+    "untouched": 0
+   }
+  }
+ },
+ "call_users": {
+  "GET /api/cart": 2
+ },
+ "components": [
+  {
+   "critical": false,
+   "entry": [],
+   "id": "db:redis@v:6379",
+   "kind": "db",
+   "steps": [
+    "s0",
+    "s1"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "service:cart",
+   "kind": "service",
+   "steps": [
+    "s0",
+    "s1"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "service:flagd",
+   "kind": "service",
+   "steps": [
+    "s0",
+    "s1"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "service:frontend",
+   "kind": "service",
+   "steps": [
+    "s0",
+    "s1"
+   ],
+   "tier": ""
+  }
+ ],
+ "critical": {
+  "business": [],
+  "entry": [],
+  "every": []
+ },
+ "experiments": [],
+ "findings": [
+  "No production numbers were given: which action is the most frequent is unknown.",
+  "No fault test was run."
+ ],
+ "findings_arch": [],
+ "findings_routes": [
+  "No production numbers were given: which action is the most frequent is unknown.",
+  "No fault test was run."
+ ],
+ "flow_steps": {
+  "('autonomous crawl', 1)": [
+   "s0",
+   "s0",
+   "s1"
+  ],
+  "('autonomous crawl', 2)": [
+   "s0",
+   "s1"
+  ]
+ },
+ "groups": [],
+ "inputs": {
+  "runs": [
+   {
+    "flows": 2,
+    "kind": "autonomous crawl",
+    "label": "autonomous crawl",
+    "project": "p",
+    "run_id": "",
+    "started_at": ""
+   }
+  ],
+  "steps": 2,
+  "traffic_files": []
+ },
+ "levels": 0,
+ "lit": {
+  "db:redis@v:6379": {
+   "comps": [
+    "db:redis@v:6379",
+    "service:cart"
+   ],
+   "steps": [
+    "s0",
+    "s1"
+   ]
+  },
+  "service:cart": {
+   "comps": [
+    "db:redis@v:6379",
+    "service:cart"
+   ],
+   "steps": [
+    "s0",
+    "s1"
+   ]
+  },
+  "service:flagd": {
+   "comps": [
+    "service:flagd"
+   ],
+   "steps": [
+    "s0",
+    "s1"
+   ]
+  },
+  "service:frontend": {
+   "comps": [
+    "service:frontend"
+   ],
+   "steps": [
+    "s0",
+    "s1"
+   ]
+  }
+ },
+ "load": null,
+ "no_backend_data": 0,
+ "observed_steps": 2,
+ "pages": [
+  "https://app.test/"
+ ],
+ "pairs": [
+  [
+   "service:cart",
+   "db:redis@v:6379"
+  ]
+ ],
+ "panel": {
+  "db:redis@v:6379": {
+   "component": "db:redis@v:6379",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 0,
+   "observed": 2,
+   "reach": "",
+   "rows": [
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       1,
+       2
+      ]
+     },
+     "id": "s0",
+     "label": "Open \"Cart icon\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       1,
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Open \"Go to Shopping Cart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [
+    "service:cart"
+   ],
+   "uses": [],
+   "via": [],
+   "when": "in the period",
+   "why": []
+  },
+  "service:cart": {
+   "component": "service:cart",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 0,
+   "observed": 2,
+   "reach": "",
+   "rows": [
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       1,
+       2
+      ]
+     },
+     "id": "s0",
+     "label": "Open \"Cart icon\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       1,
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Open \"Go to Shopping Cart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [],
+   "uses": [
+    "db:redis@v:6379"
+   ],
+   "via": [],
+   "when": "in the period",
+   "why": []
+  },
+  "service:flagd": {
+   "component": "service:flagd",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 0,
+   "observed": 2,
+   "reach": "",
+   "rows": [
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       1,
+       2
+      ]
+     },
+     "id": "s0",
+     "label": "Open \"Cart icon\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       1,
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Open \"Go to Shopping Cart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in the period",
+   "why": []
+  },
+  "service:frontend": {
+   "component": "service:frontend",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 0,
+   "observed": 2,
+   "reach": "",
+   "rows": [
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       1,
+       2
+      ]
+     },
+     "id": "s0",
+     "label": "Open \"Cart icon\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       1,
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Open \"Go to Shopping Cart\"",
+     "number": "",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in the period",
+   "why": []
+  }
+ },
+ "route_counts": {
+  "blocked_flows": 0,
+  "crawler": 1,
+  "folded": 0,
+  "scenario": 0,
+  "total": 1
+ },
+ "routes": [
+  {
+   "actions": [
+    {
+     "label": "Click Cart icon",
+     "number": ""
+    },
+    {
+     "label": "Click Go to Shopping Cart",
+     "number": ""
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "autonomous crawl": [
+     1,
+     2
+    ]
+   },
+   "home": true,
+   "id": "r0",
+   "kind": "crawler",
+   "lit": {
+    "comps": [
+     "db:redis@v:6379",
+     "service:cart",
+     "service:flagd",
+     "service:frontend"
+    ],
+    "steps": [
+     "s0",
+     "s1"
+    ]
+   },
+   "origin": "found by the crawler. 2 variants of this route, which differ only in clicks that return to an earlier state, are shown as one",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s0",
+    "s1"
+   ],
+   "text": "Home → Click Cart icon → Click Go to Shopping Cart",
+   "toggled_back": 1,
+   "variants": 2
+  }
+ ],
+ "routes_note": "how often a whole route is taken is unknown (needs session data: `flowscout traffic --kinds sessions --routes-from`)",
+ "runs": [
+  {
+   "built_by": {},
+   "flows": 2,
+   "heat": null,
+   "kind": "autonomous crawl",
+   "label": "autonomous crawl",
+   "otel_status": "not run",
+   "project": "p",
+   "run_id": "",
+   "started_at": ""
+  }
+ ],
+ "same_count": {},
+ "shared_calls": [],
+ "shares": {},
+ "start_url": "https://app.test/",
+ "steps": [
+  {
+   "calls": [
+    "GET /api/cart"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "db:redis@v:6379",
+    "service:cart",
+    "service:flagd",
+    "service:frontend"
+   ],
+   "flows": {
+    "autonomous crawl": [
+     1,
+     2
+    ]
+   },
+   "full_label": "Open \"Cart icon\"",
+   "heat": null,
+   "id": "s0",
+   "label": "Open \"Cart icon\"",
+   "number": "",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [
+    [
+     "service:cart",
+     "db:redis@v:6379"
+    ]
+   ],
+   "requests": [
+    {
+     "call": "GET /api/cart",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 2
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Reads cart (page data). The traffic file has no count for these reads; the step has no count of its own."
+  },
+  {
+   "calls": [
+    "GET /api/cart"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "db:redis@v:6379",
+    "service:cart",
+    "service:flagd",
+    "service:frontend"
+   ],
+   "flows": {
+    "autonomous crawl": [
+     1,
+     2
+    ]
+   },
+   "full_label": "Open \"Go to Shopping Cart\"",
+   "heat": null,
+   "id": "s1",
+   "label": "Open \"Go to Shopping Cart\"",
+   "number": "",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [
+    [
+     "service:cart",
+     "db:redis@v:6379"
+    ]
+   ],
+   "requests": [
+    {
+     "call": "GET /api/cart",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 2
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Reads cart (page data). The traffic file has no count for these reads; the step has no count of its own."
+  }
+ ],
+ "verify": [],
+ "when": "in the period"
+}

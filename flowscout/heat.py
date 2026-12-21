@@ -66,6 +66,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from .api_calls import PLACEHOLDER, _is_identifier_segment, normalize_api_path
+from .keys import page_of, step_key
 
 FORMAT = "flowscout-heat/1"
 DEFAULT_HOT_QUANTILE = 0.75
@@ -505,7 +506,8 @@ def analyze(run, heat: HeatFile, ignore_routes=(), hot_quantile: float = DEFAULT
     def evaluate(s) -> dict:
         t = s["t"]
         calls = [(c.get("method", ""), c.get("path", "")) for c in (s["calls"] or []) if c.get("path")]
-        base = {"label": t.action_label, "flows": sorted(s["flows"])}
+        base = {"label": t.action_label, "flows": sorted(s["flows"]),
+                "step_key": step_key(page_of(run, t.from_fp), t.action_norm_signature)}
         if calls:
             # Most specific call: the step's own over the page's; among its own, one the file has (a number
             # exists for it); then a mutating one over a read, the one fewest steps share, more literal segments.
