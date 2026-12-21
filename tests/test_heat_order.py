@@ -138,8 +138,12 @@ def generate(tmp_path, run, name="out", **kw):
     return summary, {f: (out / f).read_text(encoding="utf-8") for f in ("drafts.md", "drafts.csv", "test_flowscout_drafts.py")}
 
 
-def md_ids(text):
-    return re.findall(r"^## (TC-DRAFT-\d+):", text, re.M)
+def md_titles(text):
+    return re.findall(r"^## (Do thing \d+)$", text, re.M)
+
+
+def md_keys(text):
+    return dict(zip(md_titles(text), re.findall(r"^\*\*Flow key:\*\* `([^`]+)`", text, re.M)))
 
 
 def test_without_heat_the_three_files_are_what_they_were(tmp_path):
@@ -155,15 +159,13 @@ def test_order_crawl_is_the_same_as_no_heat_whatever_the_run_holds(tmp_path):
     assert crawl == plain and summary["order"] is None
 
 
-def test_with_heat_the_drafts_are_listed_by_traffic_and_keep_their_crawl_order_numbers(tmp_path):
+def test_with_heat_the_drafts_are_listed_by_traffic_and_keep_their_keys(tmp_path):
     _, plain = generate(tmp_path, build_run(), "a")
     summary, hot = generate(tmp_path, build_run(heat_doc(ROWS, ["the counts are sampled"])), "b")
-    assert md_ids(plain["drafts.md"]) == ["TC-DRAFT-2", "TC-DRAFT-3", "TC-DRAFT-4", "TC-DRAFT-5", "TC-DRAFT-6"]
-    # flows 2, 4, 1 first (TC-DRAFT-3, -5, -2), then 3 and 5 in crawl order (-4, -6); flow 9 is not worth a test
-    assert md_ids(hot["drafts.md"]) == ["TC-DRAFT-3", "TC-DRAFT-5", "TC-DRAFT-2", "TC-DRAFT-4", "TC-DRAFT-6"]
-    for title in ("Do thing 1", "Do thing 2", "Do thing 3", "Do thing 4", "Do thing 5"):    # each id still names its own flow
-        assert re.search(rf"## (TC-DRAFT-\d+): {title}\n", plain["drafts.md"]).group(1) == \
-            re.search(rf"## (TC-DRAFT-\d+): {title}\n", hot["drafts.md"]).group(1)
+    assert md_titles(plain["drafts.md"]) == [f"Do thing {i}" for i in (1, 2, 3, 4, 5)]
+    # flows 2, 4, 1 first, then 3 and 5 in crawl order; flow 9 is not worth a test
+    assert md_titles(hot["drafts.md"]) == [f"Do thing {i}" for i in (2, 4, 1, 3, 5)]
+    assert md_keys(plain["drafts.md"]) == md_keys(hot["drafts.md"]) and len(set(md_keys(hot["drafts.md"]).values())) == 5
     assert summary["order"]["ranked"] == 3 and summary["order"]["of"] == 6
 
 
@@ -171,7 +173,7 @@ def test_the_markdown_says_the_order_the_source_the_warning_and_the_weak_wording
     _, hot = generate(tmp_path, build_run(heat_doc(ROWS, ["the counts are sampled"])))
     md = hot["drafts.md"]
     assert "**Order:** ordered by production traffic from traffic.json (2026-12-01T00:00:00Z to 2026-12-02T00:00:00Z)" in md
-    assert "not in numeric order" in md and "Traffic file warning: the counts are sampled" in md
+    assert "numeric order" not in md and "Traffic file warning: the counts are sampled" in md
     sections = md.split("\n## ")[1:]
     assert len(sections) == 5
     for sec in sections[:3]:
@@ -183,29 +185,32 @@ def test_the_markdown_says_the_order_the_source_the_warning_and_the_weak_wording
 def test_the_csv_gets_two_columns_filled_only_where_there_is_a_count(tmp_path):
     _, hot = generate(tmp_path, build_run(heat_doc(ROWS)))
     rows = [r for r in csv.reader(io.StringIO(hot["drafts.csv"])) if r]      # (a blank row between lines: Windows writes CR CR LF)
-    assert rows[0] == ["id", "title", "steps", "prod_count", "prod_rank"]
-    assert [(r[0], r[3], r[4]) for r in rows[1:]] == [("TC-DRAFT-3", "500", "1"), ("TC-DRAFT-5", "70", "2"),
-                                                       ("TC-DRAFT-2", "10", "3"), ("TC-DRAFT-4", "", ""), ("TC-DRAFT-6", "", "")]
+    assert rows[0] == ["title", "steps", "FlowScout flow", "prod_count", "prod_rank"]
+    assert [(r[0], r[3], r[4]) for r in rows[1:]] == [("Do thing 2", "500", "1"), ("Do thing 4", "70", "2"),
+                                                       ("Do thing 1", "10", "3"), ("Do thing 3", "", ""), ("Do thing 5", "", "")]
 
 
 def test_the_pytest_file_follows_the_same_order_and_comments_each_count(tmp_path):
     _, plain = generate(tmp_path, build_run(), "a")
     _, hot = generate(tmp_path, build_run(heat_doc(ROWS)), "b")
     names = lambda t: re.findall(r"^def (test_\w+)\(", t, re.M)
-    assert names(plain["test_flowscout_drafts.py"]) == [f"test_tc_draft_{i}" for i in (1, 2, 3, 4, 5)]
-    assert names(hot["test_flowscout_drafts.py"]) == [f"test_tc_draft_{i}" for i in (2, 4, 1, 3, 5)]
+    assert [n.rsplit("_", 3)[-3:] for n in names(plain["test_flowscout_drafts.py"])] == [["do", "thing", str(i)] for i in (1, 2, 3, 4, 5)]
+    assert [n.rsplit("_", 3)[-3:] for n in names(hot["test_flowscout_drafts.py"])] == [["do", "thing", str(i)] for i in (2, 4, 1, 3, 5)]
     py = hot["test_flowscout_drafts.py"]
     assert "# Order: ordered by production traffic from traffic.json" in py
     assert py.count("# production: ") == 5 and py.count("weak estimate") == 3 + 1       # three counts, plus the order line
     compile(py, "drafts", "exec")                                                      # still a Python file
 
 
-def test_numbering_quirk_that_is_older_than_this_step_is_untouched(tmp_path):
-    """drafts.md and drafts.csv number by position among ALL selected flows (a flow not worth a test still takes a
-    number), the pytest file by position among the test-worthy ones, so the two disagree whenever a not-worthy flow
-    comes first. Found while writing step 1; not changed here (it would change every existing output); in ROADMAP."""
+def test_a_flow_has_the_same_key_in_the_markdown_and_the_pytest_file_whatever_is_not_worth_a_test(tmp_path):
+    """The numbering that used to disagree between the files (found in step 1) is gone: each file names a flow by its
+    key. Flow 9 is not worth a test and is only in neither; the other five are in both."""
     _, files = generate(tmp_path, build_run())
-    assert md_ids(files["drafts.md"])[0] == "TC-DRAFT-2" and "def test_tc_draft_1(" in files["test_flowscout_drafts.py"]
+    keys = md_keys(files["drafts.md"])
+    py = files["test_flowscout_drafts.py"]
+    for title, key in keys.items():
+        slug = title.lower().replace(" ", "_")
+        assert f"def test_{key.replace('.', '_')}_{slug}(page: Page):" in py and f"Flow key: {key}" in py
 
 
 def test_only_the_flows_handed_in_are_drafted_however_hot_the_rest_are(tmp_path):
@@ -214,13 +219,13 @@ def test_only_the_flows_handed_in_are_drafted_however_hot_the_rest_are(tmp_path)
     codegen.generate(run, [f for f in run.flows if f.id in (1, 3)], out)
     md = (out / "drafts.md").read_text(encoding="utf-8")
     assert "Do thing 1" in md and "Do thing 3" in md and "Do thing 2" not in md and "Do thing 4" not in md
-    assert md_ids(md) == ["TC-DRAFT-1", "TC-DRAFT-2"]            # 1 is counted, 3 is not; ids are positions in what was handed in
+    assert md_titles(md) == ["Do thing 1", "Do thing 3"]
 
 
 def test_a_traffic_file_that_names_flows_the_run_does_not_have_does_not_break_codegen(tmp_path):
     run = build_run(heat_doc([row(77, 5, rank=1), row(2, 1, rank=2)]))
     _, files = generate(tmp_path, run)
-    assert md_ids(files["drafts.md"])[0] == "TC-DRAFT-3"
+    assert md_titles(files["drafts.md"])[0] == "Do thing 2"
 
 
 def test_the_cli_prints_the_order_line_or_says_crawl_order(tmp_path, capsys):
@@ -231,11 +236,11 @@ def test_the_cli_prints_the_order_line_or_says_crawl_order(tmp_path, capsys):
     main(["codegen", "--run", str(d), "--out", str(tmp_path / "o1")])
     err = capsys.readouterr().err
     assert "codegen: ordered by production traffic from traffic.json" in err and "traffic file warning: the counts are sampled" in err
-    assert md_ids((tmp_path / "o1" / "drafts.md").read_text(encoding="utf-8"))[0] == "TC-DRAFT-3"
+    assert md_titles((tmp_path / "o1" / "drafts.md").read_text(encoding="utf-8"))[0] == "Do thing 2"
     main(["codegen", "--run", str(d), "--out", str(tmp_path / "o2"), "--order", "crawl"])
     err = capsys.readouterr().err
     assert "crawl order (--order crawl)" in err and "ordered by production" not in err
-    assert md_ids((tmp_path / "o2" / "drafts.md").read_text(encoding="utf-8"))[0] == "TC-DRAFT-2"
+    assert md_titles((tmp_path / "o2" / "drafts.md").read_text(encoding="utf-8"))[0] == "Do thing 1"
     (d / "flows.json").write_text(json.dumps(build_run().to_json()), encoding="utf-8")
     main(["codegen", "--run", str(d), "--out", str(tmp_path / "o3")])
     err = capsys.readouterr().err

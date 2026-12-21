@@ -13,7 +13,7 @@ from . import urlscrub
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from .identity import flow_identity
 from .models import Flow, FlowStatus, RunResult
-from .playwright_codegen import PYTEST_IMPORTS, render_pytest
+from .playwright_codegen import PYTEST_IMPORTS, render_pytest, pytest_name
 from .shared_steps import split_flows
 from .tcms import load_tcms_csv
 from .testcase_draft import build_drafts, render_csv, render_markdown
@@ -55,11 +55,11 @@ def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: flo
     return flows, note
 
 
-def generate(run: RunResult, flows: list[Flow], out_dir: Path, id_prefix: str = "TC-DRAFT", order: str = "heat") -> dict:
+def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "heat") -> dict:
     """Writes drafts.md, drafts.csv, test_flowscout_drafts.py into
     out_dir. Returns a summary dict for CLI/log output.
 
-    `flows` come in crawl order and the draft numbers are the crawl-order numbers, always. When the run has
+    `flows` come in crawl order; a draft is named by its flow key (keys.flow_key), the same in all three files. When the run has
     `production_heat` and `order` is "heat" (the default; "crawl" opts out) only the ORDER the drafts are written in
     changes: the ones whose flow has a ranked count first (heat.order_flows). Without heat the three files are exactly
     what they always were."""
@@ -68,7 +68,8 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, id_prefix: str = 
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    cases = build_drafts(splits, run, id_prefix=id_prefix)
+    cases = build_drafts(splits, run)
+    case_of = {c.flow_id: c for c in cases}
     ordered, records = heat.order_flows(run, flows) if order == "heat" else (list(flows), {})
     summary = heat.order_summary(run, records)
     if summary:
@@ -83,9 +84,17 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, id_prefix: str = 
     (out_dir / "drafts.csv").write_text(written(render_csv(cases, records or None)), encoding="utf-8")
 
     fragile_count = 0
-    func_bodies = []                                  # (flow id, source), numbered in crawl order
-    for i, s in enumerate(worthy, start=1):
-        src, fragile = render_pytest(f"{id_prefix}-{i}", s, prefix, run)
+    func_bodies = []                                  # (flow id, source), in crawl order
+    used: set[str] = set()
+    for s in worthy:
+        c = case_of[s.flow.id]
+        name = base = pytest_name(c.key, c.title)
+        n = 1
+        while name in used:                           # the key is unique, so this is a safety net, not a routine
+            n += 1
+            name = f"{base}_{n}"
+        used.add(name)
+        src, fragile = render_pytest(c.key, c.title, s, prefix, run, func_name=name)
         fragile_count += int(fragile)
         if summary:
             src = f"# {heat.record_text(records.get(s.flow.id))}\n" + src

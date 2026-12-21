@@ -1,7 +1,8 @@
 """Flow -> human-readable test-case draft: Markdown for a person to read
-and fill in, plus a TCMS-importable CSV (same id/title/steps shape
-tcms.py already reads, so a draft can round-trip back into gap analysis
-next time).
+and fill in, plus a TCMS-importable CSV (title and steps, the shape
+tcms.py reads). A draft is named by its flow key (keys.flow_key), the same
+text in drafts.md, in the CSV's "FlowScout flow" column and in the pytest
+test name; nothing is numbered, a TCMS assigns its own ids on import.
 
 Design decision (see ROADMAP.md M4): never invents expected results.
 Behavioral checks ("the order total is $X") are genuinely unknowable
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 
 from .fingerprint import human_page_label
 from .identity import flow_identity
+from .keys import flow_key
 from .models import RunResult
 from .shared_steps import FlowSplit
 
@@ -30,9 +32,12 @@ def _short_label(label: str) -> str:
     return label.split(" (")[0].strip()
 
 
+CSV_KEY_COLUMN = "FlowScout flow"
+
+
 @dataclass
 class DraftCase:
-    draft_id: str
+    key: str                   # keys.flow_key: `<identity>.<path hash>`, the same in all three files
     title: str
     identity: str
     end_page: str
@@ -42,9 +47,9 @@ class DraftCase:
     production: str = ""       # one line about production traffic; empty when the run has none or the order is crawl
 
 
-def build_drafts(splits: list[FlowSplit], run: RunResult, id_prefix: str = "TC-DRAFT") -> list[DraftCase]:
+def build_drafts(splits: list[FlowSplit], run: RunResult) -> list[DraftCase]:
     cases = []
-    for i, s in enumerate(splits, start=1):
+    for s in splits:
         if not s.test_worthy:
             continue
         end_state = run.states.get(s.flow.end_state_fp)
@@ -55,7 +60,7 @@ def build_drafts(splits: list[FlowSplit], run: RunResult, id_prefix: str = "TC-D
         title_bits = [_short_label(t.action_label) for t in s.remainder if t.risk.value == "mutating" or t.is_choice]
         title = " -> ".join(title_bits) or _short_label(s.remainder[-1].action_label)
         cases.append(DraftCase(
-            draft_id=f"{id_prefix}-{i}",
+            key=flow_key(s.flow, run.states, getattr(run, "masker", None)),
             title=title,
             identity=flow_identity(s.flow, run.states, getattr(run, "masker", None)),
             end_page=end_page,
@@ -70,7 +75,7 @@ def render_markdown(cases: list[DraftCase], prefix_steps: list, run: RunResult, 
                     order_warnings: list[str] | None = None) -> str:
     lines = [f"# Test case drafts — {run.project}", "", f"Source: FlowScout run, `{run.start_url}`.", ""]
     if order_note:
-        lines += [f"**Order:** {order_note}. Draft numbers are crawl-order numbers, so this file is not in numeric order.", ""]
+        lines += [f"**Order:** {order_note}.", ""]
         lines += [f"_Traffic file warning: {w}_" for w in order_warnings or []] + ([""] if order_warnings else [])
 
     if prefix_steps:
@@ -85,9 +90,10 @@ def render_markdown(cases: list[DraftCase], prefix_steps: list, run: RunResult, 
 
     for c in cases:
         lines += [
-            f"## {c.draft_id}: {c.title}",
+            f"## {c.title}",
             "",
-            f"**Flow identity:** `{c.identity}` — use with `flowscout confirm --identity {c.identity} --tcms-id ...`",
+            f"**Flow key:** `{c.key}` — the part before the dot is the identity: "
+            f"`flowscout confirm --identity {c.identity} --tcms-id ...`",
             "",
             *([c.production, ""] if c.production else []),
             "| # | Step | Expected result |",
@@ -104,14 +110,14 @@ def render_markdown(cases: list[DraftCase], prefix_steps: list, run: RunResult, 
 
 
 def render_csv(cases: list[DraftCase], records: dict | None = None) -> str:
-    """`records` (heat.order_flows) adds two columns, prod_count and prod_rank, empty where a flow has no count; without
-    it the file is exactly what it was."""
+    """Columns: title, steps, "FlowScout flow" (the flow key: informational, nothing reads it back; tcms.py does not
+    know the column). `records` (heat.order_flows) adds prod_count and prod_rank, empty where a flow has no count."""
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["id", "title", "steps"] + (["prod_count", "prod_rank"] if records else []))
+    writer.writerow(["title", "steps", CSV_KEY_COLUMN] + (["prod_count", "prod_rank"] if records else []))
     for c in cases:
         steps_text = "\n".join(f"{i}. {s}\n   Expected result: " for i, s in enumerate(c.steps, start=1))
         rec = (records or {}).get(c.flow_id) or {}
-        writer.writerow([c.draft_id, c.title, steps_text] + (
+        writer.writerow([c.title, steps_text, c.key] + (
             [rec.get("count"), rec.get("rank")] if records else []))      # None (no count) is written as empty
     return buf.getvalue()

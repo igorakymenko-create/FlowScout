@@ -1,11 +1,11 @@
-id,title,steps
-TC-DRAFT-2,Do thing 1,"1. Do thing 1
-   Expected result: "
-TC-DRAFT-3,Do thing 2,"1. Do thing 2
-   Expected result: "
-TC-DRAFT-4,Do thing 3,"1. Do thing 3
-   Expected result: "
-TC-DRAFT-5,Do thing 4,"1. Do thing 4
-   Expected result: "
-TC-DRAFT-6,Do thing 5,"1. Do thing 5
-   Expected result: "
+title,steps,FlowScout flow
+Do thing 1,"1. Do thing 1
+   Expected result: ",d52f0b6b70e1ba77.3b46ac
+Do thing 2,"1. Do thing 2
+   Expected result: ",a98d55037252418e.5659ea
+Do thing 3,"1. Do thing 3
+   Expected result: ",ef7af42315205a7a.833064
+Do thing 4,"1. Do thing 4
+   Expected result: ",942387b8d7c49fa3.e1d5dc
+Do thing 5,"1. Do thing 5
+   Expected result: ",047cd51f090f660a.cca229

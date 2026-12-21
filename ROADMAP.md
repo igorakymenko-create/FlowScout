@@ -11451,3 +11451,21 @@ The reviewer accepted the revised 2b and said "continue with 2a". The questions 
 2. **One locale switcher click needed a second press** (the first time in these checks): `https://amfit.net/en` to ru, first press 227 ms after the page started loading, second at 962 ms, the URL changed 296 ms after the second press; the others needed none (`click_ms` 323, 335, 286); the check itself: 9 pages x other locales, 4 switcher clicks, 0 failed, 0 warnings. The crawler printed its own WARNING for it, as it is built to. It is the behaviour the second-press logic exists for (a visitor who clicks early sees the same), not a failure; if the 227 ms is a slow page on that day or a change of the crawler's timing is not known from one run.
 
 Fourth entry added to `verified_builds.json` (with these two facts in its `site_health`); `--check` says "verified for the-internet, saucedemo, amfit".
+
+### Step 2b done: drafts named by the flow key, no numbers (2026-12-21, branch `step2b-draft-keys`)
+
+Built as the revised 2b says; the reviewer's decisions are the spec (no References logic, `gap_analysis` and `tcms.py` unchanged, `FlowScout flow` informational and never read back).
+
+**What changed.**
+- `testcase_draft.DraftCase` has `key` (from `keys.flow_key`) instead of `draft_id`; `build_drafts` no longer numbers. `drafts.md`: `## <title>`, then `**Flow key:** <key>` and how to pin by its identity part. The "draft numbers are crawl-order numbers" sentence in the order note is gone.
+- `drafts.csv`: columns `title, steps, FlowScout flow` (+ `prod_count, prod_rank` with heat); no id column.
+- `playwright_codegen.pytest_name(key, title)`: `test_<identity>_<suffix>_<slug of the title, at most 40 characters, "flow" if nothing is left>`; `codegen.generate` adds `_2`, `_3` if a name ever repeats (the key is unique, so this is a safety net). The docstring names the key.
+- `--id-prefix` is removed from `codegen` (argparse now rejects it: a script that passed it breaks, as the design said) and from `generate`, `build_drafts`, `render_pytest`.
+- The old numbering disagreement between `drafts.md`/CSV and the pytest file (found in step 1) is gone with the numbers; the test that pinned it is replaced by one that checks the same key in the Markdown and the pytest file.
+- Step 1 heat ordering is unchanged. `gap_analysis.py` and `tcms.py` are untouched; a test shows a CSV with the key column reads back exactly as one without it, and an old `id,title,steps` CSV reads as before.
+
+**Goldens changed on purpose:** `tests/golden/step1/drafts.md.golden`, `drafts.csv.golden`, `test_flowscout_drafts.py.golden` were regenerated from the new code (they pinned `TC-DRAFT-N`); `gap_section.html.golden` is untouched. `tests/test_heat_order.py` expectations were rewritten from ids to titles and keys.
+
+**Tests:** `tests/test_draft_keys.py`, 13. Mutants tried, 14, all killed: id column written again, CSV key = identity only, `TC-DRAFT` back in the heading, Markdown key = identity only, a renamed CSV column, pytest name from the title only, without the suffix, empty slug fallback gone, slug not cut, key missing from the docstring, the repeated-name guard removed, the guard's result not used, `--id-prefix` accepted again, the key column read by the TCMS loader.
+
+**For the post-merge rule:** `cli.py` is crawler side, so the crawl hash will move at the merge although no crawl step changed; one `--state-readonly` run per project is due and a fifth `verified_builds.json` entry.
