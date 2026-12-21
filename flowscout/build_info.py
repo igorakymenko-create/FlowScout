@@ -8,9 +8,12 @@ dedup or detection rule.
 """
 from __future__ import annotations
 
+import argparse
 import functools
 import hashlib
+import json
 import subprocess
+import sys
 from importlib import metadata
 from pathlib import Path
 from typing import NamedTuple
@@ -23,6 +26,15 @@ _EXCLUDED_DIRS = {"__pycache__"}
 _EXCLUDED_SUFFIXES = {".pyc", ".pyo"}
 _EXCLUDED_PATHS = {"web/__main__.py"}
 _EXCLUDED_PREFIXES = ("web/static/",)
+
+# The VIEW modules: they turn a finished run into something to read (the map, the report, generated tests) and decide
+# nothing a crawl, a baseline or a detection records. `crawl_hash()` leaves exactly these out, so a change to a map or a
+# report does not make a baseline "another FlowScout". The rule errs to the safe side: a module that is not named here is
+# crawler by default (a new module raises the check until someone proves it a view). `tests/test_build_hash.py` keeps the
+# list honest: no decision module may import one of these, and every name must be a real file.
+VIEW_MODULES = frozenset({"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py", "codegen.py",
+                          "testcase_draft.py", "playwright_codegen.py"})
+VERIFIED_FILE = "verified_builds.json"
 
 
 def version() -> str:
@@ -43,7 +55,9 @@ def _package_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
-def _code_files(root: Path) -> list[tuple[str, Path]]:
+def _code_files(root: Path, crawl: bool = False) -> list[tuple[str, Path]]:
+    """Every file that is part of the hash; with `crawl` the view modules are left out as well. Data files (a JS helper,
+    a template) are not views: they stay in the crawl hash unless they are in the excluded list above."""
     found = []
     for path in root.rglob("*"):
         if not path.is_file():
@@ -54,16 +68,18 @@ def _code_files(root: Path) -> list[tuple[str, Path]]:
         posix = rel.as_posix()                        # "/" on every OS: a "\" would give Windows another hash
         if posix in _EXCLUDED_PATHS or posix.startswith(_EXCLUDED_PREFIXES):
             continue
+        if crawl and posix in VIEW_MODULES:
+            continue
         found.append((posix, path))
     return sorted(found)
 
 
-def hash_code(root: Path) -> str:
+def hash_code(root: Path, crawl: bool = False) -> str:
     """sha256 over (relative path, content) of every file of the package, sorted by path. Line endings are
     normalised (CRLF -> LF) so a Windows and a Linux checkout of the same code agree; uncommitted changes are in it,
-    git is not needed."""
+    git is not needed. With `crawl`, the view modules are left out (the crawler side only)."""
     digest = hashlib.sha256()
-    for posix, path in _code_files(root):
+    for posix, path in _code_files(root, crawl):
         digest.update(posix.encode("utf-8") + b"\0")
         digest.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
     return digest.hexdigest()
@@ -74,6 +90,16 @@ def code_hash() -> str:
     """The hash of the code this process runs (computed once: the process runs what it loaded)."""
     try:
         return hash_code(_package_dir())
+    except OSError:
+        return ""
+
+
+@functools.lru_cache(maxsize=1)
+def crawl_hash() -> str:
+    """The hash of the crawler side: the package without the view modules. This is what decides whether a run, a
+    baseline or a verification was made by "another FlowScout"; `code_hash()` stays as the whole package."""
+    try:
+        return hash_code(_package_dir(), crawl=True)
     except OSError:
         return ""
 
@@ -101,7 +127,7 @@ def describe(browser_version: str = "") -> dict:
     """`browser_version` is what the browser the run used says (`browser.version`): only whoever launched it knows,
     so it is passed in, never kept here."""
     return {"version": version(), **git_commit(), "code_hash": code_hash(),
-            "playwright_version": playwright_version(), "browser_version": browser_version or ""}
+            "crawl_hash": crawl_hash(), "playwright_version": playwright_version(), "browser_version": browser_version or ""}
 
 
 def label(info: dict | None) -> str:
@@ -111,7 +137,10 @@ def label(info: dict | None) -> str:
         return "an unknown, older FlowScout (it did not record which)"
     text = " @ ".join(x for x in (info.get("version"), info.get("commit")) if x)
     if info.get("code_hash"):
-        text += f" (code {info['code_hash'][:12]})" if text else f"code {info['code_hash'][:12]}"
+        seg = f"code {info['code_hash'][:12]}"
+        if info.get("crawl_hash"):
+            seg += f", crawler {info['crawl_hash'][:12]}"
+        text += f" ({seg})" if text else seg
         if not info.get("commit"):
             text += ", commit unknown"
     return text + (" with uncommitted changes" if info.get("dirty") else "")
@@ -144,12 +173,90 @@ def compare(a: dict | None, b: dict | None) -> Comparison:
     if not a or not b or not (a.get("version") or a.get("commit") or a.get("code_hash")):
         return Comparison(True, False, True)
     browser = any(a.get(k) and b.get(k) and a[k] != b[k] for k in ("playwright_version", "browser_version"))
-    if a.get("code_hash") and b.get("code_hash"):
+    if a.get("crawl_hash") and b.get("crawl_hash"):                  # both new records: only the crawler side counts
+        return Comparison(a["crawl_hash"] != b["crawl_hash"], browser, False)
+    if a.get("code_hash") and b.get("code_hash"):                    # an older record on a side: the whole code
         return Comparison(a["code_hash"] != b["code_hash"], browser, False)
     code = (a.get("version") or "") != (b.get("version") or "") or bool(
         a.get("commit") and b.get("commit") and a["commit"] != b["commit"])
     return Comparison(code, browser, True)
 
 
+def compared_by(a: dict | None, b: dict | None) -> str:
+    """What `compare` decided the code by: "crawl" (both have the crawler hash), "code" (the whole hash), "commit"
+    (a side has no hash), "unknown" (a side recorded nothing). `older_record` says a mix of new and old, which is worth
+    saying to the reader; two old records are compared as they always were."""
+    if not a or not b or not (a.get("version") or a.get("commit") or a.get("code_hash")):
+        return "unknown"
+    if a.get("crawl_hash") and b.get("crawl_hash"):
+        return "crawl"
+    if a.get("code_hash") and b.get("code_hash"):
+        return "code"
+    return "commit"
+
+
+def older_record(a: dict | None, b: dict | None) -> bool:
+    """Exactly one side has the crawler hash: it was compared by the whole code, which can say "different" for a
+    change in a view module that the crawler does not feel."""
+    return bool(a and b and bool(a.get("crawl_hash")) != bool(b.get("crawl_hash")) and a.get("code_hash")
+                and b.get("code_hash"))
+
+
 def differs(a: dict | None, b: dict | None) -> bool:
     return compare(a, b).any
+
+
+# ------------------------------------------------------------------------------------------------ verified builds
+def verified_path(root: Path | None = None) -> Path:
+    return (root or _package_dir().parent) / VERIFIED_FILE
+
+
+def load_verified(path: Path | None = None) -> list[dict]:
+    path = path or verified_path()
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    entries = doc.get("entries") if isinstance(doc, dict) else None
+    return [e for e in entries or [] if isinstance(e, dict) and e.get("crawl_hash")]
+
+
+def check_verified(current: str, entries: list[dict], projects: list[str] | None = None) -> tuple[bool, str]:
+    """(ok, text). ok when the crawler hash `current` has an entry that covers every asked project (all of the entry's
+    projects when none is asked). The text says what to do otherwise: that is the post-merge rule, as a command."""
+    if not current:
+        return False, "this FlowScout has no crawler hash (the package folder could not be read)"
+    hit = [e for e in entries if e.get("crawl_hash") == current]
+    if not hit:
+        known = ", ".join(sorted({e["crawl_hash"][:12] for e in entries})) or "none"
+        return False, (f"crawl hash {current[:12]} differs from every verified one ({known}): make one --state-readonly "
+                       f"verification run per project from a clean worktree of this commit, then add it to "
+                       f"{VERIFIED_FILE}")
+    entry = hit[-1]
+    covered = entry.get("projects") or {}
+    missing = [p for p in projects or [] if p not in covered]
+    if missing:
+        return False, (f"crawl hash {current[:12]} is verified, but not for: {', '.join(missing)} (verified for: "
+                       f"{', '.join(covered) or 'no project'}): one --state-readonly run for each of them")
+    return True, (f"crawl hash {current[:12]} is verified for: {', '.join(covered)} (commit {entry.get('commit', '?')}, "
+                  f"{entry.get('date', '?')}): no run needed")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m flowscout.build_info",
+                                 description="Which FlowScout this is, and whether its crawler side is verified.")
+    ap.add_argument("--check", action="store_true",
+                    help=f"compare this crawler hash with {VERIFIED_FILE}; exit 0 verified, 1 not")
+    ap.add_argument("--project", action="append", default=[], help="with --check: a project that must be covered")
+    ap.add_argument("--file", help=f"with --check: another file than {VERIFIED_FILE} at the repository root")
+    args = ap.parse_args(argv)
+    if not args.check:
+        print(label(describe()))
+        return 0
+    ok, text = check_verified(crawl_hash(), load_verified(Path(args.file) if args.file else None), args.project)
+    print(text)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

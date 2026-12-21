@@ -387,9 +387,13 @@ Two related behaviours: a run whose start page never loaded is reported as
 NOT COMPARED, is not recorded, and exits with code 3 (like an interrupted
 run); and when the previous recorded run was made by another FlowScout, change
 detection says so, because some of the differences may then come from the
-crawler and not from the application. "Another" means different CODE (a hash
-of the package's source files, `code_hash`, recorded next to the commit): a
-commit that only touches `ROADMAP.md` or `README.md` raises nothing. A
+crawler and not from the application. "Another" means different CODE of the
+crawler side (`crawl_hash`: a hash of the package's source files without the
+modules that only show a finished run: the map, the report, generated tests;
+the whole-package `code_hash` is recorded next to it): a commit that only
+touches `ROADMAP.md`, `README.md` or one of those view modules raises nothing.
+A record written before `crawl_hash` is compared by the whole `code_hash` and
+the note says "an older record, compared by the whole code". A
 different Playwright or browser version is reported on its own ("the browser
 differs"). The baseline's own build is kept apart (`baseline_built_by`, set by
 `state rebase` or by a project's first run) and named in a separate

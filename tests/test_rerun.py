@@ -215,7 +215,7 @@ def test_the_header_names_what_was_compared_against_and_how(tmp_path):
     assert out["reference"] == {"run": "ref-dir", "run_id": "ref1", "structure_sha256": blast.structure_hash(run)}
     assert out["blast"]["sha256"] == rerun.sha256_file(path) and out["blast"]["component"] == "service:payment"
     assert out["params"]["wait_ms"] == 4000 and out["params"]["include_mutating"] is True
-    assert set(out["params"]["flowscout"]) == {"version", "commit", "dirty", "code_hash", "playwright_version", "browser_version"}
+    assert set(out["params"]["flowscout"]) == {"version", "commit", "dirty", "code_hash", "crawl_hash", "playwright_version", "browser_version"}
     assert out["params"]["flowscout"]["browser_version"] == "136.0.7103.25"      # what the browser that ran it said
     assert out["started_at"] <= out["finished_at"] and out["run_status"] == "complete"
 

@@ -161,7 +161,7 @@ def _builder_note(prior, project_state_module, now: dict) -> str | None:
     path = project_state_module.state_path(prior.project, prior.variant)
     parts = []
     if cmp.code:
-        how = " (an older record, compared by commit)" if cmp.by_commit else ""
+        how = _how(last, now, cmp)
         parts.append(f"the previous recorded run was made by FlowScout {build_info.label(last)} and this run by "
                      f"{build_info.label(now)}{how}: the crawler itself may have changed between them, so some of "
                      f"the differences below can come from FlowScout, not from the application. To compare like "
@@ -174,11 +174,19 @@ def _builder_note(prior, project_state_module, now: dict) -> str | None:
     return " ".join(parts)
 
 
+def _how(a: dict, b: dict, cmp) -> str:
+    if cmp.by_commit:
+        return " (an older record, compared by commit)"
+    if build_info.older_record(a, b):
+        return " (an older record, compared by the whole code)"
+    return ""
+
+
 def _baseline_build_note(prior, now: dict) -> str | None:
     """Information, not a warning: the baseline itself was taken by a FlowScout whose code is not the one running."""
     base = prior.baseline_built_by
     cmp = build_info.compare(base, now)
     if not cmp.code:
         return None
-    how = " (an older record, compared by commit)" if cmp.by_commit else ""
+    how = _how(base, now, cmp)
     return f"the baseline was taken by FlowScout {build_info.label(base)}; this run by {build_info.label(now)}{how}."
