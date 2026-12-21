@@ -652,3 +652,66 @@ def _overlap_warnings(run, heat: HeatFile, known_runs) -> list[str]:
                            "excluded_windows does not cover it: FlowScout's own crawl traffic may be inside "
                            "the counts (exclude it when the file is made; counts cannot be corrected afterwards)")
     return out
+
+
+# --------------------------------------------- order at presentation (step 1 of the integration plan)
+
+WEAK = "calls of the flow's last step: a weak estimate of how often the flow is walked"
+
+
+def order_flows(run, flows) -> tuple[list, dict]:
+    """The flows in the order a reader should meet them, and one record per flow. Presentation only: no decision (gap,
+    identity, dedup, change detection) ever reads it. First the flows with a ranked count (confidence high or medium),
+    by count, highest first, ties in the order given; then every other flow in the order given, so nothing is hidden or
+    dropped. Without `production_heat` the flows come back as they were given and the records are empty: no heat, no
+    change. The count is the calls of the flow's LAST step (see `analyze`): not how often the flow is walked."""
+    flows = list(flows)
+    ph = getattr(run, "production_heat", None)
+    rows = {r["flow_id"]: r for r in ((ph or {}).get("flows") or []) if isinstance(r, dict) and "flow_id" in r}
+    if not ph or not rows:
+        return flows, {}
+    of_ranked = sum(1 for r in rows.values() if r.get("rank") is not None)
+    records, ranked, rest = {}, [], []
+    for i, f in enumerate(flows):
+        r = rows.get(f.id)
+        usable = bool(r) and r.get("rank") is not None and r.get("confidence") in ("high", "medium") \
+            and r.get("count") is not None
+        records[f.id] = ({"ranked": True, "count": r["count"], "rank": r["rank"], "hot": bool(r.get("hot")),
+                          "confidence": r["confidence"], "call": r.get("call", ""), "of_ranked": of_ranked, "note": r.get("note", "")}
+                         if usable else
+                         {"ranked": False, "count": None, "rank": None, "hot": False,
+                          "confidence": (r or {}).get("confidence", "none"), "call": (r or {}).get("call", ""),
+                          "of_ranked": of_ranked,
+                          "note": (r or {}).get("note") or "this flow is not in the traffic matching"})
+        (ranked if usable else rest).append((-(r["count"]) if usable else 0, i, f))
+    ranked.sort(key=lambda t: (t[0], t[1]))
+    return [f for _, _, f in ranked] + [f for _, _, f in rest], records
+
+
+def order_summary(run, records: dict) -> dict | None:
+    """What a reader is told once about the order: the file, its period, how many of these flows have a count, and the
+    file's own warnings (sampled counts, not checked against a gateway) which bear on how far the order can be trusted.
+    None when there is no heat."""
+    ph = getattr(run, "production_heat", None)
+    if not ph or not records:
+        return None
+    period = ph.get("period") or {}
+    return {"file": (ph.get("file") or {}).get("name") or "the traffic file", "from": period.get("from") or "?",
+            "to": period.get("to") or "?", "ranked": sum(1 for r in records.values() if r["ranked"]),
+            "of": len(records), "warnings": list(ph.get("warnings") or [])}
+
+
+def summary_text(s: dict) -> str:
+    return (f"ordered by production traffic from {s['file']} ({s['from']} to {s['to']}): {s['ranked']} of {s['of']} "
+            f"flows have a count, the others follow in crawl order; a count is the {WEAK}")
+
+
+def record_text(rec: dict | None) -> str:
+    """One line per flow: the count with its wording, or why there is none. Empty when there is no record."""
+    if not rec:
+        return ""
+    if rec["ranked"]:
+        call = f" of {rec['call']}" if rec.get("call") else ""
+        return (f"production: {rec['count']} calls{call}, rank {rec['rank']} of {rec['of_ranked']}"
+                f"{', hot' if rec.get('hot') else ''} ({WEAK})")
+    return f"production: no usable count ({rec['note']}); listed after the counted flows, in crawl order"

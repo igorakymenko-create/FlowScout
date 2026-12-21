@@ -38,6 +38,8 @@ class DraftCase:
     end_page: str
     steps: list[str]           # remainder steps only -- precondition is separate
     structural_check: str
+    flow_id: int = -1          # the flow it was drafted from (to order the file by production traffic)
+    production: str = ""       # one line about production traffic; empty when the run has none or the order is crawl
 
 
 def build_drafts(splits: list[FlowSplit], run: RunResult, id_prefix: str = "TC-DRAFT") -> list[DraftCase]:
@@ -59,12 +61,17 @@ def build_drafts(splits: list[FlowSplit], run: RunResult, id_prefix: str = "TC-D
             end_page=end_page,
             steps=[t.action_label for t in s.remainder],
             structural_check=f'Reaches "{end_page}" ({end_state.url_pattern if end_state else "?"}).',
+            flow_id=s.flow.id,
         ))
     return cases
 
 
-def render_markdown(cases: list[DraftCase], prefix_steps: list, run: RunResult) -> str:
+def render_markdown(cases: list[DraftCase], prefix_steps: list, run: RunResult, order_note: str = "",
+                    order_warnings: list[str] | None = None) -> str:
     lines = [f"# Test case drafts — {run.project}", "", f"Source: FlowScout run, `{run.start_url}`.", ""]
+    if order_note:
+        lines += [f"**Order:** {order_note}. Draft numbers are crawl-order numbers, so this file is not in numeric order.", ""]
+        lines += [f"_Traffic file warning: {w}_" for w in order_warnings or []] + ([""] if order_warnings else [])
 
     if prefix_steps:
         lines += ["## Shared precondition", "", "Every draft below assumes this already happened:", ""]
@@ -82,6 +89,7 @@ def render_markdown(cases: list[DraftCase], prefix_steps: list, run: RunResult) 
             "",
             f"**Flow identity:** `{c.identity}` — use with `flowscout confirm --identity {c.identity} --tcms-id ...`",
             "",
+            *([c.production, ""] if c.production else []),
             "| # | Step | Expected result |",
             "|---|------|------------------|",
         ]
@@ -95,11 +103,15 @@ def render_markdown(cases: list[DraftCase], prefix_steps: list, run: RunResult) 
     return "\n".join(lines)
 
 
-def render_csv(cases: list[DraftCase]) -> str:
+def render_csv(cases: list[DraftCase], records: dict | None = None) -> str:
+    """`records` (heat.order_flows) adds two columns, prod_count and prod_rank, empty where a flow has no count; without
+    it the file is exactly what it was."""
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["id", "title", "steps"])
+    writer.writerow(["id", "title", "steps"] + (["prod_count", "prod_rank"] if records else []))
     for c in cases:
         steps_text = "\n".join(f"{i}. {s}\n   Expected result: " for i, s in enumerate(c.steps, start=1))
-        writer.writerow([c.draft_id, c.title, steps_text])
+        rec = (records or {}).get(c.flow_id) or {}
+        writer.writerow([c.draft_id, c.title, steps_text] + (
+            [rec.get("count"), rec.get("rank")] if records else []))      # None (no count) is written as empty
     return buf.getvalue()

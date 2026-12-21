@@ -32,7 +32,7 @@ def _run_gap_analysis(run: RunResult, tcms_path: str, threshold: float) -> GapAn
 
 
 def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
-                    changes: ChangeReport | None = None, refresh_blast: bool = True) -> None:
+                    changes: ChangeReport | None = None, refresh_blast: bool = True, order: str = "heat") -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     if run.blast and refresh_blast:
         # Derived from the footprints and the heat in this same run: whatever
@@ -48,7 +48,8 @@ def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
         (out_dir / "gap_analysis.json").write_text(json.dumps(run.masked(gap.to_json()), indent=2), encoding="utf-8")
     if changes is not None:
         (out_dir / "change_report.json").write_text(json.dumps(run.masked(changes.to_json()), indent=2), encoding="utf-8")
-    (out_dir / "report.html").write_text(render_html(run, gap, changes), encoding="utf-8")
+    (out_dir / "report.html").write_text(render_html(run, gap, changes, order=order),
+                                                encoding="utf-8")
     print(f"[flowscout] wrote {out_dir / 'flows.json'}"
           + (f", {out_dir / 'gap_analysis.json'}" if gap is not None else "")
           + (f", {out_dir / 'change_report.json'}" if changes is not None else "")
@@ -231,7 +232,7 @@ def cmd_gap(args) -> None:
     if existing.exists():
         data = json.loads(existing.read_text(encoding="utf-8"))
         changes = ChangeReport.from_json(data)
-    _write_outputs(run, Path(args.out or args.run), gap, changes)
+    _write_outputs(run, Path(args.out or args.run), gap, changes, order=getattr(args, "order", "heat"))
 
 
 def cmd_footprint(args) -> None:
@@ -340,7 +341,7 @@ def cmd_heat(args) -> None:
     for w in ph["warnings"]:
         print(f"[flowscout] heat warning: {w}", file=sys.stderr)
     gap, changes = _load_siblings(Path(args.run))
-    _write_outputs(run, Path(args.out or args.run), gap, changes)
+    _write_outputs(run, Path(args.out or args.run), gap, changes, order=getattr(args, "order", "heat"))
 
 
 def _component_kinds(text: str) -> tuple:
@@ -673,7 +674,15 @@ def cmd_codegen(args) -> None:
     flows, note = codegen.select_candidate_flows(
         run, args.tcms, args.threshold, approved_only=args.approved_only)
     print(f"[flowscout] codegen: {note}", file=sys.stderr)
-    summary = codegen.generate(run, flows, Path(args.out), id_prefix=args.id_prefix)
+    order = getattr(args, "order", "heat")
+    summary = codegen.generate(run, flows, Path(args.out), id_prefix=args.id_prefix, order=order)
+    if summary["order"]:
+        print(f"[flowscout] codegen: {heat.summary_text(summary['order'])}", file=sys.stderr)
+        for w in summary["order"]["warnings"]:
+            print(f"[flowscout] codegen: traffic file warning: {w}", file=sys.stderr)
+    elif run.production_heat and order == "crawl":
+        print("[flowscout] codegen: crawl order (--order crawl); the production traffic in this run is not used",
+              file=sys.stderr)
     print(f"[flowscout] codegen: {summary['test_worthy']} test-worthy "
           f"({summary['not_worthy']} filtered as shared-step-only/no state change), "
           f"{summary['shared_prefix_steps']}-step shared prologue, "
@@ -724,6 +733,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_gap.add_argument("--tcms", required=True, help="TCMS CSV export")
     p_gap.add_argument("--out", help="output directory (default: overwrite --run in place)")
     p_gap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
+    p_gap.add_argument("--order", choices=("heat", "crawl"), default="heat",
+                       help="order of the gap section in the report: by production traffic when the run has it "
+                            "(default), or in crawl order")
     p_gap.set_defaults(func=cmd_gap)
 
     p_flags = sub.add_parser(
@@ -757,6 +769,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="a flow is hot at or above this quantile of the file's route counts (default 0.75)")
     p_heat.add_argument("--min-count", type=int, default=heat.DEFAULT_MIN_COUNT,
                         help="list production routes the crawl did not find only from this count (default 1)")
+    p_heat.add_argument("--order", choices=("heat", "crawl"), default="heat",
+                     help="order of the gap section in the report it rewrites: by production traffic when the run has it (default), or in crawl order")
     p_heat.set_defaults(func=cmd_heat)
 
     p_traffic = sub.add_parser(
@@ -921,6 +935,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_codegen.add_argument("--approved-only", action="store_true",
                             help="only flows explicitly approved via 'flowscout confirm --approve'")
     p_codegen.add_argument("--id-prefix", default="TC-DRAFT", help="prefix for generated draft ids")
+    p_codegen.add_argument("--order", choices=("heat", "crawl"), default="heat",
+                     help="order of the drafts (numbers stay crawl-order): by production traffic when the run has it (default), or in crawl order")
     p_codegen.set_defaults(func=cmd_codegen)
 
     p_serve = sub.add_parser("serve", help="start the local operator UI")

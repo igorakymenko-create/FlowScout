@@ -9,9 +9,57 @@
       "mode": "--state-readonly, clean worktree, projects/ byte-copied first",
       "site_health": "not recorded separately; see the ROADMAP line 'baselines checked, no rebase, at merge commit 21b1b40'",
       "projects": {
-        "the-internet": {"new": 0, "changed": 0, "missing": 0, "states": 76, "flows": 92},
-        "saucedemo": {"new": 0, "changed": 0, "missing": 0, "states": 21, "flows": 115},
-        "amfit": {"new": 0, "changed": 0, "missing": 0, "states": 20, "flows": 62}
+        "the-internet": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 76,
+          "flows": 92
+        },
+        "saucedemo": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 21,
+          "flows": 115
+        },
+        "amfit": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 20,
+          "flows": 62
+        }
+      }
+    },
+    {
+      "crawl_hash": "9f41411c85eb7ea0684988f283857f851cc45690029a91d21dc0ecb936cf626d",
+      "commit": "01024a2",
+      "date": "2026-12-21",
+      "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
+      "site_health": "all three runs completed with exit code 0 and the counts below; amfit locale check: 0 failed, 0 warnings, 4 switcher clicks, each with one click_ms value (357, 277, 309, 270), so none needed a second press",
+      "projects": {
+        "the-internet": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 76,
+          "flows": 92
+        },
+        "saucedemo": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 21,
+          "flows": 115
+        },
+        "amfit": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 20,
+          "flows": 62
+        }
       }
     }
   ]
