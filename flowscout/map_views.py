@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 
+from . import cascade
 from . import flow_map as fm
 from . import map_load
 
@@ -117,9 +118,6 @@ def box_lines(data: dict, c: dict, tested: bool) -> list[tuple[str, str]]:
     load = c.get("load")
     if load:
         lines += [("load", t) for t in load["lines"]]
-    if tested:
-        kind, date = fm._fault_lines(data, c["id"])
-        lines += [("fault", "⚡" + kind), ("fault", date)]
     return lines
 
 
@@ -250,7 +248,7 @@ def _box(data, lay, cid) -> str:
     h = lay["height"][cid]
     name = cid.split(":", 1)[1]
     outside = cid in lay["outside"]
-    cls = f'comp {c["kind"]}{" crit" if c.get("critical") else ""}{" tested" if cid in lay["tested"] else ""}{" outbox" if outside else ""}'
+    cls = f'comp {c["kind"]}{" crit" if c.get("critical") else ""}{" outbox" if outside else ""}'
     tip = [cid]
     if c["kind"] != "service":
         users = fm._users_of_store(data, cid)
@@ -259,7 +257,6 @@ def _box(data, lay, cid) -> str:
     if not outside:
         tip.append(f"touched by {len(c['steps'])} step(s)")
         tip += [fm._blast_words(label, b[cid]) for label, b in sorted((data["blast"] or {}).items()) if b and cid in b]
-        tip += fm._fault_label(data, cid)
     tip += (c.get("load") or {}).get("detail", []) if not outside else [c["load"]["text"]]
     kind = c["kind"]
     rx = {"queue": 26, "db": 3}.get(kind, 5)
@@ -310,17 +307,12 @@ def arch_svg(data: dict) -> tuple[str, dict]:
 
 # ----------------------------------------------------------------------------------------------- Routes
 def _step_box(s, data, levels, group_of, names, crit) -> str:
-    worst = s["tests"][0] if s["tests"] and s["tests"][0][1] in fm.CHANGED else None
-    f = f" f-{worst[1]}" if worst else ""
-    cons = fm._cons_text(names[worst[0]], worst[1], sum(1 for t in s["tests"][1:] if t[1] in fm.CHANGED)) if worst else ""
     heat = s["heat"]
     fill = fm._heat_fill(heat["level"], levels) if heat else ""
-    cls = "step" + ("" if s["status"] == "observed" else " grey" + (" nodata" if s["status"] in ("no_requests", "unrecorded") else "")) + f
+    cls = "step" + ("" if s["status"] == "observed" else " grey" + (" nodata" if s["status"] in ("no_requests", "unrecorded") else ""))
     own = [c.split(":", 1)[1] for c in sorted(s["components"]) if c not in crit]
     every = sum(1 for c in s["components"] if c in crit)
     tip = [fm._human(s["full_label"]), f'on {s["routes"]} route(s)' if s["routes"] else "on no listed route"] + fm._number_lines(s, data["same_count"])
-    for comp, state in s["tests"]:
-        tip.append(f"fault test of {names[comp]}: {fm.STATE_WORD[state]}")
     g = group_of.get(s["id"])
     if g is not None:
         tip.append("one of: " + g["label"])
@@ -337,10 +329,10 @@ def _step_box(s, data, levels, group_of, names, crit) -> str:
         rows.append(f'<div class="ss">touches: {fm._esc(", ".join(own) if own else "")}'
                     + (f'{" · " if own else ""}{every} used by every page' if every else "") + "</div>")
     if s["tests"]:
-        rows.append(f'<div class="cons" data-default="{fm._esc(cons)}">{fm._esc(cons)}</div>')
+        rows.append('<div class="cons" data-default=""></div>')     # filled only while the component of a fault test is chosen
     if s["routes"] > 1:
         rows.append(f'<div class="on">on {s["routes"]} routes</div>')
-    return (f'<div class="{cls}" data-step="{s["id"]}" data-f="{f.strip()}" tabindex="0" title="{fm._esc(chr(10).join(tip))}"'
+    return (f'<div class="{cls}" data-step="{s["id"]}" data-f="" tabindex="0" title="{fm._esc(chr(10).join(tip))}"'
             + (f' style="background:{fill}"' if fill else "") + ">" + "".join(rows) + "</div>")
 
 
@@ -352,15 +344,13 @@ def routes_html(data: dict) -> str:
     steps = {s["id"]: s for s in data["steps"]}
     cards = []
     for r in data["routes"]:
-        effects = "".join(f'<div class="fx fx-{e["state"]}">{fm._esc(e["text"])}</div>' for e in r["effects"])
-        quiet = "".join(f'<div class="hint">{fm._esc(q)}</div>' for q in r["quiet"])
         ends = "".join(f'<div class="hint">also ends here: after step {e["after"]} ({fm._esc(e["label"])})</div>' for e in r["ends_also"])
         toggled = (f'<div class="hint">{r["toggled_back"]} click(s) that only go back to an earlier state are not steps of this route</div>'
                    if r.get("toggled_back") else "")
         lane = ('<div class="home">Home</div><div class="arrow">→</div>' if r.get("home") else "") + '<div class="arrow">→</div>'.join(
             _step_box(steps[sid], data, levels, group_of, names, crit) for sid in r["steps"])
-        cards.append(f'<div class="route" data-route="{r["id"]}"><div class="rt">{fm._esc(r["text"])}</div>{fm._session_html(r)}'
-                     f'{effects}{quiet}<div class="lane">{lane}</div><div class="hint">{fm._esc(r["origin"])}</div>{ends}{toggled}</div>')
+        cards.append(f'<div class="route" data-route="{r["id"]}"><div class="rt">{fm._esc(r["text"])}</div><div class="rp"></div>{fm._session_html(r)}'
+                     f'<div class="lane">{lane}</div><div class="hint">{fm._esc(r["origin"])}</div>{ends}{toggled}</div>')
     listed = {sid for r in data["routes"] for sid in r["steps"]}
     loose = [s for s in data["steps"] if s["id"] not in listed]
     extra = ""
@@ -420,15 +410,21 @@ def routes_legend(data: dict) -> str:
              '<span class="lg"><i class="sw grey-sw"></i> grey: no complete data (reason on the step)</span>']
     if has_heat:
         items.append('<span class="lg"><i class="sw heat-sw"></i> darker blue = called more often in production</span>')
+    return '<div class="legend">' + " ".join(items) + _predict_legend(data) + "</div>"
+
+
+def _predict_legend(data: dict) -> str:
+    """Said only once a failure is simulated: the map itself shows none."""
     tests = ""
     if data["experiments"]:
-        tests = ('<div class="legend-tests">In a fault test (stripe and outline): '
-                 '<span class="lg"><i class="sw s-broken"></i> red: broke — the action was not carried out</span>'
-                 '<span class="lg"><i class="sw s-degraded"></i> orange: degraded — carried out, but something is different</span>'
-                 '<span class="lg"><i class="sw s-backend_only"></i> amber: quiet failure — the page looks fine, the backend did not do its job</span>'
-                 '<span class="lg"><i class="sw s-consistent"></i> green: consistent, not expected to change and did not (when selected)</span>'
-                 '<span class="lg">no colour: no change, or could not be judged</span></div>')
-    return '<div class="legend">' + " ".join(items) + tests + "</div>"
+        tests = ('<span class="lg">If the failed component was also tested, the step stripe shows the test: '
+                 '<i class="sw s-broken"></i> broke (the action was not carried out) '
+                 '<i class="sw s-degraded"></i> degraded (carried out, but something is different) '
+                 '<i class="sw s-backend_only"></i> quiet failure (the page looks fine, the backend did not do its job) '
+                 '<i class="sw s-consistent"></i> consistent; <i class="sw s-not_reached"></i> not reached: the flow stopped at an earlier step</span>')
+    return ('<div class="legend-predict"><span class="lg"><i class="sw pred-sw"></i> dashed violet outline: CAN be affected if the failure '
+            'chosen in Architecture &amp; load (press "Simulate failure") happened — a prediction from the dependency graph, not a test</span>'
+            + tests + '</div>')
 
 
 def arch_legend(data: dict) -> str:
@@ -439,18 +435,65 @@ def arch_legend(data: dict) -> str:
              'lines run left to right by call direction, a dashed line goes back (a cycle)</span>']
     if any(c["critical"] for c in data["components"]):
         items.append('<span class="lg"><i class="sw crit-sw"></i> used by every page: a candidate for a single point of failure</span>')
-    if data["experiments"]:
-        items.append('<span class="lg">⚡ thick black outline: the component a fault test was made on, with its kind and date</span>')
-    return '<div class="legend">' + " ".join(items) + (fm._load_legend(data) if data["load"] else "") + "</div>"
+    return '<div class="legend">' + " ".join(items) + (fm._load_legend(data) if data["load"] else "") + _predict_legend(data) + "</div>"
+
+
+def calm_findings(data: dict, items: list[str]) -> list[str]:
+    """The findings of a map that shows no failure: the fault tests' own sentences are left out (they show when a failure of
+    the component is simulated), and one neutral line says which components have a test."""
+    tested = sorted({x["component"].split(":", 1)[-1] for x in data["experiments"]})
+    out = []
+    for f in items:
+        if f.startswith(("Fault test, ", "No fault test was run", "Most affected by fault tests")):
+            continue
+        if f.startswith(fm.EVERY_STEP):
+            f = f.split(". Fault-tested:")[0].split(". None of them was fault-tested")[0].rstrip(".") + "."
+        out.append(f)
+    if tested:
+        out.append(f"Fault tests exist for: {', '.join(tested)}. Choose a component in Architecture & load and press "
+                   "\"Simulate failure\" to see what they showed.")
+    return out
 
 
 def findings(data: dict, which: str) -> str:
-    items = data["findings_routes" if which == "routes" else "findings_arch"]
+    items = calm_findings(data, data["findings_routes" if which == "routes" else "findings_arch"])
     return ('<div class="findings"><h2>Key findings: ' + ("routes" if which == "routes" else "architecture and load") + '</h2><ul>'
             + "".join(f"<li>{fm._esc(f)}</li>" for f in items) + "</ul></div>")
 
 
 # ----------------------------------------------------------------------------------------------- data for the script
+GRAPH_NOTE = ("A call that was never made in the period, or never sampled, is not in the graph, and neither is what depends on it.")
+
+
+def graph_note(data: dict) -> str:
+    """What the dependency graph may be missing, said while a failure is simulated."""
+    load = data["load"]
+    if not load:
+        return ("The graph comes from the footprints of the crawled steps only (no traffic file was given): services and calls "
+                "that no crawled step reached are missing. " + GRAPH_NOTE)
+    lost = load.get("unresolved") or []
+    if lost:
+        top = sorted(lost, key=lambda u: (-u["count"], u["caller"], u["target"]))[:3]
+        named = ", ".join(f"{u['caller']} to {u['target'] or 'no target'} {u['count']:,}" for u in top)
+        return (f"The graph may be incomplete: {sum(u['count'] for u in lost):,} client calls could not be attributed to a service "
+                f"({named}{', ...' if len(lost) > len(top) else ''}). A dependent behind such a call is not shown. " + GRAPH_NOTE)
+    return "The graph is what the traffic file and the footprints show. " + GRAPH_NOTE
+
+
+def cascade_json(data: dict, lay: dict) -> dict:
+    edges = [(a, b, e["kind"]) for (a, b), e in sorted(lay["edges"].items())]
+    ids = sorted({c["id"] for c in data["components"]} | {x["id"] for x in (data["load"]["outside"] if data["load"] else [])})
+    pred = cascade.predict_all(data, edges, ids)
+    cmp = {}
+    for x in data["experiments"]:
+        if x["component"] in pred:
+            c = cascade.compare(data, pred[x["component"]], x)
+            c["line"] = cascade.tested_line(c)
+            cmp.setdefault(x["component"], []).append(c)
+    return {"cascade": pred, "compare": cmp, "pwords": cascade.STEP_WORDS, "pnote": graph_note(data),
+            "level_tag": {str(k): v for k, v in cascade.LEVEL_TAG.items()}}
+
+
 def views_json(data: dict, lay: dict) -> str:
     by_id = {s["id"]: s for s in data["steps"]}
     faults: dict = {}
@@ -468,7 +511,7 @@ def views_json(data: dict, lay: dict) -> str:
         "touching": touching,
         "edges": [[a, b, e["kind"], e["n"]] for (a, b), e in sorted(lay["edges"].items())],
         "comp_steps": {c["id"]: sorted(data["lit"][c["id"]]["steps"]) for c in data["components"]},
-        "inputs": data["inputs"],
+        "inputs": data["inputs"], **cascade_json(data, lay),
         **({"call_rel": fm._call_rel(data)} if data["load"] and data["load"].get("calls") else {}),
         "routes": {r["id"]: {"text": r["text"], "origin": r["origin"], "steps": r["steps"], "lit": r["lit"],
                              "effects": r["effects"], "quiet": r["quiet"], "ends_also": r["ends_also"],
@@ -499,7 +542,7 @@ table.hdr{border-collapse:collapse;margin:4px 0 8px}table.hdr td,table.hdr th{bo
 .heat-sw{background:linear-gradient(90deg,#e8f0fe,#4e86d6);border:1px solid #5b7bd5}.crit-sw{background:#fff7ed;border:2px solid #c2410c;height:6px}
 .comp-sw{background:#fff;border:1px solid #35507c;border-radius:2px}.db-sw{background:#f3f8ee;border:1px solid #5c7f3a;border-radius:50%/45%;height:12px}.qsym{display:inline-flex;gap:3px;align-items:center;vertical-align:middle;margin-right:4px;padding:2px 8px;background:#fff6e6;border:1px solid #b36b00;border-radius:10px}.qsym b{display:block;width:6px;height:9px;background:#f1c98a;border:1px solid #b36b00;border-radius:2px}
 .bar-sw{background:#8b93a3;height:4px}.call-sw{border-top:2px solid #35507c;height:0}.consume-sw{border-top:2px solid #b36b00;height:0}
-.s-broken{background:#b3261e}.s-degraded{background:#e8710a}.s-backend_only{background:#e6bd00}.s-consistent{background:#2e7d32}
+.s-not_reached{background:#7a1f1a}.s-broken{background:#b3261e}.s-degraded{background:#e8710a}.s-backend_only{background:#e6bd00}.s-consistent{background:#2e7d32}
 .layout{display:flex;gap:12px;align-items:flex-start}.scroll{overflow:auto;flex:1 1 auto;min-width:0;border:1px solid #d9dee7;background:#fcfdff;padding:8px}
 .panel{flex:0 0 400px;border:1px solid #d9dee7;padding:8px 12px;background:#fff;overflow:auto;max-height:80vh;position:sticky;top:8px;font-size:14px}
 .panel h2{margin-top:0}.panel table{border-collapse:collapse;width:100%;font-size:13px}.panel td,.panel th{border-bottom:1px solid #e3e7ee;padding:3px 4px;text-align:left;vertical-align:top}
@@ -520,16 +563,31 @@ table.hdr{border-collapse:collapse;margin:4px 0 8px}table.hdr td,table.hdr th{bo
 .step.f-broken{border-color:#b3261e;border-left-color:#b3261e;border-width:3px 3px 3px 10px}.step.f-broken .cons{color:#b3261e}
 .step.f-degraded{border-color:#e8710a;border-left-color:#e8710a;border-width:3px 3px 3px 10px}.step.f-degraded .cons{color:#a34e00}
 .step.f-backend_only{border-color:#c9a400;border-left-color:#e6bd00;border-width:3px 3px 3px 10px}.step.f-backend_only .cons{color:#6f5a00}
+.step.f-not_reached{border-color:#7a1f1a;border-left-color:#7a1f1a;border-style:dashed;border-width:3px 3px 3px 10px}.step.f-not_reached .cons{color:#7a1f1a}
+.pw.pe{color:#111;font-weight:600}.pw.pe-none{font-weight:400;font-style:italic;color:#4a5568}
 .step.f-consistent{border-color:#2e7d32;border-left-color:#2e7d32;border-width:3px 3px 3px 10px}.step.f-consistent .cons{color:#1b5e20}
 svg{display:block}text{font-size:13px;fill:#1d2330}text.name{font-size:15px;font-weight:700}
 text.tag{font-size:13px;font-weight:600;fill:#9a3412}text.entry{font-size:13px;font-weight:600;fill:#9a3412}text.blind{font-size:13px;fill:#8a5a00}text.load{font-size:13px}
 text.fault{font-size:13px;font-weight:700;fill:#111}text.note{fill:#6a7385}text.out-t{font-weight:700;font-size:15px}
 .comp{cursor:pointer}.comp ellipse.cap{fill:#e4efd8;stroke:#5c7f3a;stroke-width:1.4}.comp rect.slot{fill:#f1c98a;stroke:#b36b00;stroke-width:1}text.kind{font-size:13px;font-weight:600;fill:#4a6a2c}.comp rect.b{fill:#fff;stroke:#35507c;stroke-width:1.4}.comp.db rect.b{fill:#f3f8ee;stroke:#5c7f3a}.comp.queue rect.b{fill:#fff6e6;stroke:#b36b00}
-.comp.crit rect.b{fill:#fff7ed;stroke:#c2410c;stroke-width:2}.comp.tested rect.b{stroke:#111;stroke-width:3.5}.comp.sel rect.b{stroke:#1f4fd8;stroke-width:4}
+.comp.crit rect.b{fill:#fff7ed;stroke:#c2410c;stroke-width:2}.comp.sel rect.b{stroke:#1f4fd8;stroke-width:4}
 .comp.hl rect.b{stroke:#1f4fd8;stroke-width:4}.comp rect.loadbar{fill:#8b93a3}#unreached rect.frame{fill:none;stroke:#6a7385;stroke-width:1.5;stroke-dasharray:7 4}
 .comp.dim{opacity:.18}.eg.dim,.el.dim{display:none}.edge{fill:none;stroke:#35507c;opacity:.45;stroke-width:1.8}.eg.consume .edge{stroke:#b36b00}
 .eg.w1 .edge{stroke-width:1.2}.eg.w2 .edge{stroke-width:3}.eg.w3 .edge{stroke-width:5.5}.eg.back .edge{stroke-dasharray:7 5}
 .eg.sel .edge{opacity:.95;stroke:#1f4fd8}.el{display:none}.el.sel{display:block}.elabel{font-size:13px;font-weight:700;fill:#1f4fd8;paint-order:stroke;stroke:#fff;stroke-width:5px;stroke-linejoin:round}
+.pred-sw{background:#fff;border:2px dashed #6d28d9;height:6px}.legend-predict{font-size:13px;margin-top:3px}
+#failbar{display:none;border:2px dashed #6d28d9;background:#faf7ff;border-radius:6px;padding:8px 14px;margin:10px 0;max-width:1100px;font-size:15px}
+#failbar.on{display:block}#failbar button{font:600 14px system-ui;margin-left:10px;cursor:pointer}
+#failbar .find{font-weight:700;font-size:16px;margin:4px 0}#failbar .hint{margin:4px 0}
+.comp.pr rect.b{stroke:#6d28d9;stroke-width:3.5;stroke-dasharray:9 5}.comp.failed rect.b{stroke:#6d28d9;stroke-width:5.5}
+.comp.pr.sel rect.b,.comp.failed.sel rect.b{stroke:#1f4fd8}
+.eg.pc .edge{stroke:#6d28d9;stroke-dasharray:7 5;opacity:.95;stroke-width:3}
+rect.ptag{fill:#fff;stroke:#6d28d9;stroke-width:1.5}text.ptag{font-size:13px;font-weight:700;fill:#5b21b6}
+rect.ptag.nd{stroke:#6a7385;stroke-dasharray:3 3}text.ptag.nd{fill:#4a5568;font-weight:600}.comp.pn rect.b{stroke:#6a7385;stroke-width:2.5;stroke-dasharray:3 4}
+.step.p-can,.step.p-page{outline:3px dashed #6d28d9;outline-offset:2px}.step.p-page{outline-style:dotted}.step.sel.p-can,.step.hl.p-can{outline:3px solid #1f4fd8}
+.pw{font-size:13px;font-weight:600;margin-top:3px;color:#5b21b6}.pw.pw-absent,.pw.pw-none,.pw.pw-unread{color:#4a5568;font-weight:400;font-style:italic}
+.rp{font-size:14px;font-weight:600;color:#5b21b6}.rp:empty{display:none}
+.cmp{border:1px solid #6d28d9;border-radius:4px;background:#faf7ff}.cmp ul{margin:2px 0;padding-left:18px}
 </style>"""
 
 SCRIPT = """<script>
@@ -537,7 +595,7 @@ SCRIPT = """<script>
 var D=JSON.parse(document.getElementById('data').textContent),NS='http://www.w3.org/2000/svg';
 var HINT_R='<h2>Step panel</h2><p class="hint">Click a step to see what it called and which services it touches. Click a route to read it alone.</p>';
 var HINT_A='<h2>Component panel</h2><p class="hint">Click a component to see who calls it, what it handled, and which routes and steps touch it.</p>';
-var pr=document.getElementById('panel-routes'),pa=document.getElementById('panel-arch'),selStep=null,selRoute=null,selComp=null;
+var pr=document.getElementById('panel-routes'),pa=document.getElementById('panel-arch'),selStep=null,selRoute=null,selComp=null,selFail=null;
 function all(q){return Array.prototype.slice.call(document.querySelectorAll(q))}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function short(c){return c.split(':').slice(1).join(':')}
@@ -553,11 +611,12 @@ function known(tab,id){
 function show(tab){
   all('.view').forEach(function(v){v.classList.toggle('on',v.id==='view-'+tab)});
   all('.tab').forEach(function(t){t.classList.toggle('on',t.getAttribute('data-tab')===tab)});
+  if(tab==='arch')scrollToFail();
 }
 function remember(){
   var tab=document.getElementById('view-arch').classList.contains('on')?'arch':'routes';
   var id=tab==='arch'?(selComp||''):(selStep?'step:'+selStep:(selRoute||''));
-  var h='#'+tab+(id?'/'+id:'');
+  var h='#'+tab+(id?'/'+id:'')+(selFail?'&fail='+selFail:'');
   try{history.replaceState(null,'',h)}catch(e){}
   store(h);
 }
@@ -567,6 +626,7 @@ function clearRoutes(){
   all('#view-routes .step').forEach(function(e){paint(e,null,true)});
   all('#view-routes .num').forEach(function(e){e.parentNode.removeChild(e)});
   selStep=null;selRoute=null;pr.innerHTML=HINT_R;
+  paintExperiment();
 }
 function clearArch(){
   all('#view-arch .dim,#view-arch .sel,#view-arch .hl').forEach(function(e){e.classList.remove('dim','sel','hl')});
@@ -602,14 +662,36 @@ function stepHtml(id){
   h+='<div class="sh"><b>The number</b><br>'+(p.number.length?p.number.map(esc).join('<br>'):'none: '+esc(p.what))+'</div>';
   h+='<div class="sh"><b>Fault verdicts</b><br>'+(p.faults.length?p.faults.map(function(f){return esc(f.mark)+' '+esc(f.component)+': '+esc(f.state)+' ('+f.dates.map(esc).join(', ')+')'}).join('<br>'):'not fault-tested: no fault experiment names this step')+'</div>';
   h+='<div class="sh"><b>Where it was seen</b><br>'+p.seen.map(function(x){return esc(x.run)+': flow '+x.flows.map(esc).join(', ')}).join('<br>')+'</div>';
+  h+=failStep(id);
   if(p.group)h+='<div class="sh"><b>Group</b> — the steps that pick one option of the same control on the same page.<br><b>'+esc(p.group.label)+'</b><ul>'+p.group.members.map(function(m){return '<li>'+esc(m)+'</li>'}).join('')+'</ul></div>';
   return h;
 }
-function routeHtml(r){
+function failStep(id){
+  if(!selFail)return '';
+  var P=D.cascade[selFail],c=P.steps[id];
+  return '<div class="sh cmp"><b>If '+esc(short(selFail))+' fails (a prediction)</b><br>'+esc(D.pwords[c])+(P.step_chain[id]?'<br>'+esc(P.step_chain[id]):'')+failStepTest(id)+'</div>';
+}
+function failStepTest(id){
+  var x=expOf(selFail);if(!x)return '';
+  var f=(D.faults[selFail]||{})[id],k=setOf(x.steps,id);
+  return '<br><b>The test:</b> '+(f?esc(VW[f[0]]||f[0]):'not run')+(k?' — '+esc(SETW[k]):'');
+}
+function failRoute(id){
+  if(!selFail)return '';
+  var x=expOf(selFail);
+  return '<div class="sh cmp"><b>If '+esc(short(selFail))+' fails (a prediction)</b><br>'+esc(routeWords(D.cascade[selFail].routes[id],selFail))
+    +(x?'<br><b>The test:</b> '+esc(routeTest(x,id)):'')+'</div>';
+}
+function routeWords(v,id){
+  if(v[0]==='can')return v[1]+' of '+v[2]+' steps can break'+(v[4]?' ('+v[4]+' via page data)':'');
+  var keep='no step of this route reaches '+short(id)+' — expected to keep working';
+  if(v[0]==='unread')return keep+', except '+v[3]+(v[3]===1?' step':' steps')+' whose footprint could not be read';
+  return keep;
+}
+function routeHtml(r,rid){
   var h='<h2>Route</h2><p><b>'+esc(r.text)+'</b></p><p class="hint">'+esc(r.origin)+'</p>';
-  r.effects.forEach(function(e){h+='<div class="fx fx-'+e.state+'">'+esc(e.text)+'</div>'});
-  r.quiet.forEach(function(q){h+='<p class="hint">'+esc(q)+'</p>'});
   h+='<ol>'+r.steps.map(function(s){return '<li>'+esc(D.step_label[s])+'</li>'}).join('')+'</ol>';
+  h+=failRoute(rid);
   if(r.ends_also.length)h+='<p class="hint">Also ends here: '+r.ends_also.map(function(e){return 'after step '+e.after+' ('+esc(e.label)+')'}).join('; ')+'</p>';
   return h;
 }
@@ -627,12 +709,16 @@ function pickRoute(id,quiet){
   if(selRoute===id&&!quiet){clearRoutes();remember();return}
   clearRoutes();selRoute=id;var r=D.routes[id];
   all('#view-routes .route').forEach(function(e){e.classList.toggle('sel',e.getAttribute('data-route')===id);if(e.getAttribute('data-route')!==id)e.classList.add('dim')});
-  all('#view-routes .step').forEach(function(e){paint(e,r.states[e.getAttribute('data-step')]||null,false)});
-  pr.innerHTML=routeHtml(r);remember();
+  pr.innerHTML=routeHtml(r,id);remember();
 }
 // ---- Architecture
 function comps(){return all('#view-arch .comp')}
 function dimTo(list,main){
+  if(selFail){      // while a failure is simulated nothing is dimmed: only the failure highlight shows, and the chosen box is marked
+    comps().forEach(function(e){if(e.getAttribute('data-comp')===main)e.classList.add('sel')});
+    all('#view-arch .eg').forEach(function(e){if(main&&(e.getAttribute('data-a')===main||e.getAttribute('data-b')===main))e.classList.add('sel')});
+    return;
+  }
   comps().forEach(function(e){var c=e.getAttribute('data-comp');if(list.indexOf(c)<0)e.classList.add('dim');else if(c===main)e.classList.add('sel');else e.classList.add('hl')});
   all('#view-arch .eg,#view-arch .el').forEach(function(e){var a=e.getAttribute('data-a'),b=e.getAttribute('data-b');
     var on=main?(a===main||b===main):(list.indexOf(a)>=0&&list.indexOf(b)>=0);e.classList.add(on?'sel':'dim')});
@@ -648,8 +734,29 @@ function linesHtml(comp){
   if(!rows.length)return '';
   return '<div class="sh"><b>Lines of this component</b>'+rows.map(function(r){return '<br>'+r[0]+' <span class="cl" data-comp="'+esc(r[1])+'">'+esc(short(r[1]))+'</span>'+esc(r[2])}).join('')+'</div>';
 }
+function nameList(ids,label){return ids.length?'<ul>'+ids.map(function(i){return '<li>'+esc(label(i))+'</li>'}).join('')+'</ul>':' none<br>'}
+function cmpHtml(comp){
+  return (D.compare[comp]||[]).map(function(c){
+    var S=c.steps,R=c.routes,sl=function(i){return D.step_label[i]||i},rl=function(i){return D.routes[i].text};
+    return '<div class="sh cmp"><b>Prediction against the fault test</b><br>'+esc(c.line)
+      +'<br><b>Predicted and confirmed</b> — '+S.confirmed.length+' steps, '+R.confirmed.length+' routes'+nameList(S.confirmed,sl)
+      +'<b>Predicted, not affected</b> — '+S.not_affected.length+' steps, '+R.not_affected.length+' routes (a fallback, cache or retry may be why; the reason is not known from the data)'+nameList(S.not_affected,sl)
+      +'<b>Affected, not predicted</b> — '+S.not_predicted.length+' steps, '+R.not_predicted.length+' routes'+nameList(S.not_predicted,sl)
+      +'<b>Predicted, not testable</b> — '+S.not_testable.length+' steps, '+R.not_testable.length+' routes (not run, or could not be judged)'+nameList(S.not_testable,sl)
+      +'<b>Not reached</b> — '+S.not_reached.length+' steps (the flow stopped at an earlier step that broke, so these never ran: they neither confirm nor refute the prediction)'+nameList(S.not_reached,sl)
+      +'<details><summary>routes</summary>confirmed: '+nameList(R.confirmed,rl)+'not affected: '+nameList(R.not_affected,rl)+'not predicted: '+nameList(R.not_predicted,rl)+'not testable: '+nameList(R.not_testable,rl)+'</details></div>';
+  }).join('');
+}
+function simHtml(comp){
+  return selFail===comp?'<span class="go" data-clearfail="1">Clear the simulated failure</span>'
+    :'<span class="go" data-simfail="'+esc(comp)+'">Simulate failure of '+esc(short(comp))+' (what can break)</span>';
+}
+function wireSim(root){
+  root.querySelectorAll('[data-simfail]').forEach(function(a){a.addEventListener('click',function(){setFail(a.getAttribute('data-simfail'))})});
+  root.querySelectorAll('[data-clearfail]').forEach(function(a){a.addEventListener('click',function(){clearFail()})});
+}
 function panelHtml(comp){
-  var p=D.panel[comp],h='<h2>'+esc(comp)+'</h2>';
+  var p=D.panel[comp],h='<h2>'+esc(comp)+'</h2>'+simHtml(comp)+cmpHtml(comp);
   if(p.entry)h+='<p><b>'+esc(p.entry)+'</b><br><span class="hint">"entry": '+esc(p.entry_rule)+'</span></p>';
   p.why.forEach(function(s){h+='<p>'+esc(s)+'</p>'});
   if(p.load.length)h+='<div class="sh">'+p.load.map(function(s,i){return i?esc(s):'<b>'+esc(s)+'</b>'}).join('<br>')+'</div>';
@@ -685,7 +792,8 @@ function pickComp(comp,quiet){
       e.classList.remove('dim');
       e.querySelectorAll('text[data-sum]').forEach(function(t,i){t.setAttribute('data-was',t.textContent);t.textContent=i?'':rel[n].join('; ')});
       e.querySelectorAll('title').forEach(function(t){t.setAttribute('data-was',t.textContent);t.textContent=rel[n].join('\\n')+'\\n'+t.textContent})})});
-  pa.innerHTML=D.panel[comp]?panelHtml(comp):'<h2>'+esc(comp)+'</h2><p class="hint">Seen in the traffic file only: no crawled step reaches it.</p>'+linesHtml(comp);
+  pa.innerHTML=D.panel[comp]?panelHtml(comp):'<h2>'+esc(comp)+'</h2>'+simHtml(comp)+'<p class="hint">Seen in the traffic file only: no crawled step reaches it.</p>'+linesHtml(comp);
+  wireSim(pa);
   pa.querySelectorAll('.cl').forEach(function(a){a.addEventListener('click',function(){pickComp(a.getAttribute('data-comp'))})});
   pa.querySelectorAll('[data-route]').forEach(function(a){a.addEventListener('click',function(){goRoute(a.getAttribute('data-route'))})});
   pa.querySelectorAll('[data-showsteps]').forEach(function(a){a.addEventListener('click',function(){goSteps(a.getAttribute('data-showsteps'))})});
@@ -706,6 +814,90 @@ function goSteps(comp){
   remember();
 }
 function goRoute(id){show('routes');pickRoute(id,true)}
+function scrollToFail(){      // the failed box may be far to the right: bring it into the visible part of the map
+  if(!selFail)return;
+  var e=document.querySelector('#view-arch .comp[data-comp="'+selFail+'"]'),sc=document.querySelector('#view-arch .scroll');
+  if(!e||!sc||!sc.clientWidth)return;
+  var r=e.querySelector('rect.b'),x=+r.getAttribute('x'),w=+r.getAttribute('width');
+  if(x<sc.scrollLeft||x+w>sc.scrollLeft+sc.clientWidth)sc.scrollLeft=Math.max(0,x-60);
+}
+// ---- a simulated failure: a prediction from the dependency graph; the word is "can"
+var bar=document.getElementById('failbar'),SVGNS=NS;
+function ptag(e,text,cls){
+  var r=e.querySelector('rect.b'),x=+r.getAttribute('x')+ +r.getAttribute('width')-8,w=Math.round(text.length*7.4+16),
+    g=document.createElementNS(NS,'rect'),t=document.createElementNS(NS,'text');
+  g.setAttribute('class','ptag pj '+(cls||''));g.setAttribute('x',x-w);g.setAttribute('y',+r.getAttribute('y')-13);g.setAttribute('width',w);g.setAttribute('height',17);g.setAttribute('rx',8);
+  t.setAttribute('class','ptag pj '+(cls||''));t.setAttribute('x',x-w/2);t.setAttribute('y',+r.getAttribute('y')+0);t.setAttribute('text-anchor','middle');t.textContent=text;
+  e.appendChild(g);e.appendChild(t);
+}
+var LV={1:'can · direct',2:'can · one hop further',3:'can · two or more hops'};
+function clearFail(quiet){
+  all('.pj').forEach(function(e){e.parentNode.removeChild(e)});
+  all('.pr,.pn,.failed,.pc,.p-can,.p-page,.p-absent,.p-none,.p-unread').forEach(function(e){e.classList.remove('pr','pn','failed','pc','p-can','p-page','p-absent','p-none','p-unread')});
+  all('#view-routes .step').forEach(function(e){paint(e,null,true)});
+  all('.rp').forEach(function(e){e.textContent=''});
+  bar.className='';bar.innerHTML='';selFail=null;
+  if(!quiet){refreshPanels();remember()}
+}
+var SETW={confirmed:'predicted and confirmed',not_affected:'predicted, not affected',not_predicted:'affected, not predicted',not_testable:'predicted, not testable',not_reached:'not reached'};
+var VW={broken:'broke',degraded:'degraded',backend_only:'quiet failure',consistent:'consistent',no_change:'no change',unknown:'could not be judged',not_reached:'not reached'};
+function expOf(id){return (D.compare[id]||[])[0]||null}
+function setOf(sets,id){var k=null;Object.keys(sets).forEach(function(n){if(sets[n].indexOf(id)>=0)k=n});return k}
+function routeTest(x,rid){
+  var v=x.route_verdict[rid],k=setOf(x.routes,rid);
+  return (v?VW[v]||v:'not run')+(k?' ('+SETW[k]+')':'');
+}
+function setCounts(x){
+  return ['confirmed','not_affected','not_predicted','not_testable','not_reached'].map(function(k){
+    return '<b>'+x.steps[k].length+'</b> '+SETW[k]}).join(' · ')+' <span class="hint">(steps; routes: '+
+    ['confirmed','not_affected','not_predicted','not_testable'].map(function(k){return x.routes[k].length+' '+SETW[k]}).join(', ')+')</span>';
+}
+function paintExperiment(){      // the fault test of the simulated component, if there is one: only that component's colours show
+  all('#view-routes .step .pe').forEach(function(e){e.parentNode.removeChild(e)});
+  if(!selFail)return;
+  var x=expOf(selFail),f=D.faults[selFail]||{};
+  if(!x)return;
+  all('#view-routes .step').forEach(function(e){
+    var sid=e.getAttribute('data-step'),k=setOf(x.steps,sid);
+    paint(e,f[sid]||null,false);
+    if(!k&&!f[sid])return;
+    var d=document.createElement('div');d.className='pw pe pj pe-'+(k||'none');
+    d.textContent='test: '+(f[sid]?VW[f[sid][0]]||f[sid][0]:'not run')+(k?' — '+SETW[k]:'');e.appendChild(d)});
+}
+function refreshPanels(){
+  if(selComp)pickComp(selComp,true);
+  if(selStep)pickStep(selStep,true);else if(selRoute)pickRoute(selRoute,true);
+}
+function setFail(id,quiet){
+  var P=D.cascade[id];if(!P)return;
+  clearFail(true);selFail=id;
+  comps().forEach(function(e){
+    var c=e.getAttribute('data-comp');
+    if(c===id){e.classList.add('failed');ptag(e,'fails (simulated)')}
+    else if(P.levels[c]){e.classList.add('pr');ptag(e,LV[Math.min(P.levels[c][0],3)])}
+    else if(P.deps.indexOf(c)>=0){e.classList.add('pn');ptag(e,short(id)+' depends on it — not affected','nd')}
+  });
+  var chain={};P.chain.forEach(function(p){chain[p[0]+'|'+p[1]]=1});
+  all('#view-arch .eg').forEach(function(e){if(chain[e.getAttribute('data-a')+'|'+e.getAttribute('data-b')])e.classList.add('pc')});
+  all('#view-routes .step').forEach(function(e){
+    var c=P.steps[e.getAttribute('data-step')],d=document.createElement('div');
+    e.classList.add('p-'+c);d.className='pw pj pw-'+c;
+    d.textContent=(c==='can'||c==='page')&&P.step_chain[e.getAttribute('data-step')]?'can break '+P.step_chain[e.getAttribute('data-step')]:(c==='can'?'can break if '+short(id)+' fails':D.pwords[c]);e.appendChild(d)});
+  all('#view-routes .route').forEach(function(e){
+    var rid=e.getAttribute('data-route'),v=P.routes[rid],rp=e.querySelector('.rp'),x=expOf(id);
+    if(rp&&v)rp.textContent='If '+short(id)+' fails: '+routeWords(v,id)+(x?' · test: '+routeTest(x,rid):'')});
+  paintExperiment();
+  var x=expOf(id),cm=x?'<div class="hint">'+esc(x.line)+'</div><div>'+setCounts(x)+'</div><details><summary>the five sets, with names</summary>'+cmpHtml(id)+'</details>':'';
+  bar.className='on';
+  bar.innerHTML='<b>Simulated failure: '+esc(short(id))+'</b> <span class="hint">a prediction from the dependency graph, not a test</span><button type="button" id="clearfail">Clear failure</button>'
+    +'<div class="find">'+esc(P.find)+'</div><div>'+esc(P.words)+'</div><div>'+esc(P.explain)+'</div>'
+    +(P.every?'<div class="hint">It is on the path of every request: every step that reached the backend can break.</div>':'')
+    +(P.cycle.length?'<div class="hint">On a cycle with it (it depends on them too): '+P.cycle.map(short).map(esc).join(', ')+'.</div>':'')
+    +cm+'<div class="hint">'+esc(D.pnote)+'</div>';
+  document.getElementById('clearfail').addEventListener('click',function(){clearFail()});
+  scrollToFail();
+  if(!quiet){refreshPanels();remember()}
+}
 // ---- wiring
 all('.tab').forEach(function(t){t.addEventListener('click',function(){show(t.getAttribute('data-tab'));remember()})});
 all('#view-routes .route').forEach(function(e){e.addEventListener('click',function(ev){if(ev.target.closest('.step'))return;pickRoute(e.getAttribute('data-route'))})});
@@ -714,7 +906,10 @@ comps().forEach(function(e){e.addEventListener('click',function(){pickComp(e.get
 pr.innerHTML=HINT_R;pa.innerHTML=HINT_A;
 // ---- start: the hash, else the stored one, else Routes
 (function(){
-  var h=(location.hash||stored()||'#routes').replace(/^#/,''),m=h.match(/^(routes|arch)(?:\\/(.*))?$/),tab=m?m[1]:'routes',id=m&&m[2]?decodeURIComponent(m[2]):'';
+  var h=(location.hash||stored()||'#routes').replace(/^#/,''),fl=h.match(/&fail=(.*)$/);
+  if(fl)h=h.slice(0,fl.index);
+  var m=h.match(/^(routes|arch)(?:\\/(.*))?$/),tab=m?m[1]:'routes',id=m&&m[2]?decodeURIComponent(m[2]):'';
+  if(fl&&D.cascade[decodeURIComponent(fl[1])])setFail(decodeURIComponent(fl[1]),true);
   show(tab);
   if(!known(tab,id))return;
   if(tab==='routes'&&id)(id.indexOf('step:')===0?pickStep(id.slice(5),true):pickRoute(id,true));
@@ -730,7 +925,7 @@ def render(data: dict, title: str = "") -> str:
            f"<title>{fm._esc(title or data['app'] + ' — flow map')}</title>", STYLE, "</head><body>", fm._header_top(data)]
     out.append('<div class="tabs"><button class="tab on" type="button" data-tab="routes">Routes</button>'
                '<button class="tab" type="button" data-tab="arch">Architecture &amp; load</button></div>')
-    out.append('<div class="view on" id="view-routes">' + findings(data, "routes") + routes_legend(data)
+    out.append('<div id="failbar"></div><div class="view on" id="view-routes">' + findings(data, "routes") + routes_legend(data)
                + '<div class="layout"><div class="scroll" id="routes">' + routes_html(data) + '</div><aside class="panel" id="panel-routes"></aside></div>'
                + _notes(ROUTE_NOTES) + "</div>")
     out.append('<div class="view" id="view-arch">' + findings(data, "arch") + arch_legend(data)

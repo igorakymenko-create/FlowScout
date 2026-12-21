@@ -49,6 +49,7 @@ from . import blast as blast_mod
 from . import urlscrub
 from . import heat as heat_mod
 from . import map_load
+from . import rerun as rerun_mod
 from .models import RunResult
 from .otel import call_key
 
@@ -69,8 +70,7 @@ STATUS_TEXT = {
     "not_run": "step did not run",
 }
 ROUTES_NOTE = "how often a whole route is taken is unknown (needs session data: `flowscout traffic --kinds sessions --routes-from`)"
-ORDER_RULE = ("Routes a fault test affected come first (broken, degraded, quiet failure), then routes that change "
-              "something (cart, order), then the rest, alphabetically.")
+ORDER_RULE = "Routes that change something (cart, order) come first, then the rest, alphabetically."
 FAULT_NOTE = "Fault markers are past experiments with a date, not the live state of the system."
 # a step's state in a fault experiment, worst first
 STATES = ("broken", "degraded", "backend_only", "not_reached", "unknown", "no_change", "consistent")
@@ -185,10 +185,17 @@ def app_name(run_list, explicit: str = "") -> str:
     return host or run_list[0][1].project
 
 
+def is_scenario(run) -> bool:
+    """A handoff scenario is told by what the run RECORDED: its flows carry the crawler's own note ("Multi-actor handoff
+    scenario", or "continued exploring after the handoff"). The `handoff` section of the config says only what a
+    handoff command would run: an autonomous crawl taken with such a config is still a crawl."""
+    return any(rerun_mod.is_handoff_flow(f) or rerun_mod.continues_a_handoff(f) for f in run.flows)
+
+
 def default_label(run) -> str:
     handoff = (run.config or {}).get("handoff")
-    if handoff:
-        actions = [str(s.get("action", "")).strip() for s in handoff.get("steps", []) if isinstance(s, dict) and s.get("action")]
+    if is_scenario(run):
+        actions = [str(s.get("action", "")).strip() for s in (handoff or {}).get("steps", []) if isinstance(s, dict) and s.get("action")]
         return "scenario: " + " → ".join(actions) if actions else "scenario"
     return "autonomous crawl"
 
@@ -262,7 +269,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
             of = e.get("of") or e["call"]
             shared_calls.setdefault(of, {"call": of, "count": e["count"], "shared_by": e["shared_by"], "steps": set(),
                                          "route": e.get("route", "")})["steps"] |= set(e.get("steps", []))
-        is_scenario = bool((run.config or {}).get("handoff"))
+        scenario_run = is_scenario(run)
         scenario = {"keys": [], "flows": []}
         blocked_flows += sum(1 for f in run.flows if f.status.value == "blocked")
         for flow in run.flows:
@@ -318,7 +325,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
                 if row is not None and st["heat"] is None:
                     st["heat"] = {k: row.get(k) for k in ("call", "count", "confidence", "route", "shared_by")}
                     st["heat"]["of"] = row.get("of") or row.get("call")      # what the count counts
-            if is_scenario:                          # the flows of a handoff scenario are one journey, in order
+            if scenario_run:                         # the flows of a handoff scenario are one journey, in order
                 scenario["toggles"] = scenario.get("toggles", []) + [len(scenario["keys"]) + i for i in toggles]
                 scenario["keys"] += keys
                 scenario["flows"].append(flow.id)
@@ -407,7 +414,7 @@ def build(runs, verifies=(), heat_file=None, name: str = "") -> dict:
         "start_url": runs[0][1].start_url,
         "runs": [{"label": label, "project": run.project, "started_at": run.started_at, "built_by": run.built_by or {},
                   "otel_status": run.otel_status, "heat": _heat_summary(heat_per_run[label]),
-                  "kind": "handoff scenario" if (run.config or {}).get("handoff") else "autonomous crawl",
+                  "kind": "handoff scenario" if is_scenario(run) else "autonomous crawl",
                   "run_id": run.run_id,
                   "flows": sum(1 for f in run.flows if f.status.value == "unique")} for label, run, _ in runs],
         "pages": pages, "steps": step_list,
@@ -563,12 +570,55 @@ def _routes(raw, steps, step_list, start_url: str, data: dict, blocked: int):
                        "toggled_back": len(m["toggles"]), "home": home(ids),
                        "effects": effects, "quiet": quiet, "changes": changes, "states": states, "ends_also": ends_also,
                        "lit": {"steps": sorted(set(ids)), "comps": comps_on}})
-    routes.sort(key=lambda r: (STATES.index(r["effects"][0]["state"]) if r["effects"] else len(STATES) + (not r["changes"]), r["text"]))
+    routes = _one_card_per_route(routes)
+    routes.sort(key=lambda r: (not r["changes"], r["text"]))        # no fault test ranks a route: the map opens with no failure shown
     for n, r in enumerate(routes):
         r["id"] = f"r{n}"
     counts = {"total": len(routes), "crawler": sum(1 for r in routes if r["kind"] == "crawler"),
               "scenario": sum(1 for r in routes if r["kind"] == "scenario"), "folded": len(folded), "blocked_flows": blocked}
     return routes, counts
+
+
+def _one_card_per_route(routes: list) -> list:
+    """Routes with the same shown steps are one card. They differ only in clicks that go back to an earlier state (not steps of
+    a route, so not shown): the crawler walked the same route with different detours. The card says how many variants it holds."""
+    groups: dict[tuple, list] = {}
+    for r in routes:
+        groups.setdefault((r["text"], tuple(r["steps"])), []).append(r)
+    out = []
+    for rs in groups.values():
+        first = rs[0]
+        if len(rs) == 1:
+            out.append(first)
+            continue
+        flows: dict = {}
+        for r in rs:
+            for lab, fl in r["flows"].items():
+                flows.setdefault(lab, [])
+                flows[lab] += [f for f in fl if f not in flows[lab]]
+        best: dict = {}
+        for r in rs:
+            for e in r["effects"]:
+                if e["component"] not in best or STATES.index(e["state"]) < STATES.index(best[e["component"]]["state"]):
+                    best[e["component"]] = e
+        states: dict = {}
+        for r in rs:
+            for sid, (state, name) in r["states"].items():
+                if sid not in states or STATES.index(state) < STATES.index(states[sid][0]):
+                    states[sid] = (state, name)
+        ends = {(e["after"], e["label"]): e for r in rs for e in r["ends_also"]}
+        origin = first["origin"]
+        for r in rs[1:]:
+            more = ("also walked by the scenario: " + r["origin"][5:]) if r["origin"].startswith("from ") else r["origin"]
+            if more not in origin and r["origin"] not in origin:
+                origin += "; " + more
+        origin += f". {len(rs)} variants of this route, which differ only in clicks that return to an earlier state, are shown as one"
+        out.append({**first, "flows": flows, "effects": sorted(best.values(), key=lambda e: (STATES.index(e["state"]), e["component"])),
+                    "quiet": sorted({q for r in rs for q in r["quiet"]}), "states": states, "ends_also": sorted(ends.values(), key=lambda e: (e["after"], e["label"])),
+                    "kind": "crawler" if any(r["kind"] == "crawler" for r in rs) else "scenario", "changes": any(r["changes"] for r in rs),
+                    "toggled_back": max(r["toggled_back"] for r in rs), "variants": len(rs), "origin": origin,
+                    "lit": {"steps": sorted({x for r in rs for x in r["lit"]["steps"]}), "comps": sorted({x for r in rs for x in r["lit"]["comps"]})}})
+    return out
 
 
 def _groups(step_list) -> list[dict]:

@@ -148,10 +148,28 @@ def test_the_name_falls_back_to_the_host_and_an_explicit_name_wins():
 
 
 def test_a_scenario_run_is_labelled_by_its_actions():
-    run = fixture_run()
-    run.config["handoff"] = {"steps": [{"action": "Add To Cart"}, {"action": "Place Order"}]}
+    run = as_scenario(fixture_run(), [{"action": "Add To Cart"}, {"action": "Place Order"}])
     assert flow_map.default_label(run) == "scenario: Add To Cart → Place Order"
     assert flow_map.default_label(fixture_run()) == "autonomous crawl"
+
+
+def test_a_crawl_taken_with_a_config_that_has_a_handoff_section_is_still_a_crawl():
+    run = fixture_run()
+    run.config["handoff"] = {"steps": [{"action": "Add To Cart"}, {"action": "Place Order"}]}      # the section is there, no flow recorded a handoff
+    assert flow_map.is_scenario(run) is False and flow_map.default_label(run) == "autonomous crawl"
+    data = flow_map.build([("r", run, "d")])
+    assert data["route_counts"]["scenario"] == 0 and data["route_counts"]["crawler"] > 1             # many routes, not one journey
+    assert data["runs"][0]["kind"] == "autonomous crawl"
+
+
+def test_a_run_whose_flows_record_a_handoff_is_a_scenario_whatever_its_config_says():
+    run = as_scenario(fixture_run())                                                                  # no handoff section in the config
+    assert "handoff" not in run.config and flow_map.is_scenario(run) is True
+    assert flow_map.default_label(run) == "scenario"
+    assert flow_map.build([("r", run, "d")])["runs"][0]["kind"] == "handoff scenario"
+    after = fixture_run()
+    after.flows[0].origin_note = "handoff step 2/2: continued exploring after the handoff"          # exploring from the scenario's session
+    assert flow_map.is_scenario(after) is True
 
 
 # ------------------------------------------------------------------------------- highlighting
@@ -189,6 +207,15 @@ def test_without_pairs_selecting_a_database_lights_the_steps_that_touch_it_direc
 
 
 # ------------------------------------------------------------------------------- the panel, verify
+def as_scenario(run, steps=None):
+    """What a handoff run records: every flow carries the crawler's note (the config's section only says what was run)."""
+    if steps is not None:
+        run.config["handoff"] = {"steps": steps}
+    for f in run.flows:
+        f.origin_note = "Multi-actor handoff scenario"
+    return run
+
+
 def broke(fid, at=0, impact="broken", cascade=()):
     """A flow of a verify file that changed: the evidence is on step `at` (0-based)."""
     return {"flow_id": fid, "verdict": "confirmed", "impact": impact, "fact": "changed", "cascade_steps": list(cascade),
@@ -478,7 +505,7 @@ def test_a_route_is_its_steps_in_words_and_a_beginning_of_a_longer_route_is_fold
 def test_the_flows_of_a_handoff_scenario_are_one_route_in_order():
     run = make_run([step("Click \"Add To Cart\"", fp(COMMON, instances=[]), [{"method": "POST", "path": "/api/cart", "status": 200, "count": 1}], sig="add")],
                    [step("Click \"Place Order\"", fp(COMMON, instances=[]), [{"method": "POST", "path": "/api/checkout", "status": 200, "count": 1}], sig="order")])
-    run.config["handoff"] = {"steps": [{"action": "Add To Cart"}, {"action": "Place Order"}]}
+    as_scenario(run, [{"action": "Add To Cart"}, {"action": "Place Order"}])
     data = flow_map.build([("scenario: Add To Cart → Place Order", run, "d")])
     assert len(data["routes"]) == 1 and data["routes"][0]["kind"] == "scenario"
     assert data["routes"][0]["text"] == "Home → Click Add To Cart → Click Place Order" and data["routes"][0]["flows"] == {"scenario: Add To Cart → Place Order": [1, 2]}
@@ -522,7 +549,8 @@ def test_a_route_a_fault_broke_comes_first_and_names_its_step(tmp_path):
     assert first["text"].startswith("Home")
     assert first["effects"] == [{"component": "service:cart", "state": "broken", "position": 3,
                                  "text": "Fault test: cart returned errors → step 3 (Click Place Order) broke"}]
-    assert '<div class="fx fx-broken">Fault test: cart returned errors → step 3 (Click Place Order) broke</div>' in flow_map.render(data)
+    shown = re.sub(r"<(script|style)\b.*?</\1>", "", flow_map.render(data), flags=re.S)
+    assert 'class="fx' not in shown and "Fault test: cart returned errors" not in shown     # not on the default map
     quiet = verify_file(tmp_path, "service:cart", [broke(4, at=1, impact="backend_only")], name="q")
     worse = verify_file(tmp_path, "service:ad", [broke(3, at=0, impact="degraded")])
     data = flow_map.build([("r", run, "dirA")], verifies=[quiet, worse])
@@ -733,7 +761,7 @@ def test_the_step_a_route_names_is_counted_across_the_flows_of_a_scenario(tmp_pa
     run = make_run([step('Click "Add"', fp(COMMON, instances=[]), [{"method": "POST", "path": "/a", "status": 200, "count": 1}], sig="add")],
                    [step('Open "Basket"', fp(COMMON, instances=[]), [{"method": "GET", "path": "/b", "status": 200, "count": 1}], sig="b"),
                     step('Click "Order"', fp(COMMON, instances=[]), [{"method": "POST", "path": "/c", "status": 200, "count": 1}], sig="o")])
-    run.config["handoff"] = {"steps": [{"action": "Add"}, {"action": "Order"}]}
+    as_scenario(run, [{"action": "Add"}, {"action": "Order"}])
     v = verify_file(tmp_path, "service:flagd", [same(1), broke(2, at=1)])
     [route] = flow_map.build([("s", run, "dirA")], verifies=[v])["routes"]
     assert route["effects"][0]["position"] == 3 and route["effects"][0]["text"].endswith("step 3 (Click Order) broke")
@@ -749,14 +777,14 @@ def test_a_route_names_the_first_of_its_worst_steps(tmp_path):
     assert home["effects"][0]["position"] == 2
 
 
-def test_a_broken_route_comes_before_one_that_only_changes_something_and_its_worst_fault_is_first(tmp_path):
+def test_routes_are_ordered_without_any_fault_test_and_a_routes_worst_fault_is_first(tmp_path):
     run = routes_run()
     run.production_heat = trusted(('Open "Cart icon"', [3], "POST /icon", 5))                   # the Home route changes something
     a = verify_file(tmp_path, "service:ad", [broke(4, at=0, impact="degraded")])
     c = verify_file(tmp_path, "service:cart", [broke(4, at=1)])
     data = flow_map.build([("r", run, "dirA")], verifies=[a, c])
-    assert [(r["text"][:5], r["changes"], len(r["effects"])) for r in data["routes"]] == [("Open ", False, 2), ("Home ", True, 0)]
-    assert [(e["component"], e["state"]) for e in data["routes"][0]["effects"]] == [("service:cart", "broken"), ("service:ad", "degraded")]
+    assert [(r["text"][:5], r["changes"], len(r["effects"])) for r in data["routes"]] == [("Home ", True, 0), ("Open ", False, 2)]       # a route that changes something first; no fault ranks it
+    assert [(e["component"], e["state"]) for e in data["routes"][1]["effects"]] == [("service:cart", "broken"), ("service:ad", "degraded")]
 
 
 def test_a_route_found_in_two_runs_takes_the_worst_of_them(tmp_path):
@@ -792,6 +820,7 @@ def test_the_run_details_name_each_run_by_kind_project_and_id_and_count_the_step
 
 def test_a_handoff_run_is_said_to_be_a_scenario(tmp_path):
     run = shop_run()
+    as_scenario(run, [])
     run.config = {**(run.config or {}), "handoff": {"name": "x"}}
     assert "<td>handoff scenario</td>" in _details(flow_map.render(shop(tmp_path, run=run)))
 
@@ -922,3 +951,37 @@ def test_only_a_revisit_of_a_state_the_flow_was_in_on_the_same_page_is_dropped(k
         run.states["s3"] = StateNode(fingerprint="s3", url_pattern="https://app.test/", raw_url="https://app.test/", title="h", candidates=[])
     [route] = flow_map.build([("r", run, "d")])["routes"]
     assert route["text"] == "Home → Click Cart icon → Click Cart icon" and route["toggled_back"] == 0
+
+
+def _route(steps, text="Home → A", kind="crawler", origin="found by the crawler", effects=(), changes=False, toggled=0, flows=None, ends=()):
+    return {"text": text, "steps": list(steps), "kind": kind, "origin": origin, "effects": list(effects), "quiet": [], "states": {},
+            "ends_also": list(ends), "changes": changes, "toggled_back": toggled, "flows": flows or {"r": ["f1"]},
+            "lit": {"steps": list(steps), "comps": ["service:a"]}}
+
+
+def test_routes_with_the_same_shown_steps_are_one_card_that_says_how_many_variants_it_holds():
+    a = _route(["s1", "s4"], toggled=0, flows={"r": ["f1"]}, effects=[{"component": "service:cart", "state": "degraded", "position": 1, "text": "t"}])
+    b = _route(["s1", "s4"], toggled=2, flows={"r": ["f2"]}, effects=[{"component": "service:cart", "state": "broken", "position": 1, "text": "t"}], changes=True)
+    c = _route(["s1", "s4"], kind="scenario", origin="from handoff X", flows={"r": ["f3"]})
+    other = _route(["s1", "s5"], text="Home → B")
+    got = flow_map._one_card_per_route([a, b, c, other])
+    assert [r["text"] for r in got] == ["Home → A", "Home → B"]
+    card = got[0]
+    assert card["variants"] == 3 and card["toggled_back"] == 2 and card["changes"] is True and card["kind"] == "crawler"
+    assert card["flows"] == {"r": ["f1", "f2", "f3"]}
+    assert [(e["component"], e["state"]) for e in card["effects"]] == [("service:cart", "broken")]          # the worst of the variants
+    assert "found by the crawler; also walked by the scenario: handoff X" in card["origin"]
+    assert "3 variants of this route" in card["origin"] and "variants" not in got[1]
+
+
+def test_a_single_route_keeps_its_card_unchanged():
+    r = _route(["s1"])
+    assert flow_map._one_card_per_route([r]) == [r]
+
+
+def test_the_build_folds_duplicate_cards_before_the_routes_are_numbered(monkeypatch):
+    seen = []
+    real = flow_map._one_card_per_route
+    monkeypatch.setattr(flow_map, "_one_card_per_route", lambda routes: seen.append(len(routes)) or real(routes + [dict(routes[0])]))
+    data = flow_map.build([("r", toggle_run(), "d")])
+    assert seen == [1] and len(data["routes"]) == 1 and data["routes"][0]["variants"] == 2 and data["routes"][0]["id"] == "r0"
