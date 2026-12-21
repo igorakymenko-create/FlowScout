@@ -48,7 +48,12 @@ def run():
 
 
 def _row(run, name):
-    return next(r for r in run.timing["steps"] if f'"{name}"' in r["label"])
+    """The row of this button on the START page. The button is still there on the page the "Slow" click leads to, so
+    the table holds a second row with the same label (another state). Rows are ordered slowest first, and the two
+    "Slow" rows take about the same time, so picking by label alone picked either one."""
+    start = run.flows[0].transitions[0].from_fp
+    (row,) = [r for r in run.timing["steps"] if f'"{name}"' in r["label"] and r["state_fp"] == start]
+    return row
 
 
 def test_the_slow_step_is_first_and_carries_its_time(run):
@@ -63,6 +68,18 @@ def test_a_replayed_step_is_counted_each_time_it_runs(run):
     slow = _row(run, "Slow")
     # once as its own trial, again on the way to the link it reveals
     assert slow["runs"] >= 2 and slow["total_ms"] >= 500 * slow["runs"]
+
+
+def test_the_same_label_on_two_pages_is_two_rows_and_the_start_page_row_does_not_depend_on_their_order(run):
+    rows = run.timing["steps"]
+    slow = [r for r in rows if '"Slow"' in r["label"]]
+    assert len(slow) == 2 and len({r["state_fp"] for r in slow}) == 2
+    before = _row(run, "Slow")
+    run.timing["steps"] = rows[::-1]
+    try:
+        assert _row(run, "Slow") is before and before["runs"] >= 2
+    finally:
+        run.timing["steps"] = rows
 
 
 def test_each_clicked_transition_has_its_time(run):
