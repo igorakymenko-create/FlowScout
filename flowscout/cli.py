@@ -675,7 +675,7 @@ def cmd_codegen(args) -> None:
         run, args.tcms, args.threshold, approved_only=args.approved_only)
     print(f"[flowscout] codegen: {note}", file=sys.stderr)
     order = getattr(args, "order", "heat")
-    summary = codegen.generate(run, flows, Path(args.out), id_prefix=args.id_prefix, order=order)
+    summary = codegen.generate(run, flows, Path(args.out), order=order)
     if summary["order"]:
         print(f"[flowscout] codegen: {heat.summary_text(summary['order'])}", file=sys.stderr)
         for w in summary["order"]["warnings"]:
@@ -934,7 +934,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_codegen.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="gap-analysis threshold")
     p_codegen.add_argument("--approved-only", action="store_true",
                             help="only flows explicitly approved via 'flowscout confirm --approve'")
-    p_codegen.add_argument("--id-prefix", default="TC-DRAFT", help="prefix for generated draft ids")
     p_codegen.add_argument("--order", choices=("heat", "crawl"), default="heat",
                      help="order of the drafts (numbers stay crawl-order): by production traffic when the run has it (default), or in crawl order")
     p_codegen.set_defaults(func=cmd_codegen)

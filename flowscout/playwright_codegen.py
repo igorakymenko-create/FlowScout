@@ -144,8 +144,16 @@ def _step_code(t: Transition, step_num: int) -> tuple[list[str], bool]:
     return lines, is_fragile
 
 
-def render_pytest(draft_id: str, split: FlowSplit, prefix: list[Transition], run: RunResult) -> tuple[str, bool]:
-    """Returns (python source, any_fragile_step)."""
+def pytest_name(key: str, title: str) -> str:
+    """`test_<identity>_<suffix>_<slug of the title>`: the key's two parts (the dot becomes `_`) plus a short label a
+    person can read in a test report. The key alone is unique; the slug only makes the name readable."""
+    slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:40].strip("_") or "flow"
+    return f"test_{re.sub(r'[^a-z0-9]+', '_', key.lower()).strip('_')}_{slug}"
+
+
+def render_pytest(key: str, title: str, split: FlowSplit, prefix: list[Transition], run: RunResult,
+                  func_name: str | None = None) -> tuple[str, bool]:
+    """Returns (python source, any_fragile_step). `func_name` lets the caller make names unique in one file."""
     body: list[str] = []
     fragile_any = False
     for i, t in enumerate(prefix + split.remainder, start=1):
@@ -170,10 +178,11 @@ def render_pytest(draft_id: str, split: FlowSplit, prefix: list[Transition], run
     ]
     body_indented = "\n".join(f"    {line}" if line else "" for line in body)
 
-    func_name = f"test_{re.sub(r'[^a-z0-9]+', '_', draft_id.lower()).strip('_')}"
+    func_name = func_name or pytest_name(key, title)
     identity = flow_identity(split.flow, run.states, getattr(run, "masker", None))
     func_def = f'''def {func_name}(page: Page):
-    """FlowScout-generated draft ({draft_id}).
+    """FlowScout-generated draft.
+    Flow key: {key}
     Flow identity: {identity}
     Structural checks below are observed facts, reproducible via the
     same isolated-context replay the crawler itself uses. Behavioral
