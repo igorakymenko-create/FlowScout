@@ -1,0 +1,60 @@
+[
+ {
+  "calls": [
+   "POST /api/checkout"
+  ],
+  "last": true,
+  "n": 1,
+  "route": "r0"
+ },
+ {
+  "calls": [],
+  "last": false,
+  "n": 1,
+  "route": "r1"
+ },
+ {
+  "calls": [],
+  "last": false,
+  "n": 1,
+  "route": "r2"
+ },
+ {
+  "calls": [],
+  "last": false,
+  "n": 1,
+  "route": "r3"
+ },
+ {
+  "calls": [],
+  "last": false,
+  "n": 1,
+  "route": "r4"
+ },
+ {
+  "calls": [],
+  "last": false,
+  "n": 1,
+  "route": "r5"
+ },
+ {
+  "calls": [],
+  "last": false,
+  "n": 1,
+  "route": "r6"
+ },
+ {
+  "calls": [
+   "GET /api/cart"
+  ],
+  "last": true,
+  "n": 1,
+  "route": "r7"
+ },
+ {
+  "calls": [],
+  "last": false,
+  "n": 1,
+  "route": "r8"
+ }
+]

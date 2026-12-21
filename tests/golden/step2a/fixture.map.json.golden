@@ -1,0 +1,1804 @@
+{
+ "app": "app.test",
+ "blast": {
+  "autonomous crawl": {
+   "db:postgresql@pg:5432": {
+    "touched": 1,
+    "unknown": 4,
+    "untouched": 4
+   },
+   "db:redis@v:6379": {
+    "touched": 1,
+    "unknown": 4,
+    "untouched": 4
+   },
+   "queue:kafka:orders": {
+    "touched": 1,
+    "unknown": 4,
+    "untouched": 4
+   },
+   "service:ad": {
+    "touched": 1,
+    "unknown": 3,
+    "untouched": 5
+   },
+   "service:cart": {
+    "touched": 1,
+    "unknown": 4,
+    "untouched": 4
+   },
+   "service:checkout": {
+    "touched": 1,
+    "unknown": 4,
+    "untouched": 4
+   },
+   "service:flagd": {
+    "touched": 6,
+    "unknown": 3,
+    "untouched": 0
+   },
+   "service:frontend": {
+    "touched": 6,
+    "unknown": 3,
+    "untouched": 0
+   },
+   "service:payment": {
+    "touched": 1,
+    "unknown": 4,
+    "untouched": 4
+   },
+   "service:product-catalog": {
+    "touched": 1,
+    "unknown": 4,
+    "untouched": 4
+   },
+   "service:recommendation": {
+    "touched": 3,
+    "unknown": 4,
+    "untouched": 2
+   }
+  }
+ },
+ "call_users": {
+  "GET /api/ads": 1,
+  "GET /api/cart": 1,
+  "GET /api/recommendations": 3,
+  "POST /api/checkout": 1,
+  "POST /login": 1
+ },
+ "components": [
+  {
+   "critical": false,
+   "entry": [],
+   "id": "db:postgresql@pg:5432",
+   "kind": "db",
+   "steps": [
+    "s1"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "db:redis@v:6379",
+   "kind": "db",
+   "steps": [
+    "s0"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "queue:kafka:orders",
+   "kind": "queue",
+   "steps": [
+    "s1"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "service:ad",
+   "kind": "service",
+   "steps": [
+    "s5"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "service:cart",
+   "kind": "service",
+   "steps": [
+    "s0"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "service:checkout",
+   "kind": "service",
+   "steps": [
+    "s1"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": true,
+   "entry": [],
+   "id": "service:flagd",
+   "kind": "service",
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5"
+   ],
+   "tier": "every"
+  },
+  {
+   "critical": true,
+   "entry": [],
+   "id": "service:frontend",
+   "kind": "service",
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5"
+   ],
+   "tier": "every"
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "service:payment",
+   "kind": "service",
+   "steps": [
+    "s1"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "service:product-catalog",
+   "kind": "service",
+   "steps": [
+    "s1"
+   ],
+   "tier": ""
+  },
+  {
+   "critical": false,
+   "entry": [],
+   "id": "service:recommendation",
+   "kind": "service",
+   "steps": [
+    "s2",
+    "s3",
+    "s4"
+   ],
+   "tier": ""
+  }
+ ],
+ "critical": {
+  "business": [],
+  "entry": [],
+  "every": [
+   "service:flagd",
+   "service:frontend"
+  ]
+ },
+ "experiments": [],
+ "findings": [
+  "Most frequent action among the steps on this map: GET /api/cart, called 900 times in 60 min, made by 1 step: Open cart.",
+  "Every step with backend data touches: flagd, frontend. None of them was fault-tested. Only a fault test shows what breaks without them.",
+  "No fault test was run.",
+  "No backend data for 3 of 9 steps (grey: the step made no backend request, was not traced or its trace was not read; the reason is on each step)."
+ ],
+ "findings_arch": [
+  "Every step with backend data touches: flagd, frontend. None of them was fault-tested. Only a fault test shows what breaks without them."
+ ],
+ "findings_routes": [
+  "Most frequent action among the steps on this map: GET /api/cart, called 900 times in 60 min, made by 1 step: Open cart.",
+  "No fault test was run.",
+  "No backend data for 3 of 9 steps (grey: the step made no backend request, was not traced or its trace was not read; the reason is on each step)."
+ ],
+ "flow_steps": {
+  "('autonomous crawl', 1)": [
+   "s0"
+  ],
+  "('autonomous crawl', 2)": [
+   "s1"
+  ],
+  "('autonomous crawl', 3)": [
+   "s2"
+  ],
+  "('autonomous crawl', 4)": [
+   "s3"
+  ],
+  "('autonomous crawl', 5)": [
+   "s4"
+  ],
+  "('autonomous crawl', 6)": [
+   "s5"
+  ],
+  "('autonomous crawl', 7)": [
+   "s6"
+  ],
+  "('autonomous crawl', 8)": [
+   "s7"
+  ],
+  "('autonomous crawl', 9)": [
+   "s8"
+  ]
+ },
+ "groups": [],
+ "inputs": {
+  "runs": [
+   {
+    "flows": 9,
+    "kind": "autonomous crawl",
+    "label": "autonomous crawl",
+    "project": "secret-project-1208",
+    "run_id": "",
+    "started_at": ""
+   }
+  ],
+  "steps": 9,
+  "traffic_files": [
+   {
+    "name": "",
+    "period": {
+     "from": "2026-01-01T00:00:00Z",
+     "to": "2026-01-01T01:00:00Z"
+    },
+    "read_options": {},
+    "recorded": false,
+    "sampled": false,
+    "sha256": "",
+    "source": "tempo test",
+    "traffic": "",
+    "written_by": {}
+   }
+  ]
+ },
+ "levels": 2,
+ "lit": {
+  "db:postgresql@pg:5432": {
+   "comps": [
+    "db:postgresql@pg:5432",
+    "service:product-catalog"
+   ],
+   "steps": [
+    "s1"
+   ]
+  },
+  "db:redis@v:6379": {
+   "comps": [
+    "db:redis@v:6379",
+    "service:cart"
+   ],
+   "steps": [
+    "s0"
+   ]
+  },
+  "queue:kafka:orders": {
+   "comps": [
+    "queue:kafka:orders",
+    "service:checkout"
+   ],
+   "steps": [
+    "s1"
+   ]
+  },
+  "service:ad": {
+   "comps": [
+    "service:ad"
+   ],
+   "steps": [
+    "s5"
+   ]
+  },
+  "service:cart": {
+   "comps": [
+    "db:redis@v:6379",
+    "service:cart"
+   ],
+   "steps": [
+    "s0"
+   ]
+  },
+  "service:checkout": {
+   "comps": [
+    "queue:kafka:orders",
+    "service:checkout"
+   ],
+   "steps": [
+    "s1"
+   ]
+  },
+  "service:flagd": {
+   "comps": [
+    "service:flagd"
+   ],
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5"
+   ]
+  },
+  "service:frontend": {
+   "comps": [
+    "service:frontend"
+   ],
+   "steps": [
+    "s0",
+    "s1",
+    "s2",
+    "s3",
+    "s4",
+    "s5"
+   ]
+  },
+  "service:payment": {
+   "comps": [
+    "service:payment"
+   ],
+   "steps": [
+    "s1"
+   ]
+  },
+  "service:product-catalog": {
+   "comps": [
+    "db:postgresql@pg:5432",
+    "service:product-catalog"
+   ],
+   "steps": [
+    "s1"
+   ]
+  },
+  "service:recommendation": {
+   "comps": [
+    "service:recommendation"
+   ],
+   "steps": [
+    "s2",
+    "s3",
+    "s4"
+   ]
+  }
+ },
+ "load": null,
+ "no_backend_data": 3,
+ "observed_steps": 5,
+ "pages": [
+  "https://app.test/"
+ ],
+ "pairs": [
+  [
+   "service:cart",
+   "db:redis@v:6379"
+  ],
+  [
+   "service:checkout",
+   "queue:kafka:orders"
+  ],
+  [
+   "service:product-catalog",
+   "db:postgresql@pg:5432"
+  ]
+ ],
+ "panel": {
+  "db:postgresql@pg:5432": {
+   "component": "db:postgresql@pg:5432",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "",
+   "rows": [
+    {
+     "call": "POST /api/checkout",
+     "count": 40,
+     "flows": {
+      "autonomous crawl": [
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Place order",
+     "number": "called 40 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [
+    "service:product-catalog"
+   ],
+   "uses": [],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  },
+  "db:redis@v:6379": {
+   "component": "db:redis@v:6379",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "",
+   "rows": [
+    {
+     "call": "GET /api/cart",
+     "count": 900,
+     "flows": {
+      "autonomous crawl": [
+       1
+      ]
+     },
+     "id": "s0",
+     "label": "Open cart",
+     "number": "called 900 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [
+    "service:cart"
+   ],
+   "uses": [],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  },
+  "queue:kafka:orders": {
+   "component": "queue:kafka:orders",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "",
+   "rows": [
+    {
+     "call": "POST /api/checkout",
+     "count": 40,
+     "flows": {
+      "autonomous crawl": [
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Place order",
+     "number": "called 40 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [
+    "service:checkout"
+   ],
+   "uses": [],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  },
+  "service:ad": {
+   "component": "service:ad",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "",
+   "rows": [
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       6
+      ]
+     },
+     "id": "s5",
+     "label": "Open shop",
+     "number": "partial: a request had not finished",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "partial"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  },
+  "service:cart": {
+   "component": "service:cart",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "",
+   "rows": [
+    {
+     "call": "GET /api/cart",
+     "count": 900,
+     "flows": {
+      "autonomous crawl": [
+       1
+      ]
+     },
+     "id": "s0",
+     "label": "Open cart",
+     "number": "called 900 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [],
+   "uses": [
+    "db:redis@v:6379"
+   ],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  },
+  "service:checkout": {
+   "component": "service:checkout",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "",
+   "rows": [
+    {
+     "call": "POST /api/checkout",
+     "count": 40,
+     "flows": {
+      "autonomous crawl": [
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Place order",
+     "number": "called 40 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [],
+   "uses": [
+    "queue:kafka:orders"
+   ],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  },
+  "service:flagd": {
+   "component": "service:flagd",
+   "critical": true,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "Every step with backend data passes through it, so a failure here can affect every step. Only a fault test shows what it does to each.",
+   "rows": [
+    {
+     "call": "GET /api/cart",
+     "count": 900,
+     "flows": {
+      "autonomous crawl": [
+       1
+      ]
+     },
+     "id": "s0",
+     "label": "Open cart",
+     "number": "called 900 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "POST /api/checkout",
+     "count": 40,
+     "flows": {
+      "autonomous crawl": [
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Place order",
+     "number": "called 40 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       3
+      ]
+     },
+     "id": "s2",
+     "label": "Open A",
+     "number": "page reads: no count of its own",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       4
+      ]
+     },
+     "id": "s3",
+     "label": "Open B",
+     "number": "page reads: no count of its own",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       5
+      ]
+     },
+     "id": "s4",
+     "label": "Open C",
+     "number": "page reads: no count of its own",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       6
+      ]
+     },
+     "id": "s5",
+     "label": "Open shop",
+     "number": "partial: a request had not finished",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "partial"
+    }
+   ],
+   "share": null,
+   "shared": [
+    {
+     "call": "GET /api/recommendations",
+     "count": 152,
+     "used_by": 3
+    }
+   ],
+   "tests": [],
+   "tier": "every",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  },
+  "service:frontend": {
+   "component": "service:frontend",
+   "critical": true,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "Every step with backend data passes through it, so a failure here can affect every step. Only a fault test shows what it does to each.",
+   "rows": [
+    {
+     "call": "GET /api/cart",
+     "count": 900,
+     "flows": {
+      "autonomous crawl": [
+       1
+      ]
+     },
+     "id": "s0",
+     "label": "Open cart",
+     "number": "called 900 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "POST /api/checkout",
+     "count": 40,
+     "flows": {
+      "autonomous crawl": [
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Place order",
+     "number": "called 40 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       3
+      ]
+     },
+     "id": "s2",
+     "label": "Open A",
+     "number": "page reads: no count of its own",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       4
+      ]
+     },
+     "id": "s3",
+     "label": "Open B",
+     "number": "page reads: no count of its own",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       5
+      ]
+     },
+     "id": "s4",
+     "label": "Open C",
+     "number": "page reads: no count of its own",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       6
+      ]
+     },
+     "id": "s5",
+     "label": "Open shop",
+     "number": "partial: a request had not finished",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "partial"
+    }
+   ],
+   "share": null,
+   "shared": [
+    {
+     "call": "GET /api/recommendations",
+     "count": 152,
+     "used_by": 3
+    }
+   ],
+   "tests": [],
+   "tier": "every",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  },
+  "service:payment": {
+   "component": "service:payment",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "",
+   "rows": [
+    {
+     "call": "POST /api/checkout",
+     "count": 40,
+     "flows": {
+      "autonomous crawl": [
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Place order",
+     "number": "called 40 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  },
+  "service:product-catalog": {
+   "component": "service:product-catalog",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "",
+   "rows": [
+    {
+     "call": "POST /api/checkout",
+     "count": 40,
+     "flows": {
+      "autonomous crawl": [
+       2
+      ]
+     },
+     "id": "s1",
+     "label": "Place order",
+     "number": "called 40 times in 60 min",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [],
+   "tests": [],
+   "tier": "",
+   "used_by": [],
+   "uses": [
+    "db:postgresql@pg:5432"
+   ],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  },
+  "service:recommendation": {
+   "component": "service:recommendation",
+   "critical": false,
+   "entry": "",
+   "entry_rule": "",
+   "load": [],
+   "no_data": 3,
+   "observed": 5,
+   "reach": "",
+   "rows": [
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       3
+      ]
+     },
+     "id": "s2",
+     "label": "Open A",
+     "number": "page reads: no count of its own",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       4
+      ]
+     },
+     "id": "s3",
+     "label": "Open B",
+     "number": "page reads: no count of its own",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    },
+    {
+     "call": "",
+     "count": null,
+     "flows": {
+      "autonomous crawl": [
+       5
+      ]
+     },
+     "id": "s4",
+     "label": "Open C",
+     "number": "page reads: no count of its own",
+     "page": "https://app.test/",
+     "same": 0,
+     "states": [],
+     "status": "observed"
+    }
+   ],
+   "share": null,
+   "shared": [
+    {
+     "call": "GET /api/recommendations",
+     "count": 152,
+     "used_by": 3
+    }
+   ],
+   "tests": [],
+   "tier": "",
+   "used_by": [],
+   "uses": [],
+   "via": [],
+   "when": "in 60 min",
+   "why": []
+  }
+ },
+ "route_counts": {
+  "blocked_flows": 0,
+  "crawler": 9,
+  "folded": 0,
+  "scenario": 0,
+  "total": 9
+ },
+ "routes": [
+  {
+   "actions": [
+    {
+     "label": "Place order",
+     "number": "called 40 times in 60 min"
+    }
+   ],
+   "changes": true,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "autonomous crawl": [
+     2
+    ]
+   },
+   "home": true,
+   "id": "r0",
+   "kind": "crawler",
+   "lit": {
+    "comps": [
+     "db:postgresql@pg:5432",
+     "queue:kafka:orders",
+     "service:checkout",
+     "service:flagd",
+     "service:frontend",
+     "service:payment",
+     "service:product-catalog"
+    ],
+    "steps": [
+     "s1"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s1"
+   ],
+   "text": "Home → Place order",
+   "toggled_back": 0
+  },
+  {
+   "actions": [
+    {
+     "label": "Click about",
+     "number": "no data"
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "autonomous crawl": [
+     7
+    ]
+   },
+   "home": true,
+   "id": "r1",
+   "kind": "crawler",
+   "lit": {
+    "comps": [],
+    "steps": [
+     "s6"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s6"
+   ],
+   "text": "Home → Click about",
+   "toggled_back": 0
+  },
+  {
+   "actions": [
+    {
+     "label": "Click legacy",
+     "number": "calls not recorded"
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "autonomous crawl": [
+     9
+    ]
+   },
+   "home": true,
+   "id": "r2",
+   "kind": "crawler",
+   "lit": {
+    "comps": [],
+    "steps": [
+     "s8"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s8"
+   ],
+   "text": "Home → Click legacy",
+   "toggled_back": 0
+  },
+  {
+   "actions": [
+    {
+     "label": "Click login",
+     "number": "requests made, not traced"
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "autonomous crawl": [
+     8
+    ]
+   },
+   "home": true,
+   "id": "r3",
+   "kind": "crawler",
+   "lit": {
+    "comps": [],
+    "steps": [
+     "s7"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s7"
+   ],
+   "text": "Home → Click login",
+   "toggled_back": 0
+  },
+  {
+   "actions": [
+    {
+     "label": "Open A",
+     "number": "page reads: no count of its own"
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "autonomous crawl": [
+     3
+    ]
+   },
+   "home": true,
+   "id": "r4",
+   "kind": "crawler",
+   "lit": {
+    "comps": [
+     "service:flagd",
+     "service:frontend",
+     "service:recommendation"
+    ],
+    "steps": [
+     "s2"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s2"
+   ],
+   "text": "Home → Open A",
+   "toggled_back": 0
+  },
+  {
+   "actions": [
+    {
+     "label": "Open B",
+     "number": "page reads: no count of its own"
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "autonomous crawl": [
+     4
+    ]
+   },
+   "home": true,
+   "id": "r5",
+   "kind": "crawler",
+   "lit": {
+    "comps": [
+     "service:flagd",
+     "service:frontend",
+     "service:recommendation"
+    ],
+    "steps": [
+     "s3"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s3"
+   ],
+   "text": "Home → Open B",
+   "toggled_back": 0
+  },
+  {
+   "actions": [
+    {
+     "label": "Open C",
+     "number": "page reads: no count of its own"
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "autonomous crawl": [
+     5
+    ]
+   },
+   "home": true,
+   "id": "r6",
+   "kind": "crawler",
+   "lit": {
+    "comps": [
+     "service:flagd",
+     "service:frontend",
+     "service:recommendation"
+    ],
+    "steps": [
+     "s4"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s4"
+   ],
+   "text": "Home → Open C",
+   "toggled_back": 0
+  },
+  {
+   "actions": [
+    {
+     "label": "Open cart",
+     "number": "called 900 times in 60 min"
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "autonomous crawl": [
+     1
+    ]
+   },
+   "home": true,
+   "id": "r7",
+   "kind": "crawler",
+   "lit": {
+    "comps": [
+     "db:redis@v:6379",
+     "service:cart",
+     "service:flagd",
+     "service:frontend"
+    ],
+    "steps": [
+     "s0"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s0"
+   ],
+   "text": "Home → Open cart",
+   "toggled_back": 0
+  },
+  {
+   "actions": [
+    {
+     "label": "Open shop",
+     "number": "partial: a request had not finished"
+    }
+   ],
+   "changes": false,
+   "effects": [],
+   "ends_also": [],
+   "flows": {
+    "autonomous crawl": [
+     6
+    ]
+   },
+   "home": true,
+   "id": "r8",
+   "kind": "crawler",
+   "lit": {
+    "comps": [
+     "service:ad",
+     "service:flagd",
+     "service:frontend"
+    ],
+    "steps": [
+     "s5"
+    ]
+   },
+   "origin": "found by the crawler",
+   "quiet": [],
+   "sessions": null,
+   "states": {},
+   "steps": [
+    "s5"
+   ],
+   "text": "Home → Open shop",
+   "toggled_back": 0
+  }
+ ],
+ "routes_note": "how often a whole route is taken is unknown (needs session data: `flowscout traffic --kinds sessions --routes-from`)",
+ "runs": [
+  {
+   "built_by": {},
+   "flows": 9,
+   "heat": {
+    "excluded": 0,
+    "file": {},
+    "gateway_checked": null,
+    "old_rule": true,
+    "period": {
+     "from": "2026-01-01T00:00:00Z",
+     "to": "2026-01-01T01:00:00Z"
+    },
+    "sampled": false,
+    "source": "tempo test",
+    "traffic": ""
+   },
+   "kind": "autonomous crawl",
+   "label": "autonomous crawl",
+   "otel_status": "not run",
+   "project": "secret-project-1208",
+   "run_id": "",
+   "started_at": ""
+  }
+ ],
+ "same_count": {
+  "GET /api/cart": 1,
+  "POST /api/checkout": 1
+ },
+ "shared_calls": [
+  {
+   "call": "GET /api/recommendations",
+   "count": 152,
+   "route": "/api/recommendations",
+   "shared_by": 3,
+   "steps": [
+    "Open A",
+    "Open B",
+    "Open C"
+   ]
+  }
+ ],
+ "shares": {},
+ "start_url": "https://app.test/",
+ "steps": [
+  {
+   "calls": [
+    "GET /api/cart"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "db:redis@v:6379",
+    "service:cart",
+    "service:flagd",
+    "service:frontend"
+   ],
+   "flows": {
+    "autonomous crawl": [
+     1
+    ]
+   },
+   "full_label": "Open cart",
+   "heat": {
+    "call": "GET /api/cart",
+    "confidence": "medium",
+    "count": 900,
+    "level": 1,
+    "of": "GET /api/cart",
+    "route": "/api/cart",
+    "shared_by": 1
+   },
+   "id": "s0",
+   "label": "Open cart",
+   "number": "called 900 times in 60 min",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [
+    [
+     "service:cart",
+     "db:redis@v:6379"
+    ]
+   ],
+   "requests": [
+    {
+     "call": "GET /api/cart",
+     "carries": false,
+     "count": null,
+     "number": true,
+     "own": false,
+     "shared_by": 1
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Makes its own call, GET /api/cart: 900 calls in 60 min in the traffic file, from every step and every caller."
+  },
+  {
+   "calls": [
+    "POST /api/checkout"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "db:postgresql@pg:5432",
+    "queue:kafka:orders",
+    "service:checkout",
+    "service:flagd",
+    "service:frontend",
+    "service:payment",
+    "service:product-catalog"
+   ],
+   "flows": {
+    "autonomous crawl": [
+     2
+    ]
+   },
+   "full_label": "Place order",
+   "heat": {
+    "call": "POST /api/checkout",
+    "confidence": "high",
+    "count": 40,
+    "level": 2,
+    "of": "POST /api/checkout",
+    "route": "/api/checkout",
+    "shared_by": 1
+   },
+   "id": "s1",
+   "label": "Place order",
+   "number": "called 40 times in 60 min",
+   "own_action": true,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [
+    [
+     "service:checkout",
+     "queue:kafka:orders"
+    ],
+    [
+     "service:product-catalog",
+     "db:postgresql@pg:5432"
+    ]
+   ],
+   "requests": [
+    {
+     "call": "POST /api/checkout",
+     "carries": false,
+     "count": null,
+     "number": true,
+     "own": true,
+     "shared_by": 1
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Makes its own call, POST /api/checkout: 40 calls in 60 min in the traffic file, from every step and every caller."
+  },
+  {
+   "calls": [
+    "GET /api/recommendations"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "service:flagd",
+    "service:frontend",
+    "service:recommendation"
+   ],
+   "flows": {
+    "autonomous crawl": [
+     3
+    ]
+   },
+   "full_label": "Open A",
+   "heat": null,
+   "id": "s2",
+   "label": "Open A",
+   "number": "page reads: no count of its own",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [
+    "GET /api/recommendations"
+   ],
+   "pairs": [],
+   "requests": [
+    {
+     "call": "GET /api/recommendations",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 3
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Reads recommendations (page data). The traffic file has no count for these reads; the step has no count of its own."
+  },
+  {
+   "calls": [
+    "GET /api/recommendations"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "service:flagd",
+    "service:frontend",
+    "service:recommendation"
+   ],
+   "flows": {
+    "autonomous crawl": [
+     4
+    ]
+   },
+   "full_label": "Open B",
+   "heat": null,
+   "id": "s3",
+   "label": "Open B",
+   "number": "page reads: no count of its own",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [
+    "GET /api/recommendations"
+   ],
+   "pairs": [],
+   "requests": [
+    {
+     "call": "GET /api/recommendations",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 3
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Reads recommendations (page data). The traffic file has no count for these reads; the step has no count of its own."
+  },
+  {
+   "calls": [
+    "GET /api/recommendations"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "service:flagd",
+    "service:frontend",
+    "service:recommendation"
+   ],
+   "flows": {
+    "autonomous crawl": [
+     5
+    ]
+   },
+   "full_label": "Open C",
+   "heat": null,
+   "id": "s4",
+   "label": "Open C",
+   "number": "page reads: no count of its own",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [
+    "GET /api/recommendations"
+   ],
+   "pairs": [],
+   "requests": [
+    {
+     "call": "GET /api/recommendations",
+     "carries": false,
+     "count": null,
+     "number": false,
+     "own": false,
+     "shared_by": 3
+    }
+   ],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "observed",
+   "tests": [],
+   "what": "Reads recommendations (page data). The traffic file has no count for these reads; the step has no count of its own."
+  },
+  {
+   "calls": [
+    "GET /api/ads"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [
+    "service:ad",
+    "service:flagd",
+    "service:frontend"
+   ],
+   "flows": {
+    "autonomous crawl": [
+     6
+    ]
+   },
+   "full_label": "Open shop",
+   "heat": null,
+   "id": "s5",
+   "label": "Open shop",
+   "number": "partial: a request had not finished",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": [],
+   "requests": [],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "partial",
+   "tests": [],
+   "what": "Partial: a request had not finished."
+  },
+  {
+   "calls": [],
+   "carries": [],
+   "choice": null,
+   "components": [],
+   "flows": {
+    "autonomous crawl": [
+     7
+    ]
+   },
+   "full_label": "Click about",
+   "heat": null,
+   "id": "s6",
+   "label": "Click about",
+   "number": "no data",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": null,
+   "requests": [],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "no_requests",
+   "tests": [],
+   "what": "This click sent no request to the backend; the page was shown from the app's cache or without new data."
+  },
+  {
+   "calls": [
+    "POST /login"
+   ],
+   "carries": [],
+   "choice": null,
+   "components": [],
+   "flows": {
+    "autonomous crawl": [
+     8
+    ]
+   },
+   "full_label": "Click login",
+   "heat": null,
+   "id": "s7",
+   "label": "Click login",
+   "number": "requests made, not traced",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": null,
+   "requests": [],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "untraced",
+   "tests": [],
+   "what": "Requests made, not traced."
+  },
+  {
+   "calls": [],
+   "carries": [],
+   "choice": null,
+   "components": [],
+   "flows": {
+    "autonomous crawl": [
+     9
+    ]
+   },
+   "full_label": "Click legacy",
+   "heat": null,
+   "id": "s8",
+   "label": "Click legacy",
+   "number": "calls not recorded",
+   "own_action": false,
+   "own_unmatched": [],
+   "page": "https://app.test/",
+   "page_calls": [],
+   "pairs": null,
+   "requests": [],
+   "routes": 1,
+   "same_api": 0,
+   "split": null,
+   "status": "unrecorded",
+   "tests": [],
+   "what": "Calls not recorded."
+  }
+ ],
+ "verify": [],
+ "when": "in 60 min"
+}

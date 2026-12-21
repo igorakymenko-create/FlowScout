@@ -693,6 +693,8 @@ not this checkout). The manifest's sha256 values tell you whether a restored cop
 ```
 flowscout/         crawler, risk classification, dedup, gap analysis,
                     codegen, report rendering, web UI
+                    (`routes.py` builds the routes both the map and the traffic
+                    reader use; `keys.py` names a step, a route and a flow)
 configs/            example run configs (start here: configs/saucedemo.json)
 tests/              pytest suite
 ROADMAP.md          the actual engineering log: what's built, real bugs
