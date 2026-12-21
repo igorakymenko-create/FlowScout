@@ -33,7 +33,7 @@ _EXCLUDED_PREFIXES = ("web/static/",)
 # crawler by default (a new module raises the check until someone proves it a view). `tests/test_build_hash.py` keeps the
 # list honest: no decision module may import one of these, and every name must be a real file.
 VIEW_MODULES = frozenset({"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py", "codegen.py",
-                          "testcase_draft.py", "playwright_codegen.py"})
+                          "testcase_draft.py", "playwright_codegen.py", "draft_text.py"})
 VERIFIED_FILE = "verified_builds.json"
 
 

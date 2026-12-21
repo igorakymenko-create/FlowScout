@@ -203,12 +203,13 @@ verify quickly — it doesn't replace knowing what to point it at.
   out with it.
 - **Drafts are named by a flow key, not a number.** `drafts.md` heads each draft with its title and a `Flow key`
   (`<identity>.<6 hex>`; the part before the dot is what `confirm --identity` takes), the pytest file names each test
-  `test_<identity>_<suffix>_<short title>` and repeats the key in its docstring, and `drafts.csv` has the columns
-  `title`, `steps` and `FlowScout flow` (the key; plus `prod_count`, `prod_rank` when the run has production heat). The
-  CSV has no id column: a TCMS assigns its own ids on import. The key column is only for the reader; FlowScout never
-  reads it back and `gap` is unchanged. `codegen --id-prefix` is gone with the numbers.
+  `test_<identity>_<suffix>_<short title>` and repeats the key in its docstring. There is no `drafts.csv` any more
+  (nothing read it; a TCMS export will be built against a real import template), and `codegen --id-prefix` is gone
+  with the numbers. Steps are worded from the element the crawler clicked, not from the stored label: a cart badge is
+  named by its accessible name, a `Cancel` in a filled form is "click", not "submit", and a title is never cut inside
+  the quotes. An old output folder keeps a `drafts.csv` from an earlier version; `codegen` neither reads nor deletes it.
 - **Orders gap, drafts and the report by production traffic.** When a run holds production heat
-  (`flowscout heat --run DIR --file heat.json` stores it in the run), `codegen` writes `drafts.md`, `drafts.csv` and the
+  (`flowscout heat --run DIR --file heat.json` stores it in the run), `codegen` writes `drafts.md` and the
   pytest file with the flows whose last step is called most often first, and the report's gap section lists its gap and
   partial flows the same way. Only the ORDER changes: a draft is named by its flow key (see below), which does not depend on
   the order, and gap analysis decides what it always decided. Every count is shown with what it is:

@@ -30,6 +30,7 @@ import json
 import re
 
 from .actions import id_selector, tag_step
+from .draft_text import step_text
 from .identity import flow_identity
 from .models import RunResult, Transition
 from .shared_steps import FlowSplit
@@ -106,7 +107,7 @@ def _step_code(t: Transition, step_num: int) -> tuple[list[str], bool]:
     once, uniformly, to every body line (steps, structural check, TODO
     block alike). Indenting here too would double it."""
     el_meta = json.loads(t.replay_meta) if t.replay_meta else {}
-    lines = [f"# Step {step_num}: {t.action_label}"]
+    lines = [f"# Step {step_num}: {step_text(t)}"]
 
     if t.form_fields:
         for fname in t.form_fields:
