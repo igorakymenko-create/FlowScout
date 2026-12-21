@@ -121,6 +121,36 @@
           "flows": 63
         }
       }
+    },
+    {
+      "crawl_hash": "1677d740539cf776a2226a4d2db4b6023691c143eba3b80dafca87084d2a7b6c",
+      "commit": "3f8a845",
+      "date": "2026-12-21",
+      "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
+      "site_health": "all three runs completed with exit code 0 and the sites were healthy. amfit: 62 flows (17 unique / 34 duplicate / 11 blocked), 20 states, as in the three runs before 8f08e0b (the 63 of the 8f08e0b run did not repeat); locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (click_ms 303, 270, 292, 358).",
+      "projects": {
+        "the-internet": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 76,
+          "flows": 92
+        },
+        "saucedemo": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 21,
+          "flows": 115
+        },
+        "amfit": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 20,
+          "flows": 62
+        }
+      }
     }
   ]
 }
