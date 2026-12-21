@@ -6,6 +6,7 @@ import json
 from collections import Counter
 
 from . import embeddings, urlscrub
+from . import heat as heat_mod
 from .timing import SLOWEST_SHOWN
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
@@ -490,7 +491,7 @@ def _not_compared_html(gap: GapAnalysis, s: dict) -> str:
   <tbody>{tests}</tbody></table></div>"""
 
 
-def _gap_section_html(gap: GapAnalysis | None, run: RunResult) -> str:
+def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "heat") -> str:
     """Only rendered when a TCMS was actually supplied -- the section
     that makes FlowScout more than a fancy crawler: not just what the
     app does, but where that disagrees with what the team already
@@ -513,9 +514,31 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult) -> str:
     covered_tcms = [x for x in gap.tcms_coverage if x.status == "covered"]
     show_persona = len({f.persona for f in run.flows}) > 1
 
+    # Production traffic (step 1): the gap and partial flows are SHOWN in the order of the calls their last step gets,
+    # when the run has it and `order` is "heat"; nothing is decided by it (the analysis above is done). One legend, one
+    # line per flow, and without heat none of this exists and the section is what it always was.
+    shown = [flows_by_id[x.flow_id] for x in gap_flows + partial_flows if x.flow_id in flows_by_id]
+    _, records = heat_mod.order_flows(run, shown) if order == "heat" else ([], {})
+    by_flow = {x.flow_id: x for x in gap_flows + partial_flows}
+    if records:
+        def by_heat(items):
+            ordered, _ = heat_mod.order_flows(run, [flows_by_id[x.flow_id] for x in items if x.flow_id in flows_by_id])
+            return [by_flow[f.id] for f in ordered]
+        gap_flows, partial_flows = by_heat(gap_flows), by_heat(partial_flows)
+    order_summary = heat_mod.order_summary(run, records)
+    order_html = ""
+    if order_summary:                       # (records exist only for the gap and partial flows shown)
+        order_html = (f'<p class="subhead heat-order">Shown {_esc(heat_mod.summary_text(order_summary))}.'
+                      + "".join(f' <i>Traffic file warning: {_esc(w)}</i>' for w in order_summary["warnings"]) + '</p>')
+
+    def production_html(flow_id: int) -> str:
+        text = heat_mod.record_text(records.get(flow_id))
+        return f'<p class="flow-reason heat-line">{_esc(text)}</p>' if text else ""
+
     gap_flows_parts = []
     for x in gap_flows:
         gap_flows_parts.append(_flow_card_html(flows_by_id[x.flow_id], run.states, show_persona))
+        gap_flows_parts.append(production_html(x.flow_id))
         gap_flows_parts.append(
             f'<p class="flow-reason">Flow identity: <span class="mono">{_esc(x.identity)}</span> — '
             f'once you know which TCMS case (if any) this should be, '
@@ -527,7 +550,7 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult) -> str:
     partial_html = ""
     if partial_flows:
         rows = "".join(f"""
-        <tr><td>flow #{x.flow_id}</td>
+        <tr><td>flow #{x.flow_id}{production_html(x.flow_id)}</td>
         <td>{'<br>'.join(f'{_esc(m["action"])} → ' + (f'<span class="mono">{_esc(m["matched_tcms_id"])}</span> ({m["score"]:.0%})' if m["covered"] else '<span class="risk-chip risk-mutating">no match</span>') for m in x.action_matches)}</td></tr>"""
                         for x in partial_flows)
         n = len(partial_flows)
@@ -646,7 +669,7 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult) -> str:
 
   <h3>Flows with no matching test case</h3>
   <p class="subhead">The application does this. Nothing in the test plan says it should — that's the gap.</p>
-  {gap_flows_html}
+  {order_html}{gap_flows_html}
   {partial_html}
 
   <h3>Test cases not found in the explored flows</h3>
@@ -1696,13 +1719,14 @@ def _without_credentials(cfg: dict) -> dict:
 
 
 def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
-                 run_id: str | None = None) -> str:
-    """The report as written: query values of every URL in it replaced (urlscrub.py)."""
-    return urlscrub.scrub_text(_render_html(run, gap, changes, run_id))
+                 run_id: str | None = None, order: str = "heat") -> str:
+    """The report as written: query values of every URL in it replaced (urlscrub.py). `order` is how the gap section
+    lists its flows: "heat" (production traffic, when the run has it) or "crawl"."""
+    return urlscrub.scrub_text(_render_html(run, gap, changes, run_id, order))
 
 
 def _render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
-                  run_id: str | None = None) -> str:
+                  run_id: str | None = None, order: str = "heat") -> str:
     # run_id (Aug 2026): only known when this report is being served by
     # the web UI (web/runs.py always passes it) -- a standalone report
     # written by the CLI (`flowscout crawl --out ...`, no server behind
@@ -1716,7 +1740,7 @@ def _render_html(run: RunResult, gap: GapAnalysis | None = None, changes: Change
     s = run.summary()
     flows_html = _flows_html(run, run_id)
     resume_all_html = _resume_all_box_html(run, run_id)
-    gap_html = _gap_section_html(gap, run)
+    gap_html = _gap_section_html(gap, run, order)
     change_html = _change_report_html(changes)
     states_html = _states_html(run)
     combination_html = _combination_section_html(run, run_id)

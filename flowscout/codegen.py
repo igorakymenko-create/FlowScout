@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import heat
 from . import project_state as project_state_module
 from . import urlscrub
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
@@ -54,28 +55,47 @@ def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: flo
     return flows, note
 
 
-def generate(run: RunResult, flows: list[Flow], out_dir: Path, id_prefix: str = "TC-DRAFT") -> dict:
+def generate(run: RunResult, flows: list[Flow], out_dir: Path, id_prefix: str = "TC-DRAFT", order: str = "heat") -> dict:
     """Writes drafts.md, drafts.csv, test_flowscout_drafts.py into
-    out_dir. Returns a summary dict for CLI/log output."""
+    out_dir. Returns a summary dict for CLI/log output.
+
+    `flows` come in crawl order and the draft numbers are the crawl-order numbers, always. When the run has
+    `production_heat` and `order` is "heat" (the default; "crawl" opts out) only the ORDER the drafts are written in
+    changes: the ones whose flow has a ranked count first (heat.order_flows). Without heat the three files are exactly
+    what they always were."""
     prefix, splits = split_flows(flows)
     worthy = [s for s in splits if s.test_worthy]
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cases = build_drafts(splits, run, id_prefix=id_prefix)
+    ordered, records = heat.order_flows(run, flows) if order == "heat" else (list(flows), {})
+    summary = heat.order_summary(run, records)
+    if summary:
+        position = {f.id: i for i, f in enumerate(ordered)}
+        cases.sort(key=lambda c: position[c.flow_id])
+        for c in cases:
+            c.production = heat.record_text(records.get(c.flow_id))
     written = (lambda text: urlscrub.scrub_text(run.masker.text(text))) if run.masker is not None else urlscrub.scrub_text
-    (out_dir / "drafts.md").write_text(written(render_markdown(cases, prefix, run)), encoding="utf-8")
-    (out_dir / "drafts.csv").write_text(written(render_csv(cases)), encoding="utf-8")
+    note = heat.summary_text(summary) if summary else ""
+    (out_dir / "drafts.md").write_text(written(render_markdown(
+        cases, prefix, run, order_note=note, order_warnings=summary["warnings"] if summary else None)), encoding="utf-8")
+    (out_dir / "drafts.csv").write_text(written(render_csv(cases, records or None)), encoding="utf-8")
 
     fragile_count = 0
-    func_bodies = []
+    func_bodies = []                                  # (flow id, source), numbered in crawl order
     for i, s in enumerate(worthy, start=1):
         src, fragile = render_pytest(f"{id_prefix}-{i}", s, prefix, run)
         fragile_count += int(fragile)
-        func_bodies.append(src)
+        if summary:
+            src = f"# {heat.record_text(records.get(s.flow.id))}\n" + src
+        func_bodies.append((s.flow.id, src))
+    if summary:
+        func_bodies.sort(key=lambda t: position[t[0]])
+    func_bodies = [src for _, src in func_bodies]
 
     if func_bodies:
-        py_source = PYTEST_IMPORTS + "\n\n" + "\n\n".join(func_bodies)
+        py_source = PYTEST_IMPORTS + "\n\n" + (f"# Order: {note}.\n\n" if summary else "") + "\n\n".join(func_bodies)
     else:
         py_source = PYTEST_IMPORTS + "\n\n# No test-worthy flows in this batch -- nothing to generate.\n"
     (out_dir / "test_flowscout_drafts.py").write_text(written(py_source), encoding="utf-8")
@@ -86,4 +106,5 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, id_prefix: str = 
         "test_worthy": len(worthy),
         "not_worthy": len(splits) - len(worthy),
         "fragile_tests": fragile_count,
+        "order": summary,
     }

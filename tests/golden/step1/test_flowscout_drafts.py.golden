@@ -1,0 +1,89 @@
+import os
+import re
+
+from playwright.sync_api import Page, expect
+
+
+def test_tc_draft_1(page: Page):
+    """FlowScout-generated draft (TC-DRAFT-1).
+    Flow identity: d52f0b6b70e1ba77
+    Structural checks below are observed facts, reproducible via the
+    same isolated-context replay the crawler itself uses. Behavioral
+    assertions are intentionally left as a TODO -- see module docstring.
+    """
+    page.goto("https://app.test/")
+
+    # Step 1: Do thing 1
+    raise AssertionError("not found: this step was recorded without its element kind -- crawl again")
+
+    # TODO(operator): behavioral assertions go here. FlowScout only knows
+    # what the app DID during the crawl, not what it SHOULD do -- e.g. order
+    # totals, error message text, anything specific to your business rules.
+
+
+def test_tc_draft_2(page: Page):
+    """FlowScout-generated draft (TC-DRAFT-2).
+    Flow identity: a98d55037252418e
+    Structural checks below are observed facts, reproducible via the
+    same isolated-context replay the crawler itself uses. Behavioral
+    assertions are intentionally left as a TODO -- see module docstring.
+    """
+    page.goto("https://app.test/")
+
+    # Step 1: Do thing 2
+    raise AssertionError("not found: this step was recorded without its element kind -- crawl again")
+
+    # TODO(operator): behavioral assertions go here. FlowScout only knows
+    # what the app DID during the crawl, not what it SHOULD do -- e.g. order
+    # totals, error message text, anything specific to your business rules.
+
+
+def test_tc_draft_3(page: Page):
+    """FlowScout-generated draft (TC-DRAFT-3).
+    Flow identity: ef7af42315205a7a
+    Structural checks below are observed facts, reproducible via the
+    same isolated-context replay the crawler itself uses. Behavioral
+    assertions are intentionally left as a TODO -- see module docstring.
+    """
+    page.goto("https://app.test/")
+
+    # Step 1: Do thing 3
+    raise AssertionError("not found: this step was recorded without its element kind -- crawl again")
+
+    # TODO(operator): behavioral assertions go here. FlowScout only knows
+    # what the app DID during the crawl, not what it SHOULD do -- e.g. order
+    # totals, error message text, anything specific to your business rules.
+
+
+def test_tc_draft_4(page: Page):
+    """FlowScout-generated draft (TC-DRAFT-4).
+    Flow identity: 942387b8d7c49fa3
+    Structural checks below are observed facts, reproducible via the
+    same isolated-context replay the crawler itself uses. Behavioral
+    assertions are intentionally left as a TODO -- see module docstring.
+    """
+    page.goto("https://app.test/")
+
+    # Step 1: Do thing 4
+    raise AssertionError("not found: this step was recorded without its element kind -- crawl again")
+
+    # TODO(operator): behavioral assertions go here. FlowScout only knows
+    # what the app DID during the crawl, not what it SHOULD do -- e.g. order
+    # totals, error message text, anything specific to your business rules.
+
+
+def test_tc_draft_5(page: Page):
+    """FlowScout-generated draft (TC-DRAFT-5).
+    Flow identity: 047cd51f090f660a
+    Structural checks below are observed facts, reproducible via the
+    same isolated-context replay the crawler itself uses. Behavioral
+    assertions are intentionally left as a TODO -- see module docstring.
+    """
+    page.goto("https://app.test/")
+
+    # Step 1: Do thing 5
+    raise AssertionError("not found: this step was recorded without its element kind -- crawl again")
+
+    # TODO(operator): behavioral assertions go here. FlowScout only knows
+    # what the app DID during the crawl, not what it SHOULD do -- e.g. order
+    # totals, error message text, anything specific to your business rules.

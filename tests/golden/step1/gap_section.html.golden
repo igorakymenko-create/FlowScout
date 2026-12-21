@@ -1,0 +1,74 @@
+
+  <h2>Gap analysis</h2>
+  <p class="subhead">Compared against <span class="mono">tcms.csv</span> — ok</p>
+  <div class="metrics">
+    <div class="metric"><div class="num">3</div><div class="lbl">flows with no matching test</div></div>
+    <div class="metric"><div class="num">2</div><div class="lbl">flows partially covered</div></div>
+    <div class="metric"><div class="num">0</div><div class="lbl">tests not found in the app</div></div>
+    <div class="metric"><div class="num">0</div><div class="lbl">flows covered</div></div>
+    <div class="metric"><div class="num">0</div><div class="lbl">tests covered</div></div>
+    <div class="metric"><div class="num">0</div><div class="lbl">confirmed by operator</div></div>
+  </div>
+
+  <h3>Flows with no matching test case</h3>
+  <p class="subhead">The application does this. Nothing in the test plan says it should — that's the gap.</p>
+  
+        <article class="flow-card">
+          <header class="flow-head">
+            <span class="flow-id">#1</span>
+            <span class="pill pill-unique">Unique</span>
+            
+            
+            
+            <span class="flow-end mono">?</span>
+            <span class="flow-len">1 step</span>
+          </header>
+          <ol class="steps"><li class="step"><span class="step-idx">1</span><span class="step-page">Start page</span><span class="step-label">Do thing 1</span><span class="risk-chip risk-mutating">mutating</span></li></ol>
+          <p class="flow-reason"></p>
+          
+        </article><p class="flow-reason">Flow identity: <span class="mono">id-1</span> — once you know which TCMS case (if any) this should be, <span class="mono">flowscout confirm --identity id-1 --tcms-id &lt;ID&gt;</span> makes that link durable across future runs.</p>
+        <article class="flow-card">
+          <header class="flow-head">
+            <span class="flow-id">#2</span>
+            <span class="pill pill-unique">Unique</span>
+            
+            
+            
+            <span class="flow-end mono">?</span>
+            <span class="flow-len">1 step</span>
+          </header>
+          <ol class="steps"><li class="step"><span class="step-idx">1</span><span class="step-page">Start page</span><span class="step-label">Do thing 2</span><span class="risk-chip risk-mutating">mutating</span></li></ol>
+          <p class="flow-reason"></p>
+          
+        </article><p class="flow-reason">Flow identity: <span class="mono">id-2</span> — once you know which TCMS case (if any) this should be, <span class="mono">flowscout confirm --identity id-2 --tcms-id &lt;ID&gt;</span> makes that link durable across future runs.</p>
+        <article class="flow-card">
+          <header class="flow-head">
+            <span class="flow-id">#3</span>
+            <span class="pill pill-unique">Unique</span>
+            
+            
+            
+            <span class="flow-end mono">?</span>
+            <span class="flow-len">1 step</span>
+          </header>
+          <ol class="steps"><li class="step"><span class="step-idx">1</span><span class="step-page">Start page</span><span class="step-label">Do thing 3</span><span class="risk-chip risk-mutating">mutating</span></li></ol>
+          <p class="flow-reason"></p>
+          
+        </article><p class="flow-reason">Flow identity: <span class="mono">id-3</span> — once you know which TCMS case (if any) this should be, <span class="mono">flowscout confirm --identity id-3 --tcms-id &lt;ID&gt;</span> makes that link durable across future runs.</p>
+  
+  <h3>Flows partially covered</h3>
+  <p class="subhead">Some of what this flow does matched a test case; some didn't — listed per action below.</p>
+  <div class="table-scroll"><table class="data-table"><thead><tr><th>Flow</th>
+    <th>Actions and their matches</th></tr></thead><tbody>
+        <tr><td>flow #4</td>
+        <td>a → <span class="mono">T-1</span> (90%)<br>b → <span class="risk-chip risk-mutating">no match</span></td></tr>
+        <tr><td>flow #5</td>
+        <td>a → <span class="mono">T-2</span> (90%)<br>b → <span class="risk-chip risk-mutating">no match</span></td></tr></tbody></table></div>
+
+  <h3>Test cases not found in the explored flows</h3>
+  <p class="subhead">Could be a stale test for behavior that no longer exists, an app change, or something this crawl's risk policy or limits didn't reach — the report doesn't guess which, worth a human look either way.</p>
+  <div class="table-scroll"><p class="empty">Every test case matched a discovered flow.</p></div>
+  
+  
+  
+  <p class="subhead">1 flow excluded as navigation-only (no state-changing action to test — same shared-step signal M4 codegen uses).</p>

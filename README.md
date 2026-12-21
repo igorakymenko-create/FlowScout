@@ -201,6 +201,15 @@ verify quickly — it doesn't replace knowing what to point it at.
   may be counted twice. **Limits:** the copy check and the sample are samples,
   not guarantees; the traffic of other clients during an excluded time is left
   out with it.
+- **Orders gap, drafts and the report by production traffic.** When a run holds production heat
+  (`flowscout heat --run DIR --file heat.json` stores it in the run), `codegen` writes `drafts.md`, `drafts.csv` and the
+  pytest file with the flows whose last step is called most often first, and the report's gap section lists its gap and
+  partial flows the same way. Only the ORDER changes: draft numbers stay the crawl-order numbers (so a newer traffic file
+  does not renumber a draft), and gap analysis decides what it always decided. Every count is shown with what it is:
+  the calls of the flow's last step, a weak estimate of how often the flow is walked; a flow with no usable count
+  (shared call, page route only, not in the file) follows the counted ones in crawl order and says why. The header names
+  the traffic file and its period and repeats the file's warnings (sampled, not checked against a gateway).
+  `--order crawl` (on `codegen`, `gap` and `heat`) opts out. Without heat every output is exactly what it was.
 - **Counts how often a route is walked, in sessions** (same command; `--kinds routes,sessions --routes-from DIR`,
   not in the default kinds). A route's pattern is the own requests of its steps, in order; a session walked it when its
   requests contain the pattern in order (anything between; `--max-gap SECONDS` bounds the time between two of them). The

@@ -1,0 +1,53 @@
+# Test case drafts — p
+
+Source: FlowScout run, `https://app.test/`.
+
+## TC-DRAFT-2: Do thing 1
+
+**Flow identity:** `d52f0b6b70e1ba77` — use with `flowscout confirm --identity d52f0b6b70e1ba77 --tcms-id ...`
+
+| # | Step | Expected result |
+|---|------|------------------|
+| 1 | Do thing 1 | _(fill in)_ |
+
+**Structural check (observed, not a behavioral assertion):** Reaches "unknown page" (?).
+
+## TC-DRAFT-3: Do thing 2
+
+**Flow identity:** `a98d55037252418e` — use with `flowscout confirm --identity a98d55037252418e --tcms-id ...`
+
+| # | Step | Expected result |
+|---|------|------------------|
+| 1 | Do thing 2 | _(fill in)_ |
+
+**Structural check (observed, not a behavioral assertion):** Reaches "unknown page" (?).
+
+## TC-DRAFT-4: Do thing 3
+
+**Flow identity:** `ef7af42315205a7a` — use with `flowscout confirm --identity ef7af42315205a7a --tcms-id ...`
+
+| # | Step | Expected result |
+|---|------|------------------|
+| 1 | Do thing 3 | _(fill in)_ |
+
+**Structural check (observed, not a behavioral assertion):** Reaches "unknown page" (?).
+
+## TC-DRAFT-5: Do thing 4
+
+**Flow identity:** `942387b8d7c49fa3` — use with `flowscout confirm --identity 942387b8d7c49fa3 --tcms-id ...`
+
+| # | Step | Expected result |
+|---|------|------------------|
+| 1 | Do thing 4 | _(fill in)_ |
+
+**Structural check (observed, not a behavioral assertion):** Reaches "unknown page" (?).
+
+## TC-DRAFT-6: Do thing 5
+
+**Flow identity:** `047cd51f090f660a` — use with `flowscout confirm --identity 047cd51f090f660a --tcms-id ...`
+
+| # | Step | Expected result |
+|---|------|------------------|
+| 1 | Do thing 5 | _(fill in)_ |
+
+**Structural check (observed, not a behavioral assertion):** Reaches "unknown page" (?).
