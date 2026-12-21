@@ -91,6 +91,36 @@
           "flows": 62
         }
       }
+    },
+    {
+      "crawl_hash": "96b8937638710272ed7318c9c2421b31c09c488fe85624947ed01eaef7a65d69",
+      "commit": "8f08e0b",
+      "date": "2026-12-21",
+      "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
+      "site_health": "all three runs completed with exit code 0. amfit differed from its earlier runs in two live-site ways, neither a difference against the baseline: 63 flows instead of 62 (one more duplicate, 'Open \"Build workout\"'; the 17 unique flows and their 13 identities and the 20 states are the same), and 1 of the 4 locale switcher clicks needed a second press (click_ms 227 then 962; the others 323, 335, 286); locale check 0 failed, 0 warnings. Not re-run; see the ROADMAP line.",
+      "projects": {
+        "the-internet": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 76,
+          "flows": 92
+        },
+        "saucedemo": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 21,
+          "flows": 115
+        },
+        "amfit": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 20,
+          "flows": 63
+        }
+      }
     }
   ]
 }
