@@ -1,0 +1,18 @@
+{
+  "schema": "flowscout-verified-builds/1",
+  "about": "Crawler-side builds (build_info.crawl_hash) that were verified by a live --state-readonly run against each project's baseline. `python -m flowscout.build_info --check` compares the running tree with this file. Add an entry after each post-merge verification run; see CLAUDE.md.",
+  "entries": [
+    {
+      "crawl_hash": "76d0c26a80c74021be12441759db76e45fe8c9023847bfbf4600f5bf89ce7bc3",
+      "commit": "21b1b40",
+      "date": "2026-12-20",
+      "mode": "--state-readonly, clean worktree, projects/ byte-copied first",
+      "site_health": "not recorded separately; see the ROADMAP line 'baselines checked, no rebase, at merge commit 21b1b40'",
+      "projects": {
+        "the-internet": {"new": 0, "changed": 0, "missing": 0, "states": 76, "flows": 92},
+        "saucedemo": {"new": 0, "changed": 0, "missing": 0, "states": 21, "flows": 115},
+        "amfit": {"new": 0, "changed": 0, "missing": 0, "states": 20, "flows": 62}
+      }
+    }
+  ]
+}
