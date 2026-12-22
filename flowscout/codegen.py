@@ -102,7 +102,7 @@ def _written_form(run: RunResult):
     return written
 
 
-def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "heat") -> dict:
+def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "heat", paths: dict | None = None) -> dict:
     """Writes drafts.md and test_flowscout_drafts.py into
     out_dir. Returns a summary dict for CLI/log output.
 
@@ -115,13 +115,13 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "hea
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    cases = build_drafts(splits, run)
+    cases = build_drafts(splits, run, paths)
     ordered, records = heat.order_flows(run, flows) if order == "heat" else (list(flows), {})
     summary = heat.order_summary(run, records)
     if summary:
         position = {f.id: i for i, f in enumerate(ordered)}
-        best = {c.key: min(c.flow_ids, key=position.__getitem__) for c in cases}   # its busiest flow
-        cases.sort(key=lambda c: position[best[c.key]])
+        best = {c.key: min(c.flow_ids, key=lambda i: position.get(i, len(position))) for c in cases}   # its busiest flow
+        cases.sort(key=lambda c: position.get(best[c.key], len(position)))     # a stitched path is in no count: last
         for c in cases:
             c.production = heat.record_text(records.get(best[c.key]))
     written = _written_form(run)

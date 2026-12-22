@@ -11628,3 +11628,22 @@ View side only (the crawl hash stays `82cb178b02b1`; no live run is needed).
 - **Required fields:** "not recorded" (I do not expect a `required` attribute on the checkout inputs).
 
 **Why the second stitched path detours through "View details": the edge was never recorded.** On the list page with an item in the cart (state `531263`) the cart link `Open "1"` is in the skipped list with `breadth limit exceeded` (`max_breadth_per_state: 10`); links present on every page are ranked last, and the second pass only tries controls clicked nowhere else, and this one was clicked from other pages. 2e uses recorded edges only, so that path stays 6 steps, though by hand it is 5.
+
+### Step 2e built and replayed once on saucedemo (2026-12-21, branch `step2e-flowscout-paths`)
+
+**Built.** `flowscout paths --run DIR` (`paths.py`, crawler side) shortens and stitches recorded paths, replays them with the crawl's own `_run_path` (a `watch_step` hook, off by default), and writes `paths.json` into the run; `codegen` reads it (`observed.py`, view side). **Deviation from the design:** a separate file, not a field of `flows.json`, so the recorded run is not rewritten. The crawl hash moves (`cli.py`, `crawler.py`, `paths.py`): verification runs after the merge. 23 tests in `tests/test_paths.py`, one of them on real pages (a silent "Add to cart" is rejected); 24 mutants, all caught after five first survived.
+
+**The stitching rule was narrowed after the predictions, with the recorded graph in view.** The design's rule as first written gave 29 stitched paths (detours through Cancel, Remove, Back Home). Now: the source flow never went back to a page with a state-changing step; the path goes only to pages not yet visited; the target page was never reached with what is carried; only the furthest and plainest chain is kept. So "2 stitched" matching the prediction is **not** an independent confirmation, and the rule has been seen on one site.
+
+**Live replay**, 21:25-21:43 local (18 min), saucedemo answering 200 in 0.5 s before and after, on a copy of the PR #46 run, with the tree committed as this entry's commit. 39 flows: 32 shortened, 7 as recorded, 0 failed; 2 stitched, 2 confirmed. 30 drafts, 33 collected tests, no credential value in `drafts.md`, the pytest file or `paths.json`.
+
+| | Predicted | Measured |
+|---|---|---|
+| Drafts with a shorter path | 26 of 29 | **25 of 29**, 82 recorded steps less (predicted 83) |
+| Shortened paths rejected | 0 | **1** (flow 76) |
+| Stitched paths / rejected | 2 / 0 | 2 / 0, one draft "Buy an item" |
+| Drafts in all | 30 | 30 |
+| Sort options | A to Z unchanged, three changed | the same |
+| Required fields | not recorded | not recorded |
+
+**The rejection is my menu filter, not the site.** The change at `Open "1"` differed by one line, `Close Menu` went: in the recorded path the menu is open at that moment, and its close button is outside `nav`, which is all the filter leaves out. The design says the menu is ignored. It errs on the safe side (the recorded path is written). The same line shows as noise in the Observed column (15 lines). Diagnosed with one extra replay of that flow's two paths. **Not fixed:** it changes what replays are compared on and wants a new live run; waiting for the reviewer.

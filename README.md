@@ -213,9 +213,15 @@ verify quickly — it doesn't replace knowing what to point it at.
   one `<select>` on one page (a sort order) are one draft with a table of the options and one parametrized test.
   Each draft lists its preconditions (a new session at the start URL; the sign-in, with credentials by config
   reference and never by value; an empty cart only when the recorded page says so) and its test data. Titles say what
-  is done and on which page, and no two are equal. "Expected result" is left for the tester. **Not yet:** nothing is
-  replayed, so the order of a sorted list reads "not recorded", there is no "Observed" column, whether a field is
-  required is not said, and the path is the shortest one recorded, not the shortest possible.
+  is done and on which page, and no two are equal. "Expected result" is left for the tester.
+- **`flowscout paths --run DIR` replays the paths and makes the drafts shorter and fuller.** It opens the live site and
+  takes only steps the crawl itself took. A path is shortened only on the way: every state-changing step, in order, and
+  the last step stay as recorded, and the short path is kept when its replay shows the same change at each of them and
+  ends on the same page. It also joins recorded steps into an ending that was only reached without something (check out
+  with an item in the cart): such a path is written only when the item is seen in the cart and on the last page before
+  the final step. It writes `paths.json` into the run; `codegen` then adds an "Observed" column (what the replay saw, not a
+  check), "item order changed / did not change" for sort options, and which fields the page marks `required`. It
+  changes data on the site exactly where the crawl did. Without `paths.json` the drafts are the recorded paths.
 - **Orders gap, drafts and the report by production traffic.** When a run holds production heat
   (`flowscout heat --run DIR --file heat.json` stores it in the run), `codegen` writes `drafts.md` and the
   pytest file with the flows whose last step is called most often first, and the report's gap section lists its gap and

@@ -530,7 +530,7 @@ def _still_at(open_page: "_OpenPage", config: dict, run: RunResult, fp: str) -> 
 
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict,
               step_log: "list[StepObservation] | None" = None,
-              open_page: "_OpenPage | None" = None) -> "PathResult | None":
+              open_page: "_OpenPage | None" = None, watch_step=None) -> "PathResult | None":
     """Execute `path` from a fresh, isolated browser context (fresh
     cookies/localStorage -- no leakage between DFS branches). Returns
     (fp, url_pattern, title, candidates, last_fill_summary, unclassified,
@@ -570,6 +570,9 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     observing EVERY step instead of the final one only (API calls, trace
     ids, the answer status), and a last one carrying `error` for the step
     that raised. It is how a rerun sees what each step of a flow reached.
+
+    `watch_step` (default None = off): called as `("before", page, i, t)` and `("after", page, i, t, outcome)` around
+    every step; `flowscout paths` reads the page there. It acts on nothing.
 
     `config.get("storage_state")` (Sep 2026), when set, seeds every
     fresh context with an already-authenticated session (cookies/
@@ -756,6 +759,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                             if otel_propagation and observe else None)
                 if guard is not None:
                     guard.step, _ = t.action_label, guard.take_blocked()     # what an earlier step blocked is not this one's
+                if watch_step is not None:
+                    watch_step("before", page, i, t)
                 step_began = time.monotonic()
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
@@ -769,6 +774,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     if injector is not None:
                         _report_propagation_issues(run, injector)
                 timing.step(run, t, el_meta, step_began, outcome.click_ms)
+                if watch_step is not None:
+                    watch_step("after", page, i, t, outcome)
                 if step_log is not None:
                     seen = StepObservation(
                         label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
