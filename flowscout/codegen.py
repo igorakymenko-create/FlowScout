@@ -5,6 +5,7 @@ specs) into one `flowscout codegen` call.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from . import heat
@@ -55,6 +56,52 @@ def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: flo
     return flows, note
 
 
+# Where a respelled value may begin and end: `_` bounds a word here, as it does in a slug, and so does a camelCase hump.
+_HUMP = r"(?-i:(?<=[a-z0-9])(?=[A-Z]))"
+_STARTS = rf"(?:(?<![A-Za-z0-9])|{_HUMP})"
+_ENDS = rf"(?:(?![A-Za-z0-9])|{_HUMP})"
+
+
+def _words_of(value: str) -> list[tuple[str, int]]:
+    """The letter-and-digit words of a value, split where draft_text.field_words splits (punctuation, camelCase), each
+    with the length of what stands before it."""
+    words, gap = [], 0
+    for i, part in enumerate(re.split(r"([^A-Za-z0-9]+)", value)):
+        if i % 2:
+            gap = len(part)
+            continue
+        for word in re.split(r"(?<=[a-z0-9])(?=[A-Z])", part):
+            if word:
+                words.append((word, gap))
+                gap = 0
+    return words
+
+
+def _written_form(run: RunResult):
+    """What every output file and every generated name goes through just before it is written: no credential value,
+    also not respelled (a slug, data-test words, camelCase, an escaped selector or regex), and no query value of a URL.
+    A respelling is looked for only for values distinct enough to be masked everywhere (redaction._scope): a short,
+    common value stays a known limitation. A view module, so nothing here moves what the crawl records."""
+    masker = run.masker
+    if masker is None:
+        return urlscrub.scrub_text
+    loose = []
+    for value, (marker, scope) in sorted(masker.spelled.items(), key=lambda item: len(item[0]), reverse=True):
+        words = _words_of(value)
+        if scope != "all" or not words:
+            continue
+        pattern = words[0][0] + "".join(f"[^A-Za-z0-9]{{0,{max(3, 2 * gap + 1)}}}{word}" for word, gap in words[1:])
+        # a marker already there is matched first and left alone
+        loose.append((re.compile(rf"(\$\{{[^{{}}]*\}})|{_STARTS}{pattern}{_ENDS}", re.I), marker))
+
+    def written(text: str) -> str:
+        text = masker.text(text)
+        for found, marker in loose:
+            text = found.sub(lambda m: m.group(1) or marker, text)
+        return urlscrub.scrub_text(text)
+    return written
+
+
 def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "heat") -> dict:
     """Writes drafts.md and test_flowscout_drafts.py into
     out_dir. Returns a summary dict for CLI/log output.
@@ -77,7 +124,7 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "hea
         cases.sort(key=lambda c: position[best[c.key]])
         for c in cases:
             c.production = heat.record_text(records.get(best[c.key]))
-    written = (lambda text: urlscrub.scrub_text(run.masker.text(text))) if run.masker is not None else urlscrub.scrub_text
+    written = _written_form(run)
     note = heat.summary_text(summary) if summary else ""
     (out_dir / "drafts.md").write_text(written(render_markdown(
         cases, run, order_note=note, order_warnings=summary["warnings"] if summary else None)), encoding="utf-8")

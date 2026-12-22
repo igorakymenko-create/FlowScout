@@ -1,6 +1,7 @@
 """Values that came from `credentials` are not written into anything a run produces: labels carry field names only,
 and every other place (the config in `flows.json`, URLs, messages, text the page shows back, the console) carries a
 marker that `run_loading.load_run` can turn back into the value."""
+import ast
 import io
 import json
 import re
@@ -369,6 +370,55 @@ def test_test_drafts_hold_no_value(tmp_path):
     assert "Before step 1: Open ${credentials.user}" in files["drafts/drafts.md"] and _leaks(files.items()) == []
     py = files["drafts/test_flowscout_drafts.py"]
     assert "def test_" in py and "kim_private_login" not in py
+
+
+# Every place an element's name can come from: the descriptor, and what the crawler's label shows of it.
+NAMED_BY = {
+    "text": ({"tag": "button", "text": LOGIN, "textSource": "text"}, LOGIN),
+    "aria-label": ({"tag": "button", "text": LOGIN, "textSource": "aria-label", "ariaLabel": LOGIN}, LOGIN),
+    "title": ({"tag": "button", "text": LOGIN, "textSource": "title"}, LOGIN),
+    "alt": ({"tag": "button", "text": LOGIN, "textSource": "alt"}, LOGIN),
+    "data-test": ({"tag": "a", "text": "1", "textSource": "text", "dataTest": f"user-{LOGIN}"}, "1"),
+    "data-test in camelCase": ({"tag": "a", "text": "1", "textSource": "text", "dataTest": "userKimPrivateLogin"}, "1"),
+    "data-test of a list": ({"tag": "select", "text": "A", "selectValue": "a", "dataTest": LOGIN}, "A"),
+    "id": ({"tag": "button", "text": "Go", "textSource": "text", "id": LOGIN}, "Go"),
+    "href": ({"tag": "a", "text": "Go", "textSource": "text", "href": f"/u/{LOGIN}.html"}, "Go"),
+}
+
+
+@pytest.mark.parametrize("place", NAMED_BY)
+def test_no_credential_value_in_a_draft_however_it_is_respelled(tmp_path, place):
+    meta, shown = NAMED_BY[place]
+
+    def step(label, sig, descriptor, risk=Risk.MUTATING):
+        t = _step()
+        t.action_label, t.action_norm_signature, t.risk, t.replay_meta = label, sig, risk, json.dumps(descriptor)
+        return t
+    named = step(f'Click "{shown}"', "c", meta)
+    named.to_fp = "u"
+    shared = step('Open "Home"', "s", {"tag": "a", "text": "Home"}, Risk.SAFE)
+    run = _reference([shared, named], [shared, step('Open "Help"', "n", {"tag": "a", "text": "Help"}, Risk.SAFE)])
+    run.flows[0].end_state_fp = "u"
+    url = f"http://t/u/{LOGIN}.html" if place == "href" else "http://t/u.html"
+    run.states["u"] = StateNode(fingerprint="u", url_pattern=url, raw_url=url, title="t", candidates=[])
+    run.config, run.masker = {"credentials": CREDENTIALS}, redaction.Masker({"credentials": CREDENTIALS})
+    codegen.generate(run, run.flows, tmp_path / "drafts")
+    files = dict(_written(tmp_path))
+    assert "| 1 |" in files["drafts/drafts.md"]                                    # there is a draft to look at
+    ast.parse(files["drafts/test_flowscout_drafts.py"])
+    for name, text in files.items():
+        assert "kimprivatelogin" not in re.sub(r"[^a-z0-9]", "", text.lower()), name
+
+
+@pytest.mark.parametrize("respelled", ["kim private login", "test_click_kim_private_login_on", r"kim\\.private\\.login",
+                                       "Kim-Private-Login", "userKimPrivateLoginField"])
+def test_a_value_written_in_camel_case_is_masked_in_every_spelling(respelled):
+    config = {"credentials": {"user": "kimPrivateLogin"}}
+    run = _reference([_step()])
+    run.config, run.masker = config, redaction.Masker(config)
+    written = codegen._written_form(run)(f"a {respelled} b")
+    assert "${credentials.user}" in written and "private" not in written.lower()
+    assert codegen._written_form(run)("a private login b") == "a private login b"        # a part of it is not it
 
 
 def test_gap_and_change_files_hold_no_value(tmp_path, monkeypatch):

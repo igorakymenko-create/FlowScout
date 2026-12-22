@@ -1,5 +1,5 @@
-"""`.githooks/pre-commit`, run by a real git in a temporary repository: nothing is committed on main. Only .md files
-are committed, so the hook's own test-suite run is skipped and the test does not run itself."""
+"""`.githooks/pre-commit`, run by a real git in a temporary repository: nothing is committed on main, and a test run
+leaves its whole output in a log. The temporary repository has its own tiny suite, so the test does not run itself."""
 import os
 import shutil
 import subprocess
@@ -39,3 +39,20 @@ def test_a_commit_on_another_branch_passes(repo, branch):
     assert repo("checkout", "-q", "-b", branch).returncode == 0
     done = repo("commit", "-q", "-m", "c")
     assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_a_test_run_leaves_a_log_and_names_the_failed_test_last(repo, tmp_path, monkeypatch, passes):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    assert repo("checkout", "-q", "-b", "work").returncode == 0
+    (tmp_path / "test_tiny.py").write_text(f"def test_tiny_one():\n    print('seen in the log')\n    assert {passes}\n")
+    assert repo("add", "test_tiny.py").returncode == 0
+    done = repo("commit", "-q", "-m", "c")
+    assert (done.returncode == 0) is passes, done.stdout + done.stderr
+    (log,) = (tmp_path / ".hook-logs").iterdir()                                 # the status file is gone
+    text = log.read_text(encoding="utf-8", errors="replace")
+    assert ("1 passed" if passes else "1 failed") in text
+    if not passes:
+        assert "seen in the log" in text
+        last = done.stderr.strip().splitlines()[-2:]
+        assert last[0].startswith("FAILED test_tiny.py::test_tiny_one") and log.name in last[1]
