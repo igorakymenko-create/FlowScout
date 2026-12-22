@@ -1,12 +1,12 @@
-"""The words of a draft's steps and title, built from what the step's element WAS (its replay descriptor), not by
+"""The words of a draft's steps and titles, built from what the step's element WAS (its replay descriptor), not by
 cutting the stored label.
 
 The stored label (`actions.describe_action`) is part of baselines, state records and identities, and is not changed.
-A draft is read by a person, and the label has four faults for that: a cut at the first ` (` loses what follows inside
-the quotes (`Select "Name (A to Z)"`), a cart badge is named by its digit (`Open "1"`), a `Cancel` inside a filled
-form reads "Fill form and submit", and the field dump is camel case. This module words a step from `replay_meta`
-(tag, text, aria-label, input type) and gives back the stored label when it does not recognise the shape: it never
-guesses and never changes what a step does. View side only: nothing here feeds identity, fingerprints or dedup.
+A draft is read by a person. This module names an element as it is seen on screen (its visible text, then what kind of
+control it is; a hidden name only when nothing is visible; a bare number by what the control is), words a filled form,
+and gives a title from a small table of common English control verbs. It never guesses a kind the page did not record
+(there is no "product" or "icon": the record has a tag), and falls back to the stored label when it does not recognise
+the shape. View side only: nothing here feeds identity, fingerprints or dedup.
 """
 from __future__ import annotations
 
@@ -15,24 +15,17 @@ import re
 
 _LINK_OR_BUTTON = re.compile(r'^(Open|Click) "(.*)"(?: \(([^()]*)\))?$', re.S)
 _FORM = re.compile(r'^Fill form and submit "(.*)"(?: \([^()]*\))?$', re.S)
-_TRAILING_PAREN = re.compile(r"\s\([^()]*\)$")
+_HIDDEN_SOURCES = ("aria-label", "title", "alt")
+_KINDS = {"a": "link", "button": "button", "summary": "control", "checkbox": "checkbox", "radio": "option",
+          "role-checkbox": "checkbox", "role-radio": "option", "role-tab": "tab"}
 
 
-def _meta(t) -> dict:
+def meta(t) -> dict:
     try:
-        meta = json.loads(t.replay_meta or "")
+        found = json.loads(t.replay_meta or "")
     except (TypeError, ValueError):
         return {}
-    return meta if isinstance(meta, dict) else {}
-
-
-def _name(meta: dict, shown: str) -> str:
-    """What the control is called: its accessible name when the visible text is only a number (a cart badge), else the
-    text as stored."""
-    aria = (meta.get("ariaLabel") or "").strip()
-    if aria and aria != shown and (not shown.strip() or shown.strip().isdigit()):
-        return aria
-    return shown
+    return found if isinstance(found, dict) else {}
 
 
 def field_words(name: str) -> str:
@@ -41,41 +34,141 @@ def field_words(name: str) -> str:
     return re.sub(r"[-_\s]+", " ", spaced).strip().lower()
 
 
-def _submits(meta: dict) -> bool:
-    return (meta.get("type") or "").lower() == "submit"
+def _kind(m: dict) -> str:
+    tag = (m.get("tag") or "").lower()
+    if tag == "input":
+        return "button" if (m.get("type") or "").lower() in ("submit", "button", "reset", "image") else "field"
+    return _KINDS.get(tag, "control")
+
+
+def _visible(m: dict) -> str:
+    """The text a person sees on the control, or "" when the name came from a hidden attribute."""
+    if (m.get("textSource") or "") in _HIDDEN_SOURCES:
+        return ""
+    return (m.get("text") or "").strip()
+
+
+def element_words(t, shown: str) -> str:
+    """`the "Add to cart" button`; `the shopping cart link (shows "1")`; `the link labelled "X" (no visible text)`.
+    `shown` is the name in the stored label, used when the descriptor has none."""
+    m = meta(t)
+    kind = _kind(m)
+    text = _visible(m)
+    if text and text.isdigit():
+        words = field_words(m.get("dataTest") or "")
+        if words:
+            if words != kind and not words.endswith(" " + kind):
+                words = f"{words} {kind}"
+            return f'the {words} (shows "{text}")'
+        aria = (m.get("ariaLabel") or "").strip()
+        if aria and aria != text:
+            return f'the {kind} labelled "{aria}" (shows "{text}")'
+    if text:
+        return f'the "{text}" {kind}'
+    hidden = (m.get("ariaLabel") or m.get("text") or shown).strip()
+    return f'the {kind} labelled "{hidden}" (no visible text)'
+
+
+def list_name(t) -> str:
+    """A `<select>` has no visible text of its own: its accessible name, else the words of its attribute."""
+    m = meta(t)
+    aria = (m.get("ariaLabel") or "").strip()
+    return aria or field_words(m.get("dataTest") or m.get("selectName") or m.get("id") or "") or "drop-down"
+
+
+def is_select(t) -> bool:
+    return (meta(t).get("tag") or "").lower() == "select"
+
+
+def option_text(t) -> str:
+    return (meta(t).get("text") or "").strip()
 
 
 def _form_parts(t):
     """(control name, whether it is a submit control, field words) of a filled-form step, or None."""
-    m = _FORM.match(t.action_label)
-    if not m or not t.form_fields:
+    found = _FORM.match(t.action_label)
+    if not found or not t.form_fields:
         return None
-    meta = _meta(t)
-    return _name(meta, m.group(1)), _submits(meta), [field_words(f) for f in t.form_fields]
+    return found.group(1), (meta(t).get("type") or "").lower() == "submit", [field_words(f) for f in t.form_fields]
 
 
 def step_text(t) -> str:
     """The step as a tester would read it."""
+    if not meta(t):
+        return t.action_label
     form = _form_parts(t)
     if form:
         name, submits, fields = form
-        return f'Fill in {", ".join(fields)}, then {"submit with" if submits else "click"} "{name}"'
-    m = _LINK_OR_BUTTON.match(t.action_label)
-    if m:
-        verb, shown, kind = m.groups()
-        name = _name(_meta(t), shown)
-        return f'{verb} "{name}"' + (f" ({kind})" if kind else "")
+        return (f'Fill in {", ".join(fields)}, then {"submit with" if submits else "click"} '
+                f"{element_words(t, name)}")
+    if is_select(t) and option_text(t):
+        return f'In the list labelled "{list_name(t)}", choose "{option_text(t)}"'
+    found = _LINK_OR_BUTTON.match(t.action_label)
+    if found:
+        _verb, shown, menu = found.groups()
+        return f"Click {element_words(t, shown)}" + (f" ({menu})" if menu else "")
     return t.action_label
 
 
-def title_bit(t) -> str:
-    """One step as a part of a draft's title: no field list, no menu kind; a select keeps its whole label."""
+def short_name(t) -> str:
+    """One step in a compact path: just the name of what is used."""
     form = _form_parts(t)
     if form:
-        name, submits, _ = form
-        return f'Fill form and {"submit" if submits else "click"} "{name}"'
-    m = _LINK_OR_BUTTON.match(t.action_label)
-    if m:
-        verb, shown, _kind = m.groups()
-        return f'{verb} "{_name(_meta(t), shown)}"'
-    return _TRAILING_PAREN.sub("", t.action_label.strip())
+        return form[0]
+    if is_select(t) and option_text(t):
+        return option_text(t)
+    found = _LINK_OR_BUTTON.match(t.action_label)
+    if found:
+        m = meta(t)
+        text = _visible(m)
+        if text and not text.isdigit():
+            return text
+        return (m.get("ariaLabel") or "").strip() or found.group(2)
+    return t.action_label
+
+
+# ------------------------------------------------------------------------------------------------------------ titles
+# (pattern on the control's name, plain words, preposition). English only: any other name stays quoted.
+_VERBS = [
+    (r"add to (cart|basket)", "Add an item to the cart", "on"),
+    (r"continue shopping", "Return to shopping", "from"),
+    (r"remove( item)?", "Remove an item", "from"),
+    (r"delete( item)?", "Delete an item", "from"),
+    (r"check ?out", "Check out", "from"),
+    (r"(log|sign) ?out", "Sign out", "from"),
+    (r"(log|sign) ?in", "Sign in", "on"),
+    (r"search", "Search", "on"),
+    (r"cancel", "Cancel", "on"),
+    (r"reset app state", "Reset the app state", "from"),
+]
+CHECKOUT_PHRASES = ("Check out", "Finish the checkout")
+
+
+def page_words(label: str) -> str:
+    return label if label.lower().endswith("page") else f"{label} page"
+
+
+def title_parts(t, page: str) -> tuple[str, str]:
+    """(plain words, preposition) for the step that names a draft; `page` is the label of the page it is taken on."""
+    if is_select(t) and option_text(t):
+        if "sort" in f"{list_name(t)} {meta(t).get('dataTest', '')}".lower():
+            return f'Sort by "{option_text(t)}"', "on"
+        return f'Choose "{option_text(t)}" in the "{list_name(t)}" list', "on"
+    form = _form_parts(t)
+    if form:
+        return f'Fill in the form and click "{form[0]}"', "on"
+    name = short_name(t)
+    lower = re.sub(r"\s+", " ", name.lower()).strip()
+    if lower == "finish" and "checkout" in page.lower():
+        return "Finish the checkout", "on"
+    for pattern, words, preposition in _VERBS:
+        if re.fullmatch(pattern, lower):
+            return words, preposition
+    found = _LINK_OR_BUTTON.match(t.action_label)
+    if not found:
+        return name, "on"                                  # a shape not recognised keeps its own words
+    return f'{found.group(1)} "{name}"', "on"
+
+
+def title_text(words: str, preposition: str, page: str) -> str:
+    return f"{words} {preposition} the {page_words(page)}"

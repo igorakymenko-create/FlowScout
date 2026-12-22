@@ -137,7 +137,7 @@ def generate(tmp_path, run, name="out", **kw):
 
 
 def md_titles(text):
-    return re.findall(r"^## (Do thing \d+)$", text, re.M)
+    return re.findall(r"^## (Do thing \d+) on the Start page$", text, re.M)
 
 
 def md_keys(text):
@@ -190,8 +190,8 @@ def test_the_pytest_file_follows_the_same_order_and_comments_each_count(tmp_path
     _, plain = generate(tmp_path, build_run(), "a")
     _, hot = generate(tmp_path, build_run(heat_doc(ROWS)), "b")
     names = lambda t: re.findall(r"^def (test_\w+)\(", t, re.M)
-    assert [n.rsplit("_", 3)[-3:] for n in names(plain["test_flowscout_drafts.py"])] == [["do", "thing", str(i)] for i in (1, 2, 3, 4, 5)]
-    assert [n.rsplit("_", 3)[-3:] for n in names(hot["test_flowscout_drafts.py"])] == [["do", "thing", str(i)] for i in (2, 4, 1, 3, 5)]
+    assert [re.search(r"do_thing_(\d)", n).group(1) for n in names(plain["test_flowscout_drafts.py"])] == ["1", "2", "3", "4", "5"]
+    assert [re.search(r"do_thing_(\d)", n).group(1) for n in names(hot["test_flowscout_drafts.py"])] == ["2", "4", "1", "3", "5"]
     py = hot["test_flowscout_drafts.py"]
     assert "# Order: ordered by production traffic from traffic.json" in py
     assert py.count("# production: ") == 5 and py.count("weak estimate") == 3 + 1       # three counts, plus the order line
@@ -206,7 +206,7 @@ def test_a_flow_has_the_same_key_in_the_markdown_and_the_pytest_file_whatever_is
     py = files["test_flowscout_drafts.py"]
     for title, key in keys.items():
         slug = title.lower().replace(" ", "_")
-        assert f"def test_{key.replace('.', '_')}_{slug}(page: Page):" in py and f"Flow key: {key}" in py
+        assert f"def test_{key.replace('.', '_')}_{slug}_on_the_start_page(page: Page):" in py and f"Flow key: {key}" in py
 
 
 def test_only_the_flows_handed_in_are_drafted_however_hot_the_rest_are(tmp_path):

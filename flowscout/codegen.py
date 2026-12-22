@@ -69,41 +69,40 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "hea
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cases = build_drafts(splits, run)
-    case_of = {c.flow_id: c for c in cases}
     ordered, records = heat.order_flows(run, flows) if order == "heat" else (list(flows), {})
     summary = heat.order_summary(run, records)
     if summary:
         position = {f.id: i for i, f in enumerate(ordered)}
-        cases.sort(key=lambda c: position[c.flow_id])
+        best = {c.key: min(c.flow_ids, key=position.__getitem__) for c in cases}   # its busiest flow
+        cases.sort(key=lambda c: position[best[c.key]])
         for c in cases:
-            c.production = heat.record_text(records.get(c.flow_id))
+            c.production = heat.record_text(records.get(best[c.key]))
     written = (lambda text: urlscrub.scrub_text(run.masker.text(text))) if run.masker is not None else urlscrub.scrub_text
     note = heat.summary_text(summary) if summary else ""
     (out_dir / "drafts.md").write_text(written(render_markdown(
-        cases, prefix, run, order_note=note, order_warnings=summary["warnings"] if summary else None)), encoding="utf-8")
+        cases, run, order_note=note, order_warnings=summary["warnings"] if summary else None)), encoding="utf-8")
 
     fragile_count = 0
-    func_bodies = []                                  # (flow id, source), in crawl order
+    func_bodies = []
     used: set[str] = set()
-    for s in worthy:
-        c = case_of[s.flow.id]
-        name = base = pytest_name(c.key, c.title)
+    for c in cases:
+        name = base = pytest_name(c.key, written(c.title))   # masked before the slug hides the value
         n = 1
         while name in used:                           # the key is unique, so this is a safety net, not a routine
             n += 1
             name = f"{base}_{n}"
         used.add(name)
-        src, fragile = render_pytest(c.key, c.title, s, prefix, run, func_name=name)
+        src, fragile = render_pytest(c, prefix, run, func_name=name)
         fragile_count += int(fragile)
         if summary:
-            src = f"# {heat.record_text(records.get(s.flow.id))}\n" + src
-        func_bodies.append((s.flow.id, src))
-    if summary:
-        func_bodies.sort(key=lambda t: position[t[0]])
-    func_bodies = [src for _, src in func_bodies]
+            src = f"# {c.production}\n" + src
+        func_bodies.append(src)
 
     if func_bodies:
-        py_source = PYTEST_IMPORTS + "\n\n" + (f"# Order: {note}.\n\n" if summary else "") + "\n\n".join(func_bodies)
+        imports = PYTEST_IMPORTS
+        if any(c.variants for c in cases):
+            imports = imports.replace("from playwright", "import pytest\nfrom playwright")
+        py_source = imports + "\n\n" + (f"# Order: {note}.\n\n" if summary else "") + "\n\n".join(func_bodies)
     else:
         py_source = PYTEST_IMPORTS + "\n\n# No test-worthy flows in this batch -- nothing to generate.\n"
     (out_dir / "test_flowscout_drafts.py").write_text(written(py_source), encoding="utf-8")

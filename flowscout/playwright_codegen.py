@@ -31,9 +31,7 @@ import re
 
 from .actions import id_selector, tag_step
 from .draft_text import step_text
-from .identity import flow_identity
 from .models import RunResult, Transition
-from .shared_steps import FlowSplit
 
 # Shared header for a combined output file -- render_pytest() below
 # returns only a function body, so multiple flows' tests can share one
@@ -102,7 +100,7 @@ def _url_pattern_to_regex(pattern: str) -> str:
     return re.escape(pattern).replace(re.escape("*"), ".*")
 
 
-def _step_code(t: Transition, step_num: int) -> tuple[list[str], bool]:
+def _step_code(t: Transition, step_num: int, option_param: str = "") -> tuple[list[str], bool]:
     """Returns un-indented lines -- render_pytest applies indentation
     once, uniformly, to every body line (steps, structural check, TODO
     block alike). Indenting here too would double it."""
@@ -129,7 +127,8 @@ def _step_code(t: Transition, step_num: int) -> tuple[list[str], bool]:
         lines.append('raise AssertionError("not found: this step was recorded without its element kind -- crawl again")')
         return lines, is_fragile
     if el_meta.get("tag") == "select":
-        lines.append(f"{expr}.select_option(value={json.dumps(el_meta.get('selectValue', ''))})")
+        value = option_param or json.dumps(el_meta.get('selectValue', ''))
+        lines.append(f"{expr}.select_option(value={value})")
     else:
         if getattr(t, "focused_first", False):
             lines.append(f"{expr}.focus()      # out of reach of scrolling until focused")
@@ -152,13 +151,16 @@ def pytest_name(key: str, title: str) -> str:
     return f"test_{re.sub(r'[^a-z0-9]+', '_', key.lower()).strip('_')}_{slug}"
 
 
-def render_pytest(key: str, title: str, split: FlowSplit, prefix: list[Transition], run: RunResult,
-                  func_name: str | None = None) -> tuple[str, bool]:
-    """Returns (python source, any_fragile_step). `func_name` lets the caller make names unique in one file."""
+def render_pytest(case, prefix: list[Transition], run: RunResult, func_name: str | None = None) -> tuple[str, bool]:
+    """Returns (python source, any_fragile_step) for one draft (testcase_draft.DraftCase). A draft with variants is one
+    test parametrized over the option values of its last step, the ids being the flow keys. `func_name` lets the caller
+    make names unique in one file."""
+    split = case.split
     body: list[str] = []
     fragile_any = False
-    for i, t in enumerate(prefix + split.remainder, start=1):
-        lines, fragile = _step_code(t, i)
+    steps = prefix + split.remainder
+    for i, t in enumerate(steps, start=1):
+        lines, fragile = _step_code(t, i, option_param="option" if case.variants and i == len(steps) else "")
         fragile_any = fragile_any or fragile
         body += lines
         body.append("")
@@ -179,17 +181,28 @@ def render_pytest(key: str, title: str, split: FlowSplit, prefix: list[Transitio
     ]
     body_indented = "\n".join(f"    {line}" if line else "" for line in body)
 
-    func_name = func_name or pytest_name(key, title)
-    identity = flow_identity(split.flow, run.states, getattr(run, "masker", None))
-    func_def = f'''def {func_name}(page: Page):
-    """FlowScout-generated draft.
-    Flow key: {key}
-    Flow identity: {identity}
-    Structural checks below are observed facts, reproducible via the
-    same isolated-context replay the crawler itself uses. Behavioral
-    assertions are intentionally left as a TODO -- see module docstring.
-    """
-    page.goto({json.dumps(run.start_url)})
-
-'''
+    func_name = func_name or pytest_name(case.key, case.title)
+    keys = case.keys or [case.key]
+    notes = [f"    Flow key{'s' if len(keys) > 1 else ''}: {', '.join(keys)}",
+             f"    Flow identity: {case.identity}"]
+    if case.other_paths:
+        notes.append(f"    Other paths to the same result ({len(case.other_paths)}): " + " | ".join(case.other_paths))
+    if case.test_data:
+        notes.append("    Test data: " + "; ".join(f"{name}: {value}" for name, value in case.test_data))
+    notes += [f"    Precondition: {p}" for p in case.preconditions]
+    documented = "\n".join(notes).replace("\\", "\\\\").replace('"' * 3, "'" * 3)
+    decorator, arguments = "", "page: Page"
+    if case.variants:
+        decorator = ('@pytest.mark.parametrize("option", ' + json.dumps([v.value for v in case.variants])
+                     + ", ids=" + json.dumps([v.key for v in case.variants]) + ")\n")
+        arguments = "page: Page, option: str"
+    quote = '"' * 3
+    func_def = (f"{decorator}def {func_name}({arguments}):\n"
+                f"    {quote}FlowScout-generated draft.\n"
+                f"{documented}\n"
+                "    Structural checks below are observed facts, reproducible via the\n"
+                "    same isolated-context replay the crawler itself uses. Behavioral\n"
+                "    assertions are intentionally left as a TODO -- see module docstring.\n"
+                f"    {quote}\n"
+                f"    page.goto({json.dumps(run.start_url)})\n\n")
     return func_def + body_indented + "\n", fragile_any

@@ -39,11 +39,11 @@ def test_one_flow_has_one_key_in_the_markdown_and_the_pytest_file(tmp_path, heat
     run = build_run(heat_doc(ROWS) if heat else None)
     files, _ = generate(tmp_path, run)
     by_title = {f"Do thing {f.id}": keys.flow_key(f, run.states, run.masker) for f in run.flows if f.id != 9}
-    md_titles = re.findall(r"^## (Do thing \d)$", files["drafts.md"], re.M)
+    md_titles = re.findall(r"^## (Do thing \d) on the Start page$", files["drafts.md"], re.M)
     assert dict(zip(md_titles, md_keys(files["drafts.md"]))) == by_title
     py = files["test_flowscout_drafts.py"]
     for title, key in by_title.items():
-        assert f"def test_{key.replace('.', '_')}_do_thing_{title[-1]}(page: Page):" in py
+        assert f"def test_{key.replace('.', '_')}_do_thing_{title[-1]}_on_the_start_page(page: Page):" in py
         assert f"Flow key: {key}" in py
     for f in run.flows:
         if f.id != 9:
@@ -67,7 +67,7 @@ def test_pytest_names_are_valid_unique_identifiers_whatever_the_titles(tmp_path)
     assert all(n.isidentifier() and not keyword.iskeyword(n) and n == n.lower() for n in names)
     compile(py, "drafts", "exec")
     assert names[1] != names[2]                                       # one title, two flows: the key tells them apart
-    assert names[5].endswith("_flow")                                 # "!!!": nothing left of the title after the slug
+    assert names[5].endswith("_on_the_start_page")                      # "!!!": only the page words are left
     assert max(len(n) for n in names) <= len("test_") + 16 + 1 + 6 + 1 + 40
 
 

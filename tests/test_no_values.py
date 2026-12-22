@@ -356,13 +356,19 @@ def test_a_loaded_run_keeps_the_variable_name_when_written_again(tmp_path, monke
 
 
 def test_test_drafts_hold_no_value(tmp_path):
-    step = _step()
-    step.action_label, step.risk = f"Open {LOGIN}", Risk.MUTATING
-    run = _reference([step])
+    """A label that shows a credential value: in a precondition, a step, a title and a test function's name."""
+    def step(label, sig, risk=Risk.MUTATING):
+        t = _step()
+        t.action_label, t.action_norm_signature, t.risk = label, sig, risk
+        return t
+    shared = step(f"Open {LOGIN}", "s")
+    run = _reference([shared, step(f'Click "{LOGIN}"', "c")], [shared, step("Open help", "n", Risk.SAFE)])
     run.config, run.masker = {"credentials": CREDENTIALS}, redaction.Masker({"credentials": CREDENTIALS})
     codegen.generate(run, run.flows, tmp_path / "drafts", "TC")
     files = dict(_written(tmp_path))
-    assert "${credentials.user}" in files["drafts/drafts.md"] and _leaks(files.items()) == []
+    assert "Before step 1: Open ${credentials.user}" in files["drafts/drafts.md"] and _leaks(files.items()) == []
+    py = files["drafts/test_flowscout_drafts.py"]
+    assert "def test_" in py and "kim_private_login" not in py
 
 
 def test_gap_and_change_files_hold_no_value(tmp_path, monkeypatch):
