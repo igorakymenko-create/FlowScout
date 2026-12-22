@@ -687,7 +687,7 @@ def cmd_codegen(args) -> None:
           f"({summary['not_worthy']} filtered as shared-step-only/no state change), "
           f"{summary['shared_prefix_steps']}-step shared prologue, "
           f"{summary['fragile_tests']} generated test(s) have a fragile (text-based) locator", file=sys.stderr)
-    print(f"[flowscout] wrote {args.out}/drafts.md, {args.out}/drafts.csv, "
+    print(f"[flowscout] wrote {args.out}/drafts.md, "
           f"{args.out}/test_flowscout_drafts.py", file=sys.stderr)
 
 
@@ -929,7 +929,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_codegen = sub.add_parser(
         "codegen", help="generate test-case drafts + pytest-playwright specs from a completed crawl")
     p_codegen.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
-    p_codegen.add_argument("--out", required=True, help="output directory for drafts.md / drafts.csv / test file")
+    p_codegen.add_argument("--out", required=True, help="output directory for drafts.md / test file")
     p_codegen.add_argument("--tcms", help="TCMS CSV export -- default filter is gap flows only when given")
     p_codegen.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="gap-analysis threshold")
     p_codegen.add_argument("--approved-only", action="store_true",

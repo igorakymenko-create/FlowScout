@@ -1,8 +1,9 @@
 """Flow -> human-readable test-case draft: Markdown for a person to read
-and fill in, plus a TCMS-importable CSV (title and steps, the shape
-tcms.py reads). A draft is named by its flow key (keys.flow_key), the same
-text in drafts.md, in the CSV's "FlowScout flow" column and in the pytest
-test name; nothing is numbered, a TCMS assigns its own ids on import.
+and fill in (the pytest file is playwright_codegen's). A draft is named by
+its flow key (keys.flow_key), the same text in drafts.md and in the pytest
+test name; nothing is numbered. There is no CSV: a TCMS export will be built
+against a real import template. The words of steps and titles come from
+draft_text.py.
 
 Design decision (see ROADMAP.md M4): never invents expected results.
 Behavioral checks ("the order total is $X") are genuinely unknowable
@@ -14,25 +15,14 @@ presented as equally certain.
 """
 from __future__ import annotations
 
-import csv
-import io
 from dataclasses import dataclass
 
+from .draft_text import step_text, title_bit
 from .fingerprint import human_page_label
 from .identity import flow_identity
 from .keys import flow_key
 from .models import RunResult
 from .shared_steps import FlowSplit
-
-
-def _short_label(label: str) -> str:
-    """Trim a verbose action_label (which may carry a parenthetical
-    field dump, e.g. 'Fill form and submit "Continue" (firstName=...)')
-    down to something fit for a title."""
-    return label.split(" (")[0].strip()
-
-
-CSV_KEY_COLUMN = "FlowScout flow"
 
 
 @dataclass
@@ -57,15 +47,15 @@ def build_drafts(splits: list[FlowSplit], run: RunResult) -> list[DraftCase]:
         # Same criterion as identity.py's mutating_signature_set -- a
         # choice step (wizard option, sort order) belongs in the title
         # just as much as a state-changing one.
-        title_bits = [_short_label(t.action_label) for t in s.remainder if t.risk.value == "mutating" or t.is_choice]
-        title = " -> ".join(title_bits) or _short_label(s.remainder[-1].action_label)
+        title_bits = [title_bit(t) for t in s.remainder if t.risk.value == "mutating" or t.is_choice]
+        title = " -> ".join(title_bits) or title_bit(s.remainder[-1])
         cases.append(DraftCase(
             key=flow_key(s.flow, run.states, getattr(run, "masker", None)),
             title=title,
             identity=flow_identity(s.flow, run.states, getattr(run, "masker", None)),
             end_page=end_page,
-            steps=[t.action_label for t in s.remainder],
-            structural_check=f'Reaches "{end_page}" ({end_state.url_pattern if end_state else "?"}).',
+            steps=[step_text(t) for t in s.remainder],
+            structural_check=f'Reaches "{end_page}" — {end_state.url_pattern}' if end_state else f'Reaches "{end_page}".',
             flow_id=s.flow.id,
         ))
     return cases
@@ -81,7 +71,7 @@ def render_markdown(cases: list[DraftCase], prefix_steps: list, run: RunResult, 
     if prefix_steps:
         lines += ["## Shared precondition", "", "Every draft below assumes this already happened:", ""]
         for i, t in enumerate(prefix_steps, start=1):
-            lines.append(f"{i}. {t.action_label}")
+            lines.append(f"{i}. {step_text(t)}")
         lines.append("")
 
     if not cases:
@@ -107,17 +97,3 @@ def render_markdown(cases: list[DraftCase], prefix_steps: list, run: RunResult, 
             "",
         ]
     return "\n".join(lines)
-
-
-def render_csv(cases: list[DraftCase], records: dict | None = None) -> str:
-    """Columns: title, steps, "FlowScout flow" (the flow key: informational, nothing reads it back; tcms.py does not
-    know the column). `records` (heat.order_flows) adds prod_count and prod_rank, empty where a flow has no count."""
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(["title", "steps", CSV_KEY_COLUMN] + (["prod_count", "prod_rank"] if records else []))
-    for c in cases:
-        steps_text = "\n".join(f"{i}. {s}\n   Expected result: " for i, s in enumerate(c.steps, start=1))
-        rec = (records or {}).get(c.flow_id) or {}
-        writer.writerow([c.title, steps_text, c.key] + (
-            [rec.get("count"), rec.get("rank")] if records else []))      # None (no count) is written as empty
-    return buf.getvalue()

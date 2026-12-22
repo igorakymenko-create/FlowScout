@@ -1,8 +1,6 @@
 """Step 2b: a draft is named by its flow key, in all three files; nothing is numbered, and nothing reads the key back."""
 from __future__ import annotations
 
-import csv
-import io
 import keyword
 import re
 
@@ -18,11 +16,7 @@ from tests.test_heat_order import ROWS, build_run, heat_doc, tx
 def generate(tmp_path, run, name="out", **kw):
     out = tmp_path / name
     codegen.generate(run, run.flows, out, **kw)
-    return {f: (out / f).read_text(encoding="utf-8") for f in ("drafts.md", "drafts.csv", "test_flowscout_drafts.py")}, out
-
-
-def csv_rows(text):
-    return [r for r in csv.reader(io.StringIO(text)) if r]
+    return {f: (out / f).read_text(encoding="utf-8") for f in ("drafts.md", "test_flowscout_drafts.py")}, out
 
 
 def md_keys(text):
@@ -41,14 +35,12 @@ def run_with(labels):
 
 
 @pytest.mark.parametrize("heat", [False, True])
-def test_one_flow_has_one_key_in_the_markdown_the_csv_and_the_pytest_file(tmp_path, heat):
+def test_one_flow_has_one_key_in_the_markdown_and_the_pytest_file(tmp_path, heat):
     run = build_run(heat_doc(ROWS) if heat else None)
     files, _ = generate(tmp_path, run)
     by_title = {f"Do thing {f.id}": keys.flow_key(f, run.states, run.masker) for f in run.flows if f.id != 9}
     md_titles = re.findall(r"^## (Do thing \d)$", files["drafts.md"], re.M)
     assert dict(zip(md_titles, md_keys(files["drafts.md"]))) == by_title
-    rows = csv_rows(files["drafts.csv"])
-    assert {r[0]: r[2] for r in rows[1:]} == by_title
     py = files["test_flowscout_drafts.py"]
     for title, key in by_title.items():
         assert f"def test_{key.replace('.', '_')}_do_thing_{title[-1]}(page: Page):" in py
@@ -63,13 +55,6 @@ def test_nothing_is_numbered_in_any_output(tmp_path, heat):
     files, _ = generate(tmp_path, build_run(heat_doc(ROWS) if heat else None))
     for name, text in files.items():
         assert "TC-DRAFT" not in text and "tc_draft" not in text.lower() and "Draft numbers" not in text, name
-
-
-def test_the_csv_has_no_id_column_and_the_key_column_is_named_flowscout_flow(tmp_path):
-    files, _ = generate(tmp_path, build_run())
-    assert csv_rows(files["drafts.csv"])[0] == ["title", "steps", "FlowScout flow"]
-    files, _ = generate(tmp_path, build_run(heat_doc(ROWS)), "b")
-    assert csv_rows(files["drafts.csv"])[0] == ["title", "steps", "FlowScout flow", "prod_count", "prod_rank"]
 
 
 def test_pytest_names_are_valid_unique_identifiers_whatever_the_titles(tmp_path):
@@ -117,24 +102,6 @@ def test_the_cli_no_longer_knows_id_prefix(tmp_path, capsys):
     with pytest.raises(SystemExit):
         main(["codegen", "--run", str(tmp_path), "--out", str(tmp_path / "o"), "--id-prefix", "X"])
     assert "--id-prefix" in capsys.readouterr().err
-
-
-def test_a_csv_with_the_key_column_reads_back_as_one_without_it(tmp_path):
-    """The key is informational: tcms.load_tcms_csv does not know the column and ignores it."""
-    files, _ = generate(tmp_path, build_run())
-    with_key = tmp_path / "with.csv"
-    with_key.write_text(files["drafts.csv"], encoding="utf-8")
-    rows = csv_rows(files["drafts.csv"])
-    without = tmp_path / "without.csv"
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    for r in rows:
-        w.writerow(r[:2])
-    without.write_text(buf.getvalue(), encoding="utf-8")
-    by_key = [r[2] for r in rows[1:]]
-    a, b = tcms.load_tcms_csv(str(with_key)), tcms.load_tcms_csv(str(without))
-    assert a == b and len(a) == 5 and [i.id for i in a] == [f"row-{n}" for n in range(1, 6)]
-    assert not any(by in i.title + i.steps for i in a for by in by_key)
 
 
 def test_an_old_csv_with_ids_reads_as_it_always_did(tmp_path):

@@ -16,7 +16,7 @@ from .models import Flow, FlowStatus, RunResult
 from .playwright_codegen import PYTEST_IMPORTS, render_pytest, pytest_name
 from .shared_steps import split_flows
 from .tcms import load_tcms_csv
-from .testcase_draft import build_drafts, render_csv, render_markdown
+from .testcase_draft import build_drafts, render_markdown
 
 
 def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: float,
@@ -56,10 +56,10 @@ def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: flo
 
 
 def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "heat") -> dict:
-    """Writes drafts.md, drafts.csv, test_flowscout_drafts.py into
+    """Writes drafts.md and test_flowscout_drafts.py into
     out_dir. Returns a summary dict for CLI/log output.
 
-    `flows` come in crawl order; a draft is named by its flow key (keys.flow_key), the same in all three files. When the run has
+    `flows` come in crawl order; a draft is named by its flow key (keys.flow_key), the same in both files. When the run has
     `production_heat` and `order` is "heat" (the default; "crawl" opts out) only the ORDER the drafts are written in
     changes: the ones whose flow has a ranked count first (heat.order_flows). Without heat the three files are exactly
     what they always were."""
@@ -81,7 +81,6 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "hea
     note = heat.summary_text(summary) if summary else ""
     (out_dir / "drafts.md").write_text(written(render_markdown(
         cases, prefix, run, order_note=note, order_warnings=summary["warnings"] if summary else None)), encoding="utf-8")
-    (out_dir / "drafts.csv").write_text(written(render_csv(cases, records or None)), encoding="utf-8")
 
     fragile_count = 0
     func_bodies = []                                  # (flow id, source), in crawl order

@@ -10,7 +10,7 @@ Source: FlowScout run, `https://app.test/`.
 |---|------|------------------|
 | 1 | Do thing 1 | _(fill in)_ |
 
-**Structural check (observed, not a behavioral assertion):** Reaches "unknown page" (?).
+**Structural check (observed, not a behavioral assertion):** Reaches "unknown page".
 
 ## Do thing 2
 
@@ -20,7 +20,7 @@ Source: FlowScout run, `https://app.test/`.
 |---|------|------------------|
 | 1 | Do thing 2 | _(fill in)_ |
 
-**Structural check (observed, not a behavioral assertion):** Reaches "unknown page" (?).
+**Structural check (observed, not a behavioral assertion):** Reaches "unknown page".
 
 ## Do thing 3
 
@@ -30,7 +30,7 @@ Source: FlowScout run, `https://app.test/`.
 |---|------|------------------|
 | 1 | Do thing 3 | _(fill in)_ |
 
-**Structural check (observed, not a behavioral assertion):** Reaches "unknown page" (?).
+**Structural check (observed, not a behavioral assertion):** Reaches "unknown page".
 
 ## Do thing 4
 
@@ -40,7 +40,7 @@ Source: FlowScout run, `https://app.test/`.
 |---|------|------------------|
 | 1 | Do thing 4 | _(fill in)_ |
 
-**Structural check (observed, not a behavioral assertion):** Reaches "unknown page" (?).
+**Structural check (observed, not a behavioral assertion):** Reaches "unknown page".
 
 ## Do thing 5
 
@@ -50,4 +50,4 @@ Source: FlowScout run, `https://app.test/`.
 |---|------|------------------|
 | 1 | Do thing 5 | _(fill in)_ |
 
-**Structural check (observed, not a behavioral assertion):** Reaches "unknown page" (?).
+**Structural check (observed, not a behavioral assertion):** Reaches "unknown page".

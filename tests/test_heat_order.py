@@ -4,8 +4,6 @@ Presentation only: the ORDER changes, never the numbers of the drafts and never 
 flow carries is the calls of its LAST step: a weak estimate of how often the flow is walked, and every line that shows a
 count says so. Without `production_heat` every output is byte for byte what it was (the goldens in tests/golden/step1
 were written by the code before this change)."""
-import csv
-import io
 import json
 import re
 from pathlib import Path
@@ -135,7 +133,7 @@ def test_the_summary_names_file_period_and_how_many_have_a_count_and_carries_the
 def generate(tmp_path, run, name="out", **kw):
     out = tmp_path / name
     summary = codegen.generate(run, run.flows, out, **kw)
-    return summary, {f: (out / f).read_text(encoding="utf-8") for f in ("drafts.md", "drafts.csv", "test_flowscout_drafts.py")}
+    return summary, {f: (out / f).read_text(encoding="utf-8") for f in ("drafts.md", "test_flowscout_drafts.py")}
 
 
 def md_titles(text):
@@ -150,7 +148,7 @@ def test_without_heat_the_three_files_are_what_they_were(tmp_path):
     summary, files = generate(tmp_path, build_run())
     for name, text in files.items():
         assert text == (GOLDEN / f"{name}.golden").read_text(encoding="utf-8"), name
-    assert summary["order"] is None and "Order" not in files["drafts.md"] and "prod_count" not in files["drafts.csv"]
+    assert summary["order"] is None and "Order" not in files["drafts.md"]
 
 
 def test_order_crawl_is_the_same_as_no_heat_whatever_the_run_holds(tmp_path):
@@ -182,12 +180,10 @@ def test_the_markdown_says_the_order_the_source_the_warning_and_the_weak_wording
         assert "production: no usable count" in sec and "weak estimate" not in sec, sec
 
 
-def test_the_csv_gets_two_columns_filled_only_where_there_is_a_count(tmp_path):
-    _, hot = generate(tmp_path, build_run(heat_doc(ROWS)))
-    rows = [r for r in csv.reader(io.StringIO(hot["drafts.csv"])) if r]      # (a blank row between lines: Windows writes CR CR LF)
-    assert rows[0] == ["title", "steps", "FlowScout flow", "prod_count", "prod_rank"]
-    assert [(r[0], r[3], r[4]) for r in rows[1:]] == [("Do thing 2", "500", "1"), ("Do thing 4", "70", "2"),
-                                                       ("Do thing 1", "10", "3"), ("Do thing 3", "", ""), ("Do thing 5", "", "")]
+def test_no_csv_is_written_and_nothing_else_is_in_the_folder(tmp_path):
+    _, out = None, tmp_path / "o"
+    codegen.generate(build_run(heat_doc(ROWS)), build_run().flows, out)
+    assert sorted(p.name for p in out.iterdir()) == ["drafts.md", "test_flowscout_drafts.py"]
 
 
 def test_the_pytest_file_follows_the_same_order_and_comments_each_count(tmp_path):
