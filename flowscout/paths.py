@@ -189,6 +189,35 @@ def stitched(graph: Graph, flows: list[Flow]) -> list[list[Transition]]:
     return out
 
 
+def closing_controls(graph: Graph) -> set[str]:
+    """The controls that only close a panel on the same page, by what they do, not by their names: clicking one is a
+    safe step that keeps the URL and takes the control away, and no page holds it when it is first reached (from the
+    start or from another URL). The opening control differs in the second: it is there when the page is."""
+    names = lambda fp: {c.label.lower() for c in graph.run.states[fp].candidates} if fp in graph.run.states else set()
+    arrived = set()
+    for f in graph.run.flows:
+        if f.transitions:
+            arrived |= names(f.transitions[0].from_fp)
+    found = set()
+    for edges in graph.out.values():
+        for t in edges:
+            if graph.url(t.from_fp) != graph.url(t.to_fp):
+                arrived |= names(t.to_fp)
+            elif not changing(t) and words(t) in names(t.from_fp) - names(t.to_fp):
+                found.add(words(t))
+    return found - arrived
+
+
+def without_panel(seen: dict, closers: set[str]) -> dict:
+    """A reading without the closing controls' own lines; `panel` says that one came ("opens") or went ("closes"),
+    so a panel left open on the way is no part of what a later step did."""
+    def split(lines):
+        kept = [x for x in lines if not (x[0] == "control" and x[1].lower() in closers)]
+        return kept, len(lines) - len(kept)
+    (before, had), (after, has) = split(seen["before"]), split(seen["after"])
+    return {**seen, "before": before, "after": after, "panel": "opens" if has > had else "closes" if had > has else ""}
+
+
 # --------------------------------------------------------------------------------------------------- what a replay saw
 def difference(before: list, after: list) -> tuple[list, list]:
     """(what went, what appeared) between two readings of a page, each a list of [kind, text]."""
@@ -250,14 +279,17 @@ def build(run: RunResult, runner, progress=lambda text: None) -> dict:
     unique = [f for f in run.flows if f.status.value == "unique" and not is_handoff_flow(f)]
     prefix, splits = split_flows(unique)
     graph, credentials = Graph(run), _credentials(run.config)
+    closers = closing_controls(graph)
     doc = {"format": FORMAT, "run_structure_sha256": blast_mod.structure_hash(run),
-           "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "flows": {}, "stitched": []}
+           "at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),     # local time, with its offset
+           "flows": {}, "stitched": []}
     cache: dict[tuple, dict] = {}
 
     def replay(path, persona):
         key = (persona, tuple(tuple(graph.ref(t)) for t in path))
         if key not in cache:
-            cache[key] = runner(path, credentials.get(persona, {}))
+            answer = runner(path, credentials.get(persona, {}))
+            cache[key] = {**answer, "steps": [without_panel(seen, closers) for seen in answer["steps"]]}
         return cache[key]
 
     worthy = [s for s in splits if s.test_worthy]
@@ -387,6 +419,13 @@ _ITEM = """el => {
   return '';
 }"""
 
+# The name of the picture a control is, when it shows one and no text: "" for a picture nothing names, null for none.
+_PICTURE = """el => {
+  const picture = el.matches('img,svg,[role=img]') ? el : el.querySelector('img,svg,[role=img]');
+  if (!picture || el.innerText.trim()) return null;
+  return (picture.getAttribute('alt') || '').replace(/\\s+/g, ' ').trim();
+}"""
+
 _REQUIRED = """names => names.filter(n => [...document.querySelectorAll('input,select,textarea')].some(
   e => (e.name === n || e.id === n || e.placeholder === n) && (e.required || e.getAttribute('aria-required') === 'true')))"""
 
@@ -421,13 +460,17 @@ def real_runner(run: RunResult, browser):
             if phase == "before":
                 read = _settled(page)
                 seen = {"before": read["lines"], "items_before": read["items"],
-                        "url_before": urlscrub.scrub_text(page.url), "item": "", "required": []}
+                        "url_before": _pattern(page.url), "item": "", "required": [], "picture": None}
                 meta = json.loads(t.replay_meta)
                 try:
                     if t.form_fields:
                         seen["required"] = page.evaluate(_REQUIRED, list(t.form_fields))
                     elif changing(t):
                         seen["item"] = build_locator(page, meta).evaluate(_ITEM, timeout=3000)
+                    if not t.form_fields and (meta.get("textSource") in ("aria-label", "title", "alt") or not meta.get("text")):
+                        control = build_locator(page, meta)
+                        picture = control.evaluate(_PICTURE, timeout=3000)
+                        seen["picture"] = picture if picture is None else picture or control.evaluate(_ITEM, timeout=3000)
                 except Exception:
                     pass                   # not found yet: the step itself says so if it really is not there
                 steps.append(seen)

@@ -30,19 +30,22 @@ def step_words(seen: dict, item: str = "", sorting: bool = False) -> str:
         parts.append(f"heading {_listed(new('heading'))}")
     if new("message"):
         parts.append(f"message {_listed(new('message'))}")
+    if seen.get("panel"):
+        parts.append("a panel opens" if seen["panel"] == "opens" else "the panel closes")
     if item and any(text == item for _k, text in seen["after"]) and (moved or any(t == item for _k, t in appeared)):
         parts.append(f'"{item}" is shown')
-    elif item and any(t == item for _k, t in went) and not any(text == item for _k, text in seen["after"]):
+    elif not moved and item and any(t == item for _k, t in went) and not any(text == item for _k, text in seen["after"]):
         parts.append(f'"{item}" is gone')
     if new("badge"):
         parts.append(f"the badge shows {_listed(new('badge'))}")
-    elif gone("badge"):
+    elif not moved and gone("badge"):
         parts.append("the badge is gone")
     if sorting:
         parts.append(order_words(seen) or "item order not recorded")
-    for verb, lines in (("appeared", appeared), ("went", went)):
+    # a step that opens another page lists nothing of the one it left
+    for verb, lines in (("appeared", appeared),) + (() if moved else (("went", went),)):
         controls = [text for k, text in lines if k == "control" and text != item]
-        if controls and not (moved and verb == "went"):
+        if controls:
             parts.append(f"{verb}: {_listed(controls)}")
     if seen.get("dialog"):
         parts.append(f'dialog "{seen["dialog"]}"')

@@ -176,6 +176,8 @@ def _with_observed(case: DraftCase, one: _One, replayed: bool) -> None:
     else:
         case.observed = observed.path_words(one.readings, [_sorts(t) for t in path])[len(one.split.prefix):]
         case.required = {draft_text.field_words(n) for seen in one.readings for n in seen.get("required") or []}
+        case.steps = [draft_text.step_text(t, seen.get("picture"))
+                      for t, seen in zip(path, one.readings)][len(one.split.prefix):]
     if one.note:
         case.notes.append(one.note[:1].upper() + one.note[1:] + ".")
 
