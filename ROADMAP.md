@@ -11647,3 +11647,12 @@ View side only (the crawl hash stays `82cb178b02b1`; no live run is needed).
 | Required fields | not recorded | not recorded |
 
 **The rejection is my menu filter, not the site.** The change at `Open "1"` differed by one line, `Close Menu` went: in the recorded path the menu is open at that moment, and its close button is outside `nav`, which is all the filter leaves out. The design says the menu is ignored. It errs on the safe side (the recorded path is written). The same line shows as noise in the Observed column (15 lines). Diagnosed with one extra replay of that flow's two paths. **Not fixed:** it changes what replays are compared on and wants a new live run; waiting for the reviewer.
+
+### Step 2e, four fixes before the push: rules and predictions (2026-12-21, written before the code)
+
+1. **Menu, by behaviour, no names.** A *closing control* is one that (a) a safe step keeping the URL removes by being clicked, and (b) is never on a page as first reached from another URL (or the start). (b) is what separates it from the opening control, which opening and closing alone cannot. On the recorded graph the rule gives exactly `Close Menu`. Its line is left out of what replays are compared on; in Observed it reads "a panel opens" / "the panel closes". Correction of the previous entry: the 15 `Close Menu` lines in Observed are all on the `Open Menu` step's own row, not on other steps.
+2. A step that opens another page lists nothing of the previous one (no "X is gone", controls that went, or "the badge is gone").
+3. A control with no visible text that holds an image is "the picture link for "X"" (the image's `alt`, else the name of the block around it); without an image it keeps its label, marked "(no visible text)".
+4. The replay time is stored with the local offset, so the date shown is the local one.
+
+**Predictions** (the planner run with a replayer that accepts everything, then one live replay): 30 drafts, **26 of 29 shortened, 85 recorded steps less**, 0 shortened paths rejected (flow 76 included), 2 stitched paths confirmed, one "Buy an item". No `Close Menu` in any Observed cell. "View details for Sauce Labs Backpack" becomes "the picture link for "Sauce Labs Backpack""; the cart link keeps "(no visible text)" or its badge wording (its icon is not an image element). Sort and required fields as before.
