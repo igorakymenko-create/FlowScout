@@ -12,7 +12,17 @@ fi
 not_docs=$(git diff --cached --name-only --diff-filter=ACMRD | grep -v -E '\.md$')
 [ -z "$not_docs" ] && exit 0
 echo "[pre-commit] this commit changes more than documentation: running the whole test suite" >&2
-if ! python -B -m pytest -q -x -p no:cacheprovider; then
-    echo "[pre-commit] the tests are red: commit refused" >&2
+# The whole output is kept in a git-ignored log, one per run (a retry must not overwrite the failure), and the failed
+# tests are named last, so that a reader of the tail still sees them.
+mkdir -p .hook-logs
+log=".hook-logs/pytest-$(date +%Y%m%d-%H%M%S)-$$.log"
+echo "[pre-commit] full output: $log" >&2
+{ python -B -m pytest -q -x -rfE -p no:cacheprovider 2>&1; echo $? > "$log.status"; } | tee "$log"
+status=$(cat "$log.status" 2>/dev/null)
+rm -f "$log.status"
+if [ "$status" != 0 ]; then
+    echo "[pre-commit] the tests are red: commit refused. Failed (the run stops at the first):" >&2
+    grep -E '^(FAILED|ERROR) ' "$log" >&2 || echo "(pytest named no test: see the log)" >&2
+    echo "[pre-commit] full output: $log" >&2
     exit 1
 fi

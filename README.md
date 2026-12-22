@@ -47,7 +47,7 @@ verify quickly — it doesn't replace knowing what to point it at.
   test cases matched one and the same action the crawl performed, the
   report groups them as "review together" -- a prompt, not a verdict
   (distinct checks of one action land there too).
-- **Generates test-case drafts** (Markdown + a TCMS-importable CSV) and
+- **Generates test-case drafts** (Markdown) and
   runnable `pytest-playwright` specs from what it found.
 - **Tracks changes across runs** for the same project, so a second
   crawl can tell you what's new, what disappeared, and what moved —
@@ -208,6 +208,14 @@ verify quickly — it doesn't replace knowing what to point it at.
   with the numbers. Steps are worded from the element the crawler clicked, not from the stored label: a cart badge is
   named by its accessible name, a `Cancel` in a filled form is "click", not "submit", and a title is never cut inside
   the quotes. An old output folder keeps a `drafts.csv` from an earlier version; `codegen` neither reads nor deletes it.
+- **One draft per result, with what a tester needs before step 1.** Flows with one identity are one draft: the
+  shortest recorded path is written, the others are listed in one line, and every flow key stays on it. The variants of
+  one `<select>` on one page (a sort order) are one draft with a table of the options and one parametrized test.
+  Each draft lists its preconditions (a new session at the start URL; the sign-in, with credentials by config
+  reference and never by value; an empty cart only when the recorded page says so) and its test data. Titles say what
+  is done and on which page, and no two are equal. "Expected result" is left for the tester. **Not yet:** nothing is
+  replayed, so the order of a sorted list reads "not recorded", there is no "Observed" column, whether a field is
+  required is not said, and the path is the shortest one recorded, not the shortest possible.
 - **Orders gap, drafts and the report by production traffic.** When a run holds production heat
   (`flowscout heat --run DIR --file heat.json` stores it in the run), `codegen` writes `drafts.md` and the
   pytest file with the flows whose last step is called most often first, and the report's gap section lists its gap and

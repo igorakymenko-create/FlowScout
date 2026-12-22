@@ -5,6 +5,7 @@ specs) into one `flowscout codegen` call.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from . import heat
@@ -55,6 +56,52 @@ def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: flo
     return flows, note
 
 
+# Where a respelled value may begin and end: `_` bounds a word here, as it does in a slug, and so does a camelCase hump.
+_HUMP = r"(?-i:(?<=[a-z0-9])(?=[A-Z]))"
+_STARTS = rf"(?:(?<![A-Za-z0-9])|{_HUMP})"
+_ENDS = rf"(?:(?![A-Za-z0-9])|{_HUMP})"
+
+
+def _words_of(value: str) -> list[tuple[str, int]]:
+    """The letter-and-digit words of a value, split where draft_text.field_words splits (punctuation, camelCase), each
+    with the length of what stands before it."""
+    words, gap = [], 0
+    for i, part in enumerate(re.split(r"([^A-Za-z0-9]+)", value)):
+        if i % 2:
+            gap = len(part)
+            continue
+        for word in re.split(r"(?<=[a-z0-9])(?=[A-Z])", part):
+            if word:
+                words.append((word, gap))
+                gap = 0
+    return words
+
+
+def _written_form(run: RunResult):
+    """What every output file and every generated name goes through just before it is written: no credential value,
+    also not respelled (a slug, data-test words, camelCase, an escaped selector or regex), and no query value of a URL.
+    A respelling is looked for only for values distinct enough to be masked everywhere (redaction._scope): a short,
+    common value stays a known limitation. A view module, so nothing here moves what the crawl records."""
+    masker = run.masker
+    if masker is None:
+        return urlscrub.scrub_text
+    loose = []
+    for value, (marker, scope) in sorted(masker.spelled.items(), key=lambda item: len(item[0]), reverse=True):
+        words = _words_of(value)
+        if scope != "all" or not words:
+            continue
+        pattern = words[0][0] + "".join(f"[^A-Za-z0-9]{{0,{max(3, 2 * gap + 1)}}}{word}" for word, gap in words[1:])
+        # a marker already there is matched first and left alone
+        loose.append((re.compile(rf"(\$\{{[^{{}}]*\}})|{_STARTS}{pattern}{_ENDS}", re.I), marker))
+
+    def written(text: str) -> str:
+        text = masker.text(text)
+        for found, marker in loose:
+            text = found.sub(lambda m: m.group(1) or marker, text)
+        return urlscrub.scrub_text(text)
+    return written
+
+
 def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "heat") -> dict:
     """Writes drafts.md and test_flowscout_drafts.py into
     out_dir. Returns a summary dict for CLI/log output.
@@ -69,41 +116,40 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "hea
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cases = build_drafts(splits, run)
-    case_of = {c.flow_id: c for c in cases}
     ordered, records = heat.order_flows(run, flows) if order == "heat" else (list(flows), {})
     summary = heat.order_summary(run, records)
     if summary:
         position = {f.id: i for i, f in enumerate(ordered)}
-        cases.sort(key=lambda c: position[c.flow_id])
+        best = {c.key: min(c.flow_ids, key=position.__getitem__) for c in cases}   # its busiest flow
+        cases.sort(key=lambda c: position[best[c.key]])
         for c in cases:
-            c.production = heat.record_text(records.get(c.flow_id))
-    written = (lambda text: urlscrub.scrub_text(run.masker.text(text))) if run.masker is not None else urlscrub.scrub_text
+            c.production = heat.record_text(records.get(best[c.key]))
+    written = _written_form(run)
     note = heat.summary_text(summary) if summary else ""
     (out_dir / "drafts.md").write_text(written(render_markdown(
-        cases, prefix, run, order_note=note, order_warnings=summary["warnings"] if summary else None)), encoding="utf-8")
+        cases, run, order_note=note, order_warnings=summary["warnings"] if summary else None)), encoding="utf-8")
 
     fragile_count = 0
-    func_bodies = []                                  # (flow id, source), in crawl order
+    func_bodies = []
     used: set[str] = set()
-    for s in worthy:
-        c = case_of[s.flow.id]
-        name = base = pytest_name(c.key, c.title)
+    for c in cases:
+        name = base = pytest_name(c.key, written(c.title))   # masked before the slug hides the value
         n = 1
         while name in used:                           # the key is unique, so this is a safety net, not a routine
             n += 1
             name = f"{base}_{n}"
         used.add(name)
-        src, fragile = render_pytest(c.key, c.title, s, prefix, run, func_name=name)
+        src, fragile = render_pytest(c, prefix, run, func_name=name)
         fragile_count += int(fragile)
         if summary:
-            src = f"# {heat.record_text(records.get(s.flow.id))}\n" + src
-        func_bodies.append((s.flow.id, src))
-    if summary:
-        func_bodies.sort(key=lambda t: position[t[0]])
-    func_bodies = [src for _, src in func_bodies]
+            src = f"# {c.production}\n" + src
+        func_bodies.append(src)
 
     if func_bodies:
-        py_source = PYTEST_IMPORTS + "\n\n" + (f"# Order: {note}.\n\n" if summary else "") + "\n\n".join(func_bodies)
+        imports = PYTEST_IMPORTS
+        if any(c.variants for c in cases):
+            imports = imports.replace("from playwright", "import pytest\nfrom playwright")
+        py_source = imports + "\n\n" + (f"# Order: {note}.\n\n" if summary else "") + "\n\n".join(func_bodies)
     else:
         py_source = PYTEST_IMPORTS + "\n\n# No test-worthy flows in this batch -- nothing to generate.\n"
     (out_dir / "test_flowscout_drafts.py").write_text(written(py_source), encoding="utf-8")
