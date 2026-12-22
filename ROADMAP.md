@@ -11607,3 +11607,24 @@ View side only (the crawl hash stays `82cb178b02b1`; no live run is needed).
 - **Masking is now one pass over what is written** (`codegen._written_form`, view side; the crawl hash does not move): every output file, and every title before a function name is cut from it. After the existing whole-word mask it also finds a value **respelled**: a slug, `data-test` words, camelCase (in the value or around it), an escaped selector or URL regex, another letter case. Tested for each place a name comes from (text, aria-label, title, alt, data-test, id, href). This closes the case the first 2d entry listed as not covered.
 - **Limits, as agreed earlier:** a short common value is still masked only where a URL or message is kept; a value glued into a word with no separator or camelCase hump is not found; without the config's values (`codegen` on a saved run whose config cannot be read) only what the crawl masked is masked. Where a locator held the value, the generated test holds the marker and will not find that element. The report and the map are not changed.
 - **Hook:** every run writes the whole pytest output to `.hook-logs/pytest-<time>-<pid>.log` (git-ignored, one file per run) and on a red run prints the failed test and the log path last. It still stops at the first failure (`-x`).
+
+### Post-merge: code hash unchanged at merge commit ba7bccf (PR #47, step 2d; 2026-12-21)
+
+`build_info --check` from `main`: crawl hash `82cb178b02b1`, verified for all three projects. No runs.
+
+### Step 2e, `flowscout paths`: rules fixed by the reviewer and predictions for saucedemo (2026-12-21, written before code)
+
+**Rules (replace "compare the last step" in the design).**
+1. Fixed in a shortened path: every state-changing or choice step, in order, and the **last step exactly as recorded** (it is often what is tested: "All Items" and "Back to products" are different links). Only the way to them may be shortened.
+2. A shortened path is confirmed when its replay matches the replay of the original on: the change at **every** state-changing step, the change at the last step, and the end page.
+3. Stitched paths with the same actions in the same order and the same ending are one draft ("Buy an item"), written with the shortest path; the others go under "Other paths". "The same action" here is the same words on the control (the two `Add to cart` buttons have different action signatures), and the two must be seen carrying the same item on the overview page, else they stay two drafts.
+
+**Predictions**, computed on the recorded graph of the after-merge saucedemo run (PR #46), not on the live site. 29 drafts today.
+- **Shorter path: 26 of 29 drafts, 83 recorded steps less** (with only the way shortened). The first prediction was 26 and 85: the count of drafts did not drop, two drafts lose one step of saving ("Add an item ... on the Inventory item page" 6 -> 4, not 3, because it ends in "All Items"; "Remove ... then All Items" 8 -> 5, not 4). Not shorter: the sort draft, "Add to cart" from the list (1 step), "Reset the app state" on the lazy load page (5).
+- Lengths, recorded -> shortened: 6->2, 7->3, 9->5 (two), 8->4 (three), 7->3, 6->2, 6->3, 9->4 (three), 6->4 (two), 7->5 (three), 8->5 (two), 8->6 (three), 4->2, 6->3, 5->3.
+- **Rejected in replay: 0** of the shortened paths and 0 of the stitched ones. Where I would look first if one is: paths that keep "Open Menu" before "Add to cart" (the recorded edge starts from the open menu), and the Lazy Load and Spinner endings (slow pages).
+- **Stitched: 2 paths, 1 draft.** View details -> Add to cart -> cart -> Checkout -> Continue -> Finish (6 steps, written; ties go to crawl order) and Add to cart on the list -> View details -> cart -> Checkout -> Continue -> Finish (6 steps, "Other paths"). 30 drafts in all.
+- **Sort:** "Name (A to Z)" (the default) "item order did not change"; the other three "item order changed".
+- **Required fields:** "not recorded" (I do not expect a `required` attribute on the checkout inputs).
+
+**Why the second stitched path detours through "View details": the edge was never recorded.** On the list page with an item in the cart (state `531263`) the cart link `Open "1"` is in the skipped list with `breadth limit exceeded` (`max_breadth_per_state: 10`); links present on every page are ranked last, and the second pass only tries controls clicked nowhere else, and this one was clicked from other pages. 2e uses recorded edges only, so that path stays 6 steps, though by hand it is 5.
