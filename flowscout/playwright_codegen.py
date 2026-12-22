@@ -161,6 +161,10 @@ def render_pytest(case, prefix: list[Transition], run: RunResult, func_name: str
     steps = prefix + split.remainder
     for i, t in enumerate(steps, start=1):
         lines, fragile = _step_code(t, i, option_param="option" if case.variants and i == len(steps) else "")
+        own = i - 1 - len(prefix)
+        if 0 <= own < len(case.observed) and not (case.variants and i == len(steps)):
+            lines[0] = f"# Step {i}: {case.steps[own]}"          # as the draft names it (a replay may name it better)
+            lines.insert(1, f"# observed: {' '.join(case.observed[own].split())}")
         fragile_any = fragile_any or fragile
         body += lines
         body.append("")
@@ -190,6 +194,7 @@ def render_pytest(case, prefix: list[Transition], run: RunResult, func_name: str
     if case.test_data:
         notes.append("    Test data: " + "; ".join(f"{name}: {value}" for name, value in case.test_data))
     notes += [f"    Precondition: {p}" for p in case.preconditions]
+    notes += [f"    Note: {n}" for n in case.notes]
     documented = "\n".join(notes).replace("\\", "\\\\").replace('"' * 3, "'" * 3)
     decorator, arguments = "", "page: Page"
     if case.variants:

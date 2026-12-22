@@ -92,8 +92,17 @@ def _form_parts(t):
     return found.group(1), (meta(t).get("type") or "").lower() == "submit", [field_words(f) for f in t.form_fields]
 
 
-def step_text(t) -> str:
-    """The step as a tester would read it."""
+def picture_words(t, shown: str, picture: str) -> str:
+    """A control that shows a picture and no text: `the picture link for "X"`; without a name, its hidden label."""
+    m = meta(t)
+    if picture:
+        return f'the picture {_kind(m)} for "{picture}"'
+    return f'the picture {_kind(m)} labelled "{(m.get("ariaLabel") or m.get("text") or shown).strip()}" (hidden label)'
+
+
+def step_text(t, picture: str | None = None) -> str:
+    """The step as a tester would read it. `picture`: what a replay saw on a control with no visible text (its
+    picture's name, "" when nothing names it); None when there is no picture or nothing was replayed."""
     if not meta(t):
         return t.action_label
     form = _form_parts(t)
@@ -106,7 +115,9 @@ def step_text(t) -> str:
     found = _LINK_OR_BUTTON.match(t.action_label)
     if found:
         _verb, shown, menu = found.groups()
-        return f"Click {element_words(t, shown)}" + (f" ({menu})" if menu else "")
+        hidden = picture is not None and not _visible(meta(t))
+        named = picture_words(t, shown, picture) if hidden else element_words(t, shown)
+        return f"Click {named}" + (f" ({menu})" if menu else "")
     return t.action_label
 
 

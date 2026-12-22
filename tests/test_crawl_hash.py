@@ -96,9 +96,9 @@ def test_label_names_the_crawler_hash_when_there_is_one():
 
 # --------------------------------------------------------------------------------------------------- the guards
 def test_the_view_list_is_the_approved_one():
-    """Pinned on purpose: moving a module in or out of the list is a decision (reviewed 2026-12-20; draft_text.py added 2026-12-21, step 2c), not a refactor."""
+    """Pinned on purpose: moving a module in or out of the list is a decision (reviewed 2026-12-20; draft_text.py added 2026-12-21, step 2c; observed.py, step 2e), not a refactor."""
     assert build_info.VIEW_MODULES == {"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py",
-                                       "codegen.py", "testcase_draft.py", "playwright_codegen.py", "draft_text.py"}
+                                       "codegen.py", "testcase_draft.py", "playwright_codegen.py", "draft_text.py", "observed.py"}
 
 
 def test_every_name_in_the_view_list_is_a_real_top_level_module():

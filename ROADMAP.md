@@ -11607,3 +11607,55 @@ View side only (the crawl hash stays `82cb178b02b1`; no live run is needed).
 - **Masking is now one pass over what is written** (`codegen._written_form`, view side; the crawl hash does not move): every output file, and every title before a function name is cut from it. After the existing whole-word mask it also finds a value **respelled**: a slug, `data-test` words, camelCase (in the value or around it), an escaped selector or URL regex, another letter case. Tested for each place a name comes from (text, aria-label, title, alt, data-test, id, href). This closes the case the first 2d entry listed as not covered.
 - **Limits, as agreed earlier:** a short common value is still masked only where a URL or message is kept; a value glued into a word with no separator or camelCase hump is not found; without the config's values (`codegen` on a saved run whose config cannot be read) only what the crawl masked is masked. Where a locator held the value, the generated test holds the marker and will not find that element. The report and the map are not changed.
 - **Hook:** every run writes the whole pytest output to `.hook-logs/pytest-<time>-<pid>.log` (git-ignored, one file per run) and on a red run prints the failed test and the log path last. It still stops at the first failure (`-x`).
+
+### Post-merge: code hash unchanged at merge commit ba7bccf (PR #47, step 2d; 2026-12-21)
+
+`build_info --check` from `main`: crawl hash `82cb178b02b1`, verified for all three projects. No runs.
+
+### Step 2e, `flowscout paths`: rules fixed by the reviewer and predictions for saucedemo (2026-12-21, written before code)
+
+**Rules (replace "compare the last step" in the design).**
+1. Fixed in a shortened path: every state-changing or choice step, in order, and the **last step exactly as recorded** (it is often what is tested: "All Items" and "Back to products" are different links). Only the way to them may be shortened.
+2. A shortened path is confirmed when its replay matches the replay of the original on: the change at **every** state-changing step, the change at the last step, and the end page.
+3. Stitched paths with the same actions in the same order and the same ending are one draft ("Buy an item"), written with the shortest path; the others go under "Other paths". "The same action" here is the same words on the control (the two `Add to cart` buttons have different action signatures), and the two must be seen carrying the same item on the overview page, else they stay two drafts.
+
+**Predictions**, computed on the recorded graph of the after-merge saucedemo run (PR #46), not on the live site. 29 drafts today.
+- **Shorter path: 26 of 29 drafts, 83 recorded steps less** (with only the way shortened). The first prediction was 26 and 85: the count of drafts did not drop, two drafts lose one step of saving ("Add an item ... on the Inventory item page" 6 -> 4, not 3, because it ends in "All Items"; "Remove ... then All Items" 8 -> 5, not 4). Not shorter: the sort draft, "Add to cart" from the list (1 step), "Reset the app state" on the lazy load page (5).
+- Lengths, recorded -> shortened: 6->2, 7->3, 9->5 (two), 8->4 (three), 7->3, 6->2, 6->3, 9->4 (three), 6->4 (two), 7->5 (three), 8->5 (two), 8->6 (three), 4->2, 6->3, 5->3.
+- **Rejected in replay: 0** of the shortened paths and 0 of the stitched ones. Where I would look first if one is: paths that keep "Open Menu" before "Add to cart" (the recorded edge starts from the open menu), and the Lazy Load and Spinner endings (slow pages).
+- **Stitched: 2 paths, 1 draft.** View details -> Add to cart -> cart -> Checkout -> Continue -> Finish (6 steps, written; ties go to crawl order) and Add to cart on the list -> View details -> cart -> Checkout -> Continue -> Finish (6 steps, "Other paths"). 30 drafts in all.
+- **Sort:** "Name (A to Z)" (the default) "item order did not change"; the other three "item order changed".
+- **Required fields:** "not recorded" (I do not expect a `required` attribute on the checkout inputs).
+
+**Why the second stitched path detours through "View details": the edge was never recorded.** On the list page with an item in the cart (state `531263`) the cart link `Open "1"` is in the skipped list with `breadth limit exceeded` (`max_breadth_per_state: 10`); links present on every page are ranked last, and the second pass only tries controls clicked nowhere else, and this one was clicked from other pages. 2e uses recorded edges only, so that path stays 6 steps, though by hand it is 5.
+
+### Step 2e built and replayed once on saucedemo (2026-12-21, branch `step2e-flowscout-paths`)
+
+**Built.** `flowscout paths --run DIR` (`paths.py`, crawler side) shortens and stitches recorded paths, replays them with the crawl's own `_run_path` (a `watch_step` hook, off by default), and writes `paths.json` into the run; `codegen` reads it (`observed.py`, view side). **Deviation from the design:** a separate file, not a field of `flows.json`, so the recorded run is not rewritten. The crawl hash moves (`cli.py`, `crawler.py`, `paths.py`): verification runs after the merge. 23 tests in `tests/test_paths.py`, one of them on real pages (a silent "Add to cart" is rejected); 24 mutants, all caught after five first survived.
+
+**The stitching rule was narrowed after the predictions, with the recorded graph in view.** The design's rule as first written gave 29 stitched paths (detours through Cancel, Remove, Back Home). Now: the source flow never went back to a page with a state-changing step; the path goes only to pages not yet visited; the target page was never reached with what is carried; only the furthest and plainest chain is kept. So "2 stitched" matching the prediction is **not** an independent confirmation, and the rule has been seen on one site.
+
+**Live replay**, 21:25-21:43 local (18 min), saucedemo answering 200 in 0.5 s before and after, on a copy of the PR #46 run, with the tree committed as this entry's commit. 39 flows: 32 shortened, 7 as recorded, 0 failed; 2 stitched, 2 confirmed. 30 drafts, 33 collected tests, no credential value in `drafts.md`, the pytest file or `paths.json`.
+
+| | Predicted | Measured |
+|---|---|---|
+| Drafts with a shorter path | 26 of 29 | **25 of 29**, 82 recorded steps less (predicted 83) |
+| Shortened paths rejected | 0 | **1** (flow 76) |
+| Stitched paths / rejected | 2 / 0 | 2 / 0, one draft "Buy an item" |
+| Drafts in all | 30 | 30 |
+| Sort options | A to Z unchanged, three changed | the same |
+| Required fields | not recorded | not recorded |
+
+**The rejection is my menu filter, not the site.** The change at `Open "1"` differed by one line, `Close Menu` went: in the recorded path the menu is open at that moment, and its close button is outside `nav`, which is all the filter leaves out. The design says the menu is ignored. It errs on the safe side (the recorded path is written). The same line shows as noise in the Observed column (15 lines). Diagnosed with one extra replay of that flow's two paths. **Not fixed:** it changes what replays are compared on and wants a new live run; waiting for the reviewer.
+
+### Step 2e, four fixes before the push: rules and predictions (2026-12-21, written before the code)
+
+1. **Menu, by behaviour, no names.** A *closing control* is one that (a) a safe step keeping the URL removes by being clicked, and (b) is never on a page as first reached from another URL (or the start). (b) is what separates it from the opening control, which opening and closing alone cannot. On the recorded graph the rule gives exactly `Close Menu`. Its line is left out of what replays are compared on; in Observed it reads "a panel opens" / "the panel closes". Correction of the previous entry: the 15 `Close Menu` lines in Observed are all on the `Open Menu` step's own row, not on other steps.
+2. A step that opens another page lists nothing of the previous one (no "X is gone", controls that went, or "the badge is gone").
+3. A control with no visible text that holds an image is "the picture link for "X"" (the image's `alt`, else the name of the block around it); without an image it keeps its label, marked "(no visible text)".
+4. The replay time is stored with the local offset, so the date shown is the local one.
+
+**Predictions** (the planner run with a replayer that accepts everything, then one live replay): 30 drafts, **26 of 29 shortened, 85 recorded steps less**, 0 shortened paths rejected (flow 76 included), 2 stitched paths confirmed, one "Buy an item". No `Close Menu` in any Observed cell. "View details for Sauce Labs Backpack" becomes "the picture link for "Sauce Labs Backpack""; the cart link keeps "(no visible text)" or its badge wording (its icon is not an image element). Sort and required fields as before.
+
+**Results (second live replay, 22:20-22:39 local, 19 min; saucedemo answering 200 before and after; copy of the PR #46 run; the tree committed with this entry).** All as predicted: 39 flows, 33 shortened (flow 76 included), 6 as recorded, 0 failed; 2 stitched, 2 confirmed; 30 drafts, 26 shortened, 85 recorded steps less; 33 collected tests; no `Close Menu` in `drafts.md` (13 "a panel opens"); 18 "the picture link for "Sauce Labs Backpack""; the cart link keeps "(no visible text)"; the date is 2026-12-21; no credential value in the three files. 13 mutants on the four fixes, all caught after three first survived and got tests. Seen on saucedemo only. The closing-control rule needs the closing click to have been recorded: a panel whose close button the crawl never clicked stays in the comparison (the recorded path is then kept).
+- **The commit of these results was refused once by the hook** (1 failed, 1798 passed): `test_step_effect.py::test_the_window_is_waited_out_also_with_the_step_wait_off`, `Page.goto: net::ERR_NO_BUFFER_SPACE` to the test's own local server, so Windows gave no socket and nothing about FlowScout was checked. Afterwards: 150 sockets in TIME_WAIT of a 16,384-port range, no leftover test processes, no TCP events in the system log, the file passing on its own. What used the buffers is **unknown**. The first refusal with its test name kept by the hook's log; it joins the load-dependent tests to re-check. Retried with the code unchanged.
