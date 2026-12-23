@@ -11674,3 +11674,21 @@ The committed config (`configs/otel-demo-shop.json`): `max_depth: 3`, `max_bread
 - **The purchase draft confirmed by replay:** yes, with "Observed" filled; the order number differs on every run, so if a path that ends after "Place Order" has to be compared (a shortened one), it will be rejected on that line.
 
 **`paths` on amfit, expectations.** The config's guard stays as it is. Non-GET requests sent to the site, counted outside the guard (a listener on every browser context, not the guard's own report): **0**. Few or no flows shortened; no stitched path (the run records no purchase). The page text of amfit stays on this machine.
+
+**Results (2026-12-22, merge commit 787226b; neither the rule nor a config changed).**
+
+**Demo shop: the purchase was not found, so there is no purchase draft.** Crawl 18:29 local, 8 states, 23 flows, `--no-state`; `paths`: 6 flows replayed, 0 shortened, 6 as recorded, 0 failed, **0 stitched paths**. Nothing was stitched because "Place Order" was never clicked: on the cart page it fell to `max_breadth_per_state: 6`, and a step the crawl never took cannot be stitched. So the stitching rule was **not tested** on this site: it had nothing to work on.
+
+| Prediction | Result |
+|---|---|
+| The crawl reaches "Place Order" itself | **Wrong**: cut by breadth (the fallback case named in the prediction) |
+| 0 stitched confirmed | 0, but none was even proposed |
+| 0 to 3 shortened, at most 1 rejected | 0 shortened, 0 rejected |
+| A purchase draft confirmed by replay | **Wrong**: none |
+
+**Found, filed, not fixed:**
+- **The one flow that puts an item in the cart gets no draft at all.** It ends exactly at `max_depth`, so it is `blocked` ("6 further action(s) available from here, never tried"), and `codegen`, `gap` and `paths` work on `unique` flows only. All its steps ran. This is older than 2e.
+- The drafts on this site are three drop-down choices and read poorly: a page titled by its product id (`1YMWWN1N4O`), a list called "drop-down", a link named `/`, the route announcer "Otel Demo - Product" reported as a message, and **"item order did not change" for a quantity list**, where order means nothing (the sort wording is applied to any choice list).
+- **The environment:** the demo's compose folder lives in a session scratchpad and has been mostly cleared; `flagd` crash-looped on a missing `demo.flagd.json`. An empty flag set (every flag at its default) was written there; `product-catalog`, `checkout` and `cart` were restarted. `tempo` and the load generator were not started, so no footprint was read. The containers were stopped again afterwards.
+
+**amfit: 0 non-GET requests sent to the site, as expected.** `paths` on a copy of this merge's verification run, guard on (`allow_mutating: false`, no allow-list), counted by a listener on every browser context: 4 contexts, 200 GET answered, 17 GET without an answer, and **1 POST, to `csp.withgoogle.com`** (a third party's security report), which got no answer. 4 flows replayed, 0 shortened, 4 as recorded, 0 stitched. Websocket traffic is not counted by this listener.
