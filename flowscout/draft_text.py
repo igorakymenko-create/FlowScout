@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import urlsplit
+
+from .fingerprint import human_page_label
 
 _LINK_OR_BUTTON = re.compile(r'^(Open|Click) "(.*)"(?: \(([^()]*)\))?$', re.S)
 _FORM = re.compile(r'^Fill form and submit "(.*)"(?: \([^()]*\))?$', re.S)
@@ -48,6 +51,37 @@ def _visible(m: dict) -> str:
     return (m.get("text") or "").strip()
 
 
+_UUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+def id_like(segment: str) -> bool:
+    """A URL segment that names nothing to a reader: a number, a UUID, a code (8 or more letters and digits with no
+    separator, mixed or all capitals), or the crawler's own wildcard."""
+    s = re.sub(r"\.\w+$", "", segment)
+    if "*" in s or s.isdigit() or _UUID.fullmatch(s):
+        return True
+    if len(s) < 8 or not s.isalnum():
+        return False
+    return (any(c.isdigit() for c in s) and any(c.isalpha() for c in s)) or s.isupper()
+
+
+def page_name(url_pattern: str, heading: str, title: str) -> str:
+    """The display name of a page whose last URL segment is an id: its heading, else its own title (the caller passes
+    "" for a title other pages share), else the segment above it. "" for every other page: the URL label stands."""
+    segments = [s for s in urlsplit(url_pattern).path.split("/") if s]
+    if not segments or not id_like(segments[-1]):
+        return ""
+    above = segments[-2].replace("-", " ").replace("_", " ") if len(segments) > 1 else "item"
+    return heading or title or above[:1].upper() + above[1:]
+
+
+def _path_link(name: str) -> str:
+    """"" unless a link's only name is a path: then the page it leads to, in words."""
+    if not re.fullmatch(r"/\S*", name or ""):
+        return ""
+    return "start page" if name == "/" else f"{human_page_label(name)} page"
+
+
 def element_words(t, shown: str) -> str:
     """`the "Add to cart" button`; `the shopping cart link (shows "1")`; `the link labelled "X" (no visible text)`.
     `shown` is the name in the stored label, used when the descriptor has none."""
@@ -63,9 +97,11 @@ def element_words(t, shown: str) -> str:
         aria = (m.get("ariaLabel") or "").strip()
         if aria and aria != text:
             return f'the {kind} labelled "{aria}" (shows "{text}")'
+    hidden = (text or m.get("ariaLabel") or m.get("text") or shown).strip()
+    if kind == "link" and _path_link(hidden):
+        return f"the link to the {_path_link(hidden)}"
     if text:
         return f'the "{text}" {kind}'
-    hidden = (m.get("ariaLabel") or m.get("text") or shown).strip()
     return f'the {kind} labelled "{hidden}" (no visible text)'
 
 
@@ -97,6 +133,9 @@ def picture_words(t, shown: str, picture: str) -> str:
     m = meta(t)
     if picture:
         return f'the picture {_kind(m)} for "{picture}"'
+    name = (m.get("ariaLabel") or m.get("text") or shown).strip()
+    if _kind(m) == "link" and _path_link(name):
+        return f"the picture link to the {_path_link(name)}"
     return f'the picture {_kind(m)} labelled "{(m.get("ariaLabel") or m.get("text") or shown).strip()}" (hidden label)'
 
 
@@ -134,7 +173,8 @@ def short_name(t) -> str:
         text = _visible(m)
         if text and not text.isdigit():
             return text
-        return (m.get("ariaLabel") or "").strip() or found.group(2)
+        name = (m.get("ariaLabel") or "").strip() or found.group(2)
+        return f"{_path_link(name)} link" if _path_link(name) else name
     return t.action_label
 
 
@@ -176,6 +216,8 @@ def title_parts(t, page: str) -> tuple[str, str]:
         if re.fullmatch(pattern, lower):
             return words, preposition
     found = _LINK_OR_BUTTON.match(t.action_label)
+    if found and name.endswith(" link") and _path_link(found.group(2)):
+        return f"Open the {name}", "on"
     if not found:
         return name, "on"                                  # a shape not recognised keeps its own words
     return f'{found.group(1)} "{name}"', "on"

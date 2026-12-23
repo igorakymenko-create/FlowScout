@@ -556,6 +556,18 @@ The same rules apply as in the walk (risk, depth, locale, network guard,
 `max_flows`, `max_states`). The report's "Left untried" block names every cut
 control that was not clicked, with the reason.
 
+With `allow_mutating`, a page's submit button that changes something is not cut in
+favour of links: up to two per page take the place of the last other controls kept
+(the browser's own `button.type` decides, so a `<button>` with no type inside a form
+counts). Whatever limit stopped it, a submit or state-changing control that was never
+pressed anywhere is named at the top of the report and in the console. Controls
+withheld for safety are not in that list; the safety register has them.
+
+A flow that `max_depth` cut after every step passed **stops at the crawler's depth
+limit**: it stays `blocked`, and is still drafted by `codegen`, compared by `gap`,
+replayed by `paths` and recorded in the project state (marked `stops_at`). A flow with
+a failed step is none of these.
+
 Every run records where its time went. `flows.json` has `ms` on each clicked step
 (from the click until the page stopped changing, the `stable_quiet_ms` window
 included) and a `timing` block with the totals and one row per step, replays

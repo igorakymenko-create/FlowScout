@@ -31,9 +31,9 @@ def _isolated_projects(tmp_path, monkeypatch):
 
 
 def make_run(flow_ids=(1, 2)):
-    flows = [SimpleNamespace(id=i, status=FlowStatus.UNIQUE, persona="default", end_state_fp="s",
+    flows = [SimpleNamespace(id=i, status=FlowStatus.UNIQUE, persona="default", end_state_fp="s", stopped_at_depth=False,
                              transitions=[SimpleNamespace(action_label=f"step {i}", from_fp="s", to_fp="s")]) for i in flow_ids]
-    return SimpleNamespace(project="p", config={}, start_url="http://x.test/",
+    return SimpleNamespace(project="p", config={}, start_url="http://x.test/", testable_flows=lambda: flows,
                            states={"s": SimpleNamespace(url_pattern="/")}, flows=flows, budget_stops=lambda: [])
 
 

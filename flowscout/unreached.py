@@ -15,9 +15,12 @@ Pages are url patterns, so the variants of one page count as one. The steps are 
 a record written before they were kept has only its summary, cut at 200 characters, and is walked as far as that goes."""
 from __future__ import annotations
 
+import json
 from collections import defaultdict
+from urllib.parse import urlsplit
 
-from .models import MAX_STATES_SKIP, FlowStatus
+from .actions import describe_action
+from .models import MAX_FLOWS_SKIP, MAX_STATES_SKIP, FlowStatus, Risk
 
 SUMMARY_CUT = 200      # project_state.observations() cuts last_seen_summary here
 
@@ -30,12 +33,57 @@ def limit_of_reason(reason: str) -> str:
         return "max_depth"
     if reason == MAX_STATES_SKIP:
         return "max_states"
+    if reason == MAX_FLOWS_SKIP:
+        return "max_flows"
     if reason.startswith("excursion depth limit reached"):
         return "excursion_max_depth"
     if reason.startswith("choice group sampled"):
         return "choice_group_limit"
     if reason.startswith("action-repeat cap reached"):
         return "max_action_repeat"
+    return ""
+
+
+def never_pressed(run) -> list[dict]:
+    """Submit and state-changing controls that were offered, never pressed anywhere in the run, and that a limit
+    explains: [{"control", "page", "limits"}], one per normalized action. A control safety withholds (destructive, or
+    state-changing with allow_mutating off) is not here: the safety register lists it. A choice is not a button."""
+    said: list[tuple[str, str, str]] = [(s.get("state_fp"), s.get("label", ""), limit_of_reason(s.get("reason", "")))
+                                        for s in getattr(run, "skipped_candidates", ())]
+    said += [(s.get("state_fp"), s.get("label", ""), _second_pass_limit(s.get("reason", "")))
+             for s in (getattr(run, "second_pass", None) or {}).get("left", [])]
+    if not any(limit for _fp, _label, limit in said):
+        return []                           # no limit withheld anything
+    pressed = {t.action_norm_signature for f in run.flows for t in f.transitions}
+    offered: dict = {}                      # (page, label) -> the candidate
+    for fp, state in run.states.items():
+        for c in state.candidates:
+            meta = json.loads(c.selector)
+            offered.setdefault((fp, describe_action(meta, None)), (c, meta))
+    clicked = {(a.get("state_fp"), a.get("label")) for a in run.anchor_clicks}
+    found: dict = {}
+    for fp, label, limit in said:
+        if not limit or (fp, label) not in offered or (fp, label) in clicked:
+            continue
+        c, meta = offered[(fp, label)]
+        if c.is_choice or c.norm_signature in pressed or c.risk == Risk.DESTRUCTIVE:
+            continue
+        if c.risk == Risk.MUTATING and not run.config.get("allow_mutating"):
+            continue
+        if c.risk != Risk.MUTATING and not meta.get("submits"):
+            continue
+        entry = found.setdefault(c.norm_signature, {"control": label, "page": urlsplit(run.states[fp].url_pattern).path
+                                                    or "/", "limits": []})
+        if limit not in entry["limits"]:
+            entry["limits"].append(limit)
+    return list(found.values())
+
+
+def _second_pass_limit(reason: str) -> str:
+    for start, limit in (("depth:", "max_depth"), ("budget: max_flows", "max_flows"), ("budget: max_states", "max_states"),
+                         ("repeat cap", "max_action_repeat")):
+        if reason.startswith(start):
+            return limit
     return ""
 
 

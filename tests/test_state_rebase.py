@@ -42,7 +42,7 @@ def test_record_run_takes_the_build_from_the_run_not_from_the_process(monkeypatc
     monkeypatch.setattr(project_state, "PROJECTS_DIR", tmp_path / "projects")
     as_built_by(monkeypatch, version="9.9", commit="zzz0000")             # the build running the command
     run = SimpleNamespace(project="p", config={}, start_url="http://x.test/", states={}, flows=[],
-                          built_by={"version": "1.0", "commit": "old1111", "dirty": False})
+                          built_by={"version": "1.0", "commit": "old1111", "dirty": False}, testable_flows=list)
     project_state.record_run(run, "r1")
     assert project_state.load("p").last_built_by["commit"] == "old1111"
 
@@ -68,7 +68,7 @@ def flow(i, persona="default", end="s", mutations=(), status=None, label=None):
     transitions = [SimpleNamespace(action_label=label or f"step {i}", action_norm_signature=f"sig{i}",
                                    risk=None, is_choice=False)]
     return SimpleNamespace(id=i, status=status or FlowStatus.UNIQUE, persona=persona, end_state_fp=end,
-                           transitions=transitions)
+                           transitions=transitions, stopped_at_depth=False)
 
 
 def test_the_state_keeps_what_an_identity_is_made_of_and_the_scope(projects, monkeypatch):
@@ -76,6 +76,7 @@ def test_the_state_keeps_what_an_identity_is_made_of_and_the_scope(projects, mon
     run = SimpleNamespace(project="p", start_url="http://x/", built_by={},
                           config={"limits": {"max_flows": 7}, "personas": [{"name": "admin"}]},
                           states={"s": SimpleNamespace(url_pattern="/orders/*")}, flows=[flow(1, persona="admin")])
+    run.testable_flows = lambda: run.flows
     project_state.record_run(run, "r1")
     state = project_state.load("p")
     rec = state.flows["id-1"]
@@ -570,3 +571,13 @@ def test_the_total_line_counts_restored_orphans(projects):
     plan = state_rebase.make_plan(state, run, "dir/r1")
     assert len(plan.kept) == 1 and len(plan.restored) == 1
     assert "= 2 identities in the new baseline" in str(plan.render() if hasattr(plan, "render") else plan)
+
+
+def test_a_rebase_records_the_depth_mark(projects):
+    state = baseline_state(projects, real_run([A]))
+    new = real_run([A, B])
+    new.flows[1].status = FlowStatus.BLOCKED
+    new.flows[1].dedup_reason = "Truncated: max_depth limit reached with 1 further action(s) available from here"
+    state_rebase.apply_plan(plan_for(state, new), state)
+    after = project_state.load("p")
+    assert [after.flows[ident(new, i)].stops_at for i in (0, 1)] == ["", "max_depth"]

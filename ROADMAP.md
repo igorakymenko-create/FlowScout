@@ -11719,6 +11719,15 @@ Branch `step2f-stopped-flows`, which starts with the commits of `step2e-second-s
 4. Item order is reported for a list only if one of its replayed options changed it.
 5. Display text only: a page whose URL segment is an id is named by heading or title; no link called "/"; unseen announcements are not messages. Identities, fingerprints and stored labels unchanged, with a test.
 
+**Decisions made while coding (not in the design):**
+- A submit whose action is already known to lead nowhere new (revisit history) or that sits in a data region is not promoted.
+- "Submits" means inside a real `<form>` (`element.form`), type `submit` or `image`. The descriptor gets `submits: true` only then; signatures do not read it.
+- A walk that `max_flows` cuts now lists what was still queued in the skipped candidates, so the never-pressed list can name that limit too.
+- Item order: the variants table drops the column also when nothing was replayed (it said "not recorded").
+- The list title "Sort the ... page" still goes by the word "sort" in the list's name; only what is said about order goes by the replay.
+- Page names apply to drafts and the generated tests, not to `report.html`, which has no replay to read headings from.
+- Excursion depth, `max_states`: flows cut by these do not count as depth-stopped (none in any latest run).
+
 **Open, not in this step:** a list without an accessible name is called "drop-down" (the shop's quantity list); recommendations that change on every load fill "appeared / went".
 
 ### Predictions, before code
