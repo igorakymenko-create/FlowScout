@@ -11990,6 +11990,8 @@ The reviewer's proposal: replay the original twice and ignore only what differs 
 | ignore the whole repeated list when the originals differ inside it, ids likewise | 2 of 7, then 3 of 7 |
 | evidence only: URL, dialog, headings, messages and badges, data requests sent, the acted item shown | 7 of 7 |
 
+**The 7 of 7 is for evidence only on every compared step.** The rule below is narrower (evidence only where the original differed from itself, strict elsewhere), so it may confirm fewer; that version is not measured.
+
 (The first rule over 12 other flows before a time limit: 0 confirmed by ignoring the differences.) Two loads do not show all a random list can hold: the third brings products neither of the two showed, and an advertisement differs on its own. So the proposal as stated confirms little here.
 
 **Proposed rule.** 
