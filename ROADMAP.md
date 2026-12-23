@@ -11753,3 +11753,37 @@ Shop run (depth 4, second pass, `max_flows` as needed):
 - `max_states` 30 may be reached as well as `max_flows`; if so it is raised too and said. Guess: 15 to 40 states, 60 to 250 flows, 5 to 30 minutes.
 - Unsure: whether `paths` can confirm the purchase. The confirmation page's address may carry an order id, which would differ on replay.
 - Drafts name product pages by product name; no link "/"; no "Otel Demo - Product" message; the quantity table has no order column.
+
+### Results (2026-12-22, code 5d81913, crawler ba769e96edfc)
+
+Tests: the hook ran 2232, green. 46 mutations of the new branches, all caught (two only after sharpening their tests). The first full run had 31 failures, all from hand-made stand-in runs in older tests without the new method and one expectation item 4 removes.
+
+**Shop** (depth 4, second pass, `max_flows` 200, `--no-state`): ended on its own in 6 min 5 s, 11 states, 47 flows (32 unique / 2 duplicate / 13 blocked), 11 failed steps.
+
+| Prediction | Result |
+|---|---|
+| The walk presses "Place Order" | **Wrong.** It was left at `max_depth`. The walk first reached the filled cart by four steps (cart icon, empty cart, product, Add To Cart); a three-step route came later, and a page is expanded only where it was first found |
+| So the stitching rule stays untested | It was not exercised: 0 stitched paths proposed. There is still no purchase draft |
+| 15 to 40 states, 60 to 250 flows, 5 to 30 min | 11 states, 47 flows, 6 min: below on the first two |
+| Product pages named by product; no link "/"; no announcement; no order column | As predicted |
+
+- The 3-step route of the 2e run existed because that run read the start page before it had fully loaded (38 controls, 48 here): "the cart is three deep" in the correction above held for that run's order, not for the site.
+- The failed steps are recommendations that differ on each load (the open item), met more often at depth 4.
+- "Never pressed because of a limit" named 3 controls, "Place Order" on /cart (`max_depth`) among them. The other two are advertisement links that the risk rule reads as state-changing.
+- `paths`: 19 flows replayed, 16 as recorded, 3 failed, 0 shortened (221 s). Item 3 was not seen at work in this run; only its tests show it.
+
+**Baseline checks** (`--state-readonly`, `projects/` byte-identical after):
+
+| Project | Predicted | Result |
+|---|---|---|
+| amfit | 1 new | 1 new, 0 changed, 0 missing. Locale check: 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (272, 267, 274, 277 ms) |
+| the-internet | 1 new | 1 new, 0 changed, 0 missing |
+| orangehrm | 2 new | **No result.** 1 new, 2 changed, 5 missing with 8 failed steps: the public demo was slow (16 of 19 steps never settled). `main` (787226b, `--no-state`) run right after failed the same way (9 failed steps, 6 states) |
+
+Rebase dry-runs, nothing written, waiting for Igor: amfit 13 kept + 1 new; the-internet 77 kept + 1 new; 0 dropped and 0 orphaned in both. orangehrm is not rebased.
+
+**Found, open:**
+- A page first found at `max_depth` is never expanded, even when a shorter route reaches it later, so what gets explored depends on crawl order.
+- A form sent with fields kept as the page had them keeps its raw label in the draft title and step ("... (1 field kept as the page had them)").
+- A step that opens the start page reads "Opens the Start page page".
+- A draft note can carry a raw Playwright error from `paths`.
