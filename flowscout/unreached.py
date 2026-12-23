@@ -70,13 +70,20 @@ def never_pressed(run) -> list[dict]:
             continue
         if c.risk == Risk.MUTATING and not run.config.get("allow_mutating"):
             continue
-        if c.risk != Risk.MUTATING and not meta.get("submits"):
+        if not meta.get("submits") and (c.risk != Risk.MUTATING or _is_navigation(meta)):
             continue
         entry = found.setdefault(c.norm_signature, {"control": label, "page": urlsplit(run.states[fp].url_pattern).path
                                                     or "/", "limits": []})
         if limit not in entry["limits"]:
             entry["limits"].append(limit)
     return list(found.values())
+
+
+def _is_navigation(meta: dict) -> bool:
+    """A link to an address goes somewhere; that its words read as state-changing (an advertisement's "Buy two ...")
+    does not make it a control of the application."""
+    href = (meta.get("href") or "").strip()
+    return meta.get("tag") == "a" and bool(href) and not href.startswith(("#", "javascript:"))
 
 
 def _second_pass_limit(reason: str) -> str:

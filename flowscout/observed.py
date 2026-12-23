@@ -1,6 +1,7 @@
 """What a replay saw at a step, in the words of a draft. View side: it reads `paths.json` readings (paths.py)."""
 from __future__ import annotations
 
+from .draft_text import page_words
 from .fingerprint import human_page_label
 from .paths import difference, order_change
 
@@ -26,7 +27,7 @@ def step_words(seen: dict, item: str = "", sorting: bool = False, opened: str = 
     moved = seen["url_before"] != seen["url_after"]
     new = lambda kind: [text for k, text in appeared if k == kind]
     gone = lambda kind: [text for k, text in went if k == kind]
-    parts = [f"Opens the {opened or human_page_label(seen['url_after'])} page" if moved else "Stays on the page"]
+    parts = [f"Opens the {page_words(opened or human_page_label(seen['url_after']))}" if moved else "Stays on the page"]
     if new("heading"):
         parts.append(f"heading {_listed(new('heading'))}")
     if new("message"):

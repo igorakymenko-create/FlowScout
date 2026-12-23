@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from flowscout import codegen, draft_text, keys, paths, project_state, testcase_draft, unreached
+from flowscout import codegen, draft_text, keys, observed, paths, project_state, testcase_draft, unreached
 from flowscout.actions import discover_candidates
 from flowscout.crawler import _order_for
 from flowscout.identity import content_hash, flow_identity
@@ -419,3 +419,66 @@ def test_an_announcement_nobody_sees_is_not_a_message(browser):
     page.close()
     assert [t for k, t in lines if k == "message"] == ["Saved", "Added to cart"]
     assert not [t for _k, t in lines if t in ("Shop - Product", "Route changed")]
+
+
+# ------------------------------------------------------------------------------------- what a reader sees
+
+def kept_form(name="Add To Cart", submits=True):
+    meta = {"tag": "button", "text": name, "textSource": "text", "inForm": True, **({"submits": True} if submits else {})}
+    t = tx("x", meta=meta, risk=Risk.MUTATING)
+    t.action_label = f'Fill form and submit "{name}" (1 field kept as the page had them)'
+    return t
+
+
+def test_a_form_kept_as_the_page_had_it_is_worded_for_a_tester():
+    t = kept_form()
+    assert draft_text.step_text(t) == 'Submit with the "Add To Cart" button, leaving the form as the page filled it'
+    assert draft_text.step_text(kept_form(submits=False)).startswith('Click the "Add To Cart" button, leaving')
+    assert draft_text.short_name(t) == "Add To Cart"
+    assert draft_text.title_parts(t, "Lamp") == ("Add an item to the cart", "on")
+    assert draft_text.title_parts(kept_form("Go"), "Lamp") == ('Submit the form with "Go"', "on")
+
+
+def test_a_step_to_the_start_page_says_page_once():
+    seen = {"url_before": BASE + "a.html", "url_after": BASE, "before": [], "after": []}
+    assert observed.step_words(seen) == "Opens the Start page"
+    seen["url_after"] = BASE + "cart.html"
+    assert observed.step_words(seen) == "Opens the Cart page"
+
+
+@pytest.mark.parametrize("note,said", [
+    ("[the element recorded when this page was first seen was not found again on replay; x]\nLocator.click: Timeout",
+     "The replay did not find an element of this path again (a page may show different content on each load)."),
+    ("a shorter path was not confirmed: Locator.click: Timeout 6500ms exceeded.\nCall log:\n  - waiting",
+     "A shorter path was not confirmed: the replay timed out waiting for an element."),
+    ("playwright._impl._errors.Error: boom", "The replay failed."),
+    ("a shorter path was not confirmed: the change at 'Fill form and submit \"Pay\" (2 fields kept as the page had "
+     "them)' differs", "A shorter path was not confirmed: the change at 'submit with \"Pay\"' differs."),
+    ("shortest confirmed path (3 steps recorded)", "Shortest confirmed path (3 steps recorded)."),
+    ("", ""),
+])
+def test_a_replay_note_is_a_sentence(note, said):
+    assert draft_text.replay_note(note) == said
+
+
+def test_a_link_to_an_address_is_no_control_however_it_is_worded():
+    run = make_run([flow(1, [OPEN])], config={"allow_mutating": True})
+    links = {"Buy one": "/product/1", "Remove": "#", "Pay": "javascript:void(0)", "Save": ""}
+    run.states["cart"].candidates = [
+        ElementCandidate(signature=n, norm_signature=n, label=n, risk=Risk.MUTATING, risk_reason="",
+                         discovered_via="markup", selector=json.dumps({"tag": "a", "text": n, "href": h}))
+        for n, h in links.items()]
+    run.skipped_candidates = [{"state_fp": "cart", "label": f'Open "{n}"', "reason": "breadth limit exceeded"}
+                              for n in links]
+    assert [e["control"] for e in unreached.never_pressed(run)] == ['Open "Remove"', 'Open "Pay"', 'Open "Save"']
+
+
+def test_a_draft_note_is_worded_too():
+    run = make_run([flow(1, [ADD])])
+    _, splits = split_flows(run.flows)
+    for s in splits:
+        s.test_worthy, s.prefix, s.remainder = True, [], list(s.flow.transitions)
+    doc = {"flows": {"1": {"status": "failed", "note": "Locator.click: Timeout 6500ms exceeded.\nCall log:\n  - x"}},
+           "stitched": []}
+    (case,) = testcase_draft.build_drafts(splits, run, doc)
+    assert case.notes == ["The replay timed out waiting for an element."]

@@ -224,7 +224,7 @@ def _with_observed(run: RunResult, case: DraftCase, one: _One, replayed: bool, s
         case.steps = [draft_text.step_text(t, seen.get("picture"))
                       for t, seen in zip(path, one.readings)][len(one.split.prefix):]
     if one.note:
-        case.notes.append(one.note[:1].upper() + one.note[1:] + ".")
+        case.notes.append(draft_text.replay_note(one.note))
 
 
 def _case(run: RunResult, members: list[_One], shown: _Shown) -> DraftCase:

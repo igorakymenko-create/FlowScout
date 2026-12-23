@@ -18,6 +18,7 @@ from .fingerprint import human_page_label
 
 _LINK_OR_BUTTON = re.compile(r'^(Open|Click) "(.*)"(?: \(([^()]*)\))?$', re.S)
 _FORM = re.compile(r'^Fill form and submit "(.*)"(?: \([^()]*\))?$', re.S)
+_KEPT = "kept as the page had them"                      # actions.describe_action
 _HIDDEN_SOURCES = ("aria-label", "title", "alt")
 _KINDS = {"a": "link", "button": "button", "summary": "control", "checkbox": "checkbox", "radio": "option",
           "role-checkbox": "checkbox", "role-radio": "option", "role-tab": "tab"}
@@ -79,7 +80,7 @@ def _path_link(name: str) -> str:
     """"" unless a link's only name is a path: then the page it leads to, in words."""
     if not re.fullmatch(r"/\S*", name or ""):
         return ""
-    return "start page" if name == "/" else f"{human_page_label(name)} page"
+    return "start page" if name == "/" else page_words(human_page_label(name))
 
 
 def element_words(t, shown: str) -> str:
@@ -121,11 +122,13 @@ def option_text(t) -> str:
 
 
 def _form_parts(t):
-    """(control name, whether it is a submit control, field words) of a filled-form step, or None."""
+    """(control name, whether it is a submit control, field words) of a form step, or None. No field words: the crawler
+    kept every field as the page had it, which the stored label says and a draft words in its own way."""
     found = _FORM.match(t.action_label)
-    if not found or not t.form_fields:
+    if not found or not (t.form_fields or _KEPT in t.action_label):
         return None
-    return found.group(1), (meta(t).get("type") or "").lower() == "submit", [field_words(f) for f in t.form_fields]
+    submits = bool(meta(t).get("submits")) or (meta(t).get("type") or "").lower() == "submit"
+    return found.group(1), submits, [field_words(f) for f in t.form_fields]
 
 
 def picture_words(t, shown: str, picture: str) -> str:
@@ -139,6 +142,27 @@ def picture_words(t, shown: str, picture: str) -> str:
     return f'the picture {_kind(m)} labelled "{(m.get("ariaLabel") or m.get("text") or shown).strip()}" (hidden label)'
 
 
+_KEPT_LABEL = re.compile(r'''Fill form and submit "([^"]*)" \([^()]*kept as the page had them\)''')
+
+
+def replay_note(note: str) -> str:
+    """A note of paths.json as a sentence: no browser error text, no stored label wording."""
+    if not note:
+        return ""
+    head, found, rest = note.partition("a shorter path was not confirmed: ")
+    why = rest if found else note
+    if "not found" in why:
+        why = ("the replay did not find an element of this path again (a page may show different content on each "
+               "load)")
+    elif "Timeout" in why:
+        why = "the replay timed out waiting for an element"
+    elif "\n" in why.strip() or "Error" in why:
+        why = "the replay failed"
+    why = _KEPT_LABEL.sub(r'submit with "\1"', why.strip()).rstrip(".")
+    text = f"a shorter path was not confirmed: {why}" if found else why
+    return text[:1].upper() + text[1:] + "."
+
+
 def step_text(t, picture: str | None = None) -> str:
     """The step as a tester would read it. `picture`: what a replay saw on a control with no visible text (its
     picture's name, "" when nothing names it); None when there is no picture or nothing was replayed."""
@@ -147,6 +171,9 @@ def step_text(t, picture: str | None = None) -> str:
     form = _form_parts(t)
     if form:
         name, submits, fields = form
+        if not fields:
+            return (f'{"Submit with" if submits else "Click"} {element_words(t, name)}, '
+                    "leaving the form as the page filled it")
         return (f'Fill in {", ".join(fields)}, then {"submit with" if submits else "click"} '
                 f"{element_words(t, name)}")
     if is_select(t) and option_text(t):
@@ -206,7 +233,7 @@ def title_parts(t, page: str) -> tuple[str, str]:
             return f'Sort by "{option_text(t)}"', "on"
         return f'Choose "{option_text(t)}" in the "{list_name(t)}" list', "on"
     form = _form_parts(t)
-    if form:
+    if form and form[2]:
         return f'Fill in the form and click "{form[0]}"', "on"
     name = short_name(t)
     lower = re.sub(r"\s+", " ", name.lower()).strip()
@@ -215,6 +242,8 @@ def title_parts(t, page: str) -> tuple[str, str]:
     for pattern, words, preposition in _VERBS:
         if re.fullmatch(pattern, lower):
             return words, preposition
+    if form:                                              # nothing was typed, and no common verb names the control
+        return f'Submit the form with "{name}"', "on"
     found = _LINK_OR_BUTTON.match(t.action_label)
     if found and name.endswith(" link") and _path_link(found.group(2)):
         return f"Open the {name}", "on"
