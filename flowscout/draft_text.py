@@ -174,8 +174,9 @@ def step_text(t, picture: str | None = None) -> str:
         if not fields:
             return (f'{"Submit with" if submits else "Click"} {element_words(t, name)}, '
                     "leaving the form as the page filled it")
+        kept = ", leaving the other fields as the page filled them" if _KEPT in t.action_label else ""
         return (f'Fill in {", ".join(fields)}, then {"submit with" if submits else "click"} '
-                f"{element_words(t, name)}")
+                f"{element_words(t, name)}{kept}")
     if is_select(t) and option_text(t):
         return f'In the list labelled "{list_name(t)}", choose "{option_text(t)}"'
     found = _LINK_OR_BUTTON.match(t.action_label)

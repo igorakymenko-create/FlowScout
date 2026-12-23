@@ -2,7 +2,8 @@
 
 Only edges the crawl itself executed are used, so no new kind of click is made. A shortened path keeps every
 state-changing step, in order, and the last step exactly as recorded; only the way to them is shortened, and it is
-accepted when its replay shows the same change at every one of those steps and ends on the same page. A stitched path
+accepted when its replay shows the same change at every one of those steps and ends on the same page. A step the replay
+saw change nothing is then left out too, confirmed the same way (`without_idle`). A stitched path
 joins a recorded flow with recorded steps that lead to an ending so far reached only without what that flow did; it is
 accepted only when the item it added is seen on the way and on the last page before the final step.
 
@@ -15,13 +16,18 @@ import datetime as dt
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import blast as blast_mod
 from . import urlscrub
 from .actions import SEEN_FN_JS
 from .models import Flow, Risk, RunResult, Transition
 from .rerun import _credentials, is_handoff_flow
+from .network_guard import SAFE_METHODS
+from .risk import domain_allowed
 from .shared_steps import split_flows
+from .step_effect import _SENT_TYPES
+from .telemetry_paths import is_telemetry_export
 
 FORMAT = "flowscout-paths-1"
 FILE = "paths.json"
@@ -241,10 +247,12 @@ def order_change(before: list[str], after: list[str]) -> str:
     return "unchanged" if before == after else "changed"
 
 
-def differing_step(path: list[Transition], seen: list[dict], other_path: list[Transition], other_seen: list[dict]) -> str:
-    """"" when two replays agree on every state-changing step, the last step and the end page; else what differs."""
+def differing_step(path: list[Transition], seen: list[dict], other_path: list[Transition], other_seen: list[dict],
+                   first: int = 1) -> str:
+    """"" when two replays agree on every state-changing step, the last step and the end page; else what differs.
+    `first`: 0 compares the first step too, needed when one path lost its own first step."""
     def compared(p, s):
-        chosen = [(t, o) for i, (t, o) in enumerate(zip(p, s)) if i and (changing(t) or i == len(p) - 1)]
+        chosen = [(t, o) for i, (t, o) in enumerate(zip(p, s)) if i >= first and (changing(t) or i == len(p) - 1)]
         return chosen
 
     mine, theirs = compared(path, seen), compared(other_path, other_seen)
@@ -273,6 +281,33 @@ def item_missing(path: list[Transition], seen: list[dict]) -> tuple[str, str]:
         if not any(item == text for _kind, text in seen[i]["before"]):
             return item, f'"{item}" is not shown {where}'
     return item, ""
+
+
+def idle(t: Transition, seen: dict) -> bool:
+    """A step the replay saw change nothing: same page, the same things on it in the same order, no panel, dialog or new
+    tab, and no request that changes data. A step that changes state, chooses or fills is never one."""
+    if changing(t) or t.form_fields or seen["url_before"] != seen["url_after"]:
+        return False
+    went, appeared = difference(seen["before"], seen["after"])
+    return not (went or appeared or seen.get("panel") or seen.get("dialog") or seen.get("new_page") or seen.get("sent")
+                or seen.get("items_before") != seen.get("items_after"))
+
+
+def without_idle(path: list[Transition], seen: list[dict], start: int, replay, still_good=lambda p, s: True):
+    """(path, readings) without the idle steps from `start` on that the path does not need: one is removed at a time,
+    and stays removed only when the shorter path replays to the same changes. The last step is never removed."""
+    i = start
+    while i < len(path) - 1:
+        if idle(path[i], seen[i]):
+            shorter = path[:i] + path[i + 1:]
+            attempt = replay(shorter)
+            if (not attempt["error"]
+                    and not differing_step(shorter, attempt["steps"], path, seen, first=0 if i == 0 else 1)
+                    and still_good(shorter, attempt["steps"])):
+                path, seen = shorter, attempt["steps"]
+                continue
+        i += 1
+    return path, seen
 
 
 # -------------------------------------------------------------------------------------------------------- the command
@@ -309,13 +344,17 @@ def build(run: RunResult, runner, progress=lambda text: None) -> dict:
                  "observed": original["steps"]}
         # the flow's own steps are stored by their own place in it, not by the first flow that walked the same edge
         entry["path"] = [[flow.id, i] for i in range(len(recorded))]
+        best, readings = recorded, original["steps"]
         if len(short) < len(recorded):
             attempt = replay(short, flow.persona)
             why = attempt["error"] or differing_step(short, attempt["steps"], recorded, original["steps"])
             if why:
                 entry["note"] = f"a shorter path was not confirmed: {why}"
             else:
-                entry.update(status="shortened", path=[graph.ref(t) for t in short], observed=attempt["steps"])
+                best, readings = short, attempt["steps"]
+        best, readings = without_idle(best, readings, len(prefix), lambda p: replay(p, flow.persona))
+        if len(best) < len(recorded):
+            entry.update(status="shortened", path=[graph.ref(t) for t in best], observed=readings)
         doc["flows"][str(flow.id)] = entry
 
     candidates = stitched(graph, unique)
@@ -324,10 +363,14 @@ def build(run: RunResult, runner, progress=lambda text: None) -> dict:
         persona = next(f.persona for f in run.flows if f.id == graph.ref(path[-1])[0])
         seen = replay(path, persona)
         item, why = ("", seen["error"]) if seen["error"] else item_missing(path, seen["steps"])
+        readings = seen["steps"]
+        if not why:
+            path, readings = without_idle(path, readings, len(prefix), lambda p: replay(p, persona),
+                                          lambda p, s: item_missing(p, s) == (item, ""))
         entry = {"status": "rejected" if why else "confirmed", "note": why, "item": item, "persona": persona,
                  "path": [graph.ref(t) for t in path]}
         if not why:
-            entry["observed"] = seen["steps"]
+            entry["observed"] = readings
         doc["stitched"].append(entry)
     return doc
 
@@ -405,18 +448,21 @@ _READ = """() => {
     if (!by.has(key)) by.set(key, []);
     by.get(key).push(e);
   }
-  let items = [];
+  let items = [], listed = [];
   for (const by of groups.values())
     for (const members of by.values()) {
       const names = members.map(m => clean((m.innerText || '').split('\\n').find(l => l.trim()) || ''));
-      if (names.length >= 3 && names.length > items.length && new Set(names).size === names.length) items = names;
+      if (names.length >= 3 && names.length > items.length && new Set(names).size === names.length) {
+        items = names;
+        listed = members.flatMap(m => (m.innerText || '').split('\\n').map(clean).filter(Boolean));
+      }
     }
-  return {lines, items};
+  return {lines, items, listed};
 }""".replace("/*__SEEN__*/", SEEN_FN_JS)
 
 # The name of the thing a control acts on: the nearest surrounding block that names something.
 _ITEM = """el => {
-  const named = 'h1,h2,h3,h4,[itemprop=name],[class*=name],[data-test*=name]';
+  const named = 'h1,h2,h3,h4,h5,h6,[role=heading],[itemprop=name],[class*=name],[data-test*=name]';
   for (let box = el.parentElement, up = 0; box && box !== document.body && up < 6; box = box.parentElement, up++) {
     const found = [...box.querySelectorAll(named)].filter(n => n !== el && !n.contains(el) && n.innerText.trim());
     if (found.length === 1) return found[0].innerText.replace(/\\s+/g, ' ').trim();
@@ -448,7 +494,7 @@ def _settled(page, wait_ms: int = 300, limit: int = 20) -> dict:
         if read == last:
             return read
         last = read
-    return last or {"lines": [], "items": []}
+    return last or {"lines": [], "items": [], "listed": []}
 
 
 def real_runner(run: RunResult, browser):
@@ -461,11 +507,16 @@ def real_runner(run: RunResult, browser):
         config = {**run.config, "record_api_calls": False, "otel_propagation": False}
         scratch = RunResult(project=run.project, start_url=run.start_url, config=config)
         steps: list[dict] = []
+        sent: list[str] = []
+
+        def note_sent(request) -> None:
+            if _changes_data(config, request.method, request.url, request.resource_type):
+                sent.append(f"{request.method} {_pattern(request.url)}")
 
         def watch(phase: str, page, i: int, t: Transition, outcome=None) -> None:
             if phase == "before":
                 read = _settled(page)
-                seen = {"before": read["lines"], "items_before": read["items"],
+                seen = {"before": read["lines"], "items_before": read["items"], "listed_before": read["listed"],
                         "url_before": _pattern(page.url), "item": "", "required": [], "picture": None}
                 meta = json.loads(t.replay_meta)
                 try:
@@ -480,9 +531,13 @@ def real_runner(run: RunResult, browser):
                 except Exception:
                     pass                   # not found yet: the step itself says so if it really is not there
                 steps.append(seen)
+                sent.clear()
+                page.on("request", note_sent)
             else:
                 read = _settled(page)
-                steps[i].update(after=read["lines"], items_after=read["items"], url_after=_pattern(page.url),
+                page.remove_listener("request", note_sent)
+                steps[i].update(after=read["lines"], items_after=read["items"], listed_after=read["listed"],
+                                sent=list(sent), url_after=_pattern(page.url),
                                 dialog=outcome.dialog_message or "", new_page=outcome.opened_new_page or "")
 
         _run_path(browser, config, path, scratch, credentials, watch_step=watch)
@@ -491,6 +546,13 @@ def real_runner(run: RunResult, browser):
             return {"error": why[:300] or "the replay stopped", "steps": []}
         return {"error": "", "steps": steps}
     return runner
+
+
+def _changes_data(config: dict, method: str, url: str, resource_type: str) -> bool:
+    """A non-GET of the app's own that is not a telemetry export (the same rule as step_effect's "sent")."""
+    return (method not in SAFE_METHODS and resource_type in _SENT_TYPES
+            and domain_allowed(urlsplit(url).netloc, list(config.get("allowed_domains") or []))
+            and not is_telemetry_export(method, url, config.get("telemetry_paths")))
 
 
 def _pattern(url: str) -> str:
