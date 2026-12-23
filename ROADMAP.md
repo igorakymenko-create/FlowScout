@@ -11659,3 +11659,157 @@ View side only (the crawl hash stays `82cb178b02b1`; no live run is needed).
 
 **Results (second live replay, 22:20-22:39 local, 19 min; saucedemo answering 200 before and after; copy of the PR #46 run; the tree committed with this entry).** All as predicted: 39 flows, 33 shortened (flow 76 included), 6 as recorded, 0 failed; 2 stitched, 2 confirmed; 30 drafts, 26 shortened, 85 recorded steps less; 33 collected tests; no `Close Menu` in `drafts.md` (13 "a panel opens"); 18 "the picture link for "Sauce Labs Backpack""; the cart link keeps "(no visible text)"; the date is 2026-12-21; no credential value in the three files. 13 mutants on the four fixes, all caught after three first survived and got tests. Seen on saucedemo only. The closing-control rule needs the closing click to have been recorded: a panel whose close button the crawl never clicked stays in the comparison (the recorded path is then kept).
 - **The commit of these results was refused once by the hook** (1 failed, 1798 passed): `test_step_effect.py::test_the_window_is_waited_out_also_with_the_step_wait_off`, `Page.goto: net::ERR_NO_BUFFER_SPACE` to the test's own local server, so Windows gave no socket and nothing about FlowScout was checked. Afterwards: 150 sockets in TIME_WAIT of a 16,384-port range, no leftover test processes, no TCP events in the system log, the file passing on its own. What used the buffers is **unknown**. The first refusal with its test name kept by the hook's log; it joins the load-dependent tests to re-check. Retried with the code unchanged.
+
+### Post-merge: baselines checked, no rebase, at merge commit 787226b (PR #48, step 2e; 2026-12-22)
+
+The crawl hash moved to `5f652c7b77f0` (`cli.py`, `crawler.py`, `paths.py`), as 2e said it would. One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (afterwards identical, `diff -rq`). **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **amfit** 0/0/0 (20 states, 62 flows), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (265, 265, 315, 295 ms). All exits 0. Entry added to `verified_builds.json`.
+
+### Step 2e on a site it was not tuned on: the OpenTelemetry demo shop, predictions (written before the crawl)
+
+The committed config (`configs/otel-demo-shop.json`): `max_depth: 3`, `max_breadth_per_state: 6`, `allow_mutating: true`. The stitching and confirmation rules are those of `787226b` and are **not changed** after the graph is seen. Not fully blind: this project has crawled and replayed this shop before, and its handoff config names the two steps of a purchase.
+
+- **A full purchase** (open a product, "Add To Cart", "Place Order"): the crawl reaches it itself as a recorded flow (it is 3 steps and "Add To Cart" leads to the cart), so **nothing needs stitching and there is no draft titled "Buy an item"**; the purchase draft is an ordinary one titled from "Place Order". If the breadth of 6 cuts "Place Order", no purchase draft appears at all, because a step the crawl never took cannot be stitched.
+- **Stitched paths: 0 confirmed.** If the planner does propose one, I expect it rejected with "no step names the item it acts on": the shop's product name is not in an `h1`-`h4` or an element whose class or `data-test` says "name", which is what the item rule reads.
+- **Shortened paths:** few, the walk is only 3 deep. 0 to 3 drafts shortened, at most 1 rejected.
+- **The purchase draft confirmed by replay:** yes, with "Observed" filled; the order number differs on every run, so if a path that ends after "Place Order" has to be compared (a shortened one), it will be rejected on that line.
+
+**`paths` on amfit, expectations.** The config's guard stays as it is. Non-GET requests sent to the site, counted outside the guard (a listener on every browser context, not the guard's own report): **0**. Few or no flows shortened; no stitched path (the run records no purchase). The page text of amfit stays on this machine.
+
+**Results (2026-12-22, merge commit 787226b; neither the rule nor a config changed).**
+
+**Demo shop: the purchase was not found, so there is no purchase draft.** Crawl 18:29 local, 8 states, 23 flows, `--no-state`; `paths`: 6 flows replayed, 0 shortened, 6 as recorded, 0 failed, **0 stitched paths**. Nothing was stitched because "Place Order" was never clicked: on the cart page it fell to `max_breadth_per_state: 6`, and a step the crawl never took cannot be stitched. So the stitching rule was **not tested** on this site: it had nothing to work on.
+
+| Prediction | Result |
+|---|---|
+| The crawl reaches "Place Order" itself | **Wrong**: cut by breadth (the fallback case named in the prediction) |
+| 0 stitched confirmed | 0, but none was even proposed |
+| 0 to 3 shortened, at most 1 rejected | 0 shortened, 0 rejected |
+| A purchase draft confirmed by replay | **Wrong**: none |
+
+**Found, filed, not fixed:**
+- **The one flow that puts an item in the cart gets no draft at all.** It ends exactly at `max_depth`, so it is `blocked` ("6 further action(s) available from here, never tried"), and `codegen`, `gap` and `paths` work on `unique` flows only. All its steps ran. This is older than 2e.
+- The drafts on this site are three drop-down choices and read poorly: a page titled by its product id (`1YMWWN1N4O`), a list called "drop-down", a link named `/`, the route announcer "Otel Demo - Product" reported as a message, and **"item order did not change" for a quantity list**, where order means nothing (the sort wording is applied to any choice list).
+- **The environment:** the demo's compose folder lives in a session scratchpad and has been mostly cleared; `flagd` crash-looped on a missing `demo.flagd.json`. An empty flag set (every flag at its default) was written there; `product-catalog`, `checkout` and `cart` were restarted. `tempo` and the load generator were not started, so no footprint was read. The containers were stopped again afterwards.
+
+**amfit: 0 non-GET requests sent to the site, as expected.** `paths` on a copy of this merge's verification run, guard on (`allow_mutating: false`, no allow-list), counted by a listener on every browser context: 4 contexts, 200 GET answered, 17 GET without an answer, and **1 POST, to `csp.withgoogle.com`** (a third party's security report), which got no answer. 4 flows replayed, 0 shortened, 4 as recorded, 0 stitched. Websocket traffic is not counted by this listener.
+
+### The demo shop moved to a permanent folder (2026-12-22)
+
+The demo now lives in `D:\Games\Mod\FlowScout-demo-shop\` (its `README.md` has the layout and the commands). It had been in a session's temporary directory and was cleared twice.
+
+- **Lost from the temporary directory:** the upstream clone with `compose*.yaml`, `.env` and `demo.flagd.json`, and `otel-lite/override.yaml`. Left: five config files (a later restore, matching upstream 42c2bce6), three files of `otel-lite/`, and an empty flag file that I wrote on 2026-12-22 (the second shop run of 2e used it: 22 flags absent instead of 22 off).
+- **Recovered:** upstream commit `2f1422df0f` (2026-12-04) reproduces the Compose config hash of all 25 containers (20 with `compose.yaml` + override, 5 with `compose.full.yaml` too), so these are the files the containers were made from. `override.yaml` and `check_store.py` came from `FlowScout-review\demo-lite\`. `demo.flagd.json` is byte for byte the file the container mounted on 2026-12-20 (sha256 `549ed5aa0c79`, from `FlowScout-review\restore\`). Not recoverable: any local file that only the clone held (e.g. `flagd.orig.json`).
+- **`check_store.py`'s known window still exists:** "store OK", checked on a throwaway Tempo fed from a copy. Both Tempo stores were copied out of the stopped containers first (`store-backup\`).
+- **It would have expired about 2026-12-25:** Tempo's default `block_retention` is 336 h and nothing set it. The permanent `tempo.yml` sets 87600 h (read back from `/status/config`).
+- **Not done:** the containers still mount the old temporary paths. Recreating them from the new folder removes the original containers, so it waits for a go-ahead.
+
+**Correction to the 2e shop result:** "Place Order" was not cut by breadth alone. The `/cart` page that holds it is three steps deep, which is `max_depth` 3, so nothing on it was going to be clicked at any breadth, and `limits.second_pass` skips such a page ("depth: the page is at max_depth").
+
+## Step 2f: flows stopped at the depth limit, submit priority, readability (design approved with changes, 2026-12-22)
+
+Branch `step2f-stopped-flows`, which starts with the commits of `step2e-second-site`.
+
+**Demo containers recreated** from `D:\Games\Mod\FlowScout-demo-shop` as project `flowscout-demo` (own network). The 25 old containers are renamed `old-<name>` and kept, with their volumes; `tempo-run-store` is untouched. Nothing was removed. The new `tempo`, started alone on the copied store: `check_store.py` "store OK: the known window counts as recorded". `checkout` came up at 550 % CPU (seen before) and was restarted.
+
+### Scope, as approved
+
+1. A flow cut by `max_depth` whose every step passed reaches codegen, gap, paths and `state.json` (marked), labelled "stops at the crawler's depth limit". Status stays `blocked`. An ordinary flow of the same identity stays the representative.
+2. Shop config: `second_pass` on, `max_depth` 4, `max_flows` raised until the crawl ends on its own.
+3. With `allow_mutating`, up to two state-changing submit buttons per page that breadth would cut take the place of the last kept others (effective `button.type`, inside a real form). Decisions made while coding will be listed below. Never-pressed submit or state-changing controls are named at the top of the report and in the console, with page and limit.
+4. Item order is reported for a list only if one of its replayed options changed it.
+5. Display text only: a page whose URL segment is an id is named by heading or title; no link called "/"; unseen announcements are not messages. Identities, fingerprints and stored labels unchanged, with a test.
+
+**Decisions made while coding (not in the design):**
+- A submit whose action is already known to lead nowhere new (revisit history) or that sits in a data region is not promoted.
+- "Submits" means inside a real `<form>` (`element.form`), type `submit` or `image`. The descriptor gets `submits: true` only then; signatures do not read it.
+- A walk that `max_flows` cuts now lists what was still queued in the skipped candidates, so the never-pressed list can name that limit too.
+- Item order: the variants table drops the column also when nothing was replayed (it said "not recorded").
+- The list title "Sort the ... page" still goes by the word "sort" in the list's name; only what is said about order goes by the replay.
+- Page names apply to drafts and the generated tests, not to `report.html`, which has no replay to read headings from.
+- Excursion depth, `max_states`: flows cut by these do not count as depth-stopped (none in any latest run).
+
+**Open, not in this step:** a list without an accessible name is called "drop-down" (the shop's quantity list); recommendations that change on every load fill "appeared / went".
+
+### Predictions, before code
+
+Item 1, computed offline on the latest saved run of each site with the current code's identities:
+
+| Site (run) | Blocked, all `max_depth`, every step ok | Identities | New drafts | "new" at the next comparison |
+|---|---|---|---|---|
+| amfit | 11 of 62 | 13 to 14 | 0 | 1 |
+| the-internet | 1 of 92 | 77 to 78 | 0 | 1 |
+| saucedemo | 0 of 115 | 38 to 38 | 0 | 0 |
+| orangehrm (2026-12-15) | 9 of 15 | 4 to 9 | 0 | 2 (3 of the 5 are already in the baseline) |
+| demo shop (2e run) | 4 of 23 | 10 to 12 | 1 (Add To Cart) | baseline is old, not compared |
+
+No recorded baseline flow gets another representative.
+
+Item 3, recomputed with the effective button type (on saved runs a `<button>` in a form with no `type` is taken as submit): only the demo shop changes, on one page, the filled cart, where both "Continue Shopping" and "Place Order" qualify. saucedemo: none (its cut buttons are in no form). amfit, the-internet, orangehrm: `allow_mutating` is off.
+
+Shop run (depth 4, second pass, `max_flows` as needed):
+
+- The walk itself presses "Place Order": the filled cart is three steps deep, below `max_depth` 4, and item 3 keeps the button. **So the stitching rule stays untested on this site**, and 0 stitched paths are proposed or all are unnecessary.
+- The flow through "Place Order" is four steps and ends at the depth limit, so only item 1 lets it get a draft.
+- `max_states` 30 may be reached as well as `max_flows`; if so it is raised too and said. Guess: 15 to 40 states, 60 to 250 flows, 5 to 30 minutes.
+- Unsure: whether `paths` can confirm the purchase. The confirmation page's address may carry an order id, which would differ on replay.
+- Drafts name product pages by product name; no link "/"; no "Otel Demo - Product" message; the quantity table has no order column.
+
+### Results (2026-12-22, code 5d81913, crawler ba769e96edfc)
+
+Tests: the hook ran 2232, green. 46 mutations of the new branches, all caught (two only after sharpening their tests). The first full run had 31 failures, all from hand-made stand-in runs in older tests without the new method and one expectation item 4 removes.
+
+**Shop** (depth 4, second pass, `max_flows` 200, `--no-state`): ended on its own in 6 min 5 s, 11 states, 47 flows (32 unique / 2 duplicate / 13 blocked), 11 failed steps.
+
+| Prediction | Result |
+|---|---|
+| The walk presses "Place Order" | **Wrong.** It was left at `max_depth`. The walk first reached the filled cart by four steps (cart icon, empty cart, product, Add To Cart); a three-step route came later, and a page is expanded only where it was first found |
+| So the stitching rule stays untested | It was not exercised: 0 stitched paths proposed. There is still no purchase draft |
+| 15 to 40 states, 60 to 250 flows, 5 to 30 min | 11 states, 47 flows, 6 min: below on the first two |
+| Product pages named by product; no link "/"; no announcement; no order column | As predicted |
+
+- The 3-step route of the 2e run existed because that run read the start page before it had fully loaded (38 controls, 48 here): "the cart is three deep" in the correction above held for that run's order, not for the site.
+- The failed steps are recommendations that differ on each load (the open item), met more often at depth 4.
+- "Never pressed because of a limit" named 3 controls, "Place Order" on /cart (`max_depth`) among them. The other two are advertisement links that the risk rule reads as state-changing.
+- `paths`: 19 flows replayed, 16 as recorded, 3 failed, 0 shortened (221 s). Item 3 was not seen at work in this run; only its tests show it.
+
+**Baseline checks** (`--state-readonly`, `projects/` byte-identical after):
+
+| Project | Predicted | Result |
+|---|---|---|
+| amfit | 1 new | 1 new, 0 changed, 0 missing. Locale check: 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (272, 267, 274, 277 ms) |
+| the-internet | 1 new | 1 new, 0 changed, 0 missing |
+| orangehrm | 2 new | **No result.** 1 new, 2 changed, 5 missing with 8 failed steps: the public demo was slow (16 of 19 steps never settled). `main` (787226b, `--no-state`) run right after failed the same way (9 failed steps, 6 states) |
+
+Rebase dry-runs, nothing written, waiting for Igor: amfit 13 kept + 1 new; the-internet 77 kept + 1 new; 0 dropped and 0 orphaned in both. orangehrm is not rebased.
+
+**Found, open:**
+- A page first found at `max_depth` is never expanded, even when a shorter route reaches it later, so what gets explored depends on crawl order.
+- A form sent with fields kept as the page had them keeps its raw label in the draft title and step ("... (1 field kept as the page had them)").
+- A step that opens the start page reads "Opens the Start page page".
+- A draft note can carry a raw Playwright error from `paths`.
+
+
+### Reader-facing fixes before push (2026-12-22, commit b12865d)
+
+The last three "found, open" lines above are fixed: a form left as the page filled it is worded by its button, the start page is "the Start page", and a replay error in a draft note is a sentence. "Never pressed because of a limit" now holds only submits and state-changing controls of the app itself; links that navigate (the two advertisement links) stay in the skipped list. The cost: a GET link that changes state is no longer named at the top either. 15 mutations of the new branches, all caught (one after adding a test). Full suite in the hook: 2242 passed.
+
+### Predictions: shop at `max_depth` 5 (before the run)
+
+One run, on a copy of the config outside the repository, `--no-state`, everything else as committed.
+
+- The walk reaches the filled cart in at most four steps, expands it, and the submit priority makes it press "Place Order". The stitching rule then stays untested.
+- The flow through "Place Order" ends at the depth limit and gets a draft.
+- 15 to 50 states, 60 to 200 flows, 8 to 30 minutes. `max_states` 30 or `max_flows` 200 may be reached; if so it is reported, not raised and re-run.
+- Unsure: whether `paths` confirms the purchase (the confirmation page may carry an order id that differs on replay), and whether a random recommendation breaks the route first.
+
+### Results: shop at `max_depth` 5 (2026-12-22, code b12865d; demo healthy after a restart of `checkout` and `product-catalog`, which spun at start)
+
+13 states, 65 flows (38 unique / 2 duplicate / 25 blocked), 23 checkpoints; `--no-state`.
+
+- **"Place Order" was not pressed: the prediction was wrong.** This walk first reached the filled cart by five steps; a four-step route (flow 14) was found later, and a page is expanded only where it was first found. So at depth 5 it happened exactly as at depth 4, one step lower. There is still no purchase draft, and the stitching rule is still unexercised.
+- "Never pressed because of a limit" named one control, "Place Order"; the two advertisement links are gone from it.
+- `paths`: 21 flows replayed, 14 as recorded, 1 shortened, 6 failed (recommendations that differ on each load). `codegen`: 21 drafts; no raw replay error, no raw "kept as the page had them" label and no doubled "page" in them.
+
+### orangehrm repeated (2026-12-22, code ed0d125, crawler 704d09cef930, `--state-readonly`, `projects/` byte-identical after)
+
+The site answered quickly and the login went through: 9 states, 15 flows (4 unique / 11 blocked). **Still no result** for the baseline: 16 of 22 steps never settled (13 could not be read) and 5 steps failed. Reported by the comparison: 1 new, 4 changed, 2 not reached (`max_depth`), 0 missing. The changed ones end at dashboard widgets of the shared demo ("(1) Pending Self Review", "(1) Candidate to Interview"); whether any difference comes from this branch is not established.

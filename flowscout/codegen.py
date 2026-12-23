@@ -13,7 +13,7 @@ from . import project_state as project_state_module
 from . import urlscrub
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from .identity import flow_identity
-from .models import Flow, FlowStatus, RunResult
+from .models import Flow, RunResult
 from .playwright_codegen import PYTEST_IMPORTS, render_pytest, pytest_name
 from .shared_steps import split_flows
 from .tcms import load_tcms_csv
@@ -30,7 +30,7 @@ def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: flo
     included too. Without a TCMS there's nothing to diff against, so
     every unique flow is a candidate. --approved-only additionally
     requires `flowscout confirm --approve` on the flow's identity."""
-    unique = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
+    unique = run.testable_flows()
     state = project_state_module.load(run.project)
 
     if tcms_path:

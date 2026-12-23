@@ -26,7 +26,7 @@ from typing import Optional
 
 from . import build_info, urlscrub
 from .identity import content_hash, flow_identity, mutating_signature_set
-from .models import FlowStatus, RunResult
+from .models import RunResult
 
 PROJECTS_DIR = Path("projects")
 
@@ -62,6 +62,9 @@ class FlowRecord:
     # The flow's steps, every action label in order and in full (last_seen_summary is cut): what lets a later run
     # tell "not reached because of a limit" from "gone" (unreached.py). Empty in a record written before they were kept.
     steps: list = field(default_factory=list)
+    # "max_depth" when the flow the record was last seen as only stopped at the depth limit (Flow.stopped_at_depth),
+    # "" for a flow that was walked out. Not written when empty.
+    stops_at: str = ""
     # Set only on an orphan (see ProjectState.orphans): which run made it one, and when.
     orphaned_by: Optional[str] = None
     orphaned_at: Optional[str] = None
@@ -95,6 +98,7 @@ class Observation:
     steps: list = field(default_factory=list)
     signatures: list = field(default_factory=list)      # the normalized action of each step: the order between flows
     flow_id: int = 0
+    stops_at: str = ""
 
 
 def locale_of_run(run) -> dict:
@@ -110,26 +114,25 @@ def representatives(observations: list) -> list:
     longer or shorter crawl read as "changed" with no change of the site. Identities keep the order they first appear in."""
     best: dict = {}
     for o in observations:
-        key = (len(o.steps), tuple(o.signatures))
+        key = (bool(o.stops_at), len(o.steps), tuple(o.signatures))
         if o.identity not in best or key < best[o.identity][0]:
             best[o.identity] = (key, o)
     return [o for _key, o in best.values()]
 
 
 def observations(run) -> list[Observation]:
-    """Every unique flow of a run. Duplicate and blocked flows are not recorded: they do not represent something
-    an operator would link to a test case or approve for codegen."""
+    """Every flow of a run that can be a test (RunResult.testable_flows): unique ones and those that only stopped at
+    the depth limit. Duplicates and failed flows are not recorded: nobody would link or approve them."""
     out = []
-    for flow in run.flows:
-        if flow.status != FlowStatus.UNIQUE:
-            continue
+    for flow in run.testable_flows():
         end = run.states.get(flow.end_state_fp)
         out.append(Observation(
             identity=flow_identity(flow, run.states, getattr(run, "masker", None)), content_hash=content_hash(flow, getattr(run, "masker", None)),
             summary=" > ".join(t.action_label for t in flow.transitions)[:200], persona=flow.persona,
             end_url_pattern=end.url_pattern if end else "unknown", mutations=sorted(mutating_signature_set(flow)),
             steps=[t.action_label for t in flow.transitions],
-            signatures=[getattr(t, "action_norm_signature", "") for t in flow.transitions], flow_id=flow.id))
+            signatures=[getattr(t, "action_norm_signature", "") for t in flow.transitions], flow_id=flow.id,
+            stops_at="max_depth" if flow.stopped_at_depth else ""))
     return out
 
 
@@ -173,7 +176,7 @@ class ProjectState:
     masker: object = field(default=None, repr=False, compare=False)
 
     def record_seen(self, identity: str, run_id: str, content_hash: str, summary: str,
-                    persona: str = "", end_url_pattern: str = "", mutations=(), steps=()) -> FlowRecord:
+                    persona: str = "", end_url_pattern: str = "", mutations=(), steps=(), stops_at: str = "") -> FlowRecord:
         rec = self.flows.get(identity)
         if rec is None:
             rec = FlowRecord(identity=identity)
@@ -182,6 +185,7 @@ class ProjectState:
         rec.last_seen_content_hash = content_hash
         rec.last_seen_summary = summary
         rec.last_seen_at = _now()
+        rec.stops_at = stops_at
         if persona or end_url_pattern or mutations:
             rec.persona, rec.end_url_pattern, rec.mutations = persona, end_url_pattern, list(mutations)
         if steps:
@@ -287,7 +291,8 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
             orphan.orphaned_by = orphan.orphaned_at = None
             orphan.candidates = []
             state.flows[o.identity] = orphan
-        state.record_seen(o.identity, run_id, o.content_hash, o.summary, o.persona, o.end_url_pattern, o.mutations, o.steps)
+        state.record_seen(o.identity, run_id, o.content_hash, o.summary, o.persona, o.end_url_pattern, o.mutations, o.steps,
+                          o.stops_at)
     save(state)
     return state
 
@@ -307,6 +312,10 @@ def save(state: ProjectState) -> None:
         "flows": {k: asdict(v) for k, v in state.flows.items()},
         **({"orphans": {k: asdict(v) for k, v in state.orphans.items()}} if state.orphans else {}),
     }
+    for records in (data["flows"], data.get("orphans", {})):
+        for record in records.values():
+            if not record["stops_at"]:
+                del record["stops_at"]             # a record without the mark reads and writes as it always did
     data = urlscrub.scrub_doc(data)              # query values never reach a file (urlscrub.py)
     if state.masker is not None:
         data = state.masker.mask(data)

@@ -1,6 +1,7 @@
 """What a replay saw at a step, in the words of a draft. View side: it reads `paths.json` readings (paths.py)."""
 from __future__ import annotations
 
+from .draft_text import page_words
 from .fingerprint import human_page_label
 from .paths import difference, order_change
 
@@ -18,14 +19,15 @@ def order_words(seen: dict) -> str:
     return {"changed": "item order changed", "unchanged": "item order did not change"}.get(found, "")
 
 
-def step_words(seen: dict, item: str = "", sorting: bool = False) -> str:
+def step_words(seen: dict, item: str = "", sorting: bool = False, opened: str = "") -> str:
     """What a tester would check first (page, heading, message, the item, the badge), then, shortly, the rest.
-    `item`: what an earlier step of the path added."""
+    `item`: what an earlier step of the path added.
+    `opened`: the display name of the page the step opens, when its URL does not name it."""
     went, appeared = difference(seen["before"], seen["after"])
     moved = seen["url_before"] != seen["url_after"]
     new = lambda kind: [text for k, text in appeared if k == kind]
     gone = lambda kind: [text for k, text in went if k == kind]
-    parts = [f"Opens the {human_page_label(seen['url_after'])} page" if moved else "Stays on the page"]
+    parts = [f"Opens the {page_words(opened or human_page_label(seen['url_after']))}" if moved else "Stays on the page"]
     if new("heading"):
         parts.append(f"heading {_listed(new('heading'))}")
     if new("message"):
@@ -54,10 +56,10 @@ def step_words(seen: dict, item: str = "", sorting: bool = False) -> str:
     return "; ".join(parts)
 
 
-def path_words(readings: list[dict], sorting: list[bool]) -> list[str]:
+def path_words(readings: list[dict], sorting: list[bool], opened: list[str] | None = None) -> list[str]:
     """One line per step of a whole path; the item an earlier step added is looked for in the later ones."""
     item, lines = "", []
-    for seen, sorts in zip(readings, sorting):
-        lines.append(step_words(seen, item, sorts))
+    for seen, sorts, name in zip(readings, sorting, opened or [""] * len(readings)):
+        lines.append(step_words(seen, item, sorts, name))
         item = seen.get("item") or item
     return [line.replace("|", "/") for line in lines]

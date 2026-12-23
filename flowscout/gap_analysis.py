@@ -132,7 +132,7 @@ from . import embeddings
 from .embeddings import EmbeddingsUnavailable, cosine_similarity
 from .fingerprint import human_page_label
 from .identity import flow_identity, mutating_signature_set
-from .models import Flow, FlowCoverage, FlowStatus, GapAnalysis, Risk, RunResult, TcmsCoverage
+from .models import Flow, FlowCoverage, GapAnalysis, Risk, RunResult, TcmsCoverage
 from .tcms import TcmsItem
 
 DEFAULT_THRESHOLD = 0.74
@@ -405,7 +405,7 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
     # similarity distribution.
     provider = run.config.get("embeddings_provider")
     embeddings.require(run.config)
-    unique_flows = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
+    unique_flows = run.testable_flows()
 
     flow_coverage: dict[int, FlowCoverage] = {}
     # Excluded from matching entirely, not just left unscored -- see

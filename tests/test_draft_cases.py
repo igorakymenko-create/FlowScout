@@ -104,8 +104,8 @@ def test_variants_of_one_select_are_one_draft_with_a_table_and_all_keys(tmp_path
     assert [(v.option, v.value) for v in sort.variants] == [("Name (A to Z)", "az"), ("Price (low to high)", "lohi")]
     assert [v.key for v in sort.variants] == sort.keys == [keys.flow_key(f, run.states, None) for f in run.flows[:2]]
     md, py = generate(run, tmp_path)
-    assert "| Name (A to Z) | not recorded | _(fill in)_ |" in md
-    assert "| Price (low to high) | not recorded | _(fill in)_ |" in md
+    assert "| Name (A to Z) | _(fill in)_ |" in md and "Observed order" not in md     # nothing was replayed
+    assert "| Price (low to high) | _(fill in)_ |" in md
     assert f"**Flow keys:** `{sort.keys[0]}`, `{sort.keys[1]}`" in md
     assert 'In the list labelled "Sort products", choose each option of the table below' in md
     assert f'@pytest.mark.parametrize("option", ["az", "lohi"], ids={json.dumps(sort.keys)})' in py

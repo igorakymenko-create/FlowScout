@@ -47,7 +47,7 @@ from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
 from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for
 from .models import (
-    MAX_FLOWS_STOP, MAX_STATES_SKIP, Checkpoint, ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition,
+    MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, Checkpoint, ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition,
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
 from .step_effect import SubmitWatch, classify, redact
@@ -1007,6 +1007,35 @@ def _sample_choice_groups(node: StateNode, idxs: list[int], run: RunResult) -> l
     return [i for i in idxs if i not in dropped]
 
 
+MAX_PROMOTED_SUBMITS = 2
+
+
+def _submits_first_in(node: StateNode, idxs: list[int], breadth: int, revisit_history: set[str]) -> list[int]:
+    """A page's state-changing submit button that the breadth limit would cut takes the place of the last other
+    control kept, at most MAX_PROMOTED_SUBMITS per page. Nothing else moves. One per normalized action, none that
+    is already kept, is in a data region or is known to lead nowhere new."""
+    def submit(i: int) -> bool:
+        c = node.candidates[i]
+        return c.risk == Risk.MUTATING and not c.is_choice and bool(json.loads(c.selector).get("submits"))
+
+    kept, over = idxs[:breadth], idxs[breadth:]
+    have = {node.candidates[i].norm_signature for i in kept if submit(i)}
+    promoted = 0
+    for i in list(over):
+        c = node.candidates[i]
+        if promoted == MAX_PROMOTED_SUBMITS:
+            break
+        if not submit(i) or c.in_data_region or c.norm_signature in have or c.norm_signature in revisit_history:
+            continue
+        place = next((j for j in range(len(kept) - 1, -1, -1) if not submit(kept[j])), None)
+        if place is None:
+            break
+        over[over.index(i)], kept[place] = kept[place], i
+        have.add(c.norm_signature)
+        promoted += 1
+    return kept + over
+
+
 def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_history: set[str],
                 excursion_max_breadth: int | None = None) -> list[int]:
     """`excursion_max_breadth` (Sep 2026): when `node.external_domain`
@@ -1091,6 +1120,8 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
         node.candidates[i].norm_signature in nav_signatures,
     ))
     if len(idxs) > effective_breadth:
+        if run.config.get("allow_mutating") and not node.external_domain:
+            idxs = _submits_first_in(node, idxs, effective_breadth, revisit_history)
         overflow = idxs[effective_breadth:]
         run.cut_controls[node.fingerprint] = [i for i in overflow if i not in tail]
         for i in overflow:
@@ -1367,6 +1398,13 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             # much was left unexplored.
             unexplored_states = len(stack)
             unexplored_actions = sum(len(f.order) - f.pos for f in stack)
+            for f in stack:                          # named, so what was never pressed can say which limit
+                for i in f.order[f.pos:]:
+                    c = run.states[f.fp].candidates[i]
+                    run.skipped_candidates.append({
+                        "state_fp": f.fp, "label": describe_action(json.loads(c.selector), None),
+                        "reason": MAX_FLOWS_SKIP, "risk": c.risk.value,
+                    })
             run.checkpoints.append(Checkpoint(
                 kind="blocked", flow_id=None, state_fp=None,
                 message=f"{MAX_FLOWS_STOP} ({max_flows}) reached"

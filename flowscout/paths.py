@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import blast as blast_mod
 from . import urlscrub
+from .actions import SEEN_FN_JS
 from .models import Flow, Risk, RunResult, Transition
 from .rerun import _credentials, is_handoff_flow
 from .shared_steps import split_flows
@@ -276,7 +277,7 @@ def item_missing(path: list[Transition], seen: list[dict]) -> tuple[str, str]:
 def build(run: RunResult, runner, progress=lambda text: None) -> dict:
     """The `paths.json` document. `runner(path, credentials)` replays a whole path and returns
     {"error": "" or why it stopped, "steps": one reading per step}; the real one is `real_runner`."""
-    unique = [f for f in run.flows if f.status.value == "unique" and not is_handoff_flow(f)]
+    unique = [f for f in run.testable_flows() if not is_handoff_flow(f)]
     prefix, splits = split_flows(unique)
     graph, credentials = Graph(run), _credentials(run.config)
     closers = closing_controls(graph)
@@ -372,6 +373,7 @@ _READ = """() => {
   const visible = e => e.checkVisibility ? e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
                                          : !!e.getClientRects().length;
   const clean = s => (s || '').replace(/\\s+/g, ' ').trim();
+  /*__SEEN__*/
   const kind = e => {
     if (e.closest('[class*=badge]')) return 'badge';
     if (e.closest('[role=alert],[role=status],[aria-live],[class*=error],[class*=success],[class*=complete-text]'))
@@ -383,6 +385,8 @@ _READ = """() => {
   const lines = [];
   for (const e of document.body.querySelectorAll('*')) {
     if (e.closest(skip) || !visible(e)) continue;
+    const said = e.closest('[role=alert],[role=status],[aria-live]');
+    if (said && !seen(said)) continue;                   // a framework's announcement is not a message
     let text = '';
     if (e.tagName === 'INPUT') {
       if (['submit', 'button'].includes(e.type)) text = clean(e.value);
@@ -406,7 +410,7 @@ _READ = """() => {
       if (names.length >= 3 && names.length > items.length && new Set(names).size === names.length) items = names;
     }
   return {lines, items};
-}"""
+}""".replace("/*__SEEN__*/", SEEN_FN_JS)
 
 # The name of the thing a control acts on: the nearest surrounding block that names something.
 _ITEM = """el => {

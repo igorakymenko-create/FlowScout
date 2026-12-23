@@ -304,7 +304,7 @@ def apply_plan(plan: RebasePlan, state: ProjectState) -> Optional[Path]:
     carried = {**state.orphans, **state.flows}
     for o in project_state.representatives(plan.observations):
         rec = fresh.record_seen(o.identity, plan.run_id, o.content_hash, o.summary, o.persona, o.end_url_pattern,
-                                o.mutations, o.steps)
+                                o.mutations, o.steps, stops_at=o.stops_at)
         old = carried.get(o.identity)
         if old is not None:
             rec.tcms_id, rec.confirmed_at, rec.approved_for_codegen = old.tcms_id, old.confirmed_at, old.approved_for_codegen

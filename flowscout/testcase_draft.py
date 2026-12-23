@@ -27,7 +27,7 @@ from . import draft_text, observed, paths as paths_module
 from .fingerprint import human_page_label
 from .identity import flow_identity
 from .keys import flow_key
-from .models import Flow, FlowStatus, RunResult
+from .models import STOPS_AT_DEPTH, Flow, FlowStatus, RunResult
 from .shared_steps import FlowSplit
 
 NOT_RECORDED = "not recorded"
@@ -83,9 +83,52 @@ def _title_step(split: FlowSplit):
     return changing[-1] if changing else split.remainder[-1]
 
 
-def _page_of(run: RunResult, fp: str) -> str:
-    state = run.states.get(fp)
-    return human_page_label(state.url_pattern) if state else "unknown page"
+def _replayed_steps(run: RunResult, paths: dict | None):
+    """(step, what the replay saw at it) for every replayed step of paths.json."""
+    for entry in list(((paths or {}).get("flows") or {}).values()) + list((paths or {}).get("stitched") or []):
+        path = paths_module.resolve(run, entry.get("path") or [])
+        if path and len(entry.get("observed") or []) == len(path):
+            yield from zip(path, entry["observed"])
+
+
+class _Shown:
+    """What a draft calls things, from the run and its replay: display only, nothing here reaches identity or state."""
+
+    def __init__(self, run: RunResult, paths: dict | None):
+        headings: dict[str, str] = {}
+        self.reorders: set[tuple[str, str]] = set()          # (page, list) of which an option changed the item order
+        for t, seen in _replayed_steps(run, paths):
+            end = run.states.get(t.to_fp)
+            heading = next((text for kind, text in seen.get("after") or [] if kind == "heading"), "")
+            if end and heading and seen.get("url_before") != seen.get("url_after"):
+                headings.setdefault(end.url_pattern, heading)
+            if draft_text.is_select(t) and observed.order_words(seen) == "item order changed":
+                self.reorders.add(self.list_of(run, t))
+        titled: dict[str, set] = {}
+        for state in run.states.values():
+            titled.setdefault(state.title, set()).add(state.url_pattern)
+        self.names: dict[str, str] = {}
+        for state in run.states.values():
+            title = state.title if len(titled[state.title]) == 1 else ""
+            name = draft_text.page_name(state.url_pattern, headings.get(state.url_pattern, ""), title)
+            if name:
+                self.names[state.url_pattern] = name
+
+    @staticmethod
+    def list_of(run: RunResult, t) -> tuple[str, str]:
+        state = run.states.get(t.from_fp)
+        return (state.url_pattern if state else "", draft_text.list_name(t))
+
+    def page(self, run: RunResult, fp: str) -> str:
+        state = run.states.get(fp)
+        if not state:
+            return "unknown page"
+        return self.names.get(state.url_pattern) or human_page_label(state.url_pattern)
+
+    def opened(self, run: RunResult, fp: str) -> str:
+        """A name for the page a step opens, "" when its URL names it."""
+        state = run.states.get(fp)
+        return self.names.get(state.url_pattern, "") if state else ""
 
 
 def _empty_cart_control(run: RunResult, fp: str) -> str:
@@ -142,16 +185,16 @@ def _preconditions(run: RunResult, one: _One) -> list[str]:
     return lines
 
 
-def _structural(run: RunResult, split: FlowSplit) -> tuple[str, str]:
+def _structural(run: RunResult, split: FlowSplit, shown: _Shown) -> tuple[str, str]:
     end_state = run.states.get(split.flow.end_state_fp)
-    end_page = human_page_label(end_state.url_pattern) if end_state else "unknown page"
+    end_page = shown.page(run, split.flow.end_state_fp)
     check = f'Reaches "{end_page}" — {end_state.url_pattern}' if end_state else f'Reaches "{end_page}".'
     return end_page, check
 
 
-def _title_of(run: RunResult, one: _One) -> str:
+def _title_of(run: RunResult, one: _One, shown: _Shown) -> str:
     step = one.title_step
-    page = _page_of(run, step.from_fp)
+    page = shown.page(run, step.from_fp)
     words, preposition = draft_text.title_parts(step, page)
     if (words in draft_text.CHECKOUT_PHRASES and _empty_cart_control(run, one.split.remainder[0].from_fp)
             and not any(_ADDS.search(t.action_label) for t in one.split.prefix + one.split.remainder)):
@@ -167,33 +210,35 @@ def _sorts(t) -> bool:
     return draft_text.is_select(t) and "sort" in f"{draft_text.list_name(t)} {draft_text.meta(t).get('dataTest', '')}".lower()
 
 
-def _with_observed(case: DraftCase, one: _One, replayed: bool) -> None:
+def _with_observed(run: RunResult, case: DraftCase, one: _One, replayed: bool, shown: _Shown) -> None:
     if not replayed:
         return
     path = one.split.prefix + one.split.remainder
     if one.readings is None:
         case.observed = [NOT_REPLAYED] * len(one.split.remainder)
     else:
-        case.observed = observed.path_words(one.readings, [_sorts(t) for t in path])[len(one.split.prefix):]
+        sorting = [draft_text.is_select(t) and shown.list_of(run, t) in shown.reorders for t in path]
+        opened = [shown.opened(run, t.to_fp) for t in path]
+        case.observed = observed.path_words(one.readings, sorting, opened)[len(one.split.prefix):]
         case.required = {draft_text.field_words(n) for seen in one.readings for n in seen.get("required") or []}
         case.steps = [draft_text.step_text(t, seen.get("picture"))
                       for t, seen in zip(path, one.readings)][len(one.split.prefix):]
     if one.note:
-        case.notes.append(one.note[:1].upper() + one.note[1:] + ".")
+        case.notes.append(draft_text.replay_note(one.note))
 
 
-def _case(run: RunResult, members: list[_One]) -> DraftCase:
+def _case(run: RunResult, members: list[_One], shown: _Shown) -> DraftCase:
     """One draft for flows of one identity: the shortest recorded path (crawl order breaks a tie) is the one written."""
-    primary = min(members, key=lambda m: (len(m.split.remainder), m.readings is None))
+    primary = min(members, key=lambda m: (m.split.flow.stopped_at_depth, len(m.split.remainder), m.readings is None))
     others = [m for m in members if m is not primary]
     shared = 0
     paths = [[draft_text.short_name(t) for t in m.split.remainder] for m in members]
     while all(len(p) > shared + 1 and p[shared] == paths[0][shared] for p in paths):
         shared += 1
-    end_page, check = _structural(run, primary.split)
-    return DraftCase(
+    end_page, check = _structural(run, primary.split, shown)
+    case = DraftCase(
         key=primary.key,
-        title=_title_of(run, primary),
+        title=_title_of(run, primary, shown),
         identity=primary.identity,
         end_page=end_page,
         steps=[draft_text.step_text(t) for t in primary.split.remainder],
@@ -206,6 +251,9 @@ def _case(run: RunResult, members: list[_One]) -> DraftCase:
         other_paths=list(dict.fromkeys(_compact(m.split.remainder[shared:]) for m in others)),
         split=primary.split,
     )
+    if primary.split.flow.stopped_at_depth:
+        case.notes.append(f"The recorded flow {STOPS_AT_DEPTH}: nothing after the last step was explored.")
+    return case
 
 
 def _select_group(one: _One):
@@ -217,7 +265,7 @@ def _select_group(one: _One):
             tuple(t.action_norm_signature for t in one.split.remainder[:-1]))
 
 
-def _merge_variants(run: RunResult, cases: list[tuple[DraftCase, _One]]) -> list[DraftCase]:
+def _merge_variants(run: RunResult, cases: list[tuple[DraftCase, _One]], shown: _Shown) -> list[DraftCase]:
     groups: dict = {}
     for case, one in cases:
         group = _select_group(one)
@@ -229,15 +277,16 @@ def _merge_variants(run: RunResult, cases: list[tuple[DraftCase, _One]]) -> list
             merged.append(case)
             continue
         step = one.title_step
-        page = _page_of(run, step.from_fp)
+        page = shown.page(run, step.from_fp)
         sorts = _sorts(step)
+        reorders = shown.list_of(run, step) in shown.reorders
         case.title = (f"Sort the {draft_text.page_words(page)}" if sorts else
                       f'Choose an option in the "{draft_text.list_name(step)}" list on the {draft_text.page_words(page)}')
         case.steps = case.steps[:-1] + [f'In the list labelled "{draft_text.list_name(step)}", choose each option of '
                                         "the table below, one run per option"]
         case.variants = [Variant(option=draft_text.option_text(o.title_step),
                                  value=draft_text.meta(o.title_step).get("selectValue", ""), key=c.key,
-                                 order=observed.order_words(o.readings[-1]) if o.readings else "")
+                                 order=observed.order_words(o.readings[-1]) if reorders and o.readings else "")
                          for c, o in members]
         for other, _ in members[1:]:
             case.keys += other.keys
@@ -286,7 +335,7 @@ def _confirmed(run: RunResult, split: FlowSplit, entry: dict | None) -> tuple[Fl
             entry["observed"], note)
 
 
-def _stitched_cases(run: RunResult, prefix: list, doc: dict) -> list[DraftCase]:
+def _stitched_cases(run: RunResult, prefix: list, doc: dict, shown: _Shown) -> list[DraftCase]:
     """Drafts of the confirmed stitched paths: the same actions in the same order to the same page with the same item
     are one draft, written with the shortest path."""
     masker = getattr(run, "masker", None)
@@ -308,7 +357,7 @@ def _stitched_cases(run: RunResult, prefix: list, doc: dict) -> list[DraftCase]:
     cases = []
     for (_persona, deeds, _end, item), members in groups.items():
         primary = min(members, key=lambda m: len(m.split.remainder))
-        case = _case(run, [primary])
+        case = _case(run, [primary], shown)
         others = [m for m in members if m is not primary]
         case.keys += [m.key for m in others]
         case.flow_ids += [m.split.flow.id for m in others]
@@ -316,7 +365,7 @@ def _stitched_cases(run: RunResult, prefix: list, doc: dict) -> list[DraftCase]:
         case.title = "Buy an item" if _BUYS.search(deeds[-1]) else f"{case.title} with an item in the cart"
         case.notes.append(f'Composed from recorded steps and confirmed by replay on {str(doc.get("at", ""))[:10]}: '
                           f'"{item}" was seen on the way. Not compared with a TCMS export.')
-        _with_observed(case, primary, True)
+        _with_observed(run, case, primary, True, shown)
         cases.append(case)
     return cases
 
@@ -325,6 +374,7 @@ def build_drafts(splits: list[FlowSplit], run: RunResult, paths: dict | None = N
     """Drafts in the order of the first flow each one covers, stitched ones after them. `paths`: the run's
     `paths.json` (paths.load), None when nothing was replayed."""
     groups: dict = {}
+    shown = _Shown(run, paths)
     for s in splits:
         if not s.test_worthy:
             continue
@@ -336,13 +386,13 @@ def build_drafts(splits: list[FlowSplit], run: RunResult, paths: dict | None = N
             _One(split=split, identity=identity, key=key, title_step=_title_step(split), readings=readings, note=note))
     cases = []
     for members in groups.values():
-        case = _case(run, members)
+        case = _case(run, members, shown)
         primary = next(m for m in members if m.split is case.split)
-        _with_observed(case, primary, paths is not None)
+        _with_observed(run, case, primary, paths is not None, shown)
         cases.append((case, primary))
-    drafts = _merge_variants(run, cases)
+    drafts = _merge_variants(run, cases, shown)
     if paths is not None and splits:
-        drafts += _stitched_cases(run, splits[0].prefix, paths)
+        drafts += _stitched_cases(run, splits[0].prefix, paths, shown)
     _make_titles_unique(drafts)
     return drafts
 
@@ -390,9 +440,13 @@ def render_markdown(cases: list[DraftCase], run: RunResult, order_note: str = ""
                 lines.append(f"| {i} | {step} | _(fill in)_ |")
         lines.append("")
         if c.variants:
-            lines += ["| Option | Observed order of the items | Expected result |",
-                      "|--------|------------------------------|------------------|",
-                      *[f"| {v.option} | {v.order or NOT_RECORDED} | _(fill in)_ |" for v in c.variants], ""]
+            if any(v.order for v in c.variants):            # an option changed the order: say it for each
+                lines += ["| Option | Observed order of the items | Expected result |",
+                          "|--------|------------------------------|------------------|",
+                          *[f"| {v.option} | {v.order or NOT_RECORDED} | _(fill in)_ |" for v in c.variants], ""]
+            else:
+                lines += ["| Option | Expected result |", "|--------|------------------|",
+                          *[f"| {v.option} | _(fill in)_ |" for v in c.variants], ""]
         if c.notes:
             lines += [f"_{note}_" for note in c.notes] + [""]
         if c.other_paths:

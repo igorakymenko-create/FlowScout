@@ -12,6 +12,7 @@ from . import urlscrub
 from . import blast, build_info, codegen, embeddings, heat, project_state, redaction, rerun, state_rebase
 from . import paths as paths_module
 from .run_loading import load_run
+from .unreached import never_pressed
 from .change_detection import detect_changes
 from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
@@ -77,6 +78,12 @@ def _finish_run(run: RunResult, args) -> None:
               f"clicked, {len(left)} left untried"
               + (" (" + ", ".join(f"{reason} {n}" for reason, n in why.most_common()) + ")" if why else ""),
               file=sys.stderr)
+    found = never_pressed(run)
+    if found:
+        print(f"[flowscout] NEVER PRESSED because of a limit: {len(found)} submit or state-changing control(s)",
+              file=sys.stderr)
+        for e in found:
+            print(f"[flowscout]   {e['control']} on {e['page']} ({', '.join(e['limits'])})", file=sys.stderr)
     if getattr(run, "in_place", None):
         print(f"[flowscout] page already in place: {run.in_place.get('reused', 0)} time(s), "
               f"{run.in_place.get('steps_not_replayed', 0)} step(s) not replayed, "
