@@ -241,6 +241,36 @@
      "flows": 62
     }
    }
+  },
+  {
+   "crawl_hash": "b9093f622b952833978eefc6850a7668e43b9032a25798d7b69fe62ea4e40495",
+   "commit": "a251113",
+   "date": "2026-12-23",
+   "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
+   "site_health": "all three runs completed with exit code 0 and the sites answered before the runs. amfit's 10 new flows are the ones step 2g adds; its baseline was then rebased from this run (14 kept + 10 new = 24 identities, 0 dropped, 0 orphaned; old file kept beside it) and a second run showed 0 new, 0 changed, 0 missing. amfit: 86 flows (27 unique / 48 duplicate / 11 blocked), 28 states; shorter-path pass tried 24, 8 new states, 219 s; locale check 17 pages, 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (276, 345, 309, 415 ms).",
+   "projects": {
+    "the-internet": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 76,
+     "flows": 92
+    },
+    "saucedemo": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 21,
+     "flows": 115
+    },
+    "amfit": {
+     "new": 10,
+     "changed": 0,
+     "missing": 0,
+     "states": 28,
+     "flows": 86
+    }
+   }
   }
  ]
 }

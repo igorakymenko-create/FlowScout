@@ -11871,3 +11871,9 @@ Observed in this task's runs: shop, 5 controls sent such a request, 3 of them ra
 - **Submit priority:** only form submits are promoted, and only controls already known as state-changing when the page is ordered, so it would affect pages ordered after the first observation. "Empty Cart" would gain priority only if the browser reports it as a submit.
 - **"Never pressed" list:** no change within one run, since a control observed sending a request has by definition been pressed. It would matter only if the observation were kept between runs.
 - **Identities and baselines:** the set of state-changing actions is part of an identity, so reclassifying "Empty Cart" changes the identities of the flows through it. A baseline would need a rebase with its links carried over. This is the main cost.
+
+### Baselines after merging step 2g (2026-12-23)
+
+baselines rebased at merge commit a251113 (crawler b9093f622b95). Verification runs: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 10/0/0 (28, 86), the 10 being the flows step 2g adds. Rebased amfit only (14 kept + 10 new = 24 identities, 0 dropped, 0 orphaned, the old file kept beside it); a second run: 0/0/0.
+
+**Main-crawl re-expansion: closed (2026-12-23).** The 8 new amfit states behind pages at `max_depth` are one article template (`/en/blog/<slug>` with "Back to Blog" and a workout button), so expanding them in the main crawl would add no new kind of page. Not planned.
