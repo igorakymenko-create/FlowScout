@@ -11809,3 +11809,7 @@ One run, on a copy of the config outside the repository, `--no-state`, everythin
 - **"Place Order" was not pressed: the prediction was wrong.** This walk first reached the filled cart by five steps; a four-step route (flow 14) was found later, and a page is expanded only where it was first found. So at depth 5 it happened exactly as at depth 4, one step lower. There is still no purchase draft, and the stitching rule is still unexercised.
 - "Never pressed because of a limit" named one control, "Place Order"; the two advertisement links are gone from it.
 - `paths`: 21 flows replayed, 14 as recorded, 1 shortened, 6 failed (recommendations that differ on each load). `codegen`: 21 drafts; no raw replay error, no raw "kept as the page had them" label and no doubled "page" in them.
+
+### orangehrm repeated (2026-12-22, code ed0d125, crawler 704d09cef930, `--state-readonly`, `projects/` byte-identical after)
+
+The site answered quickly and the login went through: 9 states, 15 flows (4 unique / 11 blocked). **Still no result** for the baseline: 16 of 22 steps never settled (13 could not be read) and 5 steps failed. Reported by the comparison: 1 new, 4 changed, 2 not reached (`max_depth`), 0 missing. The changed ones end at dashboard widgets of the shared demo ("(1) Pending Self Review", "(1) Candidate to Interview"); whether any difference comes from this branch is not established.
