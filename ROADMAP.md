@@ -11704,3 +11704,43 @@ The demo now lives in `D:\Games\Mod\FlowScout-demo-shop\` (its `README.md` has t
 - **Not done:** the containers still mount the old temporary paths. Recreating them from the new folder removes the original containers, so it waits for a go-ahead.
 
 **Correction to the 2e shop result:** "Place Order" was not cut by breadth alone. The `/cart` page that holds it is three steps deep, which is `max_depth` 3, so nothing on it was going to be clicked at any breadth, and `limits.second_pass` skips such a page ("depth: the page is at max_depth").
+
+## Step 2f: flows stopped at the depth limit, submit priority, readability (design approved with changes, 2026-12-22)
+
+Branch `step2f-stopped-flows`, which starts with the commits of `step2e-second-site`.
+
+**Demo containers recreated** from `D:\Games\Mod\FlowScout-demo-shop` as project `flowscout-demo` (own network). The 25 old containers are renamed `old-<name>` and kept, with their volumes; `tempo-run-store` is untouched. Nothing was removed. The new `tempo`, started alone on the copied store: `check_store.py` "store OK: the known window counts as recorded". `checkout` came up at 550 % CPU (seen before) and was restarted.
+
+### Scope, as approved
+
+1. A flow cut by `max_depth` whose every step passed reaches codegen, gap, paths and `state.json` (marked), labelled "stops at the crawler's depth limit". Status stays `blocked`. An ordinary flow of the same identity stays the representative.
+2. Shop config: `second_pass` on, `max_depth` 4, `max_flows` raised until the crawl ends on its own.
+3. With `allow_mutating`, up to two state-changing submit buttons per page that breadth would cut take the place of the last kept others (effective `button.type`, inside a real form). Decisions made while coding will be listed below. Never-pressed submit or state-changing controls are named at the top of the report and in the console, with page and limit.
+4. Item order is reported for a list only if one of its replayed options changed it.
+5. Display text only: a page whose URL segment is an id is named by heading or title; no link called "/"; unseen announcements are not messages. Identities, fingerprints and stored labels unchanged, with a test.
+
+**Open, not in this step:** a list without an accessible name is called "drop-down" (the shop's quantity list); recommendations that change on every load fill "appeared / went".
+
+### Predictions, before code
+
+Item 1, computed offline on the latest saved run of each site with the current code's identities:
+
+| Site (run) | Blocked, all `max_depth`, every step ok | Identities | New drafts | "new" at the next comparison |
+|---|---|---|---|---|
+| amfit | 11 of 62 | 13 to 14 | 0 | 1 |
+| the-internet | 1 of 92 | 77 to 78 | 0 | 1 |
+| saucedemo | 0 of 115 | 38 to 38 | 0 | 0 |
+| orangehrm (2026-12-15) | 9 of 15 | 4 to 9 | 0 | 2 (3 of the 5 are already in the baseline) |
+| demo shop (2e run) | 4 of 23 | 10 to 12 | 1 (Add To Cart) | baseline is old, not compared |
+
+No recorded baseline flow gets another representative.
+
+Item 3, recomputed with the effective button type (on saved runs a `<button>` in a form with no `type` is taken as submit): only the demo shop changes, on one page, the filled cart, where both "Continue Shopping" and "Place Order" qualify. saucedemo: none (its cut buttons are in no form). amfit, the-internet, orangehrm: `allow_mutating` is off.
+
+Shop run (depth 4, second pass, `max_flows` as needed):
+
+- The walk itself presses "Place Order": the filled cart is three steps deep, below `max_depth` 4, and item 3 keeps the button. **So the stitching rule stays untested on this site**, and 0 stitched paths are proposed or all are unnecessary.
+- The flow through "Place Order" is four steps and ends at the depth limit, so only item 1 lets it get a draft.
+- `max_states` 30 may be reached as well as `max_flows`; if so it is raised too and said. Guess: 15 to 40 states, 60 to 250 flows, 5 to 30 minutes.
+- Unsure: whether `paths` can confirm the purchase. The confirmation page's address may carry an order id, which would differ on replay.
+- Drafts name product pages by product name; no link "/"; no "Otel Demo - Product" message; the quantity table has no order column.
