@@ -11787,3 +11787,17 @@ Rebase dry-runs, nothing written, waiting for Igor: amfit 13 kept + 1 new; the-i
 - A form sent with fields kept as the page had them keeps its raw label in the draft title and step ("... (1 field kept as the page had them)").
 - A step that opens the start page reads "Opens the Start page page".
 - A draft note can carry a raw Playwright error from `paths`.
+
+
+### Reader-facing fixes before push (2026-12-22, commit b12865d)
+
+The last three "found, open" lines above are fixed: a form left as the page filled it is worded by its button, the start page is "the Start page", and a replay error in a draft note is a sentence. "Never pressed because of a limit" now holds only submits and state-changing controls of the app itself; links that navigate (the two advertisement links) stay in the skipped list. The cost: a GET link that changes state is no longer named at the top either. 15 mutations of the new branches, all caught (one after adding a test). Full suite in the hook: 2242 passed.
+
+### Predictions: shop at `max_depth` 5 (before the run)
+
+One run, on a copy of the config outside the repository, `--no-state`, everything else as committed.
+
+- The walk reaches the filled cart in at most four steps, expands it, and the submit priority makes it press "Place Order". The stitching rule then stays untested.
+- The flow through "Place Order" ends at the depth limit and gets a draft.
+- 15 to 50 states, 60 to 200 flows, 8 to 30 minutes. `max_states` 30 or `max_flows` 200 may be reached; if so it is reported, not raised and re-run.
+- Unsure: whether `paths` confirms the purchase (the confirmation page may carry an order id that differs on replay), and whether a random recommendation breaks the route first.
