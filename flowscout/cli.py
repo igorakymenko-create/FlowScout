@@ -10,7 +10,9 @@ from pathlib import Path
 from . import locales as locales_module
 from . import urlscrub
 from . import blast, build_info, codegen, embeddings, heat, project_state, redaction, rerun, state_rebase
+from . import paths as paths_module
 from .run_loading import load_run
+from .unreached import never_pressed
 from .change_detection import detect_changes
 from .crawler import crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
@@ -76,6 +78,17 @@ def _finish_run(run: RunResult, args) -> None:
               f"clicked, {len(left)} left untried"
               + (" (" + ", ".join(f"{reason} {n}" for reason, n in why.most_common()) + ")" if why else ""),
               file=sys.stderr)
+        shorter = run.second_pass.get("shorter")
+        if shorter:
+            print(f"[flowscout] second pass, pages at max_depth: {shorter['tried']} control(s) clicked by a shorter "
+                  f"path, {shorter['elsewhere']} not pressed because the path led to another page state, "
+                  f"{shorter['new_states']} new state(s), {shorter['ms'] / 1000:.0f} s", file=sys.stderr)
+    found = never_pressed(run)
+    if found:
+        print(f"[flowscout] NEVER PRESSED because of a limit: {len(found)} submit or state-changing control(s)",
+              file=sys.stderr)
+        for e in found:
+            print(f"[flowscout]   {e['control']} on {e['page']} ({', '.join(e['limits'])})", file=sys.stderr)
     if getattr(run, "in_place", None):
         print(f"[flowscout] page already in place: {run.in_place.get('reused', 0)} time(s), "
               f"{run.in_place.get('steps_not_replayed', 0)} step(s) not replayed, "
@@ -675,7 +688,12 @@ def cmd_codegen(args) -> None:
         run, args.tcms, args.threshold, approved_only=args.approved_only)
     print(f"[flowscout] codegen: {note}", file=sys.stderr)
     order = getattr(args, "order", "heat")
-    summary = codegen.generate(run, flows, Path(args.out), id_prefix=args.id_prefix, order=order)
+    replayed, why = paths_module.load(run, args.run)
+    if replayed is None:
+        print(f"[flowscout] codegen: paths not confirmed, the recorded ones are written: {why}", file=sys.stderr)
+    elif args.approved_only:
+        replayed["stitched"] = []                    # nobody has approved a composed path
+    summary = codegen.generate(run, flows, Path(args.out), order=order, paths=replayed)
     if summary["order"]:
         print(f"[flowscout] codegen: {heat.summary_text(summary['order'])}", file=sys.stderr)
         for w in summary["order"]["warnings"]:
@@ -687,8 +705,34 @@ def cmd_codegen(args) -> None:
           f"({summary['not_worthy']} filtered as shared-step-only/no state change), "
           f"{summary['shared_prefix_steps']}-step shared prologue, "
           f"{summary['fragile_tests']} generated test(s) have a fragile (text-based) locator", file=sys.stderr)
-    print(f"[flowscout] wrote {args.out}/drafts.md, {args.out}/drafts.csv, "
+    print(f"[flowscout] wrote {args.out}/drafts.md, "
           f"{args.out}/test_flowscout_drafts.py", file=sys.stderr)
+
+
+def cmd_paths(args) -> None:
+    """Shorten and stitch the recorded paths and confirm each by replaying it on the live app. Only steps the crawl
+    itself took are replayed. Writes `paths.json` into the run; `codegen` reads it."""
+    try:
+        run = load_run(args.run, config_path=args.config, require="paths")
+    except redaction.MissingValues as exc:
+        print(f"[flowscout] {exc}", file=sys.stderr)
+        sys.exit(2)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"[flowscout] paths: cannot read {args.run}/flows.json: {exc!r}", file=sys.stderr)
+        sys.exit(2)
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            doc = paths_module.build(run, paths_module.real_runner(run, browser),
+                                     progress=lambda text: print(f"[flowscout] paths: {text}", file=sys.stderr))
+        finally:
+            browser.close()
+    written = paths_module.write(run, args.run, doc)
+    for line in paths_module.summary_lines(doc):
+        print(f"[flowscout] paths: {redaction.shown(line)}", file=sys.stderr)
+    print(f"[flowscout] wrote {written}", file=sys.stderr)
 
 
 def cmd_serve(args) -> None:
@@ -929,15 +973,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_codegen = sub.add_parser(
         "codegen", help="generate test-case drafts + pytest-playwright specs from a completed crawl")
     p_codegen.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
-    p_codegen.add_argument("--out", required=True, help="output directory for drafts.md / drafts.csv / test file")
+    p_codegen.add_argument("--out", required=True, help="output directory for drafts.md / test file")
     p_codegen.add_argument("--tcms", help="TCMS CSV export -- default filter is gap flows only when given")
     p_codegen.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="gap-analysis threshold")
     p_codegen.add_argument("--approved-only", action="store_true",
                             help="only flows explicitly approved via 'flowscout confirm --approve'")
-    p_codegen.add_argument("--id-prefix", default="TC-DRAFT", help="prefix for generated draft ids")
     p_codegen.add_argument("--order", choices=("heat", "crawl"), default="heat",
                      help="order of the drafts (numbers stay crawl-order): by production traffic when the run has it (default), or in crawl order")
     p_codegen.set_defaults(func=cmd_codegen)
+
+    p_paths = sub.add_parser(
+        "paths", help="shorten and stitch a run's paths and confirm them by replaying on the live app (for codegen)")
+    p_paths.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
+    p_paths.add_argument("--config", default="", help="the run's config, when flows.json does not say where it is")
+    p_paths.set_defaults(func=cmd_paths)
 
     p_serve = sub.add_parser("serve", help="start the local operator UI")
     p_serve.add_argument("--host", default="127.0.0.1")

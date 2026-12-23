@@ -326,6 +326,19 @@ class Flow:
     def action_sequence(self) -> list[str]:
         return [t.action_norm_signature for t in self.transitions]
 
+    @property
+    def by_shorter_path(self) -> bool:
+        """Added after the walk by a route the walk did not take. Where one of several flows is chosen to stand for
+        them, such a flow yields to every other one, so adding it changes none of the choices made without it."""
+        return self.origin_note == SHORTER_ROUTE_NOTE
+
+    @property
+    def stopped_at_depth(self) -> bool:
+        """BLOCKED only because max_depth ended the walk here: every step passed. Such a flow is a test candidate
+        like a unique one (RunResult.testable_flows), labelled STOPS_AT_DEPTH; a flow with a failed step is not."""
+        return (self.status == FlowStatus.BLOCKED and self.dedup_reason.startswith(DEPTH_STOP)
+                and bool(self.transitions) and all(t.outcome in ("ok", "revisit") for t in self.transitions))
+
 
 # The two limits that cut a walk by how far it got, not by what it was asked to cover (max_depth, breadth and
 # the excursion caps are scope). What the crawler writes when one of them stops it: budget_stops() reads it
@@ -333,6 +346,11 @@ class Flow:
 MAX_FLOWS_STOP = "Crawl stopped early: max_flows limit"
 MAX_STATES_SKIP = "max_states limit reached"
 INCOMPLETE_RUN = "incomplete run — missing flows were not checked"
+MAX_FLOWS_SKIP = "max_flows limit reached"        # a control still queued when max_flows ended the walk
+DEPTH_STOP = "Truncated: max_depth limit reached"   # the start of the reason of a flow max_depth cut
+STOPS_AT_DEPTH = "stops at the crawler's depth limit"
+# Flow.origin_note of the second pass's clicks on pages at max_depth
+SHORTER_ROUTE_NOTE = "second pass: reached by a shorter path than the page was first found by, tried once"
 
 
 @dataclass
@@ -367,6 +385,7 @@ class RunResult:
     # the normalized signatures clicked, of the persona being walked.
     cut_controls: dict = field(default_factory=dict)
     tried_signatures: set = field(default_factory=set)
+    depth_controls: dict = field(default_factory=dict)      # state -> controls max_depth kept the walk from
     started_at: str = ""
     finished_at: str = ""
     semantic_dedup_status: str = "not run"
@@ -524,6 +543,17 @@ class RunResult:
         for c in d.get("checkpoints", []):
             run.checkpoints.append(Checkpoint(**c))
         return run
+
+    def testable_flows(self) -> list[Flow]:
+        """The unique flows, then those that only stopped at the depth limit and whose action sequence (of that
+        persona) no earlier one of either has. What codegen, gap, paths and the project state work on."""
+        unique = [f for f in self.flows if f.status == FlowStatus.UNIQUE]
+        taken = {(f.persona, tuple(f.action_sequence())) for f in unique}
+        for f in self.flows:
+            if f.stopped_at_depth and (f.persona, tuple(f.action_sequence())) not in taken:
+                taken.add((f.persona, tuple(f.action_sequence())))
+                unique.append(f)
+        return sorted(unique, key=lambda f: f.id)
 
     def budget_stops(self) -> list[str]:
         """Which of max_flows / max_states cut this run, [] when the walk ended on its own."""

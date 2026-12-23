@@ -2,10 +2,11 @@
   "project": "otel-demo-shop",
   "start_url": "http://localhost:8080/",
   "limits": {
-    "max_depth": 3,
+    "max_depth": 4,
     "max_breadth_per_state": 6,
     "max_states": 30,
-    "max_flows": 40,
+    "max_flows": 200,
+    "second_pass": true,
     "api_wait_ms": 15000
   },
   "collapse_link_clusters": true,

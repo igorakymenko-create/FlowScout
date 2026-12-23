@@ -11442,6 +11442,436 @@ The reviewer accepted the revised 2b and said "continue with 2a". The questions 
 
 **For the post-merge rule:** `routes.py`, `keys.py`, `heat.py`, `traffic_sessions.py` are crawler side, so the crawl hash moves and one `--state-readonly` run per project is due, although no crawl step changed.
 
+### Post-merge: baselines checked, no rebase, at merge commit 8f08e0b (PR #44, step 2a; 2026-12-21)
+
+`python -m flowscout.build_info --check` from `main`: crawl hash `96b893763871` differs from the three verified ones, as expected (`routes.py`, `keys.py`, `heat.py`, `traffic_sessions.py` are crawler side). Prediction written before the runs: 0 new / 0 changed / 0 missing for the-internet, saucedemo and amfit (2a moved the route builder and added keys; no crawl step changed); `projects/` byte-identical; `last_built_by` untouched; the build note "an older record, compared by the whole code". Three `--state-readonly` runs from a clean worktree at `8f08e0b`, byte copy of `projects/` first. Result against the prediction: **0/0/0 on all three as predicted** (the-internet 76 states, 92 flows; saucedemo 21 states, 115 flows; amfit 20 states, 63 flows); `projects/` byte-identical (`diff -rq`); the build note appeared. The amfit config and `.env.local` were copied into the worktree unread and deleted before the worktree was removed.
+
+**Two things on amfit that were not as in the four earlier runs (`21b1b40`, `01024a2`, `7e715ab`: 62 flows, no second press), written here and not smoothed over; the run was not repeated (the rule: a run that shows a difference is investigated, not re-run).**
+1. **63 flows instead of 62.** One more duplicate flow, `Open "Build workout"` (35 duplicates instead of 34). The 17 unique flows, their 13 identities and the 20 states are identical to the `7e715ab` run (compared from the two runs' `flows.json`), so change detection saw nothing (0/0/0). The crawl steps did not change between `7e715ab` and `8f08e0b` (2a only moved the route builder, which runs after the crawl, and added keys), so a code cause is not indicated, but a single run cannot establish the cause: a live site that answers a little differently, or a timing effect, are the candidates. If it shows again, it is a thing to investigate (what the extra flow's path is, and whether a page was not ready at that moment).
+2. **One locale switcher click needed a second press** (the first time in these checks): `https://amfit.net/en` to ru, first press 227 ms after the page started loading, second at 962 ms, the URL changed 296 ms after the second press; the others needed none (`click_ms` 323, 335, 286); the check itself: 9 pages x other locales, 4 switcher clicks, 0 failed, 0 warnings. The crawler printed its own WARNING for it, as it is built to. It is the behaviour the second-press logic exists for (a visitor who clicks early sees the same), not a failure; if the 227 ms is a slow page on that day or a change of the crawler's timing is not known from one run.
+
+Fourth entry added to `verified_builds.json` (with these two facts in its `site_health`); `--check` says "verified for the-internet, saucedemo, amfit".
+
+### Step 2b done: drafts named by the flow key, no numbers (2026-12-21, branch `step2b-draft-keys`)
+
+Built as the revised 2b says; the reviewer's decisions are the spec (no References logic, `gap_analysis` and `tcms.py` unchanged, `FlowScout flow` informational and never read back).
+
+**What changed.**
+- `testcase_draft.DraftCase` has `key` (from `keys.flow_key`) instead of `draft_id`; `build_drafts` no longer numbers. `drafts.md`: `## <title>`, then `**Flow key:** <key>` and how to pin by its identity part. The "draft numbers are crawl-order numbers" sentence in the order note is gone.
+- `drafts.csv`: columns `title, steps, FlowScout flow` (+ `prod_count, prod_rank` with heat); no id column.
+- `playwright_codegen.pytest_name(key, title)`: `test_<identity>_<suffix>_<slug of the title, at most 40 characters, "flow" if nothing is left>`; `codegen.generate` adds `_2`, `_3` if a name ever repeats (the key is unique, so this is a safety net). The docstring names the key.
+- `--id-prefix` is removed from `codegen` (argparse now rejects it: a script that passed it breaks, as the design said) and from `generate`, `build_drafts`, `render_pytest`.
+- The old numbering disagreement between `drafts.md`/CSV and the pytest file (found in step 1) is gone with the numbers; the test that pinned it is replaced by one that checks the same key in the Markdown and the pytest file.
+- Step 1 heat ordering is unchanged. `gap_analysis.py` and `tcms.py` are untouched; a test shows a CSV with the key column reads back exactly as one without it, and an old `id,title,steps` CSV reads as before.
+
+**Goldens changed on purpose:** `tests/golden/step1/drafts.md.golden`, `drafts.csv.golden`, `test_flowscout_drafts.py.golden` were regenerated from the new code (they pinned `TC-DRAFT-N`); `gap_section.html.golden` is untouched. `tests/test_heat_order.py` expectations were rewritten from ids to titles and keys.
+
+**Tests:** `tests/test_draft_keys.py`, 13. Mutants tried, 14, all killed: id column written again, CSV key = identity only, `TC-DRAFT` back in the heading, Markdown key = identity only, a renamed CSV column, pytest name from the title only, without the suffix, empty slug fallback gone, slug not cut, key missing from the docstring, the repeated-name guard removed, the guard's result not used, `--id-prefix` accepted again, the key column read by the TCMS loader.
+
+**For the post-merge rule:** `cli.py` is crawler side, so the crawl hash will move at the merge although no crawl step changed; one `--state-readonly` run per project is due and a fifth `verified_builds.json` entry.
+
+### Post-merge: baselines checked, no rebase, at merge commit 3f8a845 (PR #45, step 2b; 2026-12-21)
+
+`python -m flowscout.build_info --check` from `main`: crawl hash `1677d740539c` differs from the four verified ones, as expected (`cli.py` is crawler side and 2b changed `codegen`'s command line; no crawl step changed). One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (`diff -rq` before and after: identical). Results: **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **amfit** 0/0/0 (20 states, **62 flows** again: the 63 of the previous check did not repeat, the extra duplicate `Open "Build workout"` was not seen; cause still not established), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, **no second press** (click_ms 303, 270, 292, 358). All sites healthy, all exits 0. The build note read "an older record, compared by the whole code". The amfit config and `.env.local` were copied unread into the worktree and deleted with it.
+
+Fifth entry added to `verified_builds.json`; `--check` says "verified for the-internet, saucedemo, amfit". A baseline's `last_built_by` is untouched.
+## Drafts that a tester can use: design (2026-12-21, from Igor's review of the saucedemo drafts; design only, no code)
+
+Igor reviewed `drafts.md`, `drafts.csv` and the pytest file of the saucedemo run (51 unique flows, 39 drafts) and found them not usable as test cases. This goes before "TCMS matching without an external service". Facts below were read from that run (`flows.json`, 21 states, 115 flows) with the current code; paths marked "proposed" were computed on the recorded graph and **not yet replayed**.
+
+### 1. `drafts.csv` goes. Does anything read it?
+Nothing in FlowScout reads it. `codegen` writes it (`testcase_draft.render_csv`, `CSV_KEY_COLUMN`), the CLI prints its name, `README.md` mentions it, and the tests pin it (`tests/test_heat_order.py`, `tests/golden/step1/drafts.csv.golden`, `tests/test_draft_keys.py`). No other module, the web UI or the report opens it; `tcms.load_tcms_csv` would read it only if a person passed it as `--tcms`, which has no purpose. So it is removed with the `prod_count`/`prod_rank` columns it carried (the production line stays in `drafts.md` and as a comment in the pytest file). A TCMS export comes later, written against a real import template (a ROADMAP item, to open when a template is in hand).
+
+### 2. Why no draft buys an item to the end (facts)
+- The two flows that reach "Finish" (#10, #7, ...) walk 9 steps with an **empty cart** (`Open "Cart, empty"`). The flow that has an item (#45: add, All Items, details, `Open "1"`, `Checkout`) has **10 transitions: exactly `max_depth: 10`**, and its last step (`Checkout`) is recorded `revisit`: it lands on `checkout-step-one`, a state an earlier flow already expanded, so the crawl does not go on from it. Both limits bite at the same step: the depth cap, and "an already expanded state is not expanded again".
+- Why 10 steps for something that takes 5: the crawl is a DFS that takes a page's controls in page order and only the first `max_breadth_per_state: 10` of them (225 candidates were skipped for breadth). On the inventory page the first control is `Open Menu`, so 34 of 39 flows begin `Open Menu -> Dynamic Catalog -> ...`; the product's `Add to cart` is reached after a detour (Backpack page, `Open Menu`, `Add to cart`, `All Items`, details again, `Open "1"`).
+- Deduplication is not the cause: the 64 duplicates are convergence on an earlier flow (36) and same action sequence (the rest); no "buy" flow was merged away, none was ever walked.
+- The graph already holds everything needed: 115 recorded edges, and a path **Login, details of the Backpack, Add to cart, Open "1", Checkout, Continue, Finish** (7 steps) exists in them: the first four steps are flow #44's, the last three are flow #10's, joined at the states `cart (with an item)` and `checkout-step-one`. Nobody ever walked it, so no draft shows it.
+
+**Proposal: continue a flow along known edges, and replay it before writing it.** After the crawl, for every unique flow F that makes a state-changing step and ends in a state E, take the known edges that leave E (and the states they reach) up to the sinks, join F's path with each distinct continuation (one per distinct end page, capped), and **replay the joined path from the start in a fresh context with the same config and credentials**. Only a path whose every step ran, and whose last page equals the continuation's recorded page, becomes a flow, marked "composed from known steps, confirmed by replay on <date>". A path that fails to replay is not written and is listed in the run's notes with the step that failed. It uses only edges the crawl itself executed (no new kind of click), so `allow_mutating` is respected as before. No change to the crawl, to identity or to a baseline.
+
+### 3. Shortest known path, written only when replayed
+Same machinery, applied to every draft: BFS over the recorded edges (`ok`/`revisit`, all 115 flows, duplicates included) from the start to the state where the draft's last state-changing step is taken, then that step. Measured on the run: `checkout-complete` is 5 steps (Login, `Open "Cart, empty"`, `Checkout`, `Continue`, `Finish`), not 9; the cart with an item is 4 (Login, details, `Add to cart`, `Open "1"`), not 8. **Confirmation rule:** the shortened path is replayed in a fresh context; it is accepted if every step runs and the last step's page and observed change (what appeared or went, ignoring the menu) equal the original's; otherwise the original path is kept and the draft says so in one line. (A strict "same end fingerprint" rule would reject nearly all of them: the original ends with the menu open.)
+Where it runs: a new command, `flowscout paths --config C --run DIR` (live site, like `rerun`; it reuses the replay of `crawler._run_path`/`rerun`), writing the confirmed paths and the observations into the run next to `production_heat`. **`codegen` stays offline**: with no confirmed paths in the run it writes the original paths and says "paths not confirmed". Cost: one replay per distinct draft path (a few seconds each; 32 on this run).
+
+### 4. One draft per identity
+39 drafts are 32 identities (measured: four groups, 2 + 4 + 2 + 3 drafts: e.g. `Add to cart -> Remove` reached by four different paths). One draft per identity; its path is the shortest confirmed one (else the shortest recorded); under it one line: `Other paths to the same result (3): <compact path> | <compact path> | <compact path>` (the steps after the shared start, short labels). The flow keys of the merged flows are listed in the pytest file's docstring so nothing is lost. The identity is what `gap` and `confirm` use, so nothing there changes.
+
+### 5. Titles: unique, in plain words, what and where
+Rule, deterministic, no AI: `<action in plain words> <preposition> the <page> page`, taken from the last state-changing or choice step. A small table of common control verbs (add, remove, delete, check out, finish, sort, search, log in, ...; English labels) gives the plain wording and the preposition (`Add an item to the cart`, `Remove an item from the Cart page`); a control the table does not know keeps its own label in quotes (`Click "Generate PDF order" on the Checkout complete page`). The page is the page where that step is taken (`human_page_label`). A sort `<select>` is recognised by its group name (`product-sort-container`) and reads `Sort the Inventory page by "Price (low to high)"`. If two titles still collide, the second adds `, after "<an earlier state-changing step>"`, then `(variant N)`: no two titles in a file are equal (a test). **Limit, said plainly:** the vocabulary is English; labels in Ukrainian or Russian fall back to the quoted label. An opt-in naming by the user's own AI key is possible later and is not proposed here.
+
+### 6. "Observed" next to "Expected"
+A third column per step, **Observed during the crawl**, from facts only: the page opened (or "stays on <page>"), the controls that appeared and went (named, at most three each and "+n more"), the response status when it is not 200, a dialog, a new tab, an outcome of `no-effect`/`rejected`. `Expected result` stays `_(fill in)_` for the tester and the two are never merged or worded alike; the table header says "Observed (what the crawler saw; not a check)".
+**A finding that decides where it comes from:** the stored states cannot be trusted for every path. A state is keyed by the page's structure, not by the cart's contents, so `checkout-step-one` reached with an item in the cart is the same state as with an empty one, and its stored controls say `Cart, empty` (the first visit's snapshot) where a live page would show the badge `1`. So Observed is **taken from the confirming replay (live)**, stored with the confirmed path; a draft whose path was not replayed shows "Observed: not recorded for this path" (or the stored diff marked "from the crawl, another visit") and never a guess. **Not observable today, and the draft says so instead of claiming it:** the order of the products after a sort (the state is identical before and after: same fingerprint, same controls), totals, messages' text. Recording the first few item labels of a list after a choice step would make the sort observable; it is a crawler change (moves the crawl hash, may ask for a baseline rebase) and is **not** in this proposal unless the reviewer wants it (question 4).
+
+### 7. Defects (each with its cause)
+- **Titles cut at "(" (`Select "Name`):** `testcase_draft._short_label` cuts the label at the first ` (` to drop a field dump, and the option text `Name (A to Z)` has one inside the quotes. Fix: build wording from structure (below), and in the old path cut only a trailing parenthetical after the closing quote.
+- **URL without its closing bracket (`...?id=%2A`):** `urlscrub._QUERY_IN_TEXT` takes `)` as part of a query value, so the `)` that closes `(url)` is eaten. Fix here: the structural line no longer puts a URL in brackets (`Reaches "Inventory item" — https://...`). The regex itself is a found defect (it also affects any text with `(url?x=y)`); it lives on the crawler side, so fixing it moves the crawl hash and asks for verification runs: filed, not folded into this change.
+- **Cart badge named `Open "1"`:** the link's visible text is the badge. The draft layer reads the step's `replay_meta` (tag, text, `ariaLabel`, `dataTest`) and, when the visible text is only digits and an aria-label or data-test exists, names the control by that (`the cart link (shows "1")`).
+- **`Cancel` described as `Fill form and submit`:** `actions.describe_action` calls any click inside a form that was filled "Fill form and submit". The replay descriptor has `type`: a `button` is `Fill in <fields> and click "Cancel"`, a `submit` is `... and submit with "Continue"`. Field names become words (`firstName` -> first name).
+The stored labels are **not** changed (they are in baselines, state records and identities); only the draft layer reads `replay_meta` and words the steps itself, in a new view-side module (to be added to `VIEW_MODULES` deliberately: a new module is crawler side by default and that test pins the set).
+
+### 8. The pytest file
+Built from the same objects: the same confirmed path, the same title (in the docstring, and the slug of the test name), the Observed lines as `# observed:` comments above each step, the other paths as one comment line. Locators are as today.
+
+### Three drafts, before and after (saucedemo; "after" paths are proposed, not yet replayed; Observed lines come from the recorded run, and the replay will replace them with live ones)
+Shared precondition in all: `Fill form and submit "Login"` (unchanged).
+
+**A. Remove an item from the cart page.** *Before* (flow #44; 9 steps; heading `Click "Add to cart" -> Click "Remove"`): Open Menu (hamburger menu) / Open "Dynamic Catalog" (sidebar menu) / Open "Sauce Labs Backpack" / Open Menu / Add to cart / Open "All Items" / Open "View details for Sauce Labs Backpack" / Open "1" / Click "Remove"; structural check `Reaches "Cart" (https://www.saucedemo.com/cart.html)`.
+*After:*
+> ## Remove an item from the Cart page
+> **Flow key:** `<same key>` · **Path:** shortest known, 4 steps (9 recorded) · replay: pending
+> | # | Step | Observed (what the crawler saw; not a check) | Expected result |
+> |---|------|------|------|
+> | 1 | Open "View details for Sauce Labs Backpack" | Opens the Inventory item page; the product list is replaced by "Back to products" | _(fill in)_ |
+> | 2 | Click "Add to cart" | Stays on the Inventory item page; "Add to cart" became "Remove"; the cart link changed from "Cart, empty" to "1" | _(fill in)_ |
+> | 3 | Open the cart (the link shows "1") | Opens the Cart page; "Sauce Labs Backpack", "Continue Shopping" and "Checkout" appeared | _(fill in)_ |
+> | 4 | Click "Remove" | Stays on the Cart page; "Sauce Labs Backpack" and "Remove" went; the cart link changed from "1" to "Cart, empty" | _(fill in)_ |
+> Other paths to the same result (3): via Open Menu, All Items, details | ... (one line)
+
+**B. Sort by price.** *Before* (flow #113; heading `Select "Price`, cut at the bracket; step `Select "Price (low to high)" in "product-sort-container"`; `Reaches "Inventory" (https://www.saucedemo.com/inventory.html)`). *After:*
+> ## Sort the Inventory page by "Price (low to high)"
+> | 1 | In the sort list "product sort" choose "Price (low to high)" | Stays on the Inventory page; no control appeared or went. **The order of the products is not recorded by the crawler**, so nothing is claimed about it | _(fill in)_ |
+(The four sort options are four identities and stay four drafts, each with its own title.)
+
+**C. Full purchase.** *Before:* **none exists.** The nearest, flow #10, is titled `Click "Checkout" -> Fill form and submit "Continue" -> Click "Finish"` and walks 9 steps through Open Menu, Dynamic Catalog, Lazy Load, Open Menu and `Open "Cart, empty"`: it checks out an **empty cart**; flow #45, the one with an item, stops at `checkout-step-one`. *After (new, composed from known steps, 7 steps, replay pending):*
+> ## Buy an item: add to cart, check out, finish
+> | 1 | Open "View details for Sauce Labs Backpack" | Opens the Inventory item page … | _(fill in)_ |
+> | 2 | Click "Add to cart" | "Add to cart" became "Remove"; the cart link changed from "Cart, empty" to "1" | _(fill in)_ |
+> | 3 | Open the cart (the link shows "1") | Opens the Cart page; "Checkout" appeared | _(fill in)_ |
+> | 4 | Click "Checkout" | Opens the Checkout step one page; "Cancel" and "Continue" appeared | _(fill in)_ |
+> | 5 | Fill in first name, last name, postal code and submit with "Continue" | Opens the Checkout step two page; "Finish" appeared | _(fill in)_ |
+> | 6 | Click "Finish" | Opens the Checkout complete page; "Back Home" and "Generate PDF order" appeared | _(fill in)_ |
+Honest note on step 4: the **stored** state of Checkout step one says "Cart, empty" appeared (the empty-cart visit's snapshot), which is wrong for this path; this is why Observed has to come from the replay and not from the stored states.
+
+### Order of work, tests, risks
+1. **2c, small:** remove `drafts.csv` (code, tests, goldens, README); the defects of section 7 in the draft layer; the structural line without brackets. 2. **2d, medium:** one draft per identity with the other-paths line; titles by the table; the pytest file follows. 3. **2e, large:** `flowscout paths` (shortest path, continuation, replay confirmation, live Observed) writing into the run; the drafts use it when present. Each its own branch from `main`, each after the previous one is merged.
+Tests per step: goldens of the three files from the real saucedemo run (regenerated on purpose and named in the PR); unique titles; no title cut at a bracket; the label fixes on fixtures taken from the saucedemo `replay_meta` (the badge, `Cancel`, a select option with brackets); a shortened path that fails to replay keeps the original (a fake replayer); an observed change is never printed in the Expected column; a mutant for each rule.
+Risks: (a) the confirmation needs the live site and the credentials, as `rerun` does; (b) a composed path that replays but means nothing to a tester (a continuation that is only browsing) is capped and counted as a draft only if it has a state-changing step; (c) titles for non-English labels fall back to quotes; (d) `flowscout paths` touches the site with state-changing clicks the crawl already made, which on a real project is a decision for the owner (`allow_mutating` in the config).
+
+*Questions for the reviewer.* (1) Observed taken only from the confirming replay (live), with "not recorded" when a path was not replayed: agreed? (2) Titles from a verb table with the quoted label as the fallback, English only: acceptable for now, or is the AI-named title (the user's own key, opt-in) wanted sooner? (3) Composed paths: one per distinct end page, capped (my proposal: 3 per flow), replay-confirmed: right scope, or should the buy scenario be a named, configured scenario instead of found automatically? (4) Record the item order after a sort in the crawler (crawler change, baselines may rebase) so a sort becomes observable: yes or leave it "not observable"? (5) The "other paths" line: compact step labels (my proposal) or only flow keys and step counts?
+
+### Reviewer's answers and additions to the design (2026-12-21)
+Answers: (1) Observed only from the confirming replay, otherwise "not recorded"; **a draft that keeps its original path is replayed too, so it also gets Observed.** (2) Verb table, English only; AI titles later, optional. (3) Stitching with replay, **at most 3 per flow; prefer paths that carry a state-changing step (an item in the cart) into an ending so far reached only without it.** A manual scenario can already be given through `handoff`; the purchase is found by FlowScout itself. (4) **No crawler change for sorting:** the replay compares the order of the list's items before and after the step and writes "item order changed" or "item order did not change" (a check to build in 2e; if the replay cannot read the list, "not recorded"). No baseline shift. (5) Compact step labels in the "other paths" line.
+
+**Added to 2e: the gap in the confirmation rule.** The design itself found that checkout with and without an item is one recorded state, so "the last page matches" proves nothing about the item. Therefore:
+- **a.** Shortening never drops or reorders a state-changing step (add, remove, submit, reset, a choice). Only navigation between them may be shortened. (BFS over the graph is restricted to navigation edges between the fixed state-changing steps of the original path, in their order.)
+- **b.** A stitched purchase is confirmed only if the item is **visibly there on the way during the live replay**: the cart badge or a cart row before checkout, and the item on the overview page. Otherwise it is rejected, with the reason written in the run's notes.
+- **c.** A test: a purchase path whose "Add to cart" silently did nothing (a fake page where the click changes nothing) must be rejected although it reaches "Checkout complete".
+- **d.** Titles name the precondition: the existing flow is `Complete checkout with an empty cart`, not a purchase; a purchase is named only when (b) held.
+A consequence for the earlier text: in "3. Shortest known path", the BFS example ("5 steps instead of 9") shortened only navigation (the menu detour), which is allowed; the rule above is what keeps `Add to cart` in any path that has it.
+
+**Order now.** 2c (below) on this branch from `main`, with this design as its commit before the code; no separate PR for the design. 2d and 2e wait for Igor's review of the three before/after drafts, which are pasted in full in the message to him, and for C the replayed version when it exists (it does not yet: nothing replays today). The TCMS matching design waits. No push without Igor's go-ahead.
+
+### Step 2c done: no `drafts.csv`, steps and titles worded from the element (2026-12-21, branch `step2c-draft-wording`)
+
+The small part of the design, built before Igor's review of the three before/after drafts (2d and 2e wait for it).
+- **`drafts.csv` removed** (`render_csv`, the column constant, the file, README, its golden and tests); `codegen` writes `drafts.md` and `test_flowscout_drafts.py`. Nothing read it (see the design, section 1). An output folder of an older version keeps its `drafts.csv`: `codegen` neither reads nor deletes it.
+- **`flowscout/draft_text.py` (new, view side, added to `VIEW_MODULES` on purpose: the pinned list in `tests/test_crawl_hash.py` was changed with it and says why):** `step_text` and `title_bit` word a step from `replay_meta` (tag, text, aria-label, input type) and give back the stored label when the shape is not recognised. Fixed: a title is no longer cut inside the quotes (`Select "Name (A to Z)"`), a cart badge is named by its accessible name (`Open "Cart, 1 items"`; only when the visible text is a bare number), a button that is not a submit control inside a filled form is "click" (`Fill in first name, last name, postal code, then click "Cancel"`) and a submit control is "submit with", field names are words. Stored labels, identities and baselines are untouched; nothing on the crawler side changed, so the crawl hash does not move.
+- **Structural line:** `Reaches "Inventory item" — <url>`, no brackets (the `urlscrub` regex that eats a closing `)` is a found defect on the crawler side, filed and not touched here).
+- The pytest file's `# Step n:` comments use the same words.
+- **Goldens changed on purpose:** `tests/golden/step1/drafts.md.golden` (the structural line), `drafts.csv.golden` deleted. The pytest golden is unchanged.
+- **Tests:** `tests/test_draft_text.py` (the descriptors are the real saucedemo ones). 16 mutants, all killed: aria rule off, the digit condition dropped, submit always/never, the old cut back, no camel-case split, menu kind lost, name not used in the title, fields condition dropped, the form wording reverted, brackets back in the structural line, the stored label back in steps, in the precondition and in the pytest comment, `drafts.csv` written again, `draft_text.py` out of `VIEW_MODULES`.
+- **Checked on the real saucedemo run** (`codegen --run`, no TCMS): the `Cancel` steps read "click", the cart badge reads `Cart, 1 items`, the URL line is closed. Titles are still the old style (`Click "Add to cart"` nine times): that is 2d.
+- **Own slip, recorded:** the first commit of the post-merge entry was made from a linked git worktree and the hook refused it: `tests/test_build_hash.py::test_a_copy_without_git_records_the_hash_and_an_unknown_commit` fails when `GIT_DIR` is set, and git sets it for hooks in a linked worktree (reproduced with `GIT_DIR=<worktree gitdir>`). A fragility of the test and of `build_info.git_commit`, not a product defect. Rule for me: commit from the main checkout, never from a worktree. Not fixed: dropping `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE` in `git_commit` is a crawler-side change (it moves the crawl hash), so it is filed for a task of its own. The same commit made from the main checkout passed (2081 tests).
+- **The 2c commit was refused twice by the hook on one test, not on 2c:** `tests/test_step_timing.py::test_a_replayed_step_is_counted_each_time_it_runs` (`assert (1 >= 2)`, 1764 passed before it, both times at the same place). Investigated before retrying: the test runs a real crawl of a page with a 500 ms click handler and counts how often the slow step was replayed, and it is **not only load-dependent**: run alone on an idle machine it failed 1 time in 6 (and passed 10 of 10 in a second series), the crawler and the test are untouched by 2c, and the full suite passed it in every earlier hook today (2081, 2068). So it is a timing flake of the crawler's replay-in-place path, whose rate was higher in these two full runs (16 min instead of 17: a faster machine may matter too). Not fixed here (a test of crawler timing is not part of this change); it belongs to the existing "load-dependent tests" item, with this new data point: a failure with no load at all. A commit that a flake refuses is retried unchanged and said so.
+
+### Post-merge: baselines checked, no rebase, at merge commit f043b1b (PR #46, step 2c; 2026-12-21)
+
+**Correction of the 2c entry above:** it says "nothing on the crawler side changed, so the crawl hash does not move". **That was wrong:** 2c changed `cli.py` (the printed paths and help text) and `build_info.py` (`VIEW_MODULES`), both crawler side. The crawl hash moved to `82cb178b02b1` and the three runs below were needed. No crawl step changed. One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (`diff -rq`: identical). **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **amfit** 0/0/0 (20 states, 62 flows), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, one click needed a second press (`/en/about` to ua, 300 then 1044 ms; the other three 327, 348, 383). All sites healthy, all exits 0. Sixth entry added to `verified_builds.json`; a baseline's `last_built_by` is untouched.
+
+**Open: view-only commands in `cli.py` keep moving the crawl hash.** 2c needed three live runs for a wording change. What it would take (no code now): move the view commands (`codegen`, `map`, `report`, `heat`'s printing) and their argument definitions out of `cli.py` into a module listed in `VIEW_MODULES` (for example `cli_views.py`), with `cli.py` keeping only a registration call and the crawler commands. The costs: the move itself is one crawl-hash change (one more round of runs); the guard test in `tests/test_crawl_hash.py` has to prove no decision module imports the new one; anything the view commands share with the crawler commands (config loading, run loading) stays in `cli.py`, so a change there still moves the hash, correctly. `build_info.py` itself would still move the hash when the list changes, which is rare and right.
+
+**Open, after 2d (small): re-check the "load-dependent tests" item.** It rests on a guess that was wrong for one test. Find the real cause of `test_page_in_place`, `test_step_effect` (slow answer) and `test_an_xhr_redirect...`, the same way, or write "cause unknown".
+### Fixed: the flaky `test_a_replayed_step_is_counted_each_time_it_runs` (2026-12-21, branch `fix-step-timing-flake`)
+
+**Cause: the test, not the product.** After the `Slow` click the button is still on the page, so the timing table holds two rows labelled `Click "Slow"`: the start page's (replayed, 3 runs) and the second page's (1 run). Rows are ordered slowest first and both take about 1.4 s, so which came first varied with milliseconds; the test took the first row with that label and failed with `assert (1 >= 2)` whenever it was the second page's. Measured: 2 of 8 crawls had that order. This explains the earlier data point (it failed with no load): it was never a load problem. **Fix:** the test picks the row by the start page's state. A new test reverses the rows and checks the same row is picked; it fails with the old selection. No sleep, no retry, no product change. **Stable:** `tests/test_step_timing.py` run 50 times in a row, 50 of 50 passed (10 tests each).
+
+### Step 2d done: one draft per identity, titles and preconditions (2026-12-21, branch `step2d-one-draft-per-identity`)
+
+View side only (the crawl hash stays `82cb178b02b1`; no live run is needed).
+- **One draft per identity:** the shortest recorded path is written (crawl order breaks a tie), the other paths are one compact line each after the start they share, and every flow key stays. Variants of one `<select>` on one page after the same steps are one draft with an option table and one parametrized pytest function (the keys are the parameter ids).
+- **Preconditions in every draft** (the separate shared-precondition section is gone): new session at the start URL; sign-in with credentials by config reference (`credentials.x`, `personas.<p>.credentials.x`), never values; "cart empty" only when a recorded cart control says so. **Test data:** field name and `any text` / `any valid postal code` / `any valid email address` / a reference.
+- **Titles** from a verb table plus the page. Equal titles are told apart by `, then "<later step>"`, else `, after "<earlier step>"`, else `(variant N)`. **Deviation from the design:** it had only "after" and "variant"; "then" was added because drafts that differ in what is done after the titled step would otherwise all be numbered.
+- **Names as on screen** (visible text first; a hidden label only when nothing is visible; a number badge by its data-test words). **Not done from the QA addition 3:** the noun is "button" / "link", not "product" / "cart icon": the record does not say what a thing is.
+- **Left for 2e (needs the replay):** whether a field is required; "Observed"; the order change for each sort option (now "not recorded"); shortest and stitched paths with the cart checks a–d.
+- **Goldens changed on purpose:** both files of `tests/golden/step1` (titles with the page, preconditions).
+- **Tests:** `tests/test_draft_cases.py` (new) and updates in the heat-order, draft-key and draft-text tests. 22 mutants, all caught; one ("no variant number") was caught by making the title loop never end, so its run was stopped by hand.
+- **On the real saucedemo run** (`codegen --run`, no TCMS): 39 worthy flows give 29 drafts, the pytest file compiles and collects 32 tests, neither file holds a credential value. Only three titles needed "(variant 2)".
+- **A hook refusal with an unknown cause:** `git cherry-pick --continue` of the flake fix (`0f52a69`) ran the hook and was refused once, 1 failed and 1096 passed. **The test's name is lost because I piped the output to `tail -3`.** `test_step_effect` with `test_page_in_place` (64 of 64) and `test_network_guard` (47 of 47) passed on their own, and the retry with a full log passed 2095. Cause unknown; it joins the re-check of the load-dependent tests. Hook runs are logged to a file from now on.
+- **The 2d commit was refused by the hook once:** `test_no_values.py::test_test_drafts_hold_no_value` (1169 passed before it). My own miss: I ran only the draft test files before committing. Its fixture has one flow, so the only step is shared and no draft exists; the removed "Shared precondition" section was the one thing that still printed it. The test now has flows that give a draft.
+- **Found by that test, older than 2d, fixed here:** a pytest function name was built from the title before masking, so a credential value shown in a label (`kim.private.login`) got into the name as `kim_private_login`, which the whole-file mask does not match. The title is now masked before the slug. Not covered: a value inside a `data-test` that is turned into words for a numeric badge.
+
+### Step 2d, review fix: no credential value in any output of `codegen`, and the hook keeps its log (2026-12-21)
+
+- **Masking is now one pass over what is written** (`codegen._written_form`, view side; the crawl hash does not move): every output file, and every title before a function name is cut from it. After the existing whole-word mask it also finds a value **respelled**: a slug, `data-test` words, camelCase (in the value or around it), an escaped selector or URL regex, another letter case. Tested for each place a name comes from (text, aria-label, title, alt, data-test, id, href). This closes the case the first 2d entry listed as not covered.
+- **Limits, as agreed earlier:** a short common value is still masked only where a URL or message is kept; a value glued into a word with no separator or camelCase hump is not found; without the config's values (`codegen` on a saved run whose config cannot be read) only what the crawl masked is masked. Where a locator held the value, the generated test holds the marker and will not find that element. The report and the map are not changed.
+- **Hook:** every run writes the whole pytest output to `.hook-logs/pytest-<time>-<pid>.log` (git-ignored, one file per run) and on a red run prints the failed test and the log path last. It still stops at the first failure (`-x`).
+
+### Post-merge: code hash unchanged at merge commit ba7bccf (PR #47, step 2d; 2026-12-21)
+
+`build_info --check` from `main`: crawl hash `82cb178b02b1`, verified for all three projects. No runs.
+
+### Step 2e, `flowscout paths`: rules fixed by the reviewer and predictions for saucedemo (2026-12-21, written before code)
+
+**Rules (replace "compare the last step" in the design).**
+1. Fixed in a shortened path: every state-changing or choice step, in order, and the **last step exactly as recorded** (it is often what is tested: "All Items" and "Back to products" are different links). Only the way to them may be shortened.
+2. A shortened path is confirmed when its replay matches the replay of the original on: the change at **every** state-changing step, the change at the last step, and the end page.
+3. Stitched paths with the same actions in the same order and the same ending are one draft ("Buy an item"), written with the shortest path; the others go under "Other paths". "The same action" here is the same words on the control (the two `Add to cart` buttons have different action signatures), and the two must be seen carrying the same item on the overview page, else they stay two drafts.
+
+**Predictions**, computed on the recorded graph of the after-merge saucedemo run (PR #46), not on the live site. 29 drafts today.
+- **Shorter path: 26 of 29 drafts, 83 recorded steps less** (with only the way shortened). The first prediction was 26 and 85: the count of drafts did not drop, two drafts lose one step of saving ("Add an item ... on the Inventory item page" 6 -> 4, not 3, because it ends in "All Items"; "Remove ... then All Items" 8 -> 5, not 4). Not shorter: the sort draft, "Add to cart" from the list (1 step), "Reset the app state" on the lazy load page (5).
+- Lengths, recorded -> shortened: 6->2, 7->3, 9->5 (two), 8->4 (three), 7->3, 6->2, 6->3, 9->4 (three), 6->4 (two), 7->5 (three), 8->5 (two), 8->6 (three), 4->2, 6->3, 5->3.
+- **Rejected in replay: 0** of the shortened paths and 0 of the stitched ones. Where I would look first if one is: paths that keep "Open Menu" before "Add to cart" (the recorded edge starts from the open menu), and the Lazy Load and Spinner endings (slow pages).
+- **Stitched: 2 paths, 1 draft.** View details -> Add to cart -> cart -> Checkout -> Continue -> Finish (6 steps, written; ties go to crawl order) and Add to cart on the list -> View details -> cart -> Checkout -> Continue -> Finish (6 steps, "Other paths"). 30 drafts in all.
+- **Sort:** "Name (A to Z)" (the default) "item order did not change"; the other three "item order changed".
+- **Required fields:** "not recorded" (I do not expect a `required` attribute on the checkout inputs).
+
+**Why the second stitched path detours through "View details": the edge was never recorded.** On the list page with an item in the cart (state `531263`) the cart link `Open "1"` is in the skipped list with `breadth limit exceeded` (`max_breadth_per_state: 10`); links present on every page are ranked last, and the second pass only tries controls clicked nowhere else, and this one was clicked from other pages. 2e uses recorded edges only, so that path stays 6 steps, though by hand it is 5.
+
+### Step 2e built and replayed once on saucedemo (2026-12-21, branch `step2e-flowscout-paths`)
+
+**Built.** `flowscout paths --run DIR` (`paths.py`, crawler side) shortens and stitches recorded paths, replays them with the crawl's own `_run_path` (a `watch_step` hook, off by default), and writes `paths.json` into the run; `codegen` reads it (`observed.py`, view side). **Deviation from the design:** a separate file, not a field of `flows.json`, so the recorded run is not rewritten. The crawl hash moves (`cli.py`, `crawler.py`, `paths.py`): verification runs after the merge. 23 tests in `tests/test_paths.py`, one of them on real pages (a silent "Add to cart" is rejected); 24 mutants, all caught after five first survived.
+
+**The stitching rule was narrowed after the predictions, with the recorded graph in view.** The design's rule as first written gave 29 stitched paths (detours through Cancel, Remove, Back Home). Now: the source flow never went back to a page with a state-changing step; the path goes only to pages not yet visited; the target page was never reached with what is carried; only the furthest and plainest chain is kept. So "2 stitched" matching the prediction is **not** an independent confirmation, and the rule has been seen on one site.
+
+**Live replay**, 21:25-21:43 local (18 min), saucedemo answering 200 in 0.5 s before and after, on a copy of the PR #46 run, with the tree committed as this entry's commit. 39 flows: 32 shortened, 7 as recorded, 0 failed; 2 stitched, 2 confirmed. 30 drafts, 33 collected tests, no credential value in `drafts.md`, the pytest file or `paths.json`.
+
+| | Predicted | Measured |
+|---|---|---|
+| Drafts with a shorter path | 26 of 29 | **25 of 29**, 82 recorded steps less (predicted 83) |
+| Shortened paths rejected | 0 | **1** (flow 76) |
+| Stitched paths / rejected | 2 / 0 | 2 / 0, one draft "Buy an item" |
+| Drafts in all | 30 | 30 |
+| Sort options | A to Z unchanged, three changed | the same |
+| Required fields | not recorded | not recorded |
+
+**The rejection is my menu filter, not the site.** The change at `Open "1"` differed by one line, `Close Menu` went: in the recorded path the menu is open at that moment, and its close button is outside `nav`, which is all the filter leaves out. The design says the menu is ignored. It errs on the safe side (the recorded path is written). The same line shows as noise in the Observed column (15 lines). Diagnosed with one extra replay of that flow's two paths. **Not fixed:** it changes what replays are compared on and wants a new live run; waiting for the reviewer.
+
+### Step 2e, four fixes before the push: rules and predictions (2026-12-21, written before the code)
+
+1. **Menu, by behaviour, no names.** A *closing control* is one that (a) a safe step keeping the URL removes by being clicked, and (b) is never on a page as first reached from another URL (or the start). (b) is what separates it from the opening control, which opening and closing alone cannot. On the recorded graph the rule gives exactly `Close Menu`. Its line is left out of what replays are compared on; in Observed it reads "a panel opens" / "the panel closes". Correction of the previous entry: the 15 `Close Menu` lines in Observed are all on the `Open Menu` step's own row, not on other steps.
+2. A step that opens another page lists nothing of the previous one (no "X is gone", controls that went, or "the badge is gone").
+3. A control with no visible text that holds an image is "the picture link for "X"" (the image's `alt`, else the name of the block around it); without an image it keeps its label, marked "(no visible text)".
+4. The replay time is stored with the local offset, so the date shown is the local one.
+
+**Predictions** (the planner run with a replayer that accepts everything, then one live replay): 30 drafts, **26 of 29 shortened, 85 recorded steps less**, 0 shortened paths rejected (flow 76 included), 2 stitched paths confirmed, one "Buy an item". No `Close Menu` in any Observed cell. "View details for Sauce Labs Backpack" becomes "the picture link for "Sauce Labs Backpack""; the cart link keeps "(no visible text)" or its badge wording (its icon is not an image element). Sort and required fields as before.
+
+**Results (second live replay, 22:20-22:39 local, 19 min; saucedemo answering 200 before and after; copy of the PR #46 run; the tree committed with this entry).** All as predicted: 39 flows, 33 shortened (flow 76 included), 6 as recorded, 0 failed; 2 stitched, 2 confirmed; 30 drafts, 26 shortened, 85 recorded steps less; 33 collected tests; no `Close Menu` in `drafts.md` (13 "a panel opens"); 18 "the picture link for "Sauce Labs Backpack""; the cart link keeps "(no visible text)"; the date is 2026-12-21; no credential value in the three files. 13 mutants on the four fixes, all caught after three first survived and got tests. Seen on saucedemo only. The closing-control rule needs the closing click to have been recorded: a panel whose close button the crawl never clicked stays in the comparison (the recorded path is then kept).
+- **The commit of these results was refused once by the hook** (1 failed, 1798 passed): `test_step_effect.py::test_the_window_is_waited_out_also_with_the_step_wait_off`, `Page.goto: net::ERR_NO_BUFFER_SPACE` to the test's own local server, so Windows gave no socket and nothing about FlowScout was checked. Afterwards: 150 sockets in TIME_WAIT of a 16,384-port range, no leftover test processes, no TCP events in the system log, the file passing on its own. What used the buffers is **unknown**. The first refusal with its test name kept by the hook's log; it joins the load-dependent tests to re-check. Retried with the code unchanged.
+
+### Post-merge: baselines checked, no rebase, at merge commit 787226b (PR #48, step 2e; 2026-12-22)
+
+The crawl hash moved to `5f652c7b77f0` (`cli.py`, `crawler.py`, `paths.py`), as 2e said it would. One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (afterwards identical, `diff -rq`). **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **amfit** 0/0/0 (20 states, 62 flows), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (265, 265, 315, 295 ms). All exits 0. Entry added to `verified_builds.json`.
+
+### Step 2e on a site it was not tuned on: the OpenTelemetry demo shop, predictions (written before the crawl)
+
+The committed config (`configs/otel-demo-shop.json`): `max_depth: 3`, `max_breadth_per_state: 6`, `allow_mutating: true`. The stitching and confirmation rules are those of `787226b` and are **not changed** after the graph is seen. Not fully blind: this project has crawled and replayed this shop before, and its handoff config names the two steps of a purchase.
+
+- **A full purchase** (open a product, "Add To Cart", "Place Order"): the crawl reaches it itself as a recorded flow (it is 3 steps and "Add To Cart" leads to the cart), so **nothing needs stitching and there is no draft titled "Buy an item"**; the purchase draft is an ordinary one titled from "Place Order". If the breadth of 6 cuts "Place Order", no purchase draft appears at all, because a step the crawl never took cannot be stitched.
+- **Stitched paths: 0 confirmed.** If the planner does propose one, I expect it rejected with "no step names the item it acts on": the shop's product name is not in an `h1`-`h4` or an element whose class or `data-test` says "name", which is what the item rule reads.
+- **Shortened paths:** few, the walk is only 3 deep. 0 to 3 drafts shortened, at most 1 rejected.
+- **The purchase draft confirmed by replay:** yes, with "Observed" filled; the order number differs on every run, so if a path that ends after "Place Order" has to be compared (a shortened one), it will be rejected on that line.
+
+**`paths` on amfit, expectations.** The config's guard stays as it is. Non-GET requests sent to the site, counted outside the guard (a listener on every browser context, not the guard's own report): **0**. Few or no flows shortened; no stitched path (the run records no purchase). The page text of amfit stays on this machine.
+
+**Results (2026-12-22, merge commit 787226b; neither the rule nor a config changed).**
+
+**Demo shop: the purchase was not found, so there is no purchase draft.** Crawl 18:29 local, 8 states, 23 flows, `--no-state`; `paths`: 6 flows replayed, 0 shortened, 6 as recorded, 0 failed, **0 stitched paths**. Nothing was stitched because "Place Order" was never clicked: on the cart page it fell to `max_breadth_per_state: 6`, and a step the crawl never took cannot be stitched. So the stitching rule was **not tested** on this site: it had nothing to work on.
+
+| Prediction | Result |
+|---|---|
+| The crawl reaches "Place Order" itself | **Wrong**: cut by breadth (the fallback case named in the prediction) |
+| 0 stitched confirmed | 0, but none was even proposed |
+| 0 to 3 shortened, at most 1 rejected | 0 shortened, 0 rejected |
+| A purchase draft confirmed by replay | **Wrong**: none |
+
+**Found, filed, not fixed:**
+- **The one flow that puts an item in the cart gets no draft at all.** It ends exactly at `max_depth`, so it is `blocked` ("6 further action(s) available from here, never tried"), and `codegen`, `gap` and `paths` work on `unique` flows only. All its steps ran. This is older than 2e.
+- The drafts on this site are three drop-down choices and read poorly: a page titled by its product id (`1YMWWN1N4O`), a list called "drop-down", a link named `/`, the route announcer "Otel Demo - Product" reported as a message, and **"item order did not change" for a quantity list**, where order means nothing (the sort wording is applied to any choice list).
+- **The environment:** the demo's compose folder lives in a session scratchpad and has been mostly cleared; `flagd` crash-looped on a missing `demo.flagd.json`. An empty flag set (every flag at its default) was written there; `product-catalog`, `checkout` and `cart` were restarted. `tempo` and the load generator were not started, so no footprint was read. The containers were stopped again afterwards.
+
+**amfit: 0 non-GET requests sent to the site, as expected.** `paths` on a copy of this merge's verification run, guard on (`allow_mutating: false`, no allow-list), counted by a listener on every browser context: 4 contexts, 200 GET answered, 17 GET without an answer, and **1 POST, to `csp.withgoogle.com`** (a third party's security report), which got no answer. 4 flows replayed, 0 shortened, 4 as recorded, 0 stitched. Websocket traffic is not counted by this listener.
+
+### The demo shop moved to a permanent folder (2026-12-22)
+
+The demo now lives in `D:\Games\Mod\FlowScout-demo-shop\` (its `README.md` has the layout and the commands). It had been in a session's temporary directory and was cleared twice.
+
+- **Lost from the temporary directory:** the upstream clone with `compose*.yaml`, `.env` and `demo.flagd.json`, and `otel-lite/override.yaml`. Left: five config files (a later restore, matching upstream 42c2bce6), three files of `otel-lite/`, and an empty flag file that I wrote on 2026-12-22 (the second shop run of 2e used it: 22 flags absent instead of 22 off).
+- **Recovered:** upstream commit `2f1422df0f` (2026-12-04) reproduces the Compose config hash of all 25 containers (20 with `compose.yaml` + override, 5 with `compose.full.yaml` too), so these are the files the containers were made from. `override.yaml` and `check_store.py` came from `FlowScout-review\demo-lite\`. `demo.flagd.json` is byte for byte the file the container mounted on 2026-12-20 (sha256 `549ed5aa0c79`, from `FlowScout-review\restore\`). Not recoverable: any local file that only the clone held (e.g. `flagd.orig.json`).
+- **`check_store.py`'s known window still exists:** "store OK", checked on a throwaway Tempo fed from a copy. Both Tempo stores were copied out of the stopped containers first (`store-backup\`).
+- **It would have expired about 2026-12-25:** Tempo's default `block_retention` is 336 h and nothing set it. The permanent `tempo.yml` sets 87600 h (read back from `/status/config`).
+- **Not done:** the containers still mount the old temporary paths. Recreating them from the new folder removes the original containers, so it waits for a go-ahead.
+
+**Correction to the 2e shop result:** "Place Order" was not cut by breadth alone. The `/cart` page that holds it is three steps deep, which is `max_depth` 3, so nothing on it was going to be clicked at any breadth, and `limits.second_pass` skips such a page ("depth: the page is at max_depth").
+
+## Step 2f: flows stopped at the depth limit, submit priority, readability (design approved with changes, 2026-12-22)
+
+Branch `step2f-stopped-flows`, which starts with the commits of `step2e-second-site`.
+
+**Demo containers recreated** from `D:\Games\Mod\FlowScout-demo-shop` as project `flowscout-demo` (own network). The 25 old containers are renamed `old-<name>` and kept, with their volumes; `tempo-run-store` is untouched. Nothing was removed. The new `tempo`, started alone on the copied store: `check_store.py` "store OK: the known window counts as recorded". `checkout` came up at 550 % CPU (seen before) and was restarted.
+
+### Scope, as approved
+
+1. A flow cut by `max_depth` whose every step passed reaches codegen, gap, paths and `state.json` (marked), labelled "stops at the crawler's depth limit". Status stays `blocked`. An ordinary flow of the same identity stays the representative.
+2. Shop config: `second_pass` on, `max_depth` 4, `max_flows` raised until the crawl ends on its own.
+3. With `allow_mutating`, up to two state-changing submit buttons per page that breadth would cut take the place of the last kept others (effective `button.type`, inside a real form). Decisions made while coding will be listed below. Never-pressed submit or state-changing controls are named at the top of the report and in the console, with page and limit.
+4. Item order is reported for a list only if one of its replayed options changed it.
+5. Display text only: a page whose URL segment is an id is named by heading or title; no link called "/"; unseen announcements are not messages. Identities, fingerprints and stored labels unchanged, with a test.
+
+**Decisions made while coding (not in the design):**
+- A submit whose action is already known to lead nowhere new (revisit history) or that sits in a data region is not promoted.
+- "Submits" means inside a real `<form>` (`element.form`), type `submit` or `image`. The descriptor gets `submits: true` only then; signatures do not read it.
+- A walk that `max_flows` cuts now lists what was still queued in the skipped candidates, so the never-pressed list can name that limit too.
+- Item order: the variants table drops the column also when nothing was replayed (it said "not recorded").
+- The list title "Sort the ... page" still goes by the word "sort" in the list's name; only what is said about order goes by the replay.
+- Page names apply to drafts and the generated tests, not to `report.html`, which has no replay to read headings from.
+- Excursion depth, `max_states`: flows cut by these do not count as depth-stopped (none in any latest run).
+
+**Open, not in this step:** a list without an accessible name is called "drop-down" (the shop's quantity list); recommendations that change on every load fill "appeared / went".
+
+### Predictions, before code
+
+Item 1, computed offline on the latest saved run of each site with the current code's identities:
+
+| Site (run) | Blocked, all `max_depth`, every step ok | Identities | New drafts | "new" at the next comparison |
+|---|---|---|---|---|
+| amfit | 11 of 62 | 13 to 14 | 0 | 1 |
+| the-internet | 1 of 92 | 77 to 78 | 0 | 1 |
+| saucedemo | 0 of 115 | 38 to 38 | 0 | 0 |
+| orangehrm (2026-12-15) | 9 of 15 | 4 to 9 | 0 | 2 (3 of the 5 are already in the baseline) |
+| demo shop (2e run) | 4 of 23 | 10 to 12 | 1 (Add To Cart) | baseline is old, not compared |
+
+No recorded baseline flow gets another representative.
+
+Item 3, recomputed with the effective button type (on saved runs a `<button>` in a form with no `type` is taken as submit): only the demo shop changes, on one page, the filled cart, where both "Continue Shopping" and "Place Order" qualify. saucedemo: none (its cut buttons are in no form). amfit, the-internet, orangehrm: `allow_mutating` is off.
+
+Shop run (depth 4, second pass, `max_flows` as needed):
+
+- The walk itself presses "Place Order": the filled cart is three steps deep, below `max_depth` 4, and item 3 keeps the button. **So the stitching rule stays untested on this site**, and 0 stitched paths are proposed or all are unnecessary.
+- The flow through "Place Order" is four steps and ends at the depth limit, so only item 1 lets it get a draft.
+- `max_states` 30 may be reached as well as `max_flows`; if so it is raised too and said. Guess: 15 to 40 states, 60 to 250 flows, 5 to 30 minutes.
+- Unsure: whether `paths` can confirm the purchase. The confirmation page's address may carry an order id, which would differ on replay.
+- Drafts name product pages by product name; no link "/"; no "Otel Demo - Product" message; the quantity table has no order column.
+
+### Results (2026-12-22, code 5d81913, crawler ba769e96edfc)
+
+Tests: the hook ran 2232, green. 46 mutations of the new branches, all caught (two only after sharpening their tests). The first full run had 31 failures, all from hand-made stand-in runs in older tests without the new method and one expectation item 4 removes.
+
+**Shop** (depth 4, second pass, `max_flows` 200, `--no-state`): ended on its own in 6 min 5 s, 11 states, 47 flows (32 unique / 2 duplicate / 13 blocked), 11 failed steps.
+
+| Prediction | Result |
+|---|---|
+| The walk presses "Place Order" | **Wrong.** It was left at `max_depth`. The walk first reached the filled cart by four steps (cart icon, empty cart, product, Add To Cart); a three-step route came later, and a page is expanded only where it was first found |
+| So the stitching rule stays untested | It was not exercised: 0 stitched paths proposed. There is still no purchase draft |
+| 15 to 40 states, 60 to 250 flows, 5 to 30 min | 11 states, 47 flows, 6 min: below on the first two |
+| Product pages named by product; no link "/"; no announcement; no order column | As predicted |
+
+- The 3-step route of the 2e run existed because that run read the start page before it had fully loaded (38 controls, 48 here): "the cart is three deep" in the correction above held for that run's order, not for the site.
+- The failed steps are recommendations that differ on each load (the open item), met more often at depth 4.
+- "Never pressed because of a limit" named 3 controls, "Place Order" on /cart (`max_depth`) among them. The other two are advertisement links that the risk rule reads as state-changing.
+- `paths`: 19 flows replayed, 16 as recorded, 3 failed, 0 shortened (221 s). Item 3 was not seen at work in this run; only its tests show it.
+
+**Baseline checks** (`--state-readonly`, `projects/` byte-identical after):
+
+| Project | Predicted | Result |
+|---|---|---|
+| amfit | 1 new | 1 new, 0 changed, 0 missing. Locale check: 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (272, 267, 274, 277 ms) |
+| the-internet | 1 new | 1 new, 0 changed, 0 missing |
+| orangehrm | 2 new | **No result.** 1 new, 2 changed, 5 missing with 8 failed steps: the public demo was slow (16 of 19 steps never settled). `main` (787226b, `--no-state`) run right after failed the same way (9 failed steps, 6 states) |
+
+Rebase dry-runs, nothing written, waiting for Igor: amfit 13 kept + 1 new; the-internet 77 kept + 1 new; 0 dropped and 0 orphaned in both. orangehrm is not rebased.
+
+**Found, open:**
+- A page first found at `max_depth` is never expanded, even when a shorter route reaches it later, so what gets explored depends on crawl order.
+- A form sent with fields kept as the page had them keeps its raw label in the draft title and step ("... (1 field kept as the page had them)").
+- A step that opens the start page reads "Opens the Start page page".
+- A draft note can carry a raw Playwright error from `paths`.
+
+
+### Reader-facing fixes before push (2026-12-22, commit b12865d)
+
+The last three "found, open" lines above are fixed: a form left as the page filled it is worded by its button, the start page is "the Start page", and a replay error in a draft note is a sentence. "Never pressed because of a limit" now holds only submits and state-changing controls of the app itself; links that navigate (the two advertisement links) stay in the skipped list. The cost: a GET link that changes state is no longer named at the top either. 15 mutations of the new branches, all caught (one after adding a test). Full suite in the hook: 2242 passed.
+
+### Predictions: shop at `max_depth` 5 (before the run)
+
+One run, on a copy of the config outside the repository, `--no-state`, everything else as committed.
+
+- The walk reaches the filled cart in at most four steps, expands it, and the submit priority makes it press "Place Order". The stitching rule then stays untested.
+- The flow through "Place Order" ends at the depth limit and gets a draft.
+- 15 to 50 states, 60 to 200 flows, 8 to 30 minutes. `max_states` 30 or `max_flows` 200 may be reached; if so it is reported, not raised and re-run.
+- Unsure: whether `paths` confirms the purchase (the confirmation page may carry an order id that differs on replay), and whether a random recommendation breaks the route first.
+
+### Results: shop at `max_depth` 5 (2026-12-22, code b12865d; demo healthy after a restart of `checkout` and `product-catalog`, which spun at start)
+
+13 states, 65 flows (38 unique / 2 duplicate / 25 blocked), 23 checkpoints; `--no-state`.
+
+- **"Place Order" was not pressed: the prediction was wrong.** This walk first reached the filled cart by five steps; a four-step route (flow 14) was found later, and a page is expanded only where it was first found. So at depth 5 it happened exactly as at depth 4, one step lower. There is still no purchase draft, and the stitching rule is still unexercised.
+- "Never pressed because of a limit" named one control, "Place Order"; the two advertisement links are gone from it.
+- `paths`: 21 flows replayed, 14 as recorded, 1 shortened, 6 failed (recommendations that differ on each load). `codegen`: 21 drafts; no raw replay error, no raw "kept as the page had them" label and no doubled "page" in them.
+
+### orangehrm repeated (2026-12-22, code ed0d125, crawler 704d09cef930, `--state-readonly`, `projects/` byte-identical after)
+
+The site answered quickly and the login went through: 9 states, 15 flows (4 unique / 11 blocked). **Still no result** for the baseline: 16 of 22 steps never settled (13 could not be read) and 5 steps failed. Reported by the comparison: 1 new, 4 changed, 2 not reached (`max_depth`), 0 missing. The changed ones end at dashboard widgets of the shared demo ("(1) Pending Self Review", "(1) Candidate to Interview"); whether any difference comes from this branch is not established.
+
+### Baselines after merging step 2f (2026-12-23)
+
+baselines rebased at merge commit 5943374 (crawler 704d09cef930). Verification runs: the-internet 1 new / 0 changed / 0 missing, saucedemo 0/0/0, amfit 1/0/0, as predicted. Rebased amfit (13 kept + 1 new) and the-internet (77 kept + 1 new), 0 dropped, 0 orphaned, the old files kept beside them; a second run of each: 0/0/0. saucedemo not rebased; orangehrm not checked here (no result before the merge).
+
+## Step 2g: the second pass reaches a page at `max_depth` by a shorter known path
+
+Design approved (2026-12-23). The main crawl is unchanged. With `limits.second_pass` on, after the breadth-cut controls, each never-tried control on a page the walk stopped at (`max_depth`) is tried once: the shortest known route shorter than `max_depth` (steps that passed, from this persona's flows; up to three routes) is replayed, and the last click is made only if the page's fingerprint is the one the control was seen on. No handoff run, no new stitching rule; stitching stays "confirmed on saucedemo only".
+
+### Predictions (before code)
+
+| Project | New test flows, at most | Controls tried |
+|---|---|---|
+| demo shop (`max_depth` 4) | 9 | about 9, "Place Order" among them |
+| amfit | 24 | up to 24 |
+| the-internet, saucedemo | 0 | 0 |
+| orangehrm (`second_pass` off) | 0 | 0 |
+
+- Shop: the walk depends on the order pages load in. If it finds the filled cart within three steps, "Place Order" is pressed by the walk or listed as left at the depth limit, as before, and this pass has nothing to show for it. Expected: the walk finds it at four steps or more, a route of two or three steps exists, the fingerprint matches, "Place Order" is pressed and a purchase draft exists. Unsure: a random recommendation on the route, and a confirmation page that differs from run to run.
+- Nothing lost or changed: flows of the walk and of the breadth pass are the same; new flows are appended.
+- "Empty Cart" is pressed (rated safe).
+- Added time: shop 1 to 3 minutes, amfit 1 to 4 minutes.
+- New states found by these clicks: shop 1 or 2 (the confirmation page), amfit 0 to 5.
+- codegen's shared prologue: unchanged on both (shop has none today).
+
+### Results: step 2g (2026-12-23)
+
+Code a5aebf7, then 43a9d8b (the tie-break). Full suite in the hook: 2272 passed. 29 mutations of the new branches: 28 caught (one of them by hanging); the other, the early stop once three routes are found, changes no result because the per-state bound already caps them. 6 mutations of the tie-break, all caught.
+
+**Found by the first amfit run, and fixed.** The design said the new flows could not replace a representative. That was wrong: an identity is the persona, the end page and the state-changing actions, not the steps, so a shorter new flow with the same identity took over (1 baseline record "changed"), and state convergence turned 3 of the walk's own flows from unique to duplicate or back. The tie-break had been noted while designing and was left out of the code. Now a flow found by a shorter path yields to every other one in state convergence, in the baseline record and in drafts.
+
+**amfit** (43a9d8b, `--state-readonly`, `projects/` byte-identical after):
+
+| | Predicted | Result |
+|---|---|---|
+| Controls tried | up to 24 | 24, none refused by the fingerprint check |
+| New test flows | at most 24 | 10 new; 0 changed, 0 missing; the 62 flows of the run before are identical in status and steps |
+| New page states behind them | 0 to 5 | **8** |
+| Added time | 1 to 4 min | 221 s in this pass; the whole run 278 s before, 508 s now (the locale check also covers 17 pages now, not 9) |
+| Old drafts changed by codegen | none | none: 4 identical, 3 added (drop-down options on the contact form); shared prologue 0 before and after |
+
+Locale check: 17 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (334, 322, 317, 295 ms).
+
+**Demo shop** (43a9d8b, one run, `--no-state`, committed config): 6 min 5 s, 14 states, 49 flows (34 unique / 4 duplicate / 11 blocked). **The purchase was found, by the walk itself**: this time it reached the filled cart within three steps and pressed "Place Order" (`POST /api/checkout` 200). The shorter-path pass therefore did not make the purchase: it had 1 control to try (48 s, 1 new state; predicted about 9 controls, 1 to 3 min). `paths`: 23 flows, 23 as recorded, 0 stitched. So the pass is not shown to find a purchase on this site, and the stitching rule was not exercised: it stays "confirmed on saucedemo only", now said in the `paths` summary and in every stitched draft. The demo started with `checkout` and `product-catalog` spinning; both restarted and healthy before the run; store OK before and after.
+
+**New states behind pages at `max_depth`** (to decide about re-expanding in the main crawl): amfit 8, demo shop 1. They were recorded but not expanded. The number for amfit is not small; no decision taken here.
+
+### Proposal, not implemented: state-changing by observation
+
+Rule: a control whose click sent a non-GET request (POST, PUT, PATCH, DELETE) to the app's own domains is state-changing, whatever its label. It only raises a level (safe to mutating), never lowers one; telemetry and GraphQL queries are excluded.
+
+Observed in this task's runs: shop, 5 controls sent such a request, 3 of them rated safe: "Empty Cart" (`DELETE /api/cart`) and two options of a drop-down on the cart page (`POST /api/cart`). amfit: 0 of 57.
+
+- **Attribution is not proven.** The two drop-down options may be showing the request of the step before them ("Add To Cart"), which finished late. Before implementing, the rule needs a check that the request started after the click.
+- **Risk levels:** the report's chip and the safety register would show these controls as state-changing. With `allow_mutating` off the rule cannot stop the first click (the network guard does that); it would withhold later occurrences of the same control.
+- **Submit priority:** only form submits are promoted, and only controls already known as state-changing when the page is ordered, so it would affect pages ordered after the first observation. "Empty Cart" would gain priority only if the browser reports it as a submit.
+- **"Never pressed" list:** no change within one run, since a control observed sending a request has by definition been pressed. It would matter only if the observation were kept between runs.
+- **Identities and baselines:** the set of state-changing actions is part of an identity, so reclassifying "Empty Cart" changes the identities of the flows through it. A baseline would need a rebase with its links carried over. This is the main cost.
+
 ## TCMS matching without an external service: design (2026-12-21, written before any code or measurement)
 
 Asked by the reviewer after step 2b: compare lexical matching with a local embeddings model (quality, install size, speed, languages: test cases and sites may be English, Ukrainian or Russian, and not the same one), measure on real data, label weaker matches as weaker, keep "not compared" for what was really not compared. **Design only; nothing is measured yet, every number below marked "to measure" is a claim from memory of model cards and is to be replaced by a measured one.**

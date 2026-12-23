@@ -47,7 +47,8 @@ from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
 from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for
 from .models import (
-    MAX_FLOWS_STOP, MAX_STATES_SKIP, Checkpoint, ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition,
+    MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, SHORTER_ROUTE_NOTE, Checkpoint, ElementCandidate, Flow, FlowStatus,
+    Risk, RunResult, StateNode, Transition,
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
 from .step_effect import SubmitWatch, classify, redact
@@ -519,6 +520,13 @@ class _OpenPage:
                 pass        # a lost browser is told by whatever uses it next; this page is not needed any more
 
 
+class _Elsewhere:
+    """_run_path(arrive_at=...): the route ended on another page state, and the last step was not performed."""
+
+    def __init__(self, fp: str):
+        self.fp = fp
+
+
 def _still_at(open_page: "_OpenPage", config: dict, run: RunResult, fp: str) -> bool:
     """The open page is read again, as after a replay: only the fork's own fingerprint lets the trial start there."""
     try:
@@ -530,7 +538,8 @@ def _still_at(open_page: "_OpenPage", config: dict, run: RunResult, fp: str) -> 
 
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict,
               step_log: "list[StepObservation] | None" = None,
-              open_page: "_OpenPage | None" = None) -> "PathResult | None":
+              open_page: "_OpenPage | None" = None, watch_step=None,
+              arrive_at: str | None = None) -> "PathResult | _Elsewhere | None":
     """Execute `path` from a fresh, isolated browser context (fresh
     cookies/localStorage -- no leakage between DFS branches). Returns
     (fp, url_pattern, title, candidates, last_fill_summary, unclassified,
@@ -570,6 +579,12 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     observing EVERY step instead of the final one only (API calls, trace
     ids, the answer status), and a last one carrying `error` for the step
     that raised. It is how a rerun sees what each step of a flow reached.
+
+    `watch_step` (default None = off): called as `("before", page, i, t)` and `("after", page, i, t, outcome)` around
+    every step; `flowscout paths` reads the page there. It acts on nothing.
+
+    `arrive_at` (default None = off): the fingerprint the page must have before the LAST step is performed. When it
+    has another one, that step is not performed and _Elsewhere is returned.
 
     `config.get("storage_state")` (Sep 2026), when set, seeds every
     fresh context with an already-authenticated session (cookies/
@@ -735,9 +750,20 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             if in_place and i < len(path) - 1:
                 continue                               # already done: the page is where they led
             el_meta = json.loads(t.replay_meta)
+            if arrive_at is not None and i == len(path) - 1:
+                try:
+                    scratch = RunResult(project=run.project, start_url=run.start_url, config=run.config)
+                    here = _discover_state(page, config["allowed_domains"], scratch)[0]
+                except Exception as exc:
+                    _raise_if_browser_gone(browser, path, run, f"reading the page before {t.action_label!r}")
+                    here = ""                              # a page that cannot be read is not the one asked for
+                if here != arrive_at:
+                    return _Elsewhere(here)
             try:
                 is_final = i == len(path) - 1
-                observe = is_final or step_log is not None      # step_log: every step, not the final one only
+                # step_log: every step, not the final one only. arrive_at: the page is read after the step before
+                # the last one, so that step waits for its own requests as a final one does.
+                observe = is_final or step_log is not None or (arrive_at is not None and i == len(path) - 2)
                 # The recorder doubles as the "wait for this step's own requests"
                 # mechanism, so it also runs when only propagation is on
                 # (its result is then discarded): otherwise a request that
@@ -756,6 +782,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                             if otel_propagation and observe else None)
                 if guard is not None:
                     guard.step, _ = t.action_label, guard.take_blocked()     # what an earlier step blocked is not this one's
+                if watch_step is not None:
+                    watch_step("before", page, i, t)
                 step_began = time.monotonic()
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
@@ -769,6 +797,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     if injector is not None:
                         _report_propagation_issues(run, injector)
                 timing.step(run, t, el_meta, step_began, outcome.click_ms)
+                if watch_step is not None:
+                    watch_step("after", page, i, t, outcome)
                 if step_log is not None:
                     seen = StepObservation(
                         label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
@@ -1000,6 +1030,35 @@ def _sample_choice_groups(node: StateNode, idxs: list[int], run: RunResult) -> l
     return [i for i in idxs if i not in dropped]
 
 
+MAX_PROMOTED_SUBMITS = 2
+
+
+def _submits_first_in(node: StateNode, idxs: list[int], breadth: int, revisit_history: set[str]) -> list[int]:
+    """A page's state-changing submit button that the breadth limit would cut takes the place of the last other
+    control kept, at most MAX_PROMOTED_SUBMITS per page. Nothing else moves. One per normalized action, none that
+    is already kept, is in a data region or is known to lead nowhere new."""
+    def submit(i: int) -> bool:
+        c = node.candidates[i]
+        return c.risk == Risk.MUTATING and not c.is_choice and bool(json.loads(c.selector).get("submits"))
+
+    kept, over = idxs[:breadth], idxs[breadth:]
+    have = {node.candidates[i].norm_signature for i in kept if submit(i)}
+    promoted = 0
+    for i in list(over):
+        c = node.candidates[i]
+        if promoted == MAX_PROMOTED_SUBMITS:
+            break
+        if not submit(i) or c.in_data_region or c.norm_signature in have or c.norm_signature in revisit_history:
+            continue
+        place = next((j for j in range(len(kept) - 1, -1, -1) if not submit(kept[j])), None)
+        if place is None:
+            break
+        over[over.index(i)], kept[place] = kept[place], i
+        have.add(c.norm_signature)
+        promoted += 1
+    return kept + over
+
+
 def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_history: set[str],
                 excursion_max_breadth: int | None = None) -> list[int]:
     """`excursion_max_breadth` (Sep 2026): when `node.external_domain`
@@ -1084,6 +1143,8 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
         node.candidates[i].norm_signature in nav_signatures,
     ))
     if len(idxs) > effective_breadth:
+        if run.config.get("allow_mutating") and not node.external_domain:
+            idxs = _submits_first_in(node, idxs, effective_breadth, revisit_history)
         overflow = idxs[effective_breadth:]
         run.cut_controls[node.fingerprint] = [i for i in overflow if i not in tail]
         for i in overflow:
@@ -1120,6 +1181,40 @@ def _apply_result(trial: Transition, el_meta: dict, result: "PathResult", run: R
 
 BREADTH_SKIP = "breadth limit exceeded"
 SECOND_PASS_NOTE = "second pass: cut by the breadth limit, tried once"
+SHORTER_ROUTES = 3                       # routes tried before a control is left
+
+
+def _shorter_routes(run: RunResult, persona_name: str, fp: str, max_depth: int,
+                    limit: int = SHORTER_ROUTES) -> list[list[Transition]]:
+    """Up to `limit` routes to `fp` of fewer than max_depth steps, shortest first, made of steps this persona's flows
+    performed successfully. A route may join steps of different flows; _run_path(arrive_at=fp) checks where it leads."""
+    firsts: dict = {}
+    onward: dict = {}
+    for flow in run.flows:
+        if flow.persona != persona_name:
+            continue
+        for i, t in enumerate(flow.transitions):
+            if t.outcome not in ("ok", "revisit") or not t.to_fp:
+                break
+            key = (t.from_fp, t.action_norm_signature, t.to_fp)
+            if i == 0:
+                firsts.setdefault(key, t)
+            onward.setdefault(t.from_fp, {}).setdefault(key, t)
+    routes: list = []
+    reached: Counter = Counter()
+    queue = [[t] for t in firsts.values()]
+    while queue and len(routes) < limit:
+        route = queue.pop(0)                             # first in, first out: shortest first
+        if len(route) >= max_depth:
+            continue
+        end = route[-1].to_fp
+        if reached[end] >= limit:
+            continue
+        reached[end] += 1
+        if end == fp:
+            routes.append(route)
+        queue.extend(route + [t] for t in onward.get(end, {}).values())
+    return routes
 
 
 def second_pass_from(config: dict) -> bool:
@@ -1136,119 +1231,183 @@ def _second_pass(browser, config: dict, run: RunResult, credentials: dict, perso
                  states_before: int, flows_before: int) -> None:
     """After a persona's walk: each control that max_breadth_per_state cut and that was clicked nowhere in the
     pass is tried once, by replaying the way to its page. The page a click reaches is not expanded. Every cut
-    control that is not clicked is listed with the reason (run.second_pass["left"])."""
+    control that is not clicked is listed with the reason (run.second_pass["left"]).
+
+    Then each never-tried control of a page the walk first found at max_depth is tried once by a shorter known route
+    (_shorter_routes), if the page at its end has the same fingerprint (run.second_pass["shorter"])."""
     tally = run.second_pass
     tally.setdefault("taken", 0)
     left = tally.setdefault("left", [])
     seen: set[str] = set()
 
-    def emit(path: list[Transition], end_fp: str, status: "FlowStatus | None" = None, reason: str = "") -> None:
+    def emit(path: list[Transition], end_fp: str, status: "FlowStatus | None" = None, reason: str = "",
+             note: str = SECOND_PASS_NOTE) -> None:
         seq = tuple(t.action_norm_signature for t in path)
         duplicate_of = None
         if status is None:
             duplicate_of = seq_to_flow_id.get(seq)
             if duplicate_of is None:
-                status, reason = FlowStatus.UNIQUE, SECOND_PASS_NOTE
+                status, reason = FlowStatus.UNIQUE, note
                 seq_to_flow_id[seq] = next_flow_id[0]
             else:
                 status = FlowStatus.DUPLICATE
                 reason = f"Same normalized action sequence as flow #{duplicate_of}"
         run.flows.append(Flow(id=next_flow_id[0], status=status, duplicate_of=duplicate_of, dedup_reason=reason,
                               transitions=list(path), end_state_fp=end_fp, persona=persona_name,
-                              origin_note=SECOND_PASS_NOTE))
+                              origin_note=note))
         next_flow_id[0] += 1
 
-    for fp, indices in list(run.cut_controls.items()):
+    deeper: list[tuple[str, int]] = []                   # controls of a page at max_depth, tried after the others
+    # A control not reached from one page at max_depth may be offered by another: listed only if no page got it.
+    missed: dict = {}                                    # signature -> (entry, the route went elsewhere)
+
+    def attempt(fp: str, i: int, shorter: bool) -> None:
         node = run.states[fp]
-        for i in indices:
-            candidate = node.candidates[i]
-            signature = candidate.norm_signature
-            if signature in run.tried_signatures or signature in seen:
-                continue
+        candidate = node.candidates[i]
+        signature = candidate.norm_signature
+        if signature in run.tried_signatures or signature in seen:
+            return
+        el_meta = json.loads(candidate.selector)
+        label = describe_action(el_meta, None)
+        note = SHORTER_ROUTE_NOTE if shorter else SECOND_PASS_NOTE
+
+        def leave(reason: str) -> None:
             seen.add(signature)
-            el_meta = json.loads(candidate.selector)
-            label = describe_action(el_meta, None)
+            missed.pop(signature, None)
+            left.append({"state_fp": fp, "label": label, "reason": reason})
 
-            def leave(reason: str) -> None:
-                left.append({"state_fp": fp, "label": label, "reason": reason})
+        def miss(reason: str, elsewhere: bool = False) -> None:
+            if signature not in missed or (elsewhere and not missed[signature][1]):
+                missed[signature] = ({"state_fp": fp, "label": label, "reason": reason}, elsewhere)
 
-            def clicked() -> None:
+        def clicked() -> None:
+            seen.add(signature)
+            missed.pop(signature, None)
+            if shorter:
+                tally["shorter"]["tried"] += 1
+                withheld = (BREADTH_SKIP, "max_depth limit reached")
+            else:
                 tally["taken"] += 1
-                for entry in run.skipped_candidates:        # no longer withheld: it was clicked after all
-                    if (entry.get("state_fp"), entry.get("label"), entry.get("reason")) == (fp, label, BREADTH_SKIP):
-                        run.skipped_candidates.remove(entry)
+                withheld = (BREADTH_SKIP,)
+            for entry in list(run.skipped_candidates):        # no longer withheld: it was clicked after all
+                if (entry.get("state_fp"), entry.get("label")) == (fp, label) and entry.get("reason") in withheld:
+                    run.skipped_candidates.remove(entry)
+                    if not shorter:
                         break
 
-            if node.external_domain:
-                leave("third-party page: left to the excursion rules")
-                continue
-            if candidate.risk == Risk.DESTRUCTIVE:
-                leave(f"risk: {candidate.risk_reason or 'destructive'}")
-                continue
-            if candidate.risk == Risk.MUTATING and not allow_mutating:
-                leave("risk: mutating, and allow_mutating is false")
-                continue
+        if node.external_domain:
+            leave("third-party page: left to the excursion rules")
+            return
+        if candidate.risk == Risk.DESTRUCTIVE:
+            leave(f"risk: {candidate.risk_reason or 'destructive'}")
+            return
+        if candidate.risk == Risk.MUTATING and not allow_mutating:
+            leave("risk: mutating, and allow_mutating is false")
+            return
+        if shorter:
+            routes = _shorter_routes(run, persona_name, fp, max_depth)
+            if not routes:
+                miss("depth: the page is at max_depth")
+                return
+        else:
             try:
                 path = _path_to_state(run, fp)
             except ValueError:
                 leave("no way to the page is recorded")
-                continue
+                return
             if len(path) >= max_depth:
-                leave("depth: the page is at max_depth")
+                deeper.append((fp, i))           # not marked seen: a page above max_depth may still offer it
+                return
+            routes = [path]
+        routes = [r for r in routes
+                  if sum(1 for t in r if t.action_norm_signature == signature) < max_action_repeat]
+        if not routes:
+            (miss if shorter else leave)(f"repeat cap (max_action_repeat={max_action_repeat})")
+            return
+        if len(run.flows) - flows_before >= max_flows:
+            leave("budget: max_flows")
+            return
+        if len(run.states) - states_before >= max_states:
+            leave("budget: max_states")
+            return
+        trial = Transition(from_fp=fp, to_fp=None, action_label=label, action_norm_signature=signature,
+                           risk=candidate.risk, risk_reason=candidate.risk_reason, replay_meta=candidate.selector,
+                           is_choice=candidate.is_choice, anchor_target_missing=candidate.anchor_target_missing)
+        result, elsewhere = None, 0
+        for path in routes:
+            result = _run_path(browser, config, path + [trial], run, credentials,
+                               arrive_at=fp if shorter else None)
+            if isinstance(result, _Elsewhere):
+                elsewhere += 1
                 continue
-            if sum(1 for t in path if t.action_norm_signature == signature) >= max_action_repeat:
-                leave(f"repeat cap (max_action_repeat={max_action_repeat})")
-                continue
-            if len(run.flows) - flows_before >= max_flows:
-                leave("budget: max_flows")
-                continue
-            if len(run.states) - states_before >= max_states:
-                leave("budget: max_states")
-                continue
-            trial = Transition(from_fp=fp, to_fp=None, action_label=label, action_norm_signature=signature,
-                               risk=candidate.risk, risk_reason=candidate.risk_reason, replay_meta=candidate.selector,
-                               is_choice=candidate.is_choice, anchor_target_missing=candidate.anchor_target_missing)
-            result = _run_path(browser, config, path + [trial], run, credentials)
             if result is None:
                 failed = run.checkpoints[-1] if run.checkpoints else None
-                message, detail = (failed.message, failed.detail) if failed else ("", "")
-                if "(final step)" not in message:
+                if failed is None or "(final step)" not in failed.message:
+                    continue                       # this route no longer works: the next one
+            break
+        if isinstance(result, _Elsewhere) or (result is None and elsewhere and "(final step)" not in
+                                              (run.checkpoints[-1].message if run.checkpoints else "")):
+            miss(f"depth: the page is at max_depth, and {elsewhere} shorter route(s) arrived at a different page "
+                 f"state: nothing was pressed", elsewhere=True)
+            return
+        if result is None:
+            failed = run.checkpoints[-1] if run.checkpoints else None
+            message, detail = (failed.message, failed.detail) if failed else ("", "")
+            if "(final step)" not in message:
+                if shorter:
+                    miss("depth: the page is at max_depth, and no shorter route could be walked again")
+                else:
                     leave("the page could not be reached again")
-                elif detail.startswith("[the element recorded") or "not found" in detail.split("\n")[0]:
-                    leave("no longer on the page")
-                else:                                  # it was tried and failed: a blocked flow, as in the walk
-                    clicked()
-                    trial.outcome, trial.detail = "error", detail
-                    emit(path + [trial], fp, FlowStatus.BLOCKED,
-                         f"Terminated: action '{label}' raised an error")
-                continue
-            clicked()
-            if _anchor_changed_nothing(trial, result, node.raw_url):
-                run.anchor_clicks.append({"state_fp": fp, "label": label})
-                continue
-            _apply_result(trial, el_meta, result, run)
-            locale = run.locale_watch
-            there = locale.locale_of(result.raw_url) if locale is not None and locale.primary else None
-            if there and there != locale.primary:
-                locale.leaked += 1
-                trial.outcome, trial.detail = "blocked", ""
-                emit(path + [trial], result.fp, FlowStatus.BLOCKED,
-                     f"Left the primary locale for {there}: not followed (name this control in "
-                     f"locales.switcher_labels)")
-                leave(f"out of locale: it led to {there}")
-                continue
-            if result.fp not in run.states:
-                run.states[result.fp] = StateNode(
-                    fingerprint=result.fp, url_pattern=result.url_pattern, raw_url=result.raw_url,
-                    title=result.title, candidates=result.candidates, discovered_by_flow=next_flow_id[0],
-                    unclassified_interactive=result.unclassified, disabled_interactive=result.disabled,
-                    captcha_detected=result.captcha_detected, external_domain=result.external_domain)
-            if result.captcha_detected:
-                trial.outcome, trial.detail = "blocked", ""
-                emit(path + [trial], result.fp, FlowStatus.BLOCKED,
-                     f"Blocked by a CAPTCHA/challenge page ({result.captcha_detected})")
-            else:
-                emit(path + [trial], result.fp)
+            elif detail.startswith("[the element recorded") or "not found" in detail.split("\n")[0]:
+                leave("no longer on the page")
+            else:                                  # it was tried and failed: a blocked flow, as in the walk
+                clicked()
+                trial.outcome, trial.detail = "error", detail
+                emit(path + [trial], fp, FlowStatus.BLOCKED,
+                     f"Terminated: action '{label}' raised an error", note)
+            return
+        clicked()
+        if _anchor_changed_nothing(trial, result, node.raw_url):
+            run.anchor_clicks.append({"state_fp": fp, "label": label})
+            return
+        _apply_result(trial, el_meta, result, run)
+        locale = run.locale_watch
+        there = locale.locale_of(result.raw_url) if locale is not None and locale.primary else None
+        if there and there != locale.primary:
+            locale.leaked += 1
+            trial.outcome, trial.detail = "blocked", ""
+            emit(path + [trial], result.fp, FlowStatus.BLOCKED,
+                 f"Left the primary locale for {there}: not followed (name this control in "
+                 f"locales.switcher_labels)", note)
+            leave(f"out of locale: it led to {there}")
+            return
+        if result.fp not in run.states:
+            if shorter:
+                tally["shorter"]["new_states"] += 1
+            run.states[result.fp] = StateNode(
+                fingerprint=result.fp, url_pattern=result.url_pattern, raw_url=result.raw_url,
+                title=result.title, candidates=result.candidates, discovered_by_flow=next_flow_id[0],
+                unclassified_interactive=result.unclassified, disabled_interactive=result.disabled,
+                captcha_detected=result.captcha_detected, external_domain=result.external_domain)
+        if result.captcha_detected:
+            trial.outcome, trial.detail = "blocked", ""
+            emit(path + [trial], result.fp, FlowStatus.BLOCKED,
+                 f"Blocked by a CAPTCHA/challenge page ({result.captcha_detected})", note)
+        else:
+            emit(path + [trial], result.fp, note=note)
+
+    for fp, indices in list(run.cut_controls.items()):
+        for i in indices:
+            attempt(fp, i, shorter=False)
+    deeper += [(fp, i) for fp, indices in run.depth_controls.items() for i in indices]
+    if deeper:
+        figures = tally.setdefault("shorter", {"tried": 0, "elsewhere": 0, "new_states": 0, "ms": 0})
+        began = time.monotonic()
+        for fp, i in deeper:
+            attempt(fp, i, shorter=True)
+        left.extend(entry for entry, _ in missed.values())
+        figures["elsewhere"] += sum(1 for _, elsewhere in missed.values() if elsewhere)
+        figures["ms"] += int((time.monotonic() - began) * 1000)
 
 
 def _run_dfs(*args, **kwargs) -> "str | None":
@@ -1360,6 +1519,13 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             # much was left unexplored.
             unexplored_states = len(stack)
             unexplored_actions = sum(len(f.order) - f.pos for f in stack)
+            for f in stack:                          # named, so what was never pressed can say which limit
+                for i in f.order[f.pos:]:
+                    c = run.states[f.fp].candidates[i]
+                    run.skipped_candidates.append({
+                        "state_fp": f.fp, "label": describe_action(json.loads(c.selector), None),
+                        "reason": MAX_FLOWS_SKIP, "risk": c.risk.value,
+                    })
             run.checkpoints.append(Checkpoint(
                 kind="blocked", flow_id=None, state_fp=None,
                 message=f"{MAX_FLOWS_STOP} ({max_flows}) reached"
@@ -1402,6 +1568,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             if frame.path:
                 if depth_truncated:
                     remaining = frame.order[frame.pos:]
+                    run.depth_controls[frame.fp] = list(remaining)      # the second pass may reach them another way
                     for i in remaining:
                         c = node.candidates[i]
                         run.skipped_candidates.append({
@@ -1875,6 +2042,7 @@ def crawl(config: dict) -> RunResult:
                 # _order_for()'s own docstring for what this is used for.
                 revisit_history: set[str] = set()
                 run.cut_controls.clear()
+                run.depth_controls.clear()
                 run.tried_signatures.clear()
 
                 if root_fp is None:

@@ -47,7 +47,7 @@ verify quickly — it doesn't replace knowing what to point it at.
   test cases matched one and the same action the crawl performed, the
   report groups them as "review together" -- a prompt, not a verdict
   (distinct checks of one action land there too).
-- **Generates test-case drafts** (Markdown + a TCMS-importable CSV) and
+- **Generates test-case drafts** (Markdown) and
   runnable `pytest-playwright` specs from what it found.
 - **Tracks changes across runs** for the same project, so a second
   crawl can tell you what's new, what disappeared, and what moved —
@@ -201,11 +201,32 @@ verify quickly — it doesn't replace knowing what to point it at.
   may be counted twice. **Limits:** the copy check and the sample are samples,
   not guarantees; the traffic of other clients during an excluded time is left
   out with it.
+- **Drafts are named by a flow key, not a number.** `drafts.md` heads each draft with its title and a `Flow key`
+  (`<identity>.<6 hex>`; the part before the dot is what `confirm --identity` takes), the pytest file names each test
+  `test_<identity>_<suffix>_<short title>` and repeats the key in its docstring. There is no `drafts.csv` any more
+  (nothing read it; a TCMS export will be built against a real import template), and `codegen --id-prefix` is gone
+  with the numbers. Steps are worded from the element the crawler clicked, not from the stored label: a cart badge is
+  named by its accessible name, a `Cancel` in a filled form is "click", not "submit", and a title is never cut inside
+  the quotes. An old output folder keeps a `drafts.csv` from an earlier version; `codegen` neither reads nor deletes it.
+- **One draft per result, with what a tester needs before step 1.** Flows with one identity are one draft: the
+  shortest recorded path is written, the others are listed in one line, and every flow key stays on it. The variants of
+  one `<select>` on one page (a sort order) are one draft with a table of the options and one parametrized test.
+  Each draft lists its preconditions (a new session at the start URL; the sign-in, with credentials by config
+  reference and never by value; an empty cart only when the recorded page says so) and its test data. Titles say what
+  is done and on which page, and no two are equal. "Expected result" is left for the tester.
+- **`flowscout paths --run DIR` replays the paths and makes the drafts shorter and fuller.** It opens the live site and
+  takes only steps the crawl itself took. A path is shortened only on the way: every state-changing step, in order, and
+  the last step stay as recorded, and the short path is kept when its replay shows the same change at each of them and
+  ends on the same page. It also joins recorded steps into an ending that was only reached without something (check out
+  with an item in the cart): such a path is written only when the item is seen in the cart and on the last page before
+  the final step. It writes `paths.json` into the run; `codegen` then adds an "Observed" column (what the replay saw, not a
+  check), "item order changed / did not change" for sort options, and which fields the page marks `required`. It
+  changes data on the site exactly where the crawl did. Without `paths.json` the drafts are the recorded paths.
 - **Orders gap, drafts and the report by production traffic.** When a run holds production heat
-  (`flowscout heat --run DIR --file heat.json` stores it in the run), `codegen` writes `drafts.md`, `drafts.csv` and the
+  (`flowscout heat --run DIR --file heat.json` stores it in the run), `codegen` writes `drafts.md` and the
   pytest file with the flows whose last step is called most often first, and the report's gap section lists its gap and
-  partial flows the same way. Only the ORDER changes: draft numbers stay the crawl-order numbers (so a newer traffic file
-  does not renumber a draft), and gap analysis decides what it always decided. Every count is shown with what it is:
+  partial flows the same way. Only the ORDER changes: a draft is named by its flow key (see below), which does not depend on
+  the order, and gap analysis decides what it always decided. Every count is shown with what it is:
   the calls of the flow's last step, a weak estimate of how often the flow is walked; a flow with no usable count
   (shared call, page route only, not in the file) follows the counted ones in crawl order and says why. The header names
   the traffic file and its period and repeats the file's warnings (sampled, not checked against a gateway).
@@ -534,6 +555,27 @@ once, on a replay of the way to its page; the page it leads to is not expanded.
 The same rules apply as in the walk (risk, depth, locale, network guard,
 `max_flows`, `max_states`). The report's "Left untried" block names every cut
 control that was not clicked, with the reason.
+
+The same pass then takes the pages the walk first found at `max_depth` and never
+expanded. Each untried control there is tried once by the shortest known route of
+fewer than `max_depth` steps (made of steps that already passed, up to three
+routes), and only if the page at the end of the route has the same fingerprint as
+the one the control was seen on; otherwise nothing is pressed and the reason is
+listed. A fingerprint describes a page's structure, not its contents: a cart with
+other items in it counts as the same page. The flow records the route walked and
+is marked as reached by a shorter path.
+
+With `allow_mutating`, a page's submit button that changes something is not cut in
+favour of links: up to two per page take the place of the last other controls kept
+(the browser's own `button.type` decides, so a `<button>` with no type inside a form
+counts). Whatever limit stopped it, a submit or state-changing control that was never
+pressed anywhere is named at the top of the report and in the console. Controls
+withheld for safety are not in that list; the safety register has them.
+
+A flow that `max_depth` cut after every step passed **stops at the crawler's depth
+limit**: it stays `blocked`, and is still drafted by `codegen`, compared by `gap`,
+replayed by `paths` and recorded in the project state (marked `stops_at`). A flow with
+a failed step is none of these.
 
 Every run records where its time went. `flows.json` has `ms` on each clicked step
 (from the click until the page stopped changing, the `stable_quiet_ms` window

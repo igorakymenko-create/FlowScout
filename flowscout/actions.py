@@ -107,6 +107,42 @@ _CLOSEST_FORM_LIKE_FN_JS = r"""
     }
 """
 
+# Whether a sighted user can see an alert or a live region: the fingerprint counts only those, and a replay
+# (paths.py) reports only those as messages. One source for both.
+SEEN_FN_JS = r"""
+    function up(el) { return el.parentElement || (el.getRootNode && el.getRootNode().host) || null; }
+    function clippedAway(st) {
+        const rect = /^rect\(([^)]*)\)$/.exec(st.clip || '');
+        if (rect) {
+            const [t, r, b, l] = rect[1].split(/[ ,]+/).map(parseFloat);
+            if (r - l <= 1 || b - t <= 1) return true;
+        }
+        return /^(inset\((50|[6-9]\d|100)%|circle\(0(px|%)?[ )])/.test(st.clipPath || '');
+    }
+    function seen(alert) {
+        try {
+            const own = getComputedStyle(alert);
+            if (own.visibility !== 'visible') return false;
+            if (own.display !== 'contents' && !alert.checkVisibility()) return false;     // also a closed <details>
+            let fixed = false, escaping = false, outOfFlow = false;
+            for (let el = alert; el && el !== document.body && el !== document.documentElement; el = up(el)) {
+                const st = getComputedStyle(el);
+                if (st.display === 'none' || st.opacity === '0' || clippedAway(st)) return false;
+                if (escaping && st.position !== 'static') escaping = false;      // the containing block is reached
+                if (!fixed && !escaping && st.display !== 'contents' && st.overflow !== 'visible') {
+                    const box = el.getBoundingClientRect();
+                    if (box.width <= 1 || box.height <= 1) return false;
+                }
+                fixed = fixed || st.position === 'fixed';
+                escaping = escaping || st.position === 'absolute';
+                outOfFlow = outOfFlow || st.position === 'fixed' || st.position === 'absolute';
+            }
+            const box = alert.getBoundingClientRect();
+            return !(outOfFlow && (box.right + window.scrollX <= 0 || box.bottom + window.scrollY <= 0));
+        } catch (e) { return true; }
+    }
+"""
+
 _DISCOVER_JS = r"""
 (regions) => {
     // The operator's own regions (config: data_regions / no_click_regions, see regions.py): an element inside one
@@ -126,6 +162,10 @@ _DISCOVER_JS = r"""
         if (c.length) out.noClick = c;
         if (w.length) out.switchSel = w;
         return out;
+    }
+    // A control that submits its <form>, by its effective type: a <button> with no type attribute does.
+    function submitFlag(e) {
+        return e.form && (e.type === 'submit' || e.type === 'image') ? {submits: true} : {};
     }
     function regionStat(s) {
         return s ? {matched: document.querySelectorAll(s).length} : {matched: 0, invalid: true};
@@ -438,6 +478,7 @@ _DISCOVER_JS = r"""
             textIndex: pickedText[0] === 'text' ? textIndex(n, fullFirstBlockText(pickedText[1]) || firstBlockText(pickedText[1])) : 0,
             textSourceValue: pickedText[0] === 'text' ? fullFirstBlockText(pickedText[1]) : String(pickedText[1]).slice(0, 300),
             type: (n.getAttribute('type') || '').toLowerCase(),
+            ...submitFlag(n),
             inForm: !!closestFormLike(n), formKind: formKindOf(n), formTarget: formTargetOf(n),
             occluded: occluded,
             behindOverlay: behindOverlay,
@@ -538,6 +579,7 @@ _DISCOVER_JS = r"""
             textSourceValue: fullFirstBlockText(el.innerText || el.getAttribute('aria-label')
                    || (el.querySelector('img[alt]') || {}).alt || el.getAttribute('title') || ''),
             type: (el.getAttribute('type') || '').toLowerCase(),
+            ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             // Same full-page-overlay reasoning as the main candidates
             // above -- a div-as-button element behind an open modal is
@@ -607,6 +649,7 @@ _DISCOVER_JS = r"""
                 href: '',
                 text: (opt.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
                 type: 'select-option',
+                ...submitFlag(s),
                 inForm: !!closestFormLike(s), formKind: formKindOf(s), formTarget: formTargetOf(s),
                 occluded: false, occludedBy: '',
                 ...regionFlags(s),
@@ -697,6 +740,7 @@ _DISCOVER_JS = r"""
             href: '',
             text: inputLabelText(el),
             type: 'radio-choice',
+            ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
@@ -726,6 +770,7 @@ _DISCOVER_JS = r"""
             href: '',
             text: inputLabelText(el),
             type: 'checkbox-toggle',
+            ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
@@ -782,6 +827,7 @@ _DISCOVER_JS = r"""
             href: '',
             text: name,
             type: role === 'radio' ? 'role-radio-choice' : 'role-checkbox-toggle',
+            ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
@@ -827,6 +873,7 @@ _DISCOVER_JS = r"""
             href: '',
             text: name,
             type: 'role-tab-choice',
+            ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
@@ -859,37 +906,7 @@ _DISCOVER_JS = r"""
     // states). Not seen: not rendered, visibility hidden, opacity 0, clipped to nothing, 1 px or less with its
     // overflow hidden, or wholly off the page to the left or above -- on the element or an ancestor, through shadow
     // roots. Below the fold is seen. Anything that cannot be measured counts, as before.
-    function up(el) { return el.parentElement || (el.getRootNode && el.getRootNode().host) || null; }
-    function clippedAway(st) {
-        const rect = /^rect\(([^)]*)\)$/.exec(st.clip || '');
-        if (rect) {
-            const [t, r, b, l] = rect[1].split(/[ ,]+/).map(parseFloat);
-            if (r - l <= 1 || b - t <= 1) return true;
-        }
-        return /^(inset\((50|[6-9]\d|100)%|circle\(0(px|%)?[ )])/.test(st.clipPath || '');
-    }
-    function seen(alert) {
-        try {
-            const own = getComputedStyle(alert);
-            if (own.visibility !== 'visible') return false;
-            if (own.display !== 'contents' && !alert.checkVisibility()) return false;     // also a closed <details>
-            let fixed = false, escaping = false, outOfFlow = false;
-            for (let el = alert; el && el !== document.body && el !== document.documentElement; el = up(el)) {
-                const st = getComputedStyle(el);
-                if (st.display === 'none' || st.opacity === '0' || clippedAway(st)) return false;
-                if (escaping && st.position !== 'static') escaping = false;      // the containing block is reached
-                if (!fixed && !escaping && st.display !== 'contents' && st.overflow !== 'visible') {
-                    const box = el.getBoundingClientRect();
-                    if (box.width <= 1 || box.height <= 1) return false;
-                }
-                fixed = fixed || st.position === 'fixed';
-                escaping = escaping || st.position === 'absolute';
-                outOfFlow = outOfFlow || st.position === 'fixed' || st.position === 'absolute';
-            }
-            const box = alert.getBoundingClientRect();
-            return !(outOfFlow && (box.right + window.scrollX <= 0 || box.bottom + window.scrollY <= 0));
-        } catch (e) { return true; }
-    }
+    /*__SEEN__*/
     for (const el of queryAllDeep(document, '[role="alert"]')) {
         const msg = seen(el) ? fullErrorText(el.innerText || el.textContent || '') : '';
         if (msg) validationSignals.push('alert:' + msg);
@@ -968,6 +985,7 @@ _DISCOVER_JS = r"""
 }
 """
 _DISCOVER_JS = _DISCOVER_JS.replace("/*__CLOSEST_FORM_LIKE__*/", _CLOSEST_FORM_LIKE_FN_JS)
+_DISCOVER_JS = _DISCOVER_JS.replace("/*__SEEN__*/", SEEN_FN_JS)
 
 
 # Ordered so a more specific pattern (hamburger) wins over a broader one

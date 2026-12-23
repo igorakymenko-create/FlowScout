@@ -11,8 +11,9 @@ from .timing import SLOWEST_SHOWN
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .link_clusters import unstable_link_pages
-from .models import INCOMPLETE_RUN, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
+from .models import INCOMPLETE_RUN, STOPS_AT_DEPTH, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
 from .otel import unfinished_calls
+from .unreached import never_pressed
 
 _STATUS_META = {
     FlowStatus.UNIQUE: ("Unique", "pill-unique"),
@@ -252,6 +253,8 @@ def _resume_box_html(flow, run_id: str, default_allow_mutating: bool) -> str:
 def _flow_card_html(flow, states: dict, show_persona: bool = False,
                      run_id: str | None = None, default_allow_mutating: bool = True) -> str:
     status_label, status_class = _STATUS_META[flow.status]
+    if flow.stopped_at_depth:
+        status_label = f"{status_label}: {STOPS_AT_DEPTH}"
     end_state = states.get(flow.end_state_fp)
     end_url = _esc(end_state.url_pattern) if end_state else "?"
     # Only shown when a run actually crawled more than one persona --
@@ -507,6 +510,11 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
     if s["flows_not_compared"] or s["tcms_not_compared"]:
         return _not_compared_html(gap, s)
     flows_by_id = {f.id: f for f in run.flows}
+
+    def depth_note(flow_id):
+        f = flows_by_id.get(flow_id)
+        return f' <span class="flow-reason">({_esc(STOPS_AT_DEPTH)})</span>' if f is not None and f.stopped_at_depth else ""
+
     gap_flows = [x for x in gap.flow_coverage if x.status == "gap"]
     partial_flows = [x for x in gap.flow_coverage if x.status == "partial"]
     nav_flows = [x for x in gap.flow_coverage if x.status == "navigation"]
@@ -550,7 +558,7 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
     partial_html = ""
     if partial_flows:
         rows = "".join(f"""
-        <tr><td>flow #{x.flow_id}{production_html(x.flow_id)}</td>
+        <tr><td>flow #{x.flow_id}{depth_note(x.flow_id)}{production_html(x.flow_id)}</td>
         <td>{'<br>'.join(f'{_esc(m["action"])} → ' + (f'<span class="mono">{_esc(m["matched_tcms_id"])}</span> ({m["score"]:.0%})' if m["covered"] else '<span class="risk-chip risk-mutating">no match</span>') for m in x.action_matches)}</td></tr>"""
                         for x in partial_flows)
         n = len(partial_flows)
@@ -644,7 +652,7 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
     multi_action_html = ""
     if multi_action:
         rows = "".join(f"""
-        <tr><td>flow #{x.flow_id}</td>
+        <tr><td>flow #{x.flow_id}{depth_note(x.flow_id)}</td>
         <td>{'<br>'.join(f'{_esc(m["action"])} → <span class="mono">{_esc(m["matched_tcms_id"])}</span> ({m["score"]:.0%})' for m in x.action_matches)}</td></tr>"""
                         for x in multi_action)
         n = len(multi_action)
@@ -900,8 +908,14 @@ def _left_untried_html(run: RunResult) -> str:
                    for (label, reason), count in Counter((s["label"], s["reason"]) for s in left).most_common())
     table = (f'<div class="table-scroll"><table class="data-table"><thead><tr><th>Action</th><th>Why not clicked</th>'
              f'<th>Pages</th></tr></thead><tbody>{rows}</tbody></table></div>') if rows else ""
+    said = ""
+    shorter = run.second_pass.get("shorter")
+    if shorter:
+        said = (f' On pages first found at the depth limit it clicked {shorter["tried"]} control(s) by a shorter '
+                f'path and did not press {shorter["elsewhere"]} because the path led to another page state; these '
+                f'clicks found {shorter["new_states"]} new page state(s) and took {shorter["ms"] / 1000:.0f} s.')
     return (f'<h2>Left untried</h2><p class="subhead">The second pass clicked {taken} control(s) that the breadth '
-            f'limit had cut. {len(left)} were left.</p>{table}')
+            f'limit had cut.{said} {len(left)} were left.</p>{table}')
 
 
 def _timing_html(run: RunResult) -> str:
@@ -1294,6 +1308,17 @@ def _locales_section(run: RunResult) -> str:
         body += (f'<p class="flow-reason" style="color:var(--sem-destructive)">{info["left_by_unnamed_controls"]} control(s) left the '
                  "primary locale and were not followed: name them in locales.switcher_labels.</p>")
     return f"<h2>Locales</h2>{head}{body}"
+
+
+def _never_pressed_banner(run: RunResult) -> str:
+    """At the top, not buried in the register: the buttons that change something and were never pressed."""
+    found = never_pressed(run)
+    if not found:
+        return ""
+    rows = "".join(f'<li>{_esc(e["control"])} on <span class="mono">{_esc(e["page"])}</span>: '
+                   f'{_esc(", ".join(e["limits"]))}</li>' for e in found)
+    return (f'<div class="run-stopped" role="status"><b>Never pressed because of a limit ({len(found)}):</b> submit or '
+            f'state-changing controls. What they do was not checked.<ul>{rows}</ul></div>')
 
 
 def _incomplete_banner(run: RunResult) -> str:
@@ -1946,6 +1971,7 @@ a {{ color: var(--accent); }}
   <p class="subhead">Crawled <span class="mono">{_esc(run.start_url)}</span> — {_esc(run.started_at)} to {_esc(run.finished_at)}</p>
   {_run_status_banner(run)}
   {_incomplete_banner(run)}
+  {_never_pressed_banner(run)}
   <div class="meta-row">
     <span class="meta-item"><b>max depth</b> {_esc(limits.get('max_depth'))}</span>
     <span class="meta-item"><b>max breadth/state</b> {_esc(limits.get('max_breadth_per_state'))}</span>

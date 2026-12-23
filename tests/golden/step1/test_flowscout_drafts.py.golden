@@ -4,9 +4,11 @@ import re
 from playwright.sync_api import Page, expect
 
 
-def test_tc_draft_1(page: Page):
-    """FlowScout-generated draft (TC-DRAFT-1).
+def test_d52f0b6b70e1ba77_3b46ac_do_thing_1_on_the_start_page(page: Page):
+    """FlowScout-generated draft.
+    Flow key: d52f0b6b70e1ba77.3b46ac
     Flow identity: d52f0b6b70e1ba77
+    Precondition: A new browser session at https://app.test/ (nothing added or changed before).
     Structural checks below are observed facts, reproducible via the
     same isolated-context replay the crawler itself uses. Behavioral
     assertions are intentionally left as a TODO -- see module docstring.
@@ -21,9 +23,11 @@ def test_tc_draft_1(page: Page):
     # totals, error message text, anything specific to your business rules.
 
 
-def test_tc_draft_2(page: Page):
-    """FlowScout-generated draft (TC-DRAFT-2).
+def test_a98d55037252418e_5659ea_do_thing_2_on_the_start_page(page: Page):
+    """FlowScout-generated draft.
+    Flow key: a98d55037252418e.5659ea
     Flow identity: a98d55037252418e
+    Precondition: A new browser session at https://app.test/ (nothing added or changed before).
     Structural checks below are observed facts, reproducible via the
     same isolated-context replay the crawler itself uses. Behavioral
     assertions are intentionally left as a TODO -- see module docstring.
@@ -38,9 +42,11 @@ def test_tc_draft_2(page: Page):
     # totals, error message text, anything specific to your business rules.
 
 
-def test_tc_draft_3(page: Page):
-    """FlowScout-generated draft (TC-DRAFT-3).
+def test_ef7af42315205a7a_833064_do_thing_3_on_the_start_page(page: Page):
+    """FlowScout-generated draft.
+    Flow key: ef7af42315205a7a.833064
     Flow identity: ef7af42315205a7a
+    Precondition: A new browser session at https://app.test/ (nothing added or changed before).
     Structural checks below are observed facts, reproducible via the
     same isolated-context replay the crawler itself uses. Behavioral
     assertions are intentionally left as a TODO -- see module docstring.
@@ -55,9 +61,11 @@ def test_tc_draft_3(page: Page):
     # totals, error message text, anything specific to your business rules.
 
 
-def test_tc_draft_4(page: Page):
-    """FlowScout-generated draft (TC-DRAFT-4).
+def test_942387b8d7c49fa3_e1d5dc_do_thing_4_on_the_start_page(page: Page):
+    """FlowScout-generated draft.
+    Flow key: 942387b8d7c49fa3.e1d5dc
     Flow identity: 942387b8d7c49fa3
+    Precondition: A new browser session at https://app.test/ (nothing added or changed before).
     Structural checks below are observed facts, reproducible via the
     same isolated-context replay the crawler itself uses. Behavioral
     assertions are intentionally left as a TODO -- see module docstring.
@@ -72,9 +80,11 @@ def test_tc_draft_4(page: Page):
     # totals, error message text, anything specific to your business rules.
 
 
-def test_tc_draft_5(page: Page):
-    """FlowScout-generated draft (TC-DRAFT-5).
+def test_047cd51f090f660a_cca229_do_thing_5_on_the_start_page(page: Page):
+    """FlowScout-generated draft.
+    Flow key: 047cd51f090f660a.cca229
     Flow identity: 047cd51f090f660a
+    Precondition: A new browser session at https://app.test/ (nothing added or changed before).
     Structural checks below are observed facts, reproducible via the
     same isolated-context replay the crawler itself uses. Behavioral
     assertions are intentionally left as a TODO -- see module docstring.

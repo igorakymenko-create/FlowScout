@@ -96,9 +96,9 @@ def test_label_names_the_crawler_hash_when_there_is_one():
 
 # --------------------------------------------------------------------------------------------------- the guards
 def test_the_view_list_is_the_approved_one():
-    """Pinned on purpose: moving a module in or out of the list is a decision (reviewed 2026-12-20), not a refactor."""
+    """Pinned on purpose: moving a module in or out of the list is a decision (reviewed 2026-12-20; draft_text.py added 2026-12-21, step 2c; observed.py, step 2e), not a refactor."""
     assert build_info.VIEW_MODULES == {"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py",
-                                       "codegen.py", "testcase_draft.py", "playwright_codegen.py"}
+                                       "codegen.py", "testcase_draft.py", "playwright_codegen.py", "draft_text.py", "observed.py"}
 
 
 def test_every_name_in_the_view_list_is_a_real_top_level_module():
@@ -213,9 +213,9 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(project_state, "mutating_signature_set", lambda flow: frozenset())
 
     def run():
-        flows = [SimpleNamespace(id=1, status=FlowStatus.UNIQUE, persona="default", end_state_fp="s",
+        flows = [SimpleNamespace(id=1, status=FlowStatus.UNIQUE, persona="default", end_state_fp="s", stopped_at_depth=False, by_shorter_path=False,
                                  transitions=[SimpleNamespace(action_label="step", from_fp="s", to_fp="s")])]
-        return SimpleNamespace(project="p", config={}, start_url="http://x.test/", states={"s": SimpleNamespace(url_pattern="/")},
+        return SimpleNamespace(project="p", config={}, start_url="http://x.test/", testable_flows=lambda: flows, states={"s": SimpleNamespace(url_pattern="/")},
                                flows=flows, budget_stops=lambda: [])
 
     def built(monkeypatch, **f):
