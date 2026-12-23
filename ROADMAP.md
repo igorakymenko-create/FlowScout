@@ -11871,3 +11871,53 @@ Observed in this task's runs: shop, 5 controls sent such a request, 3 of them ra
 - **Submit priority:** only form submits are promoted, and only controls already known as state-changing when the page is ordered, so it would affect pages ordered after the first observation. "Empty Cart" would gain priority only if the browser reports it as a submit.
 - **"Never pressed" list:** no change within one run, since a control observed sending a request has by definition been pressed. It would matter only if the observation were kept between runs.
 - **Identities and baselines:** the set of state-changing actions is part of an identity, so reclassifying "Empty Cart" changes the identities of the flows through it. A baseline would need a rebase with its links carried over. This is the main cost.
+
+### Baselines after merging step 2g (2026-12-23)
+
+baselines rebased at merge commit a251113 (crawler b9093f622b95). Verification runs: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 10/0/0 (28, 86), the 10 being the flows step 2g adds. Rebased amfit only (14 kept + 10 new = 24 identities, 0 dropped, 0 orphaned, the old file kept beside it); a second run: 0/0/0.
+
+**Main-crawl re-expansion: closed (2026-12-23).** The 8 new amfit states behind pages at `max_depth` are one article template (`/en/blog/<slug>` with "Back to Blog" and a workout button), so expanding them in the main crawl would add no new kind of page. Not planned.
+
+## Step 3a: four fixes of the drafts from the shop review
+
+### Rules and predictions (2026-12-23, written before the code)
+
+1. **A step that changed nothing is dropped.** A candidate is a step that is not the last one, is not state-changing, chooses nothing and fills nothing, and at which the replay saw: the same page, nothing appeared or went, the same list order, no panel, dialog or new tab, and no request that changes data (a non-GET to the app's own domains, telemetry excluded). Candidates are removed one at a time, and a removal is kept only if a replay of the shorter path shows the same change at every state-changing step and at the last step, and ends on the same page. Why shortening did not already drop step 1: it only takes edges the crawl recorded. The start page was read before its products had loaded, so `Open "/"` was recorded as a move between two page states, and nobody clicked the next link from the unloaded one.
+2. **What the flow acted on comes first.** The item's name is also read from `h5`, `h6` and `role=heading` (the shop's product name is an `h5`, so the reader climbed to "You May Also Like"). On a page the step opens, `"<item>" is shown` comes right after the page; on the last step `"<item>" is not shown` is said when it is not. Names of a repeated list that holds none of the items the path acted on (recommendations) are left out of "appeared" and "went". A list that holds one stays.
+3. **Same scenario, same title.** A path that adds to the cart and whose titled step completes the order is "Buy an item", walked or stitched.
+4. **Kept fields are said.** A form step that filled some fields and kept others ends with ", leaving the other fields as the page filled them".
+
+`paths.py` is on the crawler side of the code hash (only the view modules are left out), so after the merge the hash will differ and verification runs will follow, although the crawler does not import it.
+
+Predictions, on a copy of the step 2g shop run (`paths`, then `codegen`):
+
+- `Open "/"` as step 1 is dropped from at least 15 of the 20 replayed flows that start with it.
+- `Open "Cart icon"` (3 flows) is not dropped: the next step needs what it opens.
+- The purchase draft: 3 steps instead of 4, titled "Buy an item", its form step says the other fields were left, and its last step names "Eclipsmart Travel Refractor Telescope" first, with no "You May Also Like" item and no recommended product in "appeared".
+- No replayed flow that worked before fails now (a recommended product missing on a reload can still make one fail, as before).
+- `paths` takes 2 to 6 minutes longer (one extra replay for each candidate).
+
+On a copy of the step 2e saucedemo run: the same 2 stitched paths confirmed, item names unchanged, at most 3 steps dropped, and no draft title changes except walked flows that add an item and finish the order.
+
+### Results: step 3a (2026-12-23, code a92adb4)
+
+Full suite in the hook: 2295 passed. 38 mutations of the new branches, all caught (one survivor led to a new test of the stitched paths). One old test asserted the previous order of the observed words and was updated with the new rule.
+
+**Demo shop: the main prediction failed.** `paths` and `codegen` on a copy of the step 2g run; demo restarted (`checkout`, `product-catalog` spinning at start), healthy before and after, store OK before and after. `paths` took 7 min 14 s (the earlier time was not measured, so the added time is unknown).
+
+| Predicted | Result |
+|---|---|
+| `Open "/"` dropped from at least 15 of 20 flows | **3 of 20** |
+| `Open "Cart icon"` not dropped (3 flows) | as predicted |
+| Purchase draft: 3 steps | **4, unchanged** |
+| "Buy an item", kept fields said, the telescope named first on the last step, no "You May Also Like" as an item | as predicted (the item is now read as the telescope in 16 readings; the wrong name in 17 readings before is gone) |
+| No recommended product in "appeared" | the recommendation list is left out; **an advertisement banner still appears** ("... for sale. Buy one, get second kit for free"), which is not a list and was not thought of |
+| No replayed flow that worked fails | **1 failed** (a recommended product's link was not on the page at reload, the exception named in the prediction); its page also lost its heading name in one title, "the Product page" |
+
+**Why: a path does not match its own replay on this site.** Flows 30, 31 and 33, each replayed twice as recorded, differ at every state-changing step on a page with recommendations: the four recommended products and their prices are random on each load, and the order page shows a new order id. The confirmation compares every line that went or appeared, so no shorter path, idle step or otherwise, can be confirmed there. The idle steps were found (same page, nothing appeared or went, nothing sent); the removals were rejected by this comparison. The three that succeeded were chance. The reason is also not shown to the reader: a step kept because its removal was not confirmed has no note.
+
+**saucedemo** (copy of the step 2e run, 21 min 17 s): as predicted. 39 flows, 33 shortened, 6 as recorded, 0 failed; the same 2 stitched paths; item names unchanged; no title changed; one draft lost 3 steps (6 to 3, "then Cart, 1 items"), the other 29 kept their steps.
+
+**Proposal, not implemented (a change of the confirmation rule, so it waits for an answer):** compare two replays without (a) the lines of a repeated list that holds nothing the path acted on, the rule the draft already uses for display, and (b) ids that are new on every load (the UUID rule of `draft_text.id_like`). Keep everything else, including the item, totals, headings and messages. Risk: a real difference inside an unrelated list would no longer block a shorter path. And say in the draft why a step was kept. An advertisement would still differ when it is shown on a changed page; how often is not measured.
+
+**Verification after the merge of step 3a: deferred (reviewer's decision, 2026-12-23).** `paths.py` moves the code hash, so `build_info --check` will say "differs" after this merge. No run is made then: one round after the first-load wait fix covers both changes. Until then the tree has no verified entry.

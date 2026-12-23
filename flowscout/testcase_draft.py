@@ -35,6 +35,8 @@ _EMPTY_CART = re.compile(r"\b(cart|basket)\b.*\bempty\b|\bempty\b.*\b(cart|baske
 _ADDS = re.compile(r"\badd\b", re.I)
 _BUYS = re.compile(r"finish|place order|complete|\bpay\b|\bbuy\b|confirm", re.I)
 NOT_REPLAYED = "not recorded for this path"
+BUY_TITLE = "Buy an item"
+_ADDS_TO_CART = re.compile(r"\badd\b.*\b(cart|basket)\b", re.I)
 
 
 @dataclass
@@ -194,6 +196,9 @@ def _structural(run: RunResult, split: FlowSplit, shown: _Shown) -> tuple[str, s
 
 def _title_of(run: RunResult, one: _One, shown: _Shown) -> str:
     step = one.title_step
+    if _BUYS.search(step.action_label) and any(t.risk.value == "mutating" and _ADDS_TO_CART.search(t.action_label)
+                                               for t in one.split.prefix + one.split.remainder):
+        return BUY_TITLE                                   # the same scenario has the same title, walked or stitched
     page = shown.page(run, step.from_fp)
     words, preposition = draft_text.title_parts(step, page)
     if (words in draft_text.CHECKOUT_PHRASES and _empty_cart_control(run, one.split.remainder[0].from_fp)
@@ -363,7 +368,7 @@ def _stitched_cases(run: RunResult, prefix: list, doc: dict, shown: _Shown) -> l
         case.keys += [m.key for m in others]
         case.flow_ids += [m.split.flow.id for m in others]
         case.other_paths = [_compact(m.split.remainder) for m in others]
-        case.title = "Buy an item" if _BUYS.search(deeds[-1]) else f"{case.title} with an item in the cart"
+        case.title = BUY_TITLE if _BUYS.search(deeds[-1]) else f"{case.title} with an item in the cart"
         case.notes.append(f'Composed from recorded steps and confirmed by replay on {str(doc.get("at", ""))[:10]}: '
                           f'"{item}" was seen on the way. Not compared with a TCMS export.')
         case.notes.append(f"Note: {paths_module.STITCH_PROVEN}.")

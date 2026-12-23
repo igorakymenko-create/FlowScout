@@ -358,7 +358,7 @@ def test_what_a_step_showed_is_told_with_what_to_check_first():
                      ["control", "Back"], ["control", "Print"], ["control", "Share"], ["control", "Help"]]
     seen["before"] = [["control", "Finish"]]
     line = observed.step_words(seen, item="Lamp")
-    assert line == ('Opens the Done page; heading "Done"; message "Thank you"; "Lamp" is shown; the badge shows "1"; '
+    assert line == ('Opens the Done page; "Lamp" is shown; heading "Done"; message "Thank you"; the badge shows "1"; '
                     'appeared: "Back", "Print", "Share" and 1 more')
 
 
