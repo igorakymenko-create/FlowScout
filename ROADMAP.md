@@ -11983,3 +11983,23 @@ Predicted cost, about +0.5 s per page load (700 ms quiet in place of 200 ms; mor
 | demo shop | 47 | about 24 s | 7% |
 
 Predicted baselines: amfit, saucedemo, the-internet 0 new, 0 changed, 0 missing (their start pages were stable in every saved run); orangehrm not predicted (shared demo, often without a result); the shop has no baseline, and `Open "/"` should disappear from its flows. The crawl hash moves, so verification runs follow. What it does not cover: a request that starts more than 700 ms after everything else is quiet.
+
+### TCMS matching: decisions, a correction, and two questions answered (2026-12-23, no code)
+
+**Approved by the reviewer:** nothing is "covered" without a person's confirmation. Every other match is "possible", ranked, with its reason shown, Gemini included. TC-05 is read as proposed. This branch gets no pull request; its commits go first in the TCMS code branch.
+
+**Correction: TC-04 in the drafts has an exact answer.** I wrote that no draft was exactly TC-04. That was my mistake: unit `d26`, "Add an item to the cart on the Inventory item page, then "Cart, 1 items"" (identity `b8c8ea6ea636c9b3`, still drafted after steps 2d, 2e and 3a), is it. `expected.json` is kept as it was; the change is in `expected-tc04-correction.json`. No method ranked `d26` first. With `d26` right and the longer add-and-open-cart drafts partial, **no figure in the tables changes**. If those longer drafts count as right too (not yet decided), one cell changes: Gemini at 0.74, English, 5/3/2/0 becomes 6/3/1/0.
+
+**Older reports and the gap counts.**
+- A test case is "confirmed", "possible", "not found" or "not compared". A flow is "confirmed", "possible", "gap" or "not compared". "Covered" and "partial" go: with no confirmation, nothing covers part of a flow either.
+- The totals read "0 confirmed, N possible, M without a candidate". "Possible" is never added to "confirmed", and no percentage of coverage is computed from it.
+- `codegen --tcms` drafts every flow that is not confirmed; a possible one is marked "possibly TC-x (reason)". Today it leaves matched flows out, so it will write more drafts.
+- A run already saved keeps its `report.html` as written. Its stored gap results carry a `confirmed` flag, so anything that reads them again (`gap`, the server, the map) shows `covered` without that flag as "possible". The reader does this; the file is not rewritten.
+- `state rebase --tcms` today takes "covered" matches as candidates for carrying a link over; it takes "possible" ones instead, still as candidates only.
+
+**Confirming several at once.**
+- `gap` writes `review.csv`: test case id and title, flow identity, the flow's steps in short, rank, reason, and an empty `decision` column.
+- A person writes `yes` in the rows that are right and runs `flowscout confirm --project p --file review.csv`. Only `yes` rows are applied; an empty cell means undecided, not refused.
+- It lists what it will write, refuses the whole file on an unknown identity or test id, or on two `yes` rows for one identity, keeps a byte copy of `state.json`, and writes once.
+
+**Question for the reviewer.** A flow identity holds **one** TCMS id (`FlowRecord.tcms_id`), and confirming a second one overwrites the first. Several test cases can rightly belong to one flow. Keep one, or make it a list (a change of the state format)?
