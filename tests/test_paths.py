@@ -176,6 +176,7 @@ def test_a_path_that_stops_is_reported_not_written():
     doc = paths.build(run, lambda path, credentials: {"error": "element not found", "steps": []})
     assert doc["flows"]["1"] == {"status": "failed", "note": "element not found"}
     assert any("element not found" in line for line in paths.summary_lines(doc))
+    assert any(line.endswith("(the stitching rule is confirmed on saucedemo only)") for line in paths.summary_lines(doc))
 
 
 @pytest.mark.parametrize("kw,why", [({"broken_add": True}, "not shown in the cart"),
@@ -198,6 +199,7 @@ def test_the_drafts_of_a_replayed_run(tmp_path):
     py = (tmp_path / "out" / "test_flowscout_drafts.py").read_text(encoding="utf-8")
     assert md.count("## Buy an item\n") == 1
     bought = md.split("## Buy an item\n")[1].split("\n## ")[0]
+    assert "the stitching rule is confirmed on saucedemo only" in bought
     assert "Other paths to the same result (1):** Add to cart → View details" in bought
     assert bought.count("`, `") == 1 and "Observed (replay; not a check)" in bought and '"Lamp" is shown' in bought
     assert "Shortest confirmed path (5 steps recorded)." in md

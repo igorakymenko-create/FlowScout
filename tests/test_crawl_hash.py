@@ -213,7 +213,7 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(project_state, "mutating_signature_set", lambda flow: frozenset())
 
     def run():
-        flows = [SimpleNamespace(id=1, status=FlowStatus.UNIQUE, persona="default", end_state_fp="s", stopped_at_depth=False,
+        flows = [SimpleNamespace(id=1, status=FlowStatus.UNIQUE, persona="default", end_state_fp="s", stopped_at_depth=False, by_shorter_path=False,
                                  transitions=[SimpleNamespace(action_label="step", from_fp="s", to_fp="s")])]
         return SimpleNamespace(project="p", config={}, start_url="http://x.test/", testable_flows=lambda: flows, states={"s": SimpleNamespace(url_pattern="/")},
                                flows=flows, budget_stops=lambda: [])

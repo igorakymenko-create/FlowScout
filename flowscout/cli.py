@@ -78,6 +78,11 @@ def _finish_run(run: RunResult, args) -> None:
               f"clicked, {len(left)} left untried"
               + (" (" + ", ".join(f"{reason} {n}" for reason, n in why.most_common()) + ")" if why else ""),
               file=sys.stderr)
+        shorter = run.second_pass.get("shorter")
+        if shorter:
+            print(f"[flowscout] second pass, pages at max_depth: {shorter['tried']} control(s) clicked by a shorter "
+                  f"path, {shorter['elsewhere']} not pressed because the path led to another page state, "
+                  f"{shorter['new_states']} new state(s), {shorter['ms'] / 1000:.0f} s", file=sys.stderr)
     found = never_pressed(run)
     if found:
         print(f"[flowscout] NEVER PRESSED because of a limit: {len(found)} submit or state-changing control(s)",

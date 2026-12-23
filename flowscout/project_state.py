@@ -99,6 +99,7 @@ class Observation:
     signatures: list = field(default_factory=list)      # the normalized action of each step: the order between flows
     flow_id: int = 0
     stops_at: str = ""
+    by_shorter_path: bool = False
 
 
 def locale_of_run(run) -> dict:
@@ -111,10 +112,12 @@ def representatives(observations: list) -> list:
     """One flow per identity, the same one whatever the order of the crawl or its length: the shortest, then the
     first by the normalized actions of its steps. Many flows share an identity (every "X > home" ends on the same page
     with the same mutations); the record keeps one of them, and "the last one the crawl happened to end with" made a
-    longer or shorter crawl read as "changed" with no change of the site. Identities keep the order they first appear in."""
+    longer or shorter crawl read as "changed" with no change of the site. Identities keep the order they first appear in.
+    A flow found by a shorter path stands for an identity only when no other flow has it.
+    """
     best: dict = {}
     for o in observations:
-        key = (bool(o.stops_at), len(o.steps), tuple(o.signatures))
+        key = (o.by_shorter_path, bool(o.stops_at), len(o.steps), tuple(o.signatures))
         if o.identity not in best or key < best[o.identity][0]:
             best[o.identity] = (key, o)
     return [o for _key, o in best.values()]
@@ -132,7 +135,7 @@ def observations(run) -> list[Observation]:
             end_url_pattern=end.url_pattern if end else "unknown", mutations=sorted(mutating_signature_set(flow)),
             steps=[t.action_label for t in flow.transitions],
             signatures=[getattr(t, "action_norm_signature", "") for t in flow.transitions], flow_id=flow.id,
-            stops_at="max_depth" if flow.stopped_at_depth else ""))
+            stops_at="max_depth" if flow.stopped_at_depth else "", by_shorter_path=flow.by_shorter_path))
     return out
 
 
