@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from .api_calls import normalize_api_path
+from .api_calls import ApiCallRecorder, normalize_api_path
 from . import urlscrub
 from .fingerprint import normalize_signature
 from .models import ElementCandidate, Risk
@@ -2652,6 +2652,29 @@ def _api_fields(recorder, injector=None) -> tuple[list | None, bool]:
     if recorder is None:
         return None, False
     return recorder.result(injector.by_request.get if injector is not None else None)
+
+
+def load_and_wait(page, url: str, config: dict, settle: dict | None = None) -> None:
+    """Open `url` and wait as after a click: for the requests the load started and for the page to stop changing, under
+    the same `limits.stable_quiet_ms` and `limits.api_wait_ms`. `load` does not wait for fetch/XHR: without this a page
+    is read, or clicked, before what it asks for has arrived (ROADMAP step 3b). The recorder is attached before the
+    navigation, only to know what is pending; its result is not kept. `settle`: a dict of the run's own for page loads
+    (note_settle), apart from the steps."""
+    api_wait_ms, stable_ms = api_wait_ms_from(config), stable_quiet_ms_from(config)
+    recorder = ApiCallRecorder(config.get("allowed_domains", []), config.get("graphql_paths"),
+                               telemetry_paths=config.get("telemetry_paths"),
+                               ignored_content_types=config.get("api_ignore_content_types"),
+                               ignored_extensions=config.get("api_ignore_extensions"))
+    remove = _capture_api_calls(page, recorder)
+    try:
+        page.goto(url, wait_until="load")
+        if not api_wait_ms:                     # waiting is turned off: the short pause there always was
+            page.wait_for_timeout(200)
+            return
+        _settle(page)
+        _wait_for_api_calls(page, recorder, max_wait_ms=api_wait_ms, stable_ms=stable_ms, settle=settle)
+    finally:
+        remove()
 
 
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
