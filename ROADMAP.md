@@ -11817,3 +11817,23 @@ The site answered quickly and the login went through: 9 states, 15 flows (4 uniq
 ### Baselines after merging step 2f (2026-12-23)
 
 baselines rebased at merge commit 5943374 (crawler 704d09cef930). Verification runs: the-internet 1 new / 0 changed / 0 missing, saucedemo 0/0/0, amfit 1/0/0, as predicted. Rebased amfit (13 kept + 1 new) and the-internet (77 kept + 1 new), 0 dropped, 0 orphaned, the old files kept beside them; a second run of each: 0/0/0. saucedemo not rebased; orangehrm not checked here (no result before the merge).
+
+## Step 2g: the second pass reaches a page at `max_depth` by a shorter known path
+
+Design approved (2026-12-23). The main crawl is unchanged. With `limits.second_pass` on, after the breadth-cut controls, each never-tried control on a page the walk stopped at (`max_depth`) is tried once: the shortest known route shorter than `max_depth` (steps that passed, from this persona's flows; up to three routes) is replayed, and the last click is made only if the page's fingerprint is the one the control was seen on. No handoff run, no new stitching rule; stitching stays "confirmed on saucedemo only".
+
+### Predictions (before code)
+
+| Project | New test flows, at most | Controls tried |
+|---|---|---|
+| demo shop (`max_depth` 4) | 9 | about 9, "Place Order" among them |
+| amfit | 24 | up to 24 |
+| the-internet, saucedemo | 0 | 0 |
+| orangehrm (`second_pass` off) | 0 | 0 |
+
+- Shop: the walk depends on the order pages load in. If it finds the filled cart within three steps, "Place Order" is pressed by the walk or listed as left at the depth limit, as before, and this pass has nothing to show for it. Expected: the walk finds it at four steps or more, a route of two or three steps exists, the fingerprint matches, "Place Order" is pressed and a purchase draft exists. Unsure: a random recommendation on the route, and a confirmation page that differs from run to run.
+- Nothing lost or changed: flows of the walk and of the breadth pass are the same; new flows are appended.
+- "Empty Cart" is pressed (rated safe).
+- Added time: shop 1 to 3 minutes, amfit 1 to 4 minutes.
+- New states found by these clicks: shop 1 or 2 (the confirmation page), amfit 0 to 5.
+- codegen's shared prologue: unchanged on both (shop has none today).
