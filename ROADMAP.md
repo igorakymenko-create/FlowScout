@@ -11663,3 +11663,14 @@ View side only (the crawl hash stays `82cb178b02b1`; no live run is needed).
 ### Post-merge: baselines checked, no rebase, at merge commit 787226b (PR #48, step 2e; 2026-12-22)
 
 The crawl hash moved to `5f652c7b77f0` (`cli.py`, `crawler.py`, `paths.py`), as 2e said it would. One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (afterwards identical, `diff -rq`). **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **amfit** 0/0/0 (20 states, 62 flows), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (265, 265, 315, 295 ms). All exits 0. Entry added to `verified_builds.json`.
+
+### Step 2e on a site it was not tuned on: the OpenTelemetry demo shop, predictions (written before the crawl)
+
+The committed config (`configs/otel-demo-shop.json`): `max_depth: 3`, `max_breadth_per_state: 6`, `allow_mutating: true`. The stitching and confirmation rules are those of `787226b` and are **not changed** after the graph is seen. Not fully blind: this project has crawled and replayed this shop before, and its handoff config names the two steps of a purchase.
+
+- **A full purchase** (open a product, "Add To Cart", "Place Order"): the crawl reaches it itself as a recorded flow (it is 3 steps and "Add To Cart" leads to the cart), so **nothing needs stitching and there is no draft titled "Buy an item"**; the purchase draft is an ordinary one titled from "Place Order". If the breadth of 6 cuts "Place Order", no purchase draft appears at all, because a step the crawl never took cannot be stitched.
+- **Stitched paths: 0 confirmed.** If the planner does propose one, I expect it rejected with "no step names the item it acts on": the shop's product name is not in an `h1`-`h4` or an element whose class or `data-test` says "name", which is what the item rule reads.
+- **Shortened paths:** few, the walk is only 3 deep. 0 to 3 drafts shortened, at most 1 rejected.
+- **The purchase draft confirmed by replay:** yes, with "Observed" filled; the order number differs on every run, so if a path that ends after "Place Order" has to be compared (a shortened one), it will be rejected on that line.
+
+**`paths` on amfit, expectations.** The config's guard stays as it is. Non-GET requests sent to the site, counted outside the guard (a listener on every browser context, not the guard's own report): **0**. Few or no flows shortened; no stitched path (the run records no purchase). The page text of amfit stays on this machine.
