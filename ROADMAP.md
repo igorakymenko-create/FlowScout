@@ -11905,3 +11905,81 @@ The report's legend names the four kinds; the CSV/JSON of the gap carry `match_k
 *Risks.* (a) Small gold set: the figures describe the demo site and the fixture, not a customer's cases; said wherever they are quoted. (b) Translations by me are not a QA's wording. (c) A local model that is mostly right and sometimes confidently wrong is worse than "not compared"; hence the wrong-match rate is the deciding number, not the hit rate. (d) The model download is the one network event; it must be explicit.
 
 *Questions for the reviewer.* (1) Is the ladder order (confirmed, semantic, lexical weak, not compared) and "weak never counts as covered and never hides a flow from codegen" what is wanted? (2) Is a local model allowed to be called `semantic` (with its name) when its measured error is no worse than the reference's for that language pair, and weak otherwise? (3) May the measurement send the public demo texts (saucedemo, the fixture) to Gemini for the reference column? (4) Can Igor get a real QA export (cases and the site's crawl, ideally with some confirmed links) so the measurement is not only synthetic?
+
+### TCMS matching: measurements on the 10 cases from the review (2026-12-23, throwaway scripts, no product code)
+
+Cases: the reviewer's `tcms_saucedemo.csv` (the same file as `fixtures/tcms_saucedemo.csv`) and my Ukrainian and Russian translations (button labels kept in English). Expected answers: the reviewer's, mapped to units and written before any score (`expected.json`, unchanged afterwards). Units come from the saucedemo run of step 2e. Scripts and data: `D:\Games\Mod\FlowScout-review\tcms-measure`.
+
+**Two readings of the expected answers are mine and need confirming** (drafts only): TC-04 (cart contents) has no exact draft; the drafts that add an item or open the cart count as partial. TC-05 (shipping info): "Buy an item" counts as right, the empty-cart checkout drafts as partial.
+
+**Thresholds** were fixed before scoring: the value that decides most of 10 invented hotel-booking cases right (written before any score; 8 to 10 right per method). Gemini is also shown at the product's 0.74, which was calibrated earlier on these very cases and so is not independent. A case is matched to its single best unit.
+
+**Limit:** 10 cases on one demo site, translations by me, one unit mapping by me (made after seeing the unit lists, not the scores). The figures say nothing certain about a customer's cases. There are still no confirmed links anywhere.
+
+*Units A: what the product compares today (actions and navigation flows, 22).* Each cell: right / wrong / partial / missed; case numbers in brackets for wrong, partial and missed.
+
+| Method (threshold) | English | Ukrainian | Russian |
+|---|---|---|---|
+| lexical (0.4759) | 5 / 1 / 1 / 3 (W 2; P 5; M 3 6 10) | 4 / 0 / 0 / 6 (M 2 3 5 6 7 10) | 4 / 0 / 0 / 6 (M 2 3 5 6 7 10) |
+| local e5-small (0.8665) | 6 / 4 / 0 / 0 (W 1 2 4 6) | 5 / 1 / 0 / 4 (W 2; M 3 6 7 10) | 5 / 1 / 0 / 4 (W 2; M 3 6 7 10) |
+| local MiniLM (0.5115) | 6 / 2 / 0 / 2 (W 2 4; M 3 6) | 5 / 4 / 0 / 1 (W 2 4 9 10; M 3) | 5 / 4 / 0 / 1 (W 2 4 9 10; M 3) |
+| Gemini (0.7183) | 7 / 3 / 0 / 0 (W 1 2 4) | 6 / 2 / 1 / 1 (W 2 4; P 7; M 3) | 7 / 2 / 0 / 1 (W 2 4; M 3) |
+| Gemini (0.74, product) | 7 / 3 / 0 / 0 (W 1 2 4) | 7 / 0 / 1 / 2 (P 7; M 2 3) | 7 / 1 / 1 / 1 (W 2; P 7; M 3) |
+
+*Units B: the drafts of `codegen`, title and steps (30).* Each cell: right / wrong / partial / missed; case numbers in brackets for wrong, partial and missed.
+
+| Method (threshold) | English | Ukrainian | Russian |
+|---|---|---|---|
+| lexical (0.4388) | 4 / 0 / 1 / 5 (P 5; M 2 4 6 7 10) | 4 / 0 / 0 / 6 (M 2 4 5 6 7 10) | 4 / 0 / 0 / 6 (M 2 4 5 6 7 10) |
+| local e5-small (0.9097) | 7 / 1 / 1 / 1 (W 4; P 5; M 6) | 4 / 0 / 0 / 6 (M 2 4 5 6 7 10) | 5 / 0 / 0 / 5 (M 4 5 6 7 10) |
+| local MiniLM (0.5888) | 7 / 2 / 0 / 1 (W 4 5; M 6) | 6 / 2 / 1 / 1 (W 4 7; P 5; M 6) | 7 / 1 / 1 / 1 (W 4; P 5; M 6) |
+| Gemini (0.793) | 6 / 1 / 2 / 1 (W 6; P 5 7; M 4) | 4 / 0 / 1 / 5 (P 5; M 2 4 6 7 10) | 5 / 0 / 2 / 3 (P 5 7; M 4 6 10) |
+| Gemini (0.74, product) | 5 / 3 / 2 / 0 (W 1 3 6; P 4 5) | 7 / 1 / 1 / 1 (W 6; P 5; M 4) | 7 / 1 / 1 / 1 (W 6; P 5; M 4) |
+**What the tables say.**
+
+- **No option is safe to count as "covered".** Every embeddings option has wrong matches in at least one language. **This includes what the product does today:** Gemini at 0.74 on units A calls TC-01 (the shared sign-in), TC-02 (matched to the product-page button, not the list one) and TC-04 (matched to the empty cart) covered.
+- **Lexical** finds nothing across languages (as designed, it must say "not compared" there) and misses most paraphrases in English.
+- **The units matter as much as the model.** For MiniLM, drafts give as many wrong matches as bare actions in English (2) and fewer in Ukrainian and Russian (2 and 1 against 4). They need a replay (`paths`): without the stitched "Buy an item", TC-06 has no right answer.
+- **The wrong-password case (TC-08)** was not matched by any method in any language. A wrong "covered" for logout (TC-09 to "Finish") appears only with MiniLM in Ukrainian and Russian.
+
+**What no method can report by itself** (to design with the matching, not measured): TC-01 as "the shared sign-in step of every flow" (the shared prologue is known from the split, and would be a unit of its own kind); TC-03 "only as a step inside other flows"; TC-09 "not found: the control was never pressed (`Open Logout`: breadth limit exceeded, destructive)", read from the skipped actions.
+
+**Size and speed** (local, fp32 ONNX): 470 MB per model plus 164 MB runtime (`onnxruntime`, `numpy`, `tokenizers<1.0`); load 0.7 to 0.9 s; about 4 ms per text. Gemini: 108 texts in 67 s including a pause for the free tier's rate limit. **Not measured:** int8 models, peak memory, `bge-m3`, English cases against a Ukrainian or Russian site.
+
+**Changes to the design that follow** (answer wanted before code):
+1. Every match that is not confirmed by a person is shown as **"possible"**, never counted as covered and never removes a flow from `codegen`; for Gemini this changes today's behaviour.
+2. Local model: MiniLM against drafts (best of the measured local options across languages). This choice was made after seeing these 10 cases, which is a form of tuning; it needs a second set of cases to stand.
+3. The three reports above (shared step, only a step, never pressed) are rules over the run, not model output.
+
+## The start page read before its products loaded: diagnosis (2026-12-23, no code)
+
+Demo shop, healthy (store check OK; `checkout` and `product-catalog` restarted after spinning at start). Elements counted with the selector of the page signature: 6 before the products arrive, 16 after (38 and 48 controls in the run's counting).
+
+**1. Why the stable wait did not catch it: there is none after the first load.** `_run_path` does `page.goto(start_url, wait_until="load")` and a fixed 200 ms. The wait that watches requests and the page signature (`_wait_for_api_calls`) runs only after a click. So the quiet window does not apply (there is no window), and the `api_wait_ms` ceiling is not involved. `load` does not wait for the product request.
+
+Timeline of a healthy load (30 trials): product request sent at about 430 to 450 ms, answered about 450 ms (one at 649); `load` at 739 to 795 ms; last change of the controls at 456 to 658 ms; the page is read at 942 to 1014 ms. All 30 read the full page. With the product response delayed (5 loads each):
+
+| Delay added | Products rendered at | Page read at | Read |
+|---|---|---|---|
+| 300 ms | 854 ms | 1013 ms | 16, 5 of 5 |
+| 600 ms | 1149 ms | 976 ms | **6, 5 of 5** |
+| 1500 ms | 2014 ms | 951 ms | **6, 5 of 5** |
+
+The artefact appears as soon as the response is later than the read, about 200 ms after `load`. (A first version of this experiment delayed the whole script, not the request, and showed nothing; it was discarded as invalid.)
+
+**2. How often, in the saved runs.** Pairs of states with the same URL where one's controls are a subset of the other's are mostly legitimate (a menu or panel opened, an item added): amfit 55 runs, the-internet 46 (none), saucedemo 49, orangehrm 18, shop 23. Offline the two kinds cannot be told apart reliably, because a click made from the half-loaded page also "explains" the pair. What tells them apart: the start page's control count differing between runs of the same code and config, and a live timeline. By that test the artefact is shown **on the shop only**: its start page had 48 controls in 11 runs (52 in 9 handoff runs with a cart), 38 in 2 runs, 5 in 1 unhealthy run. saucedemo, the-internet and orangehrm always had one count. amfit had two, changing once on a date and not back (a change of the site or the code).
+
+**3. Does it explain the shop's 12 and 7 states? At most a small part; the rest cannot be said.** Both runs (`B1`, `B2`, 2026-12-13, same code and config) read a full start page at the root. `B1` has one state made from a click before loading (`Open "Cart icon"` on a 38-control page). The other differences come with different walks, more errors in `B1` (10 against 5) and random recommendations (step 3a: a path does not match its own replay there). The problem is not only the first read: every replay also clicks about 200 ms after `load`.
+
+**4. Proposed fix.** After every `goto` of the start URL (the root read, every replay before its first step, the handoff capture), the same wait used after a click, with the request recorder attached before `goto`, under the same `stable_quiet_ms` and `api_wait_ms`; the fixed 200 ms goes. No new fixed sleep and nothing site-specific.
+
+Predicted cost, about +0.5 s per page load (700 ms quiet in place of 200 ms; more where a page takes longer to settle), from the load counts of the last runs:
+
+| Project | Loads | Added | Of run time |
+|---|---|---|---|
+| amfit | 81 | about 40 s | 8% |
+| saucedemo | 96 | about 48 s | 7% |
+| the-internet | 94 | about 47 s | 17% |
+| demo shop | 47 | about 24 s | 7% |
+
+Predicted baselines: amfit, saucedemo, the-internet 0 new, 0 changed, 0 missing (their start pages were stable in every saved run); orangehrm not predicted (shared demo, often without a result); the shop has no baseline, and `Open "/"` should disappear from its flows. The crawl hash moves, so verification runs follow. What it does not cover: a request that starts more than 700 ms after everything else is quiet.
