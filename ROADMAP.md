@@ -11692,3 +11692,15 @@ The committed config (`configs/otel-demo-shop.json`): `max_depth: 3`, `max_bread
 - **The environment:** the demo's compose folder lives in a session scratchpad and has been mostly cleared; `flagd` crash-looped on a missing `demo.flagd.json`. An empty flag set (every flag at its default) was written there; `product-catalog`, `checkout` and `cart` were restarted. `tempo` and the load generator were not started, so no footprint was read. The containers were stopped again afterwards.
 
 **amfit: 0 non-GET requests sent to the site, as expected.** `paths` on a copy of this merge's verification run, guard on (`allow_mutating: false`, no allow-list), counted by a listener on every browser context: 4 contexts, 200 GET answered, 17 GET without an answer, and **1 POST, to `csp.withgoogle.com`** (a third party's security report), which got no answer. 4 flows replayed, 0 shortened, 4 as recorded, 0 stitched. Websocket traffic is not counted by this listener.
+
+### The demo shop moved to a permanent folder (2026-12-22)
+
+The demo now lives in `D:\Games\Mod\FlowScout-demo-shop\` (its `README.md` has the layout and the commands). It had been in a session's temporary directory and was cleared twice.
+
+- **Lost from the temporary directory:** the upstream clone with `compose*.yaml`, `.env` and `demo.flagd.json`, and `otel-lite/override.yaml`. Left: five config files (a later restore, matching upstream 42c2bce6), three files of `otel-lite/`, and an empty flag file that I wrote on 2026-12-22 (the second shop run of 2e used it: 22 flags absent instead of 22 off).
+- **Recovered:** upstream commit `2f1422df0f` (2026-12-04) reproduces the Compose config hash of all 25 containers (20 with `compose.yaml` + override, 5 with `compose.full.yaml` too), so these are the files the containers were made from. `override.yaml` and `check_store.py` came from `FlowScout-review\demo-lite\`. `demo.flagd.json` is byte for byte the file the container mounted on 2026-12-20 (sha256 `549ed5aa0c79`, from `FlowScout-review\restore\`). Not recoverable: any local file that only the clone held (e.g. `flagd.orig.json`).
+- **`check_store.py`'s known window still exists:** "store OK", checked on a throwaway Tempo fed from a copy. Both Tempo stores were copied out of the stopped containers first (`store-backup\`).
+- **It would have expired about 2026-12-25:** Tempo's default `block_retention` is 336 h and nothing set it. The permanent `tempo.yml` sets 87600 h (read back from `/status/config`).
+- **Not done:** the containers still mount the old temporary paths. Recreating them from the new folder removes the original containers, so it waits for a go-ahead.
+
+**Correction to the 2e shop result:** "Place Order" was not cut by breadth alone. The `/cart` page that holds it is three steps deep, which is `max_depth` 3, so nothing on it was going to be clicked at any breadth, and `limits.second_pass` skips such a page ("depth: the page is at max_depth").
