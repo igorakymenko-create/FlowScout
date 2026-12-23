@@ -11952,3 +11952,54 @@ Demo shop, two runs with the same code and `--no-state`:
 - States per run: between 11 and 15. The two runs may still differ, because recommendations are random; this fix does not promise the same count.
 
 **A test failed once in the hook, cause unknown (2026-12-23).** `test_an_ambiguous_label_fails_the_check_until_a_selector_names_the_one_to_press`: the fixed locale check reported a switcher verdict other than "ok", in the full suite on the merge of main into this branch. It passed in the earlier full runs of the day, 20 of 20 times alone and 48 of 48 times with six copies in parallel. The locale check does not use the changed load (it keeps its own `goto` and early click). The assert did not print the verdict, so the log says nothing more; it prints it now.
+
+### Results: step 3b (2026-12-23, code 35625f0: the wait fix with main after step 3a)
+
+Full suite in the hook: 2300 passed. Mutations of the new code: 11, all caught (the session capture of the handoff rerun needed a test of its own).
+
+Two hook failures on the way, both of them stopped the commit. (1) A test of the rerun used a stand-in page without event listeners; the stand-in now replaces the load as it already replaced the click. (2) `test_an_ambiguous_label_fails_the_check_until_a_selector_names_the_one_to_press` failed once, **cause unknown**: the fixed locale check reported a switcher verdict other than "ok" in the full suite on the merge of main. It passed in the earlier full runs, 20 of 20 times alone and 48 of 48 with six copies in parallel. The locale check does not use the changed load. The assert did not print the verdict; it does now.
+
+**Demo shop, two runs** (`--no-state`, same code and config; demo healthy before and after each, store OK; `checkout` and `product-catalog` restarted after spinning at start):
+
+| | Predicted | Step 2g run (before) | Run 1 | Run 2 |
+|---|---|---|---|---|
+| Start-URL states without products | 0 | 1 | **0** | **0** |
+| Transitions from such a state | 0 | 49 | **0** | **0** |
+| `Open "/"` between two states | 0 | 43 | **0** | **0** |
+| States | 11 to 15 | 14 | 15 | **8 (prediction failed)** |
+| Flows (unique / duplicate / blocked) | not predicted | 49 (34/4/11) | 59 (36/2/21) | 30 (18/2/10) |
+| "Place Order" pressed | not predicted | yes | yes | **no** |
+| Error checkpoints | not predicted | 7 | 18 | 11 |
+| Time per page load | +0.5 s | 1.0 s | 1.7 s (+0.7) | 1.65 s (+0.65) |
+| Loads that ended at the ceiling | not predicted | not counted | 0 | 0 |
+
+- All error checkpoints of both runs are "element not found" on links to recommended products: a path recorded through a recommendation does not find it on the next load. That ends the branch, and is the likely reason the two walks differ so much. One pair of runs does not measure how much the counts vary.
+- The added time was underestimated (about +0.7 s per load, not +0.5 s). Run totals (364, 565, 316 s) are not comparable: the walks have different sizes.
+- The fix removes the false start state. It does not make the shop's runs repeatable.
+
+**Confirmation in `paths`, measured again (run 1):** 26 flows replayed, **0 shortened**, 23 as recorded, 3 failed; 1 stitched path confirmed. 19 flows still start with a step that changes nothing. The wait fix does not help here; random content still breaks the comparison.
+
+## Design (no code): confirmation where a path does not repeat itself
+
+The reviewer's proposal: replay the original twice and ignore only what differs between those two. Measured with a throwaway script on flows of run 1 (idle steps removed as the candidate path):
+
+| Rule for comparing the candidate with the original | Confirmed |
+|---|---|
+| today: every line that went or appeared | 0 of 7 |
+| ignore lines that differ between the two originals | 1 of 7, then 2 of 7 in a second run |
+| ignore the whole repeated list when the originals differ inside it, ids likewise | 2 of 7, then 3 of 7 |
+| evidence only: URL, dialog, headings, messages and badges, data requests sent, the acted item shown | 7 of 7 |
+
+(The first rule over 12 other flows before a time limit: 0 confirmed by ignoring the differences.) Two loads do not show all a random list can hold: the third brings products neither of the two showed, and an advertisement differs on its own. So the proposal as stated confirms little here.
+
+**Proposed rule.** 
+1. Compare as today. If it agrees, nothing else happens (saucedemo: unchanged).
+2. If it does not, replay the original a second time. If the original agrees with itself, the candidate is rejected, as today.
+3. Only if the original does not agree with itself (the page is shown not to repeat), compare the evidence-only set, and only for the steps where the original differed; every other step stays strict.
+4. The draft says so: "confirmed by what the steps did; this page does not repeat itself between loads". `paths.json` keeps which rule confirmed each path.
+
+The weaker rule is used only on evidence that the strict one cannot work, as the reviewer asked. Cost: one more replay for each rejected candidate.
+
+**What it gives up, and what is not measured.** A real difference that shows only in plain text or controls (a total, a button that should have appeared) would not block on such a page. **Not yet shown: that the weaker rule rejects a wrong path.** Before code: a negative control (the same candidate with a needed step removed, and one that adds another item) must be rejected. If it is not, the rule is not used.
+
+**Questions for the reviewer.** (1) Is a path confirmed by evidence only acceptable in a draft when labelled, or should such a page get no shortening at all? (2) Should totals (prices next to "Total") be part of the evidence? Telling them from a recommendation's price needs a rule of its own.
