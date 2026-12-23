@@ -11813,3 +11813,7 @@ One run, on a copy of the config outside the repository, `--no-state`, everythin
 ### orangehrm repeated (2026-12-22, code ed0d125, crawler 704d09cef930, `--state-readonly`, `projects/` byte-identical after)
 
 The site answered quickly and the login went through: 9 states, 15 flows (4 unique / 11 blocked). **Still no result** for the baseline: 16 of 22 steps never settled (13 could not be read) and 5 steps failed. Reported by the comparison: 1 new, 4 changed, 2 not reached (`max_depth`), 0 missing. The changed ones end at dashboard widgets of the shared demo ("(1) Pending Self Review", "(1) Candidate to Interview"); whether any difference comes from this branch is not established.
+
+### Baselines after merging step 2f (2026-12-23)
+
+baselines rebased at merge commit 5943374 (crawler 704d09cef930). Verification runs: the-internet 1 new / 0 changed / 0 missing, saucedemo 0/0/0, amfit 1/0/0, as predicted. Rebased amfit (13 kept + 1 new) and the-internet (77 kept + 1 new), 0 dropped, 0 orphaned, the old files kept beside them; a second run of each: 0/0/0. saucedemo not rebased; orangehrm not checked here (no result before the merge).

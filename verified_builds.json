@@ -211,6 +211,36 @@
           "flows": 62
         }
       }
+    },
+  {
+   "crawl_hash": "704d09cef93033df0d85fa13c1c0c4a29ee5fce49d50f6f184b83212e30fff73",
+   "commit": "5943374",
+   "date": "2026-12-23",
+   "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
+   "site_health": "all three runs completed with exit code 0 and the sites answered before the runs. The 1 new flow of amfit and of the-internet is the depth-stopped flow this build records; both baselines were then rebased from these runs (13+1 and 77+1 identities, 0 dropped, 0 orphaned) and a second run each showed 0 new, 0 changed, 0 missing. amfit: 62 flows (17 unique / 34 duplicate / 11 blocked), 20 states; locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (358, 243, 280, 246 ms).",
+   "projects": {
+    "the-internet": {
+     "new": 1,
+     "changed": 0,
+     "missing": 0,
+     "states": 76,
+     "flows": 92
+    },
+    "saucedemo": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 21,
+     "flows": 115
+    },
+    "amfit": {
+     "new": 1,
+     "changed": 0,
+     "missing": 0,
+     "states": 20,
+     "flows": 62
     }
-  ]
+   }
+  }
+ ]
 }
