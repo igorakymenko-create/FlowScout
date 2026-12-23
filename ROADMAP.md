@@ -11871,3 +11871,32 @@ Observed in this task's runs: shop, 5 controls sent such a request, 3 of them ra
 - **Submit priority:** only form submits are promoted, and only controls already known as state-changing when the page is ordered, so it would affect pages ordered after the first observation. "Empty Cart" would gain priority only if the browser reports it as a submit.
 - **"Never pressed" list:** no change within one run, since a control observed sending a request has by definition been pressed. It would matter only if the observation were kept between runs.
 - **Identities and baselines:** the set of state-changing actions is part of an identity, so reclassifying "Empty Cart" changes the identities of the flows through it. A baseline would need a rebase with its links carried over. This is the main cost.
+
+## Step 3b: the same stable wait after the first load as after a click
+
+Approved in principle by the reviewer (2026-12-23). Cause (diagnosis of the same day, on the design branch): after `page.goto` of the start page there is only a fixed 200 ms, and `load` does not wait for requests; the wait for requests and for the page to stop changing runs only after a click.
+
+### Rules
+
+- Everywhere the crawler opens the start page (the root read and every replay in the crawl, `paths` and `rerun`, and the two session captures of the handoff and of its rerun): the request recorder is attached before `goto`, then the same settle and wait as after a click, under the same `stable_quiet_ms` and `api_wait_ms`. The 200 ms goes (it stays only when `api_wait_ms` is 0, which turns waiting off). Nothing site-specific.
+- The locale check keeps its early click on purpose. `field_detect` waits for login fields by itself and is not changed.
+- Loads that end at the ceiling with the page still changing are counted apart from steps and said in the report.
+- The confirmation rule of `paths` is not changed. It is measured again after this, and any change is designed first (replay the original path twice and ignore only what differs between those two).
+
+### Predictions (before code)
+
+Only the demo shop config sets `api_wait_ms` (15 s). amfit, saucedemo and the-internet run with the default ceiling, 1.5 s: there a response later than about 1.5 s after `load` is still missed.
+
+| Project | Page loads (last run) | Added run time | Baseline (new / changed / missing) |
+|---|---|---|---|
+| amfit | 81 | about 40 s of 504 | 0 / 0 / 0 |
+| saucedemo | 96 | about 48 s of 735 | 0 / 0 / 0 |
+| the-internet | 94 | about 47 s of 271 | 0 / 0 / 0 |
+| orangehrm | not counted | not predicted | not predicted (a shared demo, often without a result) |
+| demo shop (no baseline) | 47 | about 24 s of 365 | none |
+
+Demo shop, two runs with the same code and `--no-state`:
+
+- No state of the start URL read without its products (fewer than 48 controls) in either run; so no transition from such a state (the step 2g run had 49).
+- `Open "/"` as a move between two states: 0.
+- States per run: between 11 and 15. The two runs may still differ, because recommendations are random; this fix does not promise the same count.
