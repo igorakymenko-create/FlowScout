@@ -556,6 +556,15 @@ The same rules apply as in the walk (risk, depth, locale, network guard,
 `max_flows`, `max_states`). The report's "Left untried" block names every cut
 control that was not clicked, with the reason.
 
+The same pass then takes the pages the walk first found at `max_depth` and never
+expanded. Each untried control there is tried once by the shortest known route of
+fewer than `max_depth` steps (made of steps that already passed, up to three
+routes), and only if the page at the end of the route has the same fingerprint as
+the one the control was seen on; otherwise nothing is pressed and the reason is
+listed. A fingerprint describes a page's structure, not its contents: a cart with
+other items in it counts as the same page. The flow records the route walked and
+is marked as reached by a shorter path.
+
 With `allow_mutating`, a page's submit button that changes something is not cut in
 favour of links: up to two per page take the place of the last other controls kept
 (the browser's own `button.type` decides, so a `<button>` with no type inside a form

@@ -377,6 +377,7 @@ class RunResult:
     # the normalized signatures clicked, of the persona being walked.
     cut_controls: dict = field(default_factory=dict)
     tried_signatures: set = field(default_factory=set)
+    depth_controls: dict = field(default_factory=dict)      # state -> controls max_depth kept the walk from
     started_at: str = ""
     finished_at: str = ""
     semantic_dedup_status: str = "not run"

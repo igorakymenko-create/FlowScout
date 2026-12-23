@@ -908,8 +908,14 @@ def _left_untried_html(run: RunResult) -> str:
                    for (label, reason), count in Counter((s["label"], s["reason"]) for s in left).most_common())
     table = (f'<div class="table-scroll"><table class="data-table"><thead><tr><th>Action</th><th>Why not clicked</th>'
              f'<th>Pages</th></tr></thead><tbody>{rows}</tbody></table></div>') if rows else ""
+    said = ""
+    shorter = run.second_pass.get("shorter")
+    if shorter:
+        said = (f' On pages first found at the depth limit it clicked {shorter["tried"]} control(s) by a shorter '
+                f'path and did not press {shorter["elsewhere"]} because the path led to another page state; these '
+                f'clicks found {shorter["new_states"]} new page state(s) and took {shorter["ms"] / 1000:.0f} s.')
     return (f'<h2>Left untried</h2><p class="subhead">The second pass clicked {taken} control(s) that the breadth '
-            f'limit had cut. {len(left)} were left.</p>{table}')
+            f'limit had cut.{said} {len(left)} were left.</p>{table}')
 
 
 def _timing_html(run: RunResult) -> str:
