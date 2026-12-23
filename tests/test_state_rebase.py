@@ -68,7 +68,7 @@ def flow(i, persona="default", end="s", mutations=(), status=None, label=None):
     transitions = [SimpleNamespace(action_label=label or f"step {i}", action_norm_signature=f"sig{i}",
                                    risk=None, is_choice=False)]
     return SimpleNamespace(id=i, status=status or FlowStatus.UNIQUE, persona=persona, end_state_fp=end,
-                           transitions=transitions, stopped_at_depth=False)
+                           transitions=transitions, stopped_at_depth=False, by_shorter_path=False)
 
 
 def test_the_state_keeps_what_an_identity_is_made_of_and_the_scope(projects, monkeypatch):

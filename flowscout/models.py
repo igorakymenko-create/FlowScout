@@ -327,6 +327,12 @@ class Flow:
         return [t.action_norm_signature for t in self.transitions]
 
     @property
+    def by_shorter_path(self) -> bool:
+        """Added after the walk by a route the walk did not take. Where one of several flows is chosen to stand for
+        them, such a flow yields to every other one, so adding it changes none of the choices made without it."""
+        return self.origin_note == SHORTER_ROUTE_NOTE
+
+    @property
     def stopped_at_depth(self) -> bool:
         """BLOCKED only because max_depth ended the walk here: every step passed. Such a flow is a test candidate
         like a unique one (RunResult.testable_flows), labelled STOPS_AT_DEPTH; a flow with a failed step is not."""
@@ -343,6 +349,8 @@ INCOMPLETE_RUN = "incomplete run — missing flows were not checked"
 MAX_FLOWS_SKIP = "max_flows limit reached"        # a control still queued when max_flows ended the walk
 DEPTH_STOP = "Truncated: max_depth limit reached"   # the start of the reason of a flow max_depth cut
 STOPS_AT_DEPTH = "stops at the crawler's depth limit"
+# Flow.origin_note of the second pass's clicks on pages at max_depth
+SHORTER_ROUTE_NOTE = "second pass: reached by a shorter path than the page was first found by, tried once"
 
 
 @dataclass

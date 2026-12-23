@@ -82,7 +82,8 @@ def _apply_state_convergence(run: RunResult) -> int:
     """Merge UNIQUE flows that share an end_state_fp AND performed the
     same set of mutating actions to get there. Representative = the
     shortest path to that state (simplest reproduction) among flows
-    with that mutating set.
+    with that mutating set; a flow found by a shorter path never
+    takes the place of one that was not (Flow.by_shorter_path).
 
     Keyed on (persona, end_state_fp, mutating_signature_set) rather than
     end_state_fp alone -- two flows landing on the same page having
@@ -102,7 +103,8 @@ def _apply_state_convergence(run: RunResult) -> int:
         if rep is None:
             by_key[key] = flow
             continue
-        demote, keep = (flow, rep) if len(flow.transitions) >= len(rep.transitions) else (rep, flow)
+        rank = lambda f: (f.by_shorter_path, len(f.transitions))
+        demote, keep = (flow, rep) if rank(flow) >= rank(rep) else (rep, flow)
         by_key[key] = keep
         demote.status = FlowStatus.DUPLICATE
         demote.duplicate_of = keep.id

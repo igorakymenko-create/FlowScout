@@ -10,8 +10,11 @@ import pytest
 
 from flowscout import cli, crawler
 from flowscout.crawler import _Elsewhere, _shorter_routes, crawl
-from flowscout.models import Checkpoint, FlowStatus, Risk, RunResult
-from flowscout.project_state import observations
+from flowscout import testcase_draft
+from flowscout.models import SHORTER_ROUTE_NOTE, Checkpoint, FlowStatus, Risk, RunResult
+from flowscout.semantic_dedup import _apply_state_convergence
+from flowscout.project_state import observations, representatives
+from flowscout.shared_steps import split_flows
 from flowscout.report import render_html
 from flowscout.unreached import never_pressed
 
@@ -402,3 +405,65 @@ def test_the_step_before_the_last_waits_for_its_requests_as_a_final_step_does(sh
     monkeypatch.setattr(crawler, "_run_path", replay)
     crawl(_config(shop))
     assert recorded[-3:] == [("Quick add", False), ("View basket", True), ("Place order", True)]
+
+
+# ------------------------------------------------------------------- a flow found by a shorter path stands for nothing
+#                                                                     that another flow can stand for
+
+def _late(number, steps, **kw):
+    flow = _flow(number, steps, **kw)
+    flow.origin_note = SHORTER_ROUTE_NOTE
+    return flow
+
+
+def _end_run(flows):
+    run = RunResult(project="p", start_url="http://h/", config={})
+    run.states = {"home": _node("home", []), "end": _node("end", [])}
+    run.flows = flows
+    return run
+
+
+LONG = [("a", "home", "m"), ("b", "m", "n"), ("c", "n", "end")]
+SHORT = [("d", "home", "end")]
+
+
+def _steps(spec):
+    return [_step(*s) for s in spec]
+
+
+@pytest.mark.parametrize("late_first", [False, True])
+def test_state_convergence_never_demotes_a_flow_of_the_walk_for_a_shorter_path_one(late_first):
+    flows = [_late(2, _steps(SHORT)), _flow(1, _steps(LONG))]
+    run = _end_run(flows if late_first else flows[::-1])
+    assert _apply_state_convergence(run) == 1
+    status = {f.id: f.status for f in run.flows}
+    assert status == {1: FlowStatus.UNIQUE, 2: FlowStatus.DUPLICATE}
+
+
+def test_among_flows_of_the_walk_the_shortest_still_wins():
+    run = _end_run([_flow(1, _steps(LONG)), _flow(2, _steps(SHORT))])
+    _apply_state_convergence(run)
+    assert [f.status for f in run.flows] == [FlowStatus.DUPLICATE, FlowStatus.UNIQUE]
+
+
+def test_the_baseline_record_stays_with_the_flow_of_the_walk():
+    walk, late = _flow(1, _steps(LONG)), _late(2, _steps(SHORT))
+    both = representatives(observations(_end_run([walk, late])))
+    assert [o.flow_id for o in both] == [1]
+    assert [o.flow_id for o in representatives(observations(_end_run([late])))] == [2]
+
+
+def test_a_draft_stays_the_one_of_the_walk():
+    walk, late = _flow(1, _steps(LONG)), _late(2, _steps(SHORT))
+    run = _end_run([walk, late])
+    _, splits = split_flows(run.flows)
+    for s in splits:
+        s.test_worthy, s.prefix, s.remainder = True, [], list(s.flow.transitions)
+    (case,) = testcase_draft.build_drafts(splits, run, {"flows": {}, "stitched": []})
+    assert case.flow_id == 1 and case.flow_ids == [1, 2]
+
+
+def test_of_two_equally_short_flows_the_earlier_one_stays_as_before():
+    run = _end_run([_flow(1, _steps(SHORT)), _flow(2, _steps([("e", "home", "end")]))])
+    _apply_state_convergence(run)
+    assert [f.status for f in run.flows] == [FlowStatus.UNIQUE, FlowStatus.DUPLICATE]

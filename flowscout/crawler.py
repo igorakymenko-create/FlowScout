@@ -47,7 +47,8 @@ from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
 from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for
 from .models import (
-    MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, Checkpoint, ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition,
+    MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, SHORTER_ROUTE_NOTE, Checkpoint, ElementCandidate, Flow, FlowStatus,
+    Risk, RunResult, StateNode, Transition,
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
 from .step_effect import SubmitWatch, classify, redact
@@ -1180,7 +1181,6 @@ def _apply_result(trial: Transition, el_meta: dict, result: "PathResult", run: R
 
 BREADTH_SKIP = "breadth limit exceeded"
 SECOND_PASS_NOTE = "second pass: cut by the breadth limit, tried once"
-SHORTER_ROUTE_NOTE = "second pass: reached by a shorter path than the page was first found by, tried once"
 SHORTER_ROUTES = 3                       # routes tried before a control is left
 
 

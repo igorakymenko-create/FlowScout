@@ -229,7 +229,8 @@ def _with_observed(run: RunResult, case: DraftCase, one: _One, replayed: bool, s
 
 def _case(run: RunResult, members: list[_One], shown: _Shown) -> DraftCase:
     """One draft for flows of one identity: the shortest recorded path (crawl order breaks a tie) is the one written."""
-    primary = min(members, key=lambda m: (m.split.flow.stopped_at_depth, len(m.split.remainder), m.readings is None))
+    primary = min(members, key=lambda m: (m.split.flow.by_shorter_path, m.split.flow.stopped_at_depth,
+                                          len(m.split.remainder), m.readings is None))
     others = [m for m in members if m is not primary]
     shared = 0
     paths = [[draft_text.short_name(t) for t in m.split.remainder] for m in members]
