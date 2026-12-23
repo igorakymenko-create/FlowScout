@@ -11801,3 +11801,11 @@ One run, on a copy of the config outside the repository, `--no-state`, everythin
 - The flow through "Place Order" ends at the depth limit and gets a draft.
 - 15 to 50 states, 60 to 200 flows, 8 to 30 minutes. `max_states` 30 or `max_flows` 200 may be reached; if so it is reported, not raised and re-run.
 - Unsure: whether `paths` confirms the purchase (the confirmation page may carry an order id that differs on replay), and whether a random recommendation breaks the route first.
+
+### Results: shop at `max_depth` 5 (2026-12-22, code b12865d; demo healthy after a restart of `checkout` and `product-catalog`, which spun at start)
+
+13 states, 65 flows (38 unique / 2 duplicate / 25 blocked), 23 checkpoints; `--no-state`.
+
+- **"Place Order" was not pressed: the prediction was wrong.** This walk first reached the filled cart by five steps; a four-step route (flow 14) was found later, and a page is expanded only where it was first found. So at depth 5 it happened exactly as at depth 4, one step lower. There is still no purchase draft, and the stitching rule is still unexercised.
+- "Never pressed because of a limit" named one control, "Place Order"; the two advertisement links are gone from it.
+- `paths`: 21 flows replayed, 14 as recorded, 1 shortened, 6 failed (recommendations that differ on each load). `codegen`: 21 drafts; no raw replay error, no raw "kept as the page had them" label and no doubled "page" in them.
