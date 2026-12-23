@@ -11898,3 +11898,24 @@ Predictions, on a copy of the step 2g shop run (`paths`, then `codegen`):
 - `paths` takes 2 to 6 minutes longer (one extra replay for each candidate).
 
 On a copy of the step 2e saucedemo run: the same 2 stitched paths confirmed, item names unchanged, at most 3 steps dropped, and no draft title changes except walked flows that add an item and finish the order.
+
+### Results: step 3a (2026-12-23, code a92adb4)
+
+Full suite in the hook: 2295 passed. 38 mutations of the new branches, all caught (one survivor led to a new test of the stitched paths). One old test asserted the previous order of the observed words and was updated with the new rule.
+
+**Demo shop: the main prediction failed.** `paths` and `codegen` on a copy of the step 2g run; demo restarted (`checkout`, `product-catalog` spinning at start), healthy before and after, store OK before and after. `paths` took 7 min 14 s (the earlier time was not measured, so the added time is unknown).
+
+| Predicted | Result |
+|---|---|
+| `Open "/"` dropped from at least 15 of 20 flows | **3 of 20** |
+| `Open "Cart icon"` not dropped (3 flows) | as predicted |
+| Purchase draft: 3 steps | **4, unchanged** |
+| "Buy an item", kept fields said, the telescope named first on the last step, no "You May Also Like" as an item | as predicted (the item is now read as the telescope in 16 readings; the wrong name in 17 readings before is gone) |
+| No recommended product in "appeared" | the recommendation list is left out; **an advertisement banner still appears** ("... for sale. Buy one, get second kit for free"), which is not a list and was not thought of |
+| No replayed flow that worked fails | **1 failed** (a recommended product's link was not on the page at reload, the exception named in the prediction); its page also lost its heading name in one title, "the Product page" |
+
+**Why: a path does not match its own replay on this site.** Flows 30, 31 and 33, each replayed twice as recorded, differ at every state-changing step on a page with recommendations: the four recommended products and their prices are random on each load, and the order page shows a new order id. The confirmation compares every line that went or appeared, so no shorter path, idle step or otherwise, can be confirmed there. The idle steps were found (same page, nothing appeared or went, nothing sent); the removals were rejected by this comparison. The three that succeeded were chance. The reason is also not shown to the reader: a step kept because its removal was not confirmed has no note.
+
+**saucedemo** (copy of the step 2e run, 21 min 17 s): as predicted. 39 flows, 33 shortened, 6 as recorded, 0 failed; the same 2 stitched paths; item names unchanged; no title changed; one draft lost 3 steps (6 to 3, "then Cart, 1 items"), the other 29 kept their steps.
+
+**Proposal, not implemented (a change of the confirmation rule, so it waits for an answer):** compare two replays without (a) the lines of a repeated list that holds nothing the path acted on, the rule the draft already uses for display, and (b) ids that are new on every load (the UUID rule of `draft_text.id_like`). Keep everything else, including the item, totals, headings and messages. Risk: a real difference inside an unrelated list would no longer block a shorter path. And say in the draft why a step was kept. An advertisement would still differ when it is shown on a changed page; how often is not measured.
