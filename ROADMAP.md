@@ -11837,3 +11837,37 @@ Design approved (2026-12-23). The main crawl is unchanged. With `limits.second_p
 - Added time: shop 1 to 3 minutes, amfit 1 to 4 minutes.
 - New states found by these clicks: shop 1 or 2 (the confirmation page), amfit 0 to 5.
 - codegen's shared prologue: unchanged on both (shop has none today).
+
+### Results: step 2g (2026-12-23)
+
+Code a5aebf7, then 43a9d8b (the tie-break). Full suite in the hook: 2272 passed. 29 mutations of the new branches: 28 caught (one of them by hanging); the other, the early stop once three routes are found, changes no result because the per-state bound already caps them. 6 mutations of the tie-break, all caught.
+
+**Found by the first amfit run, and fixed.** The design said the new flows could not replace a representative. That was wrong: an identity is the persona, the end page and the state-changing actions, not the steps, so a shorter new flow with the same identity took over (1 baseline record "changed"), and state convergence turned 3 of the walk's own flows from unique to duplicate or back. The tie-break had been noted while designing and was left out of the code. Now a flow found by a shorter path yields to every other one in state convergence, in the baseline record and in drafts.
+
+**amfit** (43a9d8b, `--state-readonly`, `projects/` byte-identical after):
+
+| | Predicted | Result |
+|---|---|---|
+| Controls tried | up to 24 | 24, none refused by the fingerprint check |
+| New test flows | at most 24 | 10 new; 0 changed, 0 missing; the 62 flows of the run before are identical in status and steps |
+| New page states behind them | 0 to 5 | **8** |
+| Added time | 1 to 4 min | 221 s in this pass; the whole run 278 s before, 508 s now (the locale check also covers 17 pages now, not 9) |
+| Old drafts changed by codegen | none | none: 4 identical, 3 added (drop-down options on the contact form); shared prologue 0 before and after |
+
+Locale check: 17 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (334, 322, 317, 295 ms).
+
+**Demo shop** (43a9d8b, one run, `--no-state`, committed config): 6 min 5 s, 14 states, 49 flows (34 unique / 4 duplicate / 11 blocked). **The purchase was found, by the walk itself**: this time it reached the filled cart within three steps and pressed "Place Order" (`POST /api/checkout` 200). The shorter-path pass therefore did not make the purchase: it had 1 control to try (48 s, 1 new state; predicted about 9 controls, 1 to 3 min). `paths`: 23 flows, 23 as recorded, 0 stitched. So the pass is not shown to find a purchase on this site, and the stitching rule was not exercised: it stays "confirmed on saucedemo only", now said in the `paths` summary and in every stitched draft. The demo started with `checkout` and `product-catalog` spinning; both restarted and healthy before the run; store OK before and after.
+
+**New states behind pages at `max_depth`** (to decide about re-expanding in the main crawl): amfit 8, demo shop 1. They were recorded but not expanded. The number for amfit is not small; no decision taken here.
+
+### Proposal, not implemented: state-changing by observation
+
+Rule: a control whose click sent a non-GET request (POST, PUT, PATCH, DELETE) to the app's own domains is state-changing, whatever its label. It only raises a level (safe to mutating), never lowers one; telemetry and GraphQL queries are excluded.
+
+Observed in this task's runs: shop, 5 controls sent such a request, 3 of them rated safe: "Empty Cart" (`DELETE /api/cart`) and two options of a drop-down on the cart page (`POST /api/cart`). amfit: 0 of 57.
+
+- **Attribution is not proven.** The two drop-down options may be showing the request of the step before them ("Add To Cart"), which finished late. Before implementing, the rule needs a check that the request started after the click.
+- **Risk levels:** the report's chip and the safety register would show these controls as state-changing. With `allow_mutating` off the rule cannot stop the first click (the network guard does that); it would withhold later occurrences of the same control.
+- **Submit priority:** only form submits are promoted, and only controls already known as state-changing when the page is ordered, so it would affect pages ordered after the first observation. "Empty Cart" would gain priority only if the browser reports it as a submit.
+- **"Never pressed" list:** no change within one run, since a control observed sending a request has by definition been pressed. It would matter only if the observation were kept between runs.
+- **Identities and baselines:** the set of state-changing actions is part of an identity, so reclassifying "Empty Cart" changes the identities of the flows through it. A baseline would need a rebase with its links carried over. This is the main cost.

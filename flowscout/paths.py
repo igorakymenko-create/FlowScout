@@ -26,6 +26,8 @@ from .shared_steps import split_flows
 FORMAT = "flowscout-paths-1"
 FILE = "paths.json"
 MAX_STITCHED_PER_FLOW = 3
+# Said wherever a stitched path is shown, until a run on another site confirms or refutes the rule.
+STITCH_PROVEN = "the stitching rule is confirmed on saucedemo only"
 _MAX_CHANGES, _MAX_LENGTH = 5, 14
 
 
@@ -337,7 +339,7 @@ def summary_lines(doc: dict) -> list[str]:
              f"{count('failed')} failed"]
     lines += [f"flow {i}: {e['note']}" for i, e in flows if e.get("note")]
     confirmed = sum(1 for e in doc["stitched"] if e["status"] == "confirmed")
-    lines.append(f"{len(doc['stitched'])} stitched path(s): {confirmed} confirmed, {len(doc['stitched']) - confirmed} rejected")
+    lines.append(f"{len(doc['stitched'])} stitched path(s): {confirmed} confirmed, {len(doc['stitched']) - confirmed} rejected ({STITCH_PROVEN})")
     lines += [f"stitched path {n} rejected: {e['note']}" for n, e in enumerate(doc["stitched"], 1) if e["status"] != "confirmed"]
     return lines
 

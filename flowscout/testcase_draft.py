@@ -366,6 +366,7 @@ def _stitched_cases(run: RunResult, prefix: list, doc: dict, shown: _Shown) -> l
         case.title = "Buy an item" if _BUYS.search(deeds[-1]) else f"{case.title} with an item in the cart"
         case.notes.append(f'Composed from recorded steps and confirmed by replay on {str(doc.get("at", ""))[:10]}: '
                           f'"{item}" was seen on the way. Not compared with a TCMS export.')
+        case.notes.append(f"Note: {paths_module.STITCH_PROVEN}.")
         _with_observed(run, case, primary, True, shown)
         cases.append(case)
     return cases
