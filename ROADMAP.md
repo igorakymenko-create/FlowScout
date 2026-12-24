@@ -11979,6 +11979,10 @@ Two hook failures on the way, both of them stopped the commit. (1) A test of the
 
 **Confirmation in `paths`, measured again (run 1):** 26 flows replayed, **0 shortened**, 23 as recorded, 3 failed; 1 stitched path confirmed. 19 flows still start with a step that changes nothing. The wait fix does not help here; random content still breaks the comparison.
 
+### Baselines after merging steps 3a and 3b (2026-12-23)
+
+baselines checked, no rebase, at merge commit c30c3a5 (crawler 5db0357d0dce). One verification round for both steps: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86), as predicted for step 3b. No load ended at the ceiling. Run times 342, 796 and 573 s against 271, 735 and 504 s before and about 318, 783 and 544 s predicted: longer than predicted on all three, by 24, 13 and 29 s; runs of different days, so the cause is not isolated. orangehrm not checked here; the shop has no baseline yet.
+
 ## Design (no code): confirmation where a path does not repeat itself
 
 The reviewer's proposal: replay the original twice and ignore only what differs between those two. Measured with a throwaway script on flows of run 1 (idle steps removed as the candidate path):

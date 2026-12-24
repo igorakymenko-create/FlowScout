@@ -271,6 +271,36 @@
      "flows": 86
     }
    }
+  },
+  {
+   "crawl_hash": "5db0357d0dcec703793a078c1c429b6300ea1d0ea1b222f7e5989373ada3dea9",
+   "commit": "c30c3a5",
+   "date": "2026-12-23",
+   "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
+   "site_health": "covers steps 3a and 3b together. All three runs completed with exit code 0 and the sites answered before the runs (the-internet 0.35 s, saucedemo 0.41 s, amfit 2.19 s). No page load ended at the ceiling (loads_unsettled 0 of 94, 96, 81). amfit: 86 flows (27 unique / 48 duplicate / 11 blocked), 28 states; locale check 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (257, 315, 284, 233 ms). Run times the-internet 342 s, saucedemo 796 s, amfit 573 s.",
+   "projects": {
+    "the-internet": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 76,
+     "flows": 92
+    },
+    "saucedemo": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 21,
+     "flows": 115
+    },
+    "amfit": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 28,
+     "flows": 86
+    }
+   }
   }
  ]
 }
