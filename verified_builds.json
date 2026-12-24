@@ -301,6 +301,43 @@
      "flows": 86
     }
    }
+  },
+  {
+   "crawl_hash": "a31c9e6634b655eb806b39162c1286ad013aee05a52d84e746ce2e44d6adb7b9",
+   "commit": "f51978b",
+   "date": "2026-12-24",
+   "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after; the demo shop from the main checkout at the same commit",
+   "site_health": "covers steps 3c and 3d together. the-internet, saucedemo, amfit: exit 0, sites answered before the runs; no page load ended at the ceiling; amfit locale check 0 failed, 4 switcher clicks, 1 needed a second press (/en/about to ua: 259 ms then 1013 ms after load; the others 321, 345, 257 ms). Run times 328, 801, 574 s. Demo shop: the baseline was taken at this commit (project otel-demo-shop-regions) and compared once with --state-readonly, the order accepted in every run counted.",
+   "projects": {
+    "the-internet": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 76,
+     "flows": 92
+    },
+    "saucedemo": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 21,
+     "flows": 115
+    },
+    "amfit": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 28,
+     "flows": 86
+    },
+    "otel-demo-shop-regions": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 12,
+     "flows": 52
+    }
+   }
   }
  ]
 }

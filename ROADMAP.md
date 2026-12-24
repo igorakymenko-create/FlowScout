@@ -11981,7 +11981,7 @@ Two hook failures on the way, both of them stopped the commit. (1) A test of the
 
 ### Baselines after merging steps 3a and 3b (2026-12-23)
 
-baselines checked, no rebase, at merge commit c30c3a5 (crawler 5db0357d0dce). One verification round for both steps: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86), as predicted for step 3b. No load ended at the ceiling. Run times 342, 796 and 573 s against 271, 735 and 504 s before and about 318, 783 and 544 s predicted: longer than predicted on all three, by 24, 13 and 29 s; runs of different days, so the cause is not isolated. orangehrm not checked here; the shop has no baseline yet.
+baselines checked, no rebase, at merge commit c30c3a5 (crawler 5db0357d0dce). One verification round for both steps: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86), as predicted for step 3b. No load ended at the ceiling. Run times 342, 796 and 573 s against 271, 735 and 504 s before and about 318, 783 and 544 s predicted: longer than predicted on all three, by 24, 13 and 29 s; runs of different days, so the cause is not isolated. orangehrm not checked here; the shop has no baseline yet (taken on 2026-12-24, see the end of this file).
 
 ## Design (no code): confirmation where a path does not repeat itself
 
@@ -12091,3 +12091,13 @@ Tests: 14 mutations of the new code, all caught (two survived the first round an
 | Time | 618 to 680 s | 617 s | 607 s | 616 s |
 
 "Buy an item" has one other path and three flow keys, and its cart precondition reads as predicted; 8 drafts that use the cart say the same. The time was predicted too high: no added time can be seen against 618 s before (two runs were slightly faster).
+
+### Baselines after merging steps 3c and 3d, and the demo shop's first baseline of its own (2026-12-24)
+
+baselines checked, no rebase, at merge commit f51978b (crawler a31c9e6634b6). One verification round for both steps: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86). `projects/` byte-identical. orangehrm not checked.
+
+**The demo shop now has a baseline**, project `otel-demo-shop-regions` (the config's project name is changed to it). This replaces the earlier "no baseline for the demo" notes. The old `projects/otel-demo-shop/state.json` (2 flows, 2026-12-06) is left as it is. Taken on f51978b with `data_regions` and `no_click_regions`: two `--no-state` runs gave the same 31 identities (49 testable flows, 12 states, 52 flows), "Buy an item" among the drafts, `state rebase` dry-run 31 new and nothing else, written from the second run, then `--state-readonly`: 0 new / 0 changed / 0 missing.
+
+**The first two runs were no result, and the conditions set for the baseline did not catch it.** Both gave identical identities and a "Buy an item" draft, but `POST /api/checkout` answered 504 both times and no order was placed (`checkout` at 19.35 of its 20 MiB; the health check used, `/api/products`, answered 200). After a restart of `checkout`, five test orders answered 200 and both runs were repeated. From now on a shop run counts only when its "Place Order" was accepted.
+
+**Finding, not fixed:** a flow whose purchase the server refused is still drafted as "Buy an item", with "Reaches Cart" as its check. The title should not claim a purchase when the step's outcome is "rejected".
