@@ -12091,3 +12091,182 @@ Tests: 14 mutations of the new code, all caught (two survived the first round an
 | Time | 618 to 680 s | 617 s | 607 s | 616 s |
 
 "Buy an item" has one other path and three flow keys, and its cart precondition reads as predicted; 8 drafts that use the cart say the same. The time was predicted too high: no added time can be seen against 618 s before (two runs were slightly faster).
+
+## TCMS matching without an external service: design (2026-12-21, written before any code or measurement)
+
+Asked by the reviewer after step 2b: compare lexical matching with a local embeddings model (quality, install size, speed, languages: test cases and sites may be English, Ukrainian or Russian, and not the same one), measure on real data, label weaker matches as weaker, keep "not compared" for what was really not compared. **Design only; nothing is measured yet, every number below marked "to measure" is a claim from memory of model cards and is to be replaced by a measured one.**
+
+*What exists (read from the code).*
+- Embeddings are off by default (`"embeddings": {"enabled": true}` in the run config, a user's own Gemini key). Without them `gap_analysis` compares nothing: every flow is `not_compared`, and `codegen` drafts them all "anyway".
+- With them, matching is two pools by cosine to the TCMS item text (`title + steps`): mutating actions and navigation flows, threshold `0.74`, calibrated for Gemini only (the docstring: real matches 0.7475–0.8478, best wrong match 0.7307, on 9 actions of one demo site; a small sample, said so there).
+- A confirmed pairing (`flowscout confirm`, state `tcms_id`) is decided before any embedding and is never re-guessed.
+- Data on hand: one TCMS file, `fixtures/tcms_saucedemo.csv` (10 English cases); **no confirmed link in any of the 28 project states** (counted: 0), so "against confirmed links" cannot be measured today; the Gemini calibration numbers above; no ML package installed (numpy only).
+
+*Options.*
+1. **Lexical.** Normalised tokens (lower case, punctuation and digits out, a stop list per language, light suffix stripping for en/ru/uk or character 3–5-grams), then TF-IDF/BM25 cosine between the action or flow text and the case text. Standard library plus numpy: no install, no download, milliseconds. Wins: nothing leaves the machine, explainable (the words that matched can be shown), the same text gives the same score forever. Loses: paraphrase and synonyms ("buy" and "checkout" share no word), and **no match at all across languages** (a Ukrainian case against an English site shares no token except brand names, numbers and URLs). So lexical must say "different languages, not compared" and not "no match": that would turn a limitation into a false gap.
+2. **Local embeddings model.** Candidates to measure: `multilingual-e5-small` and `paraphrase-multilingual-MiniLM-L12-v2` (both ~118M parameters, to measure: 100–450 MB on disk depending on ONNX int8 or fp32), and one bigger reference, `bge-m3` (to measure: ~2 GB). Two runtimes: ONNX runtime plus the `tokenizers` package (to measure: tens of MB, no torch) or `sentence-transformers` (pulls torch, to measure: >1 GB installed). Wins: paraphrase, and cross-language matching (this is the one option that can match a Ukrainian case to an English flow), offline after one download. Loses: install weight, a first-load delay, thresholds that must be calibrated again (the 0.74 does not carry over; the embeddings module says so itself), a model download from a model host once (named in the docs and the log), and quality on uk/ru that is lower than a large API model's.
+3. **Reference: Gemini** (today). Measured on the same pairs for comparison only.
+
+*How the options are measured (pre-registered; run after the reviewer's answer).*
+- **Gold set, by hand, before any run.** (a) The 10 English cases of the fixture against the saucedemo flows and actions: for each of its mutating actions and navigation flows, the case that covers it or "none" (my labels, listed in the ROADMAP result so the reviewer can overrule them). (b) The same 10 cases translated into Ukrainian and into Russian by me: **synthetic, flagged as such**, not a test-case writer's wording. (c) Mixed pairs, which is the stated real situation: cases in Ukrainian or Russian against the English site, and the reverse. (d) A real export from a QA with real wording and real languages: **requested from Igor; until it exists the claim about real wording is not made.** (e) Confirmed links: counted when they exist (today 0); they are the better ground truth and replace the hand labels where there are any.
+- **Per option and per language pair:** pairs checked; right match; **wrong match** (a match to a case that does not cover it: the dangerous error, because it hides a gap); missed match; right "no match"; each at the option's own threshold chosen on one half of the pairs and reported on the other (the set is small, so the sample size is printed next to every figure and no claim goes beyond it). Plus **speed** (the whole run's texts, cold and warm), **install size** (disk, measured on a clean virtual environment), peak memory, and what leaves the machine.
+- **Gemini on the same pairs** only on public demo data (saucedemo and the fixture), with the key that is already configured; **no amfit text or any private project goes to any service for this.** Needs Igor's yes (question 3).
+- **Predictions, written now:** lexical: good on the English pairs that reuse the case's words, poor on paraphrases, zero across languages (and says "not compared" there); a local multilingual model: close to Gemini on English pairs, usable but with narrower margins on uk/ru and across languages, and a threshold different from 0.74; neither expected to equal Gemini on mixed uk/ru. A wrong match rate of the local model above Gemini's on mixed pairs would make "weak" the label for that language pair.
+
+*What the operator sees (not negotiable by the options).* Every verdict carries where it came from, in this order of trust, and a lower one is never drawn or counted like a higher one:
+- **confirmed** (a person said so): as today.
+- **semantic**, with the model named (`gemini-embedding…`, or `local: <model>`): as today; for a local model, **weak** instead where the measurement above says its wrong-match rate for that language pair is higher than the reference's.
+- **lexical (weak)**: shown as "possibly covered by TC-x (word overlap)", with the words that matched; **never counted as covered** in the totals (own column "possible"), never `covered` in `FlowCoverage.status`, and **it does not remove a flow from `codegen`'s candidates** (a weak match must not hide a gap: the flow is still drafted, marked "maybe covered by TC-x").
+- **not compared** stays exactly for what was not compared: no method available (embeddings off, no local model, lexical not enabled), or the case and the flow are in different languages and only lexical is available, or the text is empty. It never means "compared and nothing found".
+The report's legend names the four kinds; the CSV/JSON of the gap carry `match_kind` and `match_model`.
+
+*Plumbing (to build after the answer; `gap_analysis` is a decision module, so a change there moves the crawl hash and asks for the verification runs).* A `local` provider in `embeddings.py` (no key; registered only if the optional extra is installed, `pip install flowscout[local]`; never a default dependency), a small `lexical_match.py` (pure, stdlib), a language guess by letters (Latin; Cyrillic with `іїєґ` for Ukrainian, `ыэё` for Russian; "unknown" when unsure, which means not compared for lexical), and in `gap_analysis` a ladder: confirmed, then semantic if a provider is on, then lexical, then not compared. The `embeddings` opt-in keeps meaning "send texts to an external service"; the local model needs its own switch (`"matching": "local" | "lexical" | "off"`) and says on every run which one was used.
+
+*Risks.* (a) Small gold set: the figures describe the demo site and the fixture, not a customer's cases; said wherever they are quoted. (b) Translations by me are not a QA's wording. (c) A local model that is mostly right and sometimes confidently wrong is worse than "not compared"; hence the wrong-match rate is the deciding number, not the hit rate. (d) The model download is the one network event; it must be explicit.
+
+*Questions for the reviewer.* (1) Is the ladder order (confirmed, semantic, lexical weak, not compared) and "weak never counts as covered and never hides a flow from codegen" what is wanted? (2) Is a local model allowed to be called `semantic` (with its name) when its measured error is no worse than the reference's for that language pair, and weak otherwise? (3) May the measurement send the public demo texts (saucedemo, the fixture) to Gemini for the reference column? (4) Can Igor get a real QA export (cases and the site's crawl, ideally with some confirmed links) so the measurement is not only synthetic?
+
+### TCMS matching: measurements on the 10 cases from the review (2026-12-23, throwaway scripts, no product code)
+
+Cases: the reviewer's `tcms_saucedemo.csv` (the same file as `fixtures/tcms_saucedemo.csv`) and my Ukrainian and Russian translations (button labels kept in English). Expected answers: the reviewer's, mapped to units and written before any score (`expected.json`, unchanged afterwards). Units come from the saucedemo run of step 2e. Scripts and data: `D:\Games\Mod\FlowScout-review\tcms-measure`.
+
+**Two readings of the expected answers are mine and need confirming** (drafts only): TC-04 (cart contents) has no exact draft; the drafts that add an item or open the cart count as partial. TC-05 (shipping info): "Buy an item" counts as right, the empty-cart checkout drafts as partial.
+
+**Thresholds** were fixed before scoring: the value that decides most of 10 invented hotel-booking cases right (written before any score; 8 to 10 right per method). Gemini is also shown at the product's 0.74, which was calibrated earlier on these very cases and so is not independent. A case is matched to its single best unit.
+
+**Limit:** 10 cases on one demo site, translations by me, one unit mapping by me (made after seeing the unit lists, not the scores). The figures say nothing certain about a customer's cases. There are still no confirmed links anywhere.
+
+*Units A: what the product compares today (actions and navigation flows, 22).* Each cell: right / wrong / partial / missed; case numbers in brackets for wrong, partial and missed.
+
+| Method (threshold) | English | Ukrainian | Russian |
+|---|---|---|---|
+| lexical (0.4759) | 5 / 1 / 1 / 3 (W 2; P 5; M 3 6 10) | 4 / 0 / 0 / 6 (M 2 3 5 6 7 10) | 4 / 0 / 0 / 6 (M 2 3 5 6 7 10) |
+| local e5-small (0.8665) | 6 / 4 / 0 / 0 (W 1 2 4 6) | 5 / 1 / 0 / 4 (W 2; M 3 6 7 10) | 5 / 1 / 0 / 4 (W 2; M 3 6 7 10) |
+| local MiniLM (0.5115) | 6 / 2 / 0 / 2 (W 2 4; M 3 6) | 5 / 4 / 0 / 1 (W 2 4 9 10; M 3) | 5 / 4 / 0 / 1 (W 2 4 9 10; M 3) |
+| Gemini (0.7183) | 7 / 3 / 0 / 0 (W 1 2 4) | 6 / 2 / 1 / 1 (W 2 4; P 7; M 3) | 7 / 2 / 0 / 1 (W 2 4; M 3) |
+| Gemini (0.74, product) | 7 / 3 / 0 / 0 (W 1 2 4) | 7 / 0 / 1 / 2 (P 7; M 2 3) | 7 / 1 / 1 / 1 (W 2; P 7; M 3) |
+
+*Units B: the drafts of `codegen`, title and steps (30).* Each cell: right / wrong / partial / missed; case numbers in brackets for wrong, partial and missed.
+
+| Method (threshold) | English | Ukrainian | Russian |
+|---|---|---|---|
+| lexical (0.4388) | 4 / 0 / 1 / 5 (P 5; M 2 4 6 7 10) | 4 / 0 / 0 / 6 (M 2 4 5 6 7 10) | 4 / 0 / 0 / 6 (M 2 4 5 6 7 10) |
+| local e5-small (0.9097) | 7 / 1 / 1 / 1 (W 4; P 5; M 6) | 4 / 0 / 0 / 6 (M 2 4 5 6 7 10) | 5 / 0 / 0 / 5 (M 4 5 6 7 10) |
+| local MiniLM (0.5888) | 7 / 2 / 0 / 1 (W 4 5; M 6) | 6 / 2 / 1 / 1 (W 4 7; P 5; M 6) | 7 / 1 / 1 / 1 (W 4; P 5; M 6) |
+| Gemini (0.793) | 6 / 1 / 2 / 1 (W 6; P 5 7; M 4) | 4 / 0 / 1 / 5 (P 5; M 2 4 6 7 10) | 5 / 0 / 2 / 3 (P 5 7; M 4 6 10) |
+| Gemini (0.74, product) | 5 / 3 / 2 / 0 (W 1 3 6; P 4 5) | 7 / 1 / 1 / 1 (W 6; P 5; M 4) | 7 / 1 / 1 / 1 (W 6; P 5; M 4) |
+**What the tables say.**
+
+- **No option is safe to count as "covered".** Every embeddings option has wrong matches in at least one language. **This includes what the product does today:** Gemini at 0.74 on units A calls TC-01 (the shared sign-in), TC-02 (matched to the product-page button, not the list one) and TC-04 (matched to the empty cart) covered.
+- **Lexical** finds nothing across languages (as designed, it must say "not compared" there) and misses most paraphrases in English.
+- **The units matter as much as the model.** For MiniLM, drafts give as many wrong matches as bare actions in English (2) and fewer in Ukrainian and Russian (2 and 1 against 4). They need a replay (`paths`): without the stitched "Buy an item", TC-06 has no right answer.
+- **The wrong-password case (TC-08)** was not matched by any method in any language. A wrong "covered" for logout (TC-09 to "Finish") appears only with MiniLM in Ukrainian and Russian.
+
+**What no method can report by itself** (to design with the matching, not measured): TC-01 as "the shared sign-in step of every flow" (the shared prologue is known from the split, and would be a unit of its own kind); TC-03 "only as a step inside other flows"; TC-09 "not found: the control was never pressed (`Open Logout`: breadth limit exceeded, destructive)", read from the skipped actions.
+
+**Size and speed** (local, fp32 ONNX): 470 MB per model plus 164 MB runtime (`onnxruntime`, `numpy`, `tokenizers<1.0`); load 0.7 to 0.9 s; about 4 ms per text. Gemini: 108 texts in 67 s including a pause for the free tier's rate limit. **Not measured:** int8 models, peak memory, `bge-m3`, English cases against a Ukrainian or Russian site.
+
+**Changes to the design that follow** (answer wanted before code):
+1. Every match that is not confirmed by a person is shown as **"possible"**, never counted as covered and never removes a flow from `codegen`; for Gemini this changes today's behaviour.
+2. Local model: MiniLM against drafts (best of the measured local options across languages). This choice was made after seeing these 10 cases, which is a form of tuning; it needs a second set of cases to stand.
+3. The three reports above (shared step, only a step, never pressed) are rules over the run, not model output.
+
+## The start page read before its products loaded: diagnosis (2026-12-23, no code)
+
+Demo shop, healthy (store check OK; `checkout` and `product-catalog` restarted after spinning at start). Elements counted with the selector of the page signature: 6 before the products arrive, 16 after (38 and 48 controls in the run's counting).
+
+**1. Why the stable wait did not catch it: there is none after the first load.** `_run_path` does `page.goto(start_url, wait_until="load")` and a fixed 200 ms. The wait that watches requests and the page signature (`_wait_for_api_calls`) runs only after a click. So the quiet window does not apply (there is no window), and the `api_wait_ms` ceiling is not involved. `load` does not wait for the product request.
+
+Timeline of a healthy load (30 trials): product request sent at about 430 to 450 ms, answered about 450 ms (one at 649); `load` at 739 to 795 ms; last change of the controls at 456 to 658 ms; the page is read at 942 to 1014 ms. All 30 read the full page. With the product response delayed (5 loads each):
+
+| Delay added | Products rendered at | Page read at | Read |
+|---|---|---|---|
+| 300 ms | 854 ms | 1013 ms | 16, 5 of 5 |
+| 600 ms | 1149 ms | 976 ms | **6, 5 of 5** |
+| 1500 ms | 2014 ms | 951 ms | **6, 5 of 5** |
+
+The artefact appears as soon as the response is later than the read, about 200 ms after `load`. (A first version of this experiment delayed the whole script, not the request, and showed nothing; it was discarded as invalid.)
+
+**2. How often, in the saved runs.** Pairs of states with the same URL where one's controls are a subset of the other's are mostly legitimate (a menu or panel opened, an item added): amfit 55 runs, the-internet 46 (none), saucedemo 49, orangehrm 18, shop 23. Offline the two kinds cannot be told apart reliably, because a click made from the half-loaded page also "explains" the pair. What tells them apart: the start page's control count differing between runs of the same code and config, and a live timeline. By that test the artefact is shown **on the shop only**: its start page had 48 controls in 11 runs (52 in 9 handoff runs with a cart), 38 in 2 runs, 5 in 1 unhealthy run. saucedemo, the-internet and orangehrm always had one count. amfit had two, changing once on a date and not back (a change of the site or the code).
+
+**3. Does it explain the shop's 12 and 7 states? At most a small part; the rest cannot be said.** Both runs (`B1`, `B2`, 2026-12-13, same code and config) read a full start page at the root. `B1` has one state made from a click before loading (`Open "Cart icon"` on a 38-control page). The other differences come with different walks, more errors in `B1` (10 against 5) and random recommendations (step 3a: a path does not match its own replay there). The problem is not only the first read: every replay also clicks about 200 ms after `load`.
+
+**4. Proposed fix.** After every `goto` of the start URL (the root read, every replay before its first step, the handoff capture), the same wait used after a click, with the request recorder attached before `goto`, under the same `stable_quiet_ms` and `api_wait_ms`; the fixed 200 ms goes. No new fixed sleep and nothing site-specific.
+
+Predicted cost, about +0.5 s per page load (700 ms quiet in place of 200 ms; more where a page takes longer to settle), from the load counts of the last runs:
+
+| Project | Loads | Added | Of run time |
+|---|---|---|---|
+| amfit | 81 | about 40 s | 8% |
+| saucedemo | 96 | about 48 s | 7% |
+| the-internet | 94 | about 47 s | 17% |
+| demo shop | 47 | about 24 s | 7% |
+
+Predicted baselines: amfit, saucedemo, the-internet 0 new, 0 changed, 0 missing (their start pages were stable in every saved run); orangehrm not predicted (shared demo, often without a result); the shop has no baseline, and `Open "/"` should disappear from its flows. The crawl hash moves, so verification runs follow. What it does not cover: a request that starts more than 700 ms after everything else is quiet.
+
+### TCMS matching: decisions, a correction, and two questions answered (2026-12-23, no code)
+
+**Approved by the reviewer:** nothing is "covered" without a person's confirmation. Every other match is "possible", ranked, with its reason shown, Gemini included. TC-05 is read as proposed. This branch gets no pull request; its commits go first in the TCMS code branch.
+
+**Correction: TC-04 in the drafts has an exact answer.** I wrote that no draft was exactly TC-04. That was my mistake: unit `d26`, "Add an item to the cart on the Inventory item page, then "Cart, 1 items"" (identity `b8c8ea6ea636c9b3`, still drafted after steps 2d, 2e and 3a), is it. `expected.json` is kept as it was; the change is in `expected-tc04-correction.json`. No method ranked `d26` first. With `d26` right and the longer add-and-open-cart drafts partial, **no figure in the tables changes**. If those longer drafts count as right too (not yet decided), one cell changes: Gemini at 0.74, English, 5/3/2/0 becomes 6/3/1/0.
+
+**Older reports and the gap counts.**
+- A test case is "confirmed", "possible", "not found" or "not compared". A flow is "confirmed", "possible", "gap" or "not compared". "Covered" and "partial" go: with no confirmation, nothing covers part of a flow either.
+- The totals read "0 confirmed, N possible, M without a candidate". "Possible" is never added to "confirmed", and no percentage of coverage is computed from it.
+- `codegen --tcms` drafts every flow that is not confirmed; a possible one is marked "possibly TC-x (reason)". Today it leaves matched flows out, so it will write more drafts.
+- A run already saved keeps its `report.html` as written. Its stored gap results carry a `confirmed` flag, so anything that reads them again (`gap`, the server, the map) shows `covered` without that flag as "possible". The reader does this; the file is not rewritten.
+- `state rebase --tcms` today takes "covered" matches as candidates for carrying a link over; it takes "possible" ones instead, still as candidates only.
+
+**Confirming several at once.**
+- `gap` writes `review.csv`: test case id and title, flow identity, the flow's steps in short, rank, reason, and an empty `decision` column.
+- A person writes `yes` in the rows that are right and runs `flowscout confirm --project p --file review.csv`. Only `yes` rows are applied; an empty cell means undecided, not refused.
+- It lists what it will write, refuses the whole file on an unknown identity or test id, or on two `yes` rows for one identity, keeps a byte copy of `state.json`, and writes once.
+
+**Question for the reviewer.** A flow identity holds **one** TCMS id (`FlowRecord.tcms_id`), and confirming a second one overwrites the first. Several test cases can rightly belong to one flow. Keep one, or make it a list (a change of the state format)?
+
+### TCMS matching: the reviewer's answers (2026-12-23, no code)
+
+- **TC-04:** the exact draft (`d26`) is the right answer; longer flows that contain it are partial when an exact one exists. The tables stand (Gemini 0.74, English: 5/3/2/0). **TC-05:** "Buy an item" stays right, since no exact flow exists.
+- **Ranking:** an exact flow always comes above a longer one that contains it. A short case confirmed on a longer flow covers only part of that flow: it is shown, and the flow is not counted as fully covered.
+- **State:** a flow holds a **list** of TCMS ids, and one id may be on several flows (TC-07 has two). An old single-id record is read as a list of one. Removing a confirmation must be possible. This replaces the open question above, and the bulk file's refusal of two `yes` rows for one identity goes.
+
+## TCMS matching: the design as it stands (2026-12-23, no code; replaces the earlier notes where they differ)
+
+**Principle.** Nothing is "covered" without a person's confirmation. A method only proposes.
+
+**Unit of matching: one flow identity** (what a person confirms), as the text of its draft: title and steps, from `paths.json` when the run has it, else from the recorded steps (then there are no stitched flows, so a case such as "complete an order" may have no unit). The shared sign-in steps are one unit of their own, "shared step of every flow". Today the product matches single actions and navigation flows instead; this changes.
+
+**Methods, and thresholds with where they come from.** A threshold only decides what is listed as possible: lower means more rows to refuse, higher means misses.
+
+| Method | When | Threshold | Where it comes from |
+|---|---|---|---|
+| Gemini embeddings | `embeddings.enabled`, the user's key (texts leave the machine) | 0.74 | calibrated on 9 saucedemo actions against the fixture cases (right matches 0.7475 to 0.8478, best wrong one 0.7307). Calibrated on actions, not drafts |
+| local `paraphrase-multilingual-MiniLM-L12-v2` | `"matching": "local"`, optional extra `flowscout[local]` | 0.59 | 10 invented hotel-booking cases, written before any score (9 of 10) |
+| lexical (TF-IDF, character 3 to 5-grams) | `"matching": "lexical"`; same language only, else "not compared" | 0.44 | the same invented cases (9 of 10) |
+
+Measured on the 10 saucedemo cases against drafts (right / wrong / partial / missed; English, Ukrainian, Russian): Gemini 0.74: 5/3/2/0, 7/1/1/1, 7/1/1/1. MiniLM 0.59: 7/2/0/1, 6/2/1/1, 7/1/1/1. Lexical 0.44: 4/0/1/5, 4/0/0/6, 4/0/0/6. Ten cases, translations by me, one unit mapping by me. MiniLM was picked over `e5-small` after seeing these figures, so it needs a second set of cases. int8 size and memory are not measured (fp32: 470 MB model plus 164 MB runtime).
+
+**Candidates and ranking.** Up to 3 per case above the threshold (the number 3 is not measured). A flow whose state-changing actions are a strict subset of another candidate's ranks above it, whatever the scores; with equal sets the shorter one first; otherwise by score. This only orders what passed the threshold: in the measurement no method ranked the exact TC-04 draft first.
+
+**Reason shown** with each: method, model, score, the flow's title; for lexical also the shared words. An embedding gives no further reason, and none is invented.
+
+**Statuses.**
+- Test case: **confirmed** (whole), **confirmed in part**, **possible** (ranked), **not found** (with today's diagnosis: never pressed and why, errored, not walked), **not compared**.
+- Flow: **confirmed** (a case covers it whole), **partly confirmed**, **possible**, **gap**, **not compared**.
+- Totals: "0 confirmed, N possible, M without a candidate". Possible is never added to confirmed, and no coverage percentage is made of it.
+- A short case confirmed on a longer flow covers part of it: shown, and the flow is not counted as fully covered.
+- `codegen --tcms` drafts every flow that is not confirmed whole, marked "possibly TC-x". `state rebase` takes possible matches as candidates only.
+- Saved `report.html` files stay as written. Stored results read again show `covered` without `confirmed` as "possible".
+
+**review.csv.** `gap` writes it: `case_id, case_title, rank, identity, flow_title, steps, method, score, reason, suggested, decision`. `suggested` says `part` when the flow's actions strictly contain another candidate's. `decision` is written by a person: `yes` (covers the flow), `part`, `remove`, or empty (undecided).
+`flowscout confirm --project p --file review.csv` lists what it will write, refuses the whole file on an unknown identity, case id or decision, keeps a byte copy of `state.json`, and writes once. One flow: `flowscout confirm --identity X --tcms-id TC-1 [--part | --remove]`.
+
+**State format.** A record holds a list; one case id may be on several flows.
+
+```json
+"tcms_links": [{"id": "TC-07", "covers": "whole", "confirmed_at": "2026-12-23T10:00:00Z"}]
+```
+
+An old `tcms_id` with `confirmed_at` reads as a list of one, `covers: whole`. `tcms_links` is written only when not empty. An older FlowScout cannot read a state that has it (it rejects unknown keys); today no state of any project holds a confirmation.
+
+**Not designed yet.** "Only as a step inside other flows" (TC-03): I have no rule for it that I can back, so the first version reports the candidates or "not found". The matcher is on the crawler side of the code hash, so verification runs follow its merge.
