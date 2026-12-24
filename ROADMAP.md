@@ -12009,3 +12009,44 @@ Predicted baselines: amfit, saucedemo, the-internet 0 new, 0 changed, 0 missing 
 - **TC-04:** the exact draft (`d26`) is the right answer; longer flows that contain it are partial when an exact one exists. The tables stand (Gemini 0.74, English: 5/3/2/0). **TC-05:** "Buy an item" stays right, since no exact flow exists.
 - **Ranking:** an exact flow always comes above a longer one that contains it. A short case confirmed on a longer flow covers only part of that flow: it is shown, and the flow is not counted as fully covered.
 - **State:** a flow holds a **list** of TCMS ids, and one id may be on several flows (TC-07 has two). An old single-id record is read as a list of one. Removing a confirmation must be possible. This replaces the open question above, and the bulk file's refusal of two `yes` rows for one identity goes.
+
+## TCMS matching: the design as it stands (2026-12-23, no code; replaces the earlier notes where they differ)
+
+**Principle.** Nothing is "covered" without a person's confirmation. A method only proposes.
+
+**Unit of matching: one flow identity** (what a person confirms), as the text of its draft: title and steps, from `paths.json` when the run has it, else from the recorded steps (then there are no stitched flows, so a case such as "complete an order" may have no unit). The shared sign-in steps are one unit of their own, "shared step of every flow". Today the product matches single actions and navigation flows instead; this changes.
+
+**Methods, and thresholds with where they come from.** A threshold only decides what is listed as possible: lower means more rows to refuse, higher means misses.
+
+| Method | When | Threshold | Where it comes from |
+|---|---|---|---|
+| Gemini embeddings | `embeddings.enabled`, the user's key (texts leave the machine) | 0.74 | calibrated on 9 saucedemo actions against the fixture cases (right matches 0.7475 to 0.8478, best wrong one 0.7307). Calibrated on actions, not drafts |
+| local `paraphrase-multilingual-MiniLM-L12-v2` | `"matching": "local"`, optional extra `flowscout[local]` | 0.59 | 10 invented hotel-booking cases, written before any score (9 of 10) |
+| lexical (TF-IDF, character 3 to 5-grams) | `"matching": "lexical"`; same language only, else "not compared" | 0.44 | the same invented cases (9 of 10) |
+
+Measured on the 10 saucedemo cases against drafts (right / wrong / partial / missed; English, Ukrainian, Russian): Gemini 0.74: 5/3/2/0, 7/1/1/1, 7/1/1/1. MiniLM 0.59: 7/2/0/1, 6/2/1/1, 7/1/1/1. Lexical 0.44: 4/0/1/5, 4/0/0/6, 4/0/0/6. Ten cases, translations by me, one unit mapping by me. MiniLM was picked over `e5-small` after seeing these figures, so it needs a second set of cases. int8 size and memory are not measured (fp32: 470 MB model plus 164 MB runtime).
+
+**Candidates and ranking.** Up to 3 per case above the threshold (the number 3 is not measured). A flow whose state-changing actions are a strict subset of another candidate's ranks above it, whatever the scores; with equal sets the shorter one first; otherwise by score. This only orders what passed the threshold: in the measurement no method ranked the exact TC-04 draft first.
+
+**Reason shown** with each: method, model, score, the flow's title; for lexical also the shared words. An embedding gives no further reason, and none is invented.
+
+**Statuses.**
+- Test case: **confirmed** (whole), **confirmed in part**, **possible** (ranked), **not found** (with today's diagnosis: never pressed and why, errored, not walked), **not compared**.
+- Flow: **confirmed** (a case covers it whole), **partly confirmed**, **possible**, **gap**, **not compared**.
+- Totals: "0 confirmed, N possible, M without a candidate". Possible is never added to confirmed, and no coverage percentage is made of it.
+- A short case confirmed on a longer flow covers part of it: shown, and the flow is not counted as fully covered.
+- `codegen --tcms` drafts every flow that is not confirmed whole, marked "possibly TC-x". `state rebase` takes possible matches as candidates only.
+- Saved `report.html` files stay as written. Stored results read again show `covered` without `confirmed` as "possible".
+
+**review.csv.** `gap` writes it: `case_id, case_title, rank, identity, flow_title, steps, method, score, reason, suggested, decision`. `suggested` says `part` when the flow's actions strictly contain another candidate's. `decision` is written by a person: `yes` (covers the flow), `part`, `remove`, or empty (undecided).
+`flowscout confirm --project p --file review.csv` lists what it will write, refuses the whole file on an unknown identity, case id or decision, keeps a byte copy of `state.json`, and writes once. One flow: `flowscout confirm --identity X --tcms-id TC-1 [--part | --remove]`.
+
+**State format.** A record holds a list; one case id may be on several flows.
+
+```json
+"tcms_links": [{"id": "TC-07", "covers": "whole", "confirmed_at": "2026-12-23T10:00:00Z"}]
+```
+
+An old `tcms_id` with `confirmed_at` reads as a list of one, `covers: whole`. `tcms_links` is written only when not empty. An older FlowScout cannot read a state that has it (it rejects unknown keys); today no state of any project holds a confirmation.
+
+**Not designed yet.** "Only as a step inside other flows" (TC-03): I have no rule for it that I can back, so the first version reports the candidates or "not found". The matcher is on the crawler side of the code hash, so verification runs follow its merge.
