@@ -9,6 +9,8 @@
     "second_pass": true,
     "api_wait_ms": 15000
   },
+  "data_regions": ["[data-cy=recommendation-list]", "[data-cy=ad]"],
+  "no_click_regions": ["[data-cy=recommendation-list]", "[data-cy=ad]"],
   "collapse_link_clusters": true,
   "credentials": {
     "creditCardNumber": "4432-8015-6152-0454",

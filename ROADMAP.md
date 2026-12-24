@@ -12009,3 +12009,41 @@ The weaker rule is used only on evidence that the strict one cannot work, as the
 **What it gives up, and what is not measured.** A real difference that shows only in plain text or controls (a total, a button that should have appeared) would not block on such a page. **Not yet shown: that the weaker rule rejects a wrong path.** Before code: a negative control (the same candidate with a needed step removed, and one that adds another item) must be rejected. If it is not, the rule is not used.
 
 **Questions for the reviewer.** (1) Is a path confirmed by evidence only acceptable in a draft when labelled, or should such a page get no shortening at all? (2) Should totals (prices next to "Total") be part of the evidence? Telling them from a recommendation's price needs a rule of its own.
+
+## Step 3c: the demo shop repeats itself, and `paths` leaves the site's own content out
+
+Answers the design above: the confirmation rule by "clear effects only" is **closed, not needed** by this data.
+
+### Shop with `data_regions` and `no_click_regions` (2026-12-23, code dae2f01, two `--no-state` crawls; demo healthy before and after, store OK)
+
+Selectors `[data-cy=recommendation-list]` and `[data-cy=ad]`, both settings. Predictions written before the runs.
+
+| | Predicted | Without regions (step 3b) | With regions |
+|---|---|---|---|
+| States, run 1 / run 2 | equal within 2, 9 to 16 | 15 / 8 | 12 / 12, the same fingerprints |
+| Flows | not predicted | 59 / 30 | 52 / 52, identical step by step |
+| "Place Order" pressed | both | run 1 only | both |
+| Error checkpoints / "not found" | 0 | 18 / 11, all not found | 0 / 0 |
+| Run time | not predicted | 565 s / 316 s | 260 s / 258 s |
+
+Cost: recommended products and the ad are no longer clicked.
+
+`paths` on run 1, before this step: with the config alone 40 flows, 0 shortened (predicted at most 2: held), because its page reader took no config. With a throwaway reader that skipped the two regions: 22 shortened, 18 as recorded.
+
+**My mistake in that report:** I gave "28 candidates, 22 confirmed, 4 correct rejections, 2 only by the order id". The 28 added 22 shortened flows to 6 flows with a rejected shorter path, and 4 flows were in both: distinct flows with a candidate are 24. Rejections for adding another product are 5 (flows 19, 31, 33, 34, 36), not 4: flow 36 lost its shorter path to the wrong product and its second attempt (dropping a step) to the order id.
+
+### Rules, as approved
+
+1. Lines inside `data_regions` are kept apart by the reader of `paths`. The comparison of two replays, "appeared/went", page headings, the item lists and the idle-step check do not read them. "Is the flow's item shown" counts the item only outside them: an item seen among recommendations is no proof of a purchase. A draft also does not say "is gone" or "is not shown" about an item that a data region still shows.
+2. A UUID is compared as "a UUID".
+3. **Known limitation:** any other id that changes on every load, a numeric order number for one, is still a difference, and a path whose page shows one is not confirmed.
+
+### Predictions for `paths` (written before the code)
+
+The saved shop run (40 flows): 24 shortened and 16 as recorded (before: 22 / 18); a rejected shorter path in 5 flows (19, 31, 33, 34, 36), each because it added another product, all 5 still shortened by dropping another step; flow 20 confirmed (inferred from its order id, not re-measured); the first step that changes nothing left in at most 3 flows (before: 5); 0 stitched paths; the "Buy an item" draft without `Open "/"`.
+
+### Tests
+
+A candidate is rejected when: add-to-cart did nothing; another product was added; the cart is empty at checkout; the cart is empty and the item is shown in the recommendations. Real pages in a browser, with a recommendations block that always shows the item and changes on every load, and a control that shows the same broken shop passes when the block is read. 14 mutations of the new code, all caught.
+
+**For later (recorded only):** load a page twice, see which blocks change by themselves and suggest them to the operator as `data_regions`. Suggest, never apply. Also open: `shorten()` may take the same action on another page; the comparison rejects it, at the cost of a replay.

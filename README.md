@@ -606,6 +606,13 @@ The report and the console say how many elements each selector matched and how m
 controls it took, and warn about a selector that matched nothing in the whole run (or
 is not valid CSS). Without these keys nothing changes.
 
+`flowscout paths` reads `data_regions` too: what stands inside them is not compared
+between two replays and not listed as having appeared or gone, and an item seen only
+there is no proof that a path carried it (a recommended product is not a bought one).
+A UUID, such as an order id, is compared as "a UUID". Other ids that change on every
+load, such as a numeric order number, are not recognised: a path whose page shows one
+is not confirmed.
+
 ## A login check, where a baseline cannot hold
 
 Some sites change what a crawl finds by themselves: `configs/orangehrm-demo.json`
