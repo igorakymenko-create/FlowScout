@@ -12030,7 +12030,7 @@ Cost: recommended products and the ad are no longer clicked.
 
 `paths` on run 1, before this step: with the config alone 40 flows, 0 shortened (predicted at most 2: held), because its page reader took no config. With a throwaway reader that skipped the two regions: 22 shortened, 18 as recorded.
 
-**My mistake in that report:** I gave "28 candidates, 22 confirmed, 4 correct rejections, 2 only by the order id". The 28 added 22 shortened flows to 6 flows with a rejected shorter path, and 4 flows were in both: distinct flows with a candidate are 24. Rejections for adding another product are 5 (flows 19, 31, 33, 34, 36), not 4: flow 36 lost its shorter path to the wrong product and its second attempt (dropping a step) to the order id.
+**My mistake in that report:** I gave "28 candidates, 22 confirmed, 4 correct rejections, 2 only by the order id". The 28 added 22 shortened flows to 6 flows with a rejected shorter path, and 4 flows were in both: distinct flows with a candidate are 24. (I then wrote that 5 flows, not 4, were rejected for adding another product. That was wrong too: see the results below. The wrong-product flows are 4, as first reported: 31, 33, 34, 36.)
 
 ### Rules, as approved
 
@@ -12041,6 +12041,22 @@ Cost: recommended products and the ad are no longer clicked.
 ### Predictions for `paths` (written before the code)
 
 The saved shop run (40 flows): 24 shortened and 16 as recorded (before: 22 / 18); a rejected shorter path in 5 flows (19, 31, 33, 34, 36), each because it added another product, all 5 still shortened by dropping another step; flow 20 confirmed (inferred from its order id, not re-measured); the first step that changes nothing left in at most 3 flows (before: 5); 0 stitched paths; the "Buy an item" draft without `Open "/"`.
+
+### Results (2026-12-23, code 5d48961; `paths` three times over the saved run; demo healthy before and after, store OK)
+
+| | Predicted | Run 1 | Run 2 (two flows only, 4 times) | Run 3 |
+|---|---|---|---|---|
+| Shortened / as recorded / failed | 24 / 16 / 0 | 24 / 16 / 0 | flows 19 and 52: shortened 4 of 4 | 24 / 16 / 0 |
+| A rejected shorter path | 5 flows, all for another product | 31, 33, 34, 36 and **52** | none | 31, 33, 34, 36 and **51** |
+| Accepted paths that add from another product page | 0 | 0 of 24 | 0 | 0 of 24 |
+| First step that changes nothing left | at most 3 flows | **4** | not counted | 4 |
+| "Buy an item" draft | no `Open "/"` | no `Open "/"` | - | - |
+
+- **One correct path is rejected per full run, a different one each time** (flow 19 in the run before this step, then 52, then 51). Run 3 printed why: one replay read the cart before the shipping quote had arrived ("$ 0.00" shipping, total "$ 175.00", against "$ 8.99" and "$ 183.99"). The page reader takes two equal readings 300 ms apart as settled, and the quote can come later than that. The cause of the first two is not observed; the same is likely. The error is on the safe side (a path stays long), but the drafts of two runs can differ. Not changed here.
+- The 4 flows that keep a first step doing nothing visible all go Cart icon, then "Go to Shopping Cart": most likely the icon opens the panel that holds the next step, so it cannot be left out (not checked separately).
+- The other 4 rejections are right: the candidate put the Imager in the cart where the flow had the Eclipsmart.
+
+**Proposal (design only):** before a reading, `paths` waits for the page's own requests to finish, as the crawler does after a click (same settings, no fixed sleep), and only then compares two readings. To be measured: the number of false rejections over three runs, and the run time (618 s now for the first run).
 
 ### Tests
 
