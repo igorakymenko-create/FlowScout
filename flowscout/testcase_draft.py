@@ -31,7 +31,9 @@ from .models import STOPS_AT_DEPTH, Flow, FlowStatus, RunResult
 from .shared_steps import FlowSplit
 
 NOT_RECORDED = "not recorded"
-_EMPTY_CART = re.compile(r"\b(cart|basket)\b.*\bempty\b|\bempty\b.*\b(cart|basket)\b", re.I)
+# A cart that SAYS it is empty ("Cart, empty", "Your shopping cart is empty!"). "Empty cart" is a button that empties
+# one, and is there when the cart is not empty.
+_EMPTY_CART = re.compile(r"\b(cart|basket)\b.*\bempty\b", re.I)
 _ADDS = re.compile(r"\badd\b", re.I)
 _BUYS = re.compile(r"finish|place order|complete|\bpay\b|\bbuy\b|confirm", re.I)
 NOT_REPLAYED = "not recorded for this path"
@@ -97,6 +99,7 @@ class _Shown:
     """What a draft calls things, from the run and its replay: display only, nothing here reaches identity or state."""
 
     def __init__(self, run: RunResult, paths: dict | None):
+        self.empty_cart = _empty_cart_sentences(run, paths)
         headings: dict[str, str] = {}
         self.reorders: set[tuple[str, str]] = set()          # (page, list) of which an option changed the item order
         for t, seen in _replayed_steps(run, paths):
@@ -131,6 +134,29 @@ class _Shown:
         """A name for the page a step opens, "" when its URL names it."""
         state = run.states.get(fp)
         return self.names.get(state.url_pattern, "") if state else ""
+
+
+def _empty_cart_sentences(run: RunResult, paths: dict | None) -> dict[str, str]:
+    """persona -> what a replay read about an empty cart in a new session: any replay of the run, but only what it read
+    before its first state-changing step. A control is no sentence (a button may say anything)."""
+    found: dict[str, str] = {}
+    persona_of = {str(f.id): f.persona for f in run.flows}
+    entries = list(((paths or {}).get("flows") or {}).items())
+    entries += [(None, e) for e in (paths or {}).get("stitched") or []]
+    for flow_id, entry in entries:
+        path = paths_module.resolve(run, entry.get("path") or [])
+        readings = entry.get("observed") or []
+        if not path or len(readings) != len(path):
+            continue
+        first = next((i for i, t in enumerate(path) if paths_module.changing(t)), None)
+        lines = [line for seen in readings[:None if first is None else first + 1] for line in seen.get("before") or []]
+        if first is None:
+            lines += readings[-1].get("after") or []
+        persona = persona_of.get(flow_id) if flow_id else entry.get("persona") or "default"
+        said = next((text for kind, text in lines if kind != "control" and _EMPTY_CART.search(text)), "")
+        if said and persona:
+            found.setdefault(persona, said)
+    return found
 
 
 def _empty_cart_control(run: RunResult, fp: str) -> str:
@@ -169,7 +195,7 @@ def _test_data(run: RunResult, persona: str, steps) -> list[tuple[str, str]]:
     return list(seen.items())
 
 
-def _preconditions(run: RunResult, one: _One) -> list[str]:
+def _preconditions(run: RunResult, one: _One, shown: _Shown) -> list[str]:
     split = one.split
     persona = split.flow.persona
     lines = [f"A new browser session at {run.start_url} (nothing added or changed before)."]
@@ -182,9 +208,17 @@ def _preconditions(run: RunResult, one: _One) -> list[str]:
         else:
             lines.append(f"Before step 1: {steps}.")
     empty = _empty_cart_control(run, split.remainder[0].from_fp)
+    said = shown.empty_cart.get(persona, "")
     if empty:
         lines.append(f'Cart: empty (the cart control reads "{empty}").')
+    elif _uses_cart(split):                                # a draft that needs to know says so either way
+        lines.append(f'Cart: empty (a new session\'s cart page reads "{said}").' if said else "Cart state not recorded.")
     return lines
+
+
+def _uses_cart(split: FlowSplit) -> bool:
+    return any(t.risk.value == "mutating" and (_ADDS_TO_CART.search(t.action_label) or _BUYS.search(t.action_label))
+               for t in split.prefix + split.remainder)
 
 
 def _structural(run: RunResult, split: FlowSplit, shown: _Shown) -> tuple[str, str]:
@@ -209,6 +243,12 @@ def _title_of(run: RunResult, one: _One, shown: _Shown) -> str:
 
 def _compact(steps) -> str:
     return " → ".join(draft_text.short_name(t) for t in steps)
+
+
+def _others_than(written: str, paths: list[str]) -> list[str]:
+    """The other paths that do not read the same as the written one, each once. What tells two such flows apart is
+    something the words do not show (a dropped step, a prefilled value): their keys stay on the draft."""
+    return [p for p in dict.fromkeys(paths) if p != written]
 
 
 def _sorts(t) -> bool:
@@ -252,9 +292,10 @@ def _case(run: RunResult, members: list[_One], shown: _Shown) -> DraftCase:
         flow_id=primary.split.flow.id,
         keys=[primary.key] + [m.key for m in others],
         flow_ids=[primary.split.flow.id] + [m.split.flow.id for m in others],
-        preconditions=_preconditions(run, primary),
+        preconditions=_preconditions(run, primary, shown),
         test_data=_test_data(run, primary.split.flow.persona, primary.split.remainder),
-        other_paths=list(dict.fromkeys(_compact(m.split.remainder[shared:]) for m in others)),
+        other_paths=_others_than(_compact(primary.split.remainder[shared:]),
+                                 [_compact(m.split.remainder[shared:]) for m in others]),
         split=primary.split,
     )
     if primary.split.flow.stopped_at_depth:
@@ -367,7 +408,8 @@ def _stitched_cases(run: RunResult, prefix: list, doc: dict, shown: _Shown) -> l
         others = [m for m in members if m is not primary]
         case.keys += [m.key for m in others]
         case.flow_ids += [m.split.flow.id for m in others]
-        case.other_paths = [_compact(m.split.remainder) for m in others]
+        case.other_paths = _others_than(_compact(primary.split.remainder),
+                                        [_compact(m.split.remainder) for m in others])
         case.title = BUY_TITLE if _BUYS.search(deeds[-1]) else f"{case.title} with an item in the cart"
         case.notes.append(f'Composed from recorded steps and confirmed by replay on {str(doc.get("at", ""))[:10]}: '
                           f'"{item}" was seen on the way. Not compared with a TCMS export.')
