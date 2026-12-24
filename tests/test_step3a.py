@@ -240,3 +240,18 @@ def test_real_page_the_item_the_data_request_and_the_recommendations_are_read():
     assert [s.split()[0] for s in add["sent"]] == ["POST"] and "cart" in add["sent"][0]
     assert add["item"] == "Lamp"
     assert {"Lens", "Tube", "Roof", "$ 1"} <= set(add["listed_after"])
+
+
+def refused(t):
+    return Transition(**{**vars(t), "outcome": "rejected"})
+
+
+def test_a_refused_last_change_is_said_in_the_title_and_is_never_a_purchase():
+    finish = refused(FINISH)
+    said = title([LOGIN, ADD, CART, CHECKOUT, CONTINUE, finish], finish)
+    assert said != testcase_draft.BUY_TITLE and said.endswith(": rejected by the server")
+    # an earlier refusal that a later change got past does not rename the scenario
+    assert title([LOGIN, refused(ADD), ADD, CART, CHECKOUT, CONTINUE, FINISH], FINISH) == testcase_draft.BUY_TITLE
+    # the step that names the draft may be a later choice: the refusal is of the change before it
+    choice = Transition(**{**vars(OPEN), "is_choice": True})
+    assert title([LOGIN, ADD, finish, choice], choice).endswith(": rejected by the server")

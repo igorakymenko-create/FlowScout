@@ -495,6 +495,10 @@ flowscout crawl --config configs/my-app.json --out runs/my-app \
   --tcms my_export.csv
 ```
 
+The export must be UTF-8 (in Excel: Save As, "CSV UTF-8"). Commas or semicolons are both read; which one is told by
+the header line. A file in another encoding, or with one case id on two rows, is refused with the reason before the
+crawl starts, never read as broken text.
+
 ...or start the local UI and do the same thing through a form:
 
 ```bash

@@ -21,7 +21,7 @@ from . import run_notes
 from . import verify as verify_mod
 from .models import INCOMPLETE_RUN, ChangeReport, GapAnalysis, RunResult
 from .report import render_html
-from .tcms import load_tcms_csv
+from .tcms import TcmsFileError, load_tcms_csv
 
 
 def _run_gap_analysis(run: RunResult, tcms_path: str, threshold: float) -> GapAnalysis:
@@ -1021,7 +1021,14 @@ def main(argv=None):
     out, err = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = MaskedStream(out), MaskedStream(err)      # the console is run output too (CI keeps it)
     try:
+        if getattr(args, "tcms", None):
+            load_tcms_csv(args.tcms)            # before any crawl: a file that cannot be read is told at once
         args.func(args)
+    except (TcmsFileError, FileNotFoundError) as exc:
+        if isinstance(exc, FileNotFoundError) and exc.filename != getattr(args, "tcms", None):
+            raise
+        print(f"[flowscout] {exc}", file=sys.stderr)
+        sys.exit(COULD_NOT_RUN)
     except redaction.ConfigError as exc:        # the config cannot be used as written: a message, not a traceback
         print(f"[flowscout] {exc}", file=sys.stderr)
         sys.exit(COULD_NOT_RUN)

@@ -25,6 +25,7 @@ from . import runs as runs_module
 from .. import project_state as project_state_module
 from ..dotenv import load_dotenv
 from .. import embeddings
+from ..tcms import TcmsFileError, load_tcms_csv
 from ..field_detect import detect_fields
 from ..gap_analysis import DEFAULT_THRESHOLD
 
@@ -156,6 +157,11 @@ async def create_run(request: Request):
             with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
                 shutil.copyfileobj(tcms_file.file, tmp)
                 tcms_path = tmp.name
+            try:
+                load_tcms_csv(tcms_path)          # told now, not after the crawl
+            except TcmsFileError as exc:
+                Path(tcms_path).unlink(missing_ok=True)
+                raise HTTPException(400, str(exc).replace(tcms_path, tcms_file.filename)) from None
     else:
         config = await request.json()
 

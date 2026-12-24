@@ -12270,3 +12270,16 @@ Measured on the 10 saucedemo cases against drafts (right / wrong / partial / mis
 An old `tcms_id` with `confirmed_at` reads as a list of one, `covers: whole`. `tcms_links` is written only when not empty. An older FlowScout cannot read a state that has it (it rejects unknown keys); today no state of any project holds a confirmation.
 
 **Not designed yet.** "Only as a step inside other flows" (TC-03): I have no rule for it that I can back, so the first version reports the candidates or "not found". The matcher is on the crawler side of the code hash, so verification runs follow its merge.
+
+### TCMS, first part: the export, a refused purchase, "not checked" (2026-12-24)
+
+- **The export.** A Windows-1251 file (as Excel saves it here) ended in a raw `UnicodeDecodeError`, a semicolon file
+  in "Could not find a title column". Now: UTF-8 only, anything else is refused with what to do (an encoding is not
+  guessed: every byte decodes as something in cp1251); `;` or `,` is read from the header line; one case id on two
+  rows is refused. `gap`, `crawl`, `handoff`, `codegen`, `state rebase` and the web run check the file before they
+  start: before, a crawl of minutes could end in the error. Fixtures are three invented rows.
+- **A refused purchase** was still drafted as "Buy an item" (the shop's 504 runs). A draft whose last state-changing
+  step was `rejected` by the server says so in its title and is never "Buy an item"; an accepted path of the same
+  identity is preferred as the one written. `blocked` and `no-effect` are not covered by this.
+- **`build_info --check`** prints `not checked: <project> (<reason>)` from an entry's `not_checked`.
+
