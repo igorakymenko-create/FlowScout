@@ -12079,3 +12079,15 @@ A candidate is rejected when: add-to-cart did nothing; another product was added
 Three full `paths` runs on the saved shop run: each 24 shortened, 16 as recorded, 0 failed; rejected shorter paths exactly 31, 33, 34, 36; no false rejection; the same `drafts.md` in all three; 618 to 680 s each (618 s before). "Buy an item": one other path (through the Imager), three flow keys, and 'Cart: empty (a new session's cart page reads "Your shopping cart is empty!")'.
 
 Tests: 14 mutations of the new code, all caught (two survived the first round and got tests).
+
+### Results: step 3d (2026-12-23, code 8cfefca; three `paths` runs over the saved shop run; demo healthy before, between and after, store OK)
+
+| | Predicted | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|---|
+| Shortened / as recorded / failed | 24 / 16 / 0 | 24 / 16 / 0 | 24 / 16 / 0 | 24 / 16 / 0 |
+| Rejected shorter paths | 31, 33, 34, 36 | the same | the same | the same |
+| False rejections | 0 | 0 | 0 | 0 |
+| `drafts.md` | the same in all three | sha256 42165f82 | the same | the same |
+| Time | 618 to 680 s | 617 s | 607 s | 616 s |
+
+"Buy an item" has one other path and three flow keys, and its cart precondition reads as predicted; 8 drafts that use the cart say the same. The time was predicted too high: no added time can be seen against 618 s before (two runs were slightly faster).
