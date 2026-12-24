@@ -12065,3 +12065,17 @@ A candidate is rejected when: add-to-cart did nothing; another product was added
 **For later (recorded only):** load a page twice, see which blocks change by themselves and suggest them to the operator as `data_regions`. Suggest, never apply. Also open: `shorten()` may take the same action on another page; the comparison rejects it, at the cost of a replay.
 
 **Deferred (2026-12-23, the reviewer's decision):** no verification round and no shop baseline for step 3c yet. The next branch (step 3d) changes the same code, so one `--state-readonly` round after its merge covers both (3c + 3d); the shop baseline follows that round (own project name, two identical runs, dry-run, Igor confirms). Until then the crawl hash of `main` is not in `verified_builds.json` for these two steps.
+
+## Step 3d: `paths` waits for a step's requests; "other paths" and the cart precondition (approved as predicted, 2026-12-23)
+
+**Cause of step 3c's false rejections (from the code):** `paths` replays with `record_api_calls` off, so `crawler._run_path` built no request recorder, and the wait after a click never waited for the page's requests, only for the page to stand still. A replay with a reader now gets the recorder for every step, so the same function waits. No fixed pause. The crawl itself is not changed.
+
+- "Other paths to the same result" no longer lists a path that reads like the written one; its flow key stays.
+- A draft that adds to a cart or buys says either "Cart: empty (...)", on the evidence of a cart control of the recorded state, or of a sentence some replay of the same persona read in its new session before its first state-changing step (a control's words are no sentence), or "Cart state not recorded."
+- Fixed: a button "Empty Cart" was taken for a cart that says it is empty.
+
+### Predictions (before code)
+
+Three full `paths` runs on the saved shop run: each 24 shortened, 16 as recorded, 0 failed; rejected shorter paths exactly 31, 33, 34, 36; no false rejection; the same `drafts.md` in all three; 618 to 680 s each (618 s before). "Buy an item": one other path (through the Imager), three flow keys, and 'Cart: empty (a new session's cart page reads "Your shopping cart is empty!")'.
+
+Tests: 14 mutations of the new code, all caught (two survived the first round and got tests).

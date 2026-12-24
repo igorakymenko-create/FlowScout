@@ -778,12 +778,14 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 # The recorder doubles as the "wait for this step's own requests"
                 # mechanism, so it also runs when only propagation is on
                 # (its result is then discarded): otherwise a request that
-                # fires a moment after the click would go out untagged.
+                # fires a moment after the click would go out untagged. And when a reader looks at the page after every
+                # step (`watch_step`, paths): each step waits for its own requests, or a late answer is read as missing.
                 recorder = (ApiCallRecorder(config.get("allowed_domains", []), config.get("graphql_paths"),
                                            telemetry_paths=config.get("telemetry_paths"),
                                            ignored_content_types=config.get("api_ignore_content_types"),
                                            ignored_extensions=config.get("api_ignore_extensions"))
-                            if (record_api_calls or otel_propagation or step_log is not None) and observe else None)
+                            if (record_api_calls or otel_propagation or step_log is not None) and observe
+                            or watch_step is not None else None)
                 if otel_propagation and observe and not run.run_id:
                     run.run_id = new_run_id()
                 injector = (TraceInjector(config.get("allowed_domains", []), run.run_id,
