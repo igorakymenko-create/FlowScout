@@ -2772,6 +2772,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         try:
             api_remove = _capture_api_calls(page, api_recorder)
             trace_remove = _capture_trace_context(page, trace_injector)
+            if watch is not None:
+                watch.listen(page)
             clicked_at = time.monotonic()
             _click_with_occlusion_retry(
                 lambda t: loc.select_option(value=el_meta["selectValue"], timeout=t), timeout_ms)
@@ -2785,6 +2787,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
                                 stable_ms=stable_quiet_ms, settle=settle)
             click_ms = int((time.monotonic() - clicked_at) * 1000)
         finally:
+            if watch is not None:
+                watch.stop()
             api_remove()
             trace_remove()
             remove()
@@ -2794,7 +2798,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
                              page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id,
-                             click_ms=click_ms)
+                             effect=watch.effect if watch is not None else None, click_ms=click_ms)
     validation_before = None
     if watch is not None and el_meta.get("inForm"):      # what the page already complained of, before any typing
         try:
@@ -2803,8 +2807,9 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             validation_before = []
     kept: dict = {}
     fill_summary = fill_enclosing_form(page, el_meta, credentials, kept)
-    if fill_summary is None:
-        watch = None                                     # not a submission: its outcome is not judged
+    listener = None
+    if fill_summary is None:                             # not a submission: only a blocked request is judged
+        watch, listener = None, watch
     effect = None
     choice_state = _read_choice_state(page, el_meta)
     focused_first = _focus_if_out_of_reach(loc, timeout_ms)
@@ -2823,6 +2828,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         trace_remove = _capture_trace_context(page, trace_injector)
         if watch is not None:
             watch.start(page, loc)
+        elif listener is not None:
+            listener.listen(page)
         clicked_at = time.monotonic()
         _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
         try:
@@ -2838,10 +2845,14 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         if watch is not None:
             effect = watch.finish(max(stable_quiet_ms, DEFAULT_STABLE_QUIET_MS),
                                   dialog=bool(dlg_holder["messages"]), new_page=page_holder["url"] is not None)
+        if listener is not None:
+            effect = listener.effect
         click_ms = int((time.monotonic() - clicked_at) * 1000)
     finally:
         if watch is not None:
             watch.stop()
+        if listener is not None:
+            listener.stop()
         api_remove()
         trace_remove()
         remove()

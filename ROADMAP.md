@@ -12124,3 +12124,19 @@ reached`, although safety would not press them at any depth. A limit named there
 ### After merging the safety-reason fix (2026-12-24)
 
 baselines checked, no rebase, at merge commit 4df9da4 (crawler 2b2f3717ba96, clean worktree, `projects/` byte-identical after): the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows, 370 s), saucedemo 0/0/0 (21, 115, 782 s), amfit 0/0/0 (28, 86, 565 s; locale check 0 failed, 4 switcher clicks, click_ms 297, 250, 307, 260, no second press). The demo shop was not checked: the demo and Docker were stopped.
+
+### "blocked" for any click whose own request the guard stopped (2026-12-24)
+
+The amfit trial recorded "Create Plan" as `ok` although the guard had stopped its POST. **Why the earlier "blocked"
+outcome missed it:** verdicts were given to form submissions only. `perform_action` dropped its watcher as soon as
+the click turned out to fill no form, so a button outside a `<form>` kept `ok` whatever happened to its request.
+
+Now any click, and a choice in a list, is listened to and reads `blocked` when the guard stopped its own
+non-GET request (document, xhr, fetch) to the app's domains and no such request got through. Nothing else is
+judged for it, the page is not read and nothing more is waited for. A background POST of the page that falls into
+the step's window is counted to the step; a request sent after the wait is not seen. A `handoff` step blocked this
+way now exits 4.
+
+Prediction: no stored status changes in any baseline; in the amfit trial "Create Plan" becomes `blocked`. The three
+verification runs at 4df9da4 (above) hold no step with a blocked request to the app's own domains, which agrees
+with it; it has not been run on the new code.

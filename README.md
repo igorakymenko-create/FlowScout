@@ -637,6 +637,9 @@ by reading button labels (a label is in any language): every request whose metho
 aborted, to any host, whatever sent it (a form submitted by navigation, `fetch`, a beacon). Service workers are
 bypassed. Each blocked request is recorded in the run (`network_guard` in `flows.json`, and `blocked_requests` on
 the step): method, host and path template, how often, in which step; never a query string, a header or a body.
+A step whose own request to the app's domains was stopped reads `blocked`, whatever was clicked: a form's button or any
+other (a `ping` or a telemetry export does not count). The request is the one seen while the step was waited for, so a
+background POST of the page that happens to fall into that window is counted to the step.
 A second layer, by structure (not words), does not click what may send data: a button of a `<form>` is safe only if
 the form says `method="get"`; with no method, `post`, `dialog` or anything else it is withheld, and so is a button of
 a form-like container the page built itself. An allow-list entry opens a `<form>` (for one with no method, name
