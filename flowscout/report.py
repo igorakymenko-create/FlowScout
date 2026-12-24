@@ -421,9 +421,8 @@ def _change_report_html(changes: ChangeReport | None) -> str:
         # A fuzzy match, not a certain one, so worded that way rather than
         # "confirmed" (see models.py's ChangeEvent.tcms_id docstring).
         rows = "".join(_event_row(
-            e, "Matches an existing test case (tagged above) — likely a newly-covered capability, "
-               "not undocumented behavior. Gap-analysis match, not a confirmed link — worth a quick "
-               "look, not necessarily a concern." if e.tcms_id else ""
+            e, "Its text is similar to a test case (tagged above). Nothing was checked and this is not "
+               "coverage: confirm it if the case does walk this flow." if e.tcms_id else ""
         ) for e in new)
         new_html = f"""
   <details class="dup-details">
@@ -516,26 +515,26 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
         return f' <span class="flow-reason">({_esc(STOPS_AT_DEPTH)})</span>' if f is not None and f.stopped_at_depth else ""
 
     gap_flows = [x for x in gap.flow_coverage if x.status == "gap"]
-    partial_flows = [x for x in gap.flow_coverage if x.status == "partial"]
+    similar_flows = [x for x in gap.flow_coverage if x.status == "similar"]
     nav_flows = [x for x in gap.flow_coverage if x.status == "navigation"]
     not_found = [x for x in gap.tcms_coverage if x.status == "not_found"]
     covered_tcms = [x for x in gap.tcms_coverage if x.status == "covered"]
     show_persona = len({f.persona for f in run.flows}) > 1
 
-    # Production traffic (step 1): the gap and partial flows are SHOWN in the order of the calls their last step gets,
+    # Production traffic (step 1): the gap and similar flows are SHOWN in the order of the calls their last step gets,
     # when the run has it and `order` is "heat"; nothing is decided by it (the analysis above is done). One legend, one
     # line per flow, and without heat none of this exists and the section is what it always was.
-    shown = [flows_by_id[x.flow_id] for x in gap_flows + partial_flows if x.flow_id in flows_by_id]
+    shown = [flows_by_id[x.flow_id] for x in gap_flows + similar_flows if x.flow_id in flows_by_id]
     _, records = heat_mod.order_flows(run, shown) if order == "heat" else ([], {})
-    by_flow = {x.flow_id: x for x in gap_flows + partial_flows}
+    by_flow = {x.flow_id: x for x in gap_flows + similar_flows}
     if records:
         def by_heat(items):
             ordered, _ = heat_mod.order_flows(run, [flows_by_id[x.flow_id] for x in items if x.flow_id in flows_by_id])
             return [by_flow[f.id] for f in ordered]
-        gap_flows, partial_flows = by_heat(gap_flows), by_heat(partial_flows)
+        gap_flows, similar_flows = by_heat(gap_flows), by_heat(similar_flows)
     order_summary = heat_mod.order_summary(run, records)
     order_html = ""
-    if order_summary:                       # (records exist only for the gap and partial flows shown)
+    if order_summary:                       # (records exist only for the gap and similar flows shown)
         order_html = (f'<p class="subhead heat-order">Shown {_esc(heat_mod.summary_text(order_summary))}.'
                       + "".join(f' <i>Traffic file warning: {_esc(w)}</i>' for w in order_summary["warnings"]) + '</p>')
 
@@ -555,18 +554,32 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
     gap_flows_html = "".join(gap_flows_parts) or (
         '<p class="empty">Every discovered flow matched something in the test plan.</p>')
 
-    partial_html = ""
-    if partial_flows:
+    similar_tcms = [x for x in gap.tcms_coverage if x.status == "similar"]
+    similar_html = ""
+    if similar_flows or similar_tcms:
+        def near(x):
+            if x.mutating_actions:
+                return "<br>".join(f'{_esc(m["action"])} → ' + (
+                    f'<span class="mono">{_esc(m["matched_tcms_id"])}</span> ({m["score"]:.0%})' if m.get("similar")
+                    else '<span class="risk-chip risk-mutating">no match</span>') for m in x.action_matches)
+            return f'<span class="mono">{_esc(x.matched_tcms_id)}</span> {_esc(x.matched_tcms_title)} ({x.score:.0%})'
+
         rows = "".join(f"""
-        <tr><td>flow #{x.flow_id}{depth_note(x.flow_id)}{production_html(x.flow_id)}</td>
-        <td>{'<br>'.join(f'{_esc(m["action"])} → ' + (f'<span class="mono">{_esc(m["matched_tcms_id"])}</span> ({m["score"]:.0%})' if m["covered"] else '<span class="risk-chip risk-mutating">no match</span>') for m in x.action_matches)}</td></tr>"""
-                        for x in partial_flows)
-        n = len(partial_flows)
-        partial_html = f"""
-  <h3>Flows partially covered</h3>
-  <p class="subhead">Some of what this flow does matched a test case; some didn't — listed per action below.</p>
-  <div class="table-scroll"><table class="data-table"><thead><tr><th>Flow</th>
-    <th>Actions and their matches</th></tr></thead><tbody>{rows}</tbody></table></div>"""
+        <tr><td>flow #{x.flow_id}{depth_note(x.flow_id)}{production_html(x.flow_id)}</td><td>{near(x)}</td></tr>"""
+                        for x in similar_flows)
+        cases = "".join(f"""
+        <tr><td class="mono">{_esc(x.tcms_id)}</td><td>{_esc(x.tcms_title)}</td>
+        <td>flow #{x.matched_flow_id}</td><td class="num">{x.score:.0%}</td></tr>""" for x in similar_tcms)
+        head = '<div class="table-scroll"><table class="data-table"><thead><tr>'
+        tables = "".join(f"""
+  {head}{columns}</tr></thead><tbody>{body}</tbody></table></div>""" for columns, body in (
+            ('<th>Test case</th><th>Title</th><th>Closest flow</th><th class="num">Similarity</th>', cases),
+            ('<th>Flow</th><th>Test cases with similar text</th>', rows)) if body)
+        similar_html = f"""
+  <h3>Similar text, not checked: this is not coverage</h3>
+  <p class="subhead">The wording of these test cases and flows is close. Nothing says the case's steps are walked.
+  Only your confirmation (<span class="mono">flowscout confirm</span>) makes a case or a flow covered.</p>
+  {tables}"""
 
     nav_note = ""
     if nav_flows:
@@ -668,17 +681,18 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
   <p class="subhead">Compared against <span class="mono">{_esc(gap.tcms_source)}</span> — {_esc(gap.status)}</p>
   <div class="metrics">
     <div class="metric"><div class="num">{s['flows_gap']}</div><div class="lbl">flows with no matching test</div></div>
-    <div class="metric"><div class="num">{s['flows_partial']}</div><div class="lbl">flows partially covered</div></div>
+    <div class="metric"><div class="num">{s['flows_similar']}</div><div class="lbl">flows with similar text, not coverage</div></div>
     <div class="metric"><div class="num">{s['tcms_not_found']}</div><div class="lbl">tests not found in the app</div></div>
     <div class="metric"><div class="num">{s['flows_covered']}</div><div class="lbl">flows covered</div></div>
     <div class="metric"><div class="num">{s['tcms_covered']}</div><div class="lbl">tests covered</div></div>
+    <div class="metric"><div class="num">{s['tcms_similar']}</div><div class="lbl">tests with similar text, not coverage</div></div>
     <div class="metric"><div class="num">{s['flows_confirmed']}</div><div class="lbl">confirmed by operator</div></div>
   </div>
 
   <h3>Flows with no matching test case</h3>
   <p class="subhead">The application does this. Nothing in the test plan says it should — that's the gap.</p>
   {order_html}{gap_flows_html}
-  {partial_html}
+  {similar_html}
 
   <h3>Test cases not found in the explored flows</h3>
   <p class="subhead">Could be a stale test for behavior that no longer exists, an app change, or something this crawl's risk policy or limits didn't reach — the report doesn't guess which, worth a human look either way.</p>

@@ -228,8 +228,20 @@ def _structural(run: RunResult, split: FlowSplit, shown: _Shown) -> tuple[str, s
     return end_page, check
 
 
+REJECTED_NOTE = ": rejected by the server"
+
+
+def _rejected(split: FlowSplit) -> bool:
+    """The last state-changing step of the path was refused: whatever the step is called, the thing was not done."""
+    changing = [t for t in split.prefix + split.remainder if t.risk.value == "mutating"]
+    return bool(changing) and changing[-1].outcome == "rejected"
+
+
 def _title_of(run: RunResult, one: _One, shown: _Shown) -> str:
     step = one.title_step
+    if _rejected(one.split):
+        words, preposition = draft_text.title_parts(step, shown.page(run, step.from_fp))
+        return draft_text.title_text(words, preposition, shown.page(run, step.from_fp)) + REJECTED_NOTE
     if _BUYS.search(step.action_label) and any(t.risk.value == "mutating" and _ADDS_TO_CART.search(t.action_label)
                                                for t in one.split.prefix + one.split.remainder):
         return BUY_TITLE                                   # the same scenario has the same title, walked or stitched
@@ -274,7 +286,7 @@ def _with_observed(run: RunResult, case: DraftCase, one: _One, replayed: bool, s
 
 def _case(run: RunResult, members: list[_One], shown: _Shown) -> DraftCase:
     """One draft for flows of one identity: the shortest recorded path (crawl order breaks a tie) is the one written."""
-    primary = min(members, key=lambda m: (m.split.flow.by_shorter_path, m.split.flow.stopped_at_depth,
+    primary = min(members, key=lambda m: (_rejected(m.split), m.split.flow.by_shorter_path, m.split.flow.stopped_at_depth,
                                           len(m.split.remainder), m.readings is None))
     others = [m for m in members if m is not primary]
     shared = 0
@@ -410,7 +422,8 @@ def _stitched_cases(run: RunResult, prefix: list, doc: dict, shown: _Shown) -> l
         case.flow_ids += [m.split.flow.id for m in others]
         case.other_paths = _others_than(_compact(primary.split.remainder),
                                         [_compact(m.split.remainder) for m in others])
-        case.title = BUY_TITLE if _BUYS.search(deeds[-1]) else f"{case.title} with an item in the cart"
+        if not _rejected(primary.split):                    # a refused purchase keeps the title that says so
+            case.title = BUY_TITLE if _BUYS.search(deeds[-1]) else f"{case.title} with an item in the cart"
         case.notes.append(f'Composed from recorded steps and confirmed by replay on {str(doc.get("at", ""))[:10]}: '
                           f'"{item}" was seen on the way. Not compared with a TCMS export.')
         case.notes.append(f"Note: {paths_module.STITCH_PROVEN}.")

@@ -624,7 +624,7 @@ class FlowCoverage:
     TCMS item this flow might otherwise have satisfied was never really
     tested against the app's own behavior at all."""
     flow_id: int
-    status: str  # "covered" | "partial" | "gap" | "navigation" | "external" | "not_compared" (embeddings off)
+    status: str  # "covered" (a person confirmed it) | "similar" (a text is, nothing checked) | "gap" | "navigation" | "external" | "not_compared" (embeddings off)
     # Quick-glance single match: the highest-scoring entry in
     # action_matches below. For the common single-action flow this IS
     # the whole story; for a multi-action flow, check action_matches for
@@ -662,7 +662,7 @@ class TcmsCoverage:
     to look, not necessarily the only one that does."""
     tcms_id: str
     tcms_title: str
-    status: str  # "covered" | "not_found" | "not_compared" (embeddings off: never read it as not found)
+    status: str  # "covered" (confirmed) | "similar" | "not_found" | "not_compared" (embeddings off: never read it as not found)
     matched_flow_id: Optional[int]
     score: float
     confirmed: bool = False
@@ -700,7 +700,7 @@ class GapAnalysis:
     tcms_coverage: list[TcmsCoverage] = field(default_factory=list)
 
     def overlap_groups(self) -> list[tuple[str, list["TcmsCoverage"]]]:
-        """Groups of 2+ covered, inferred (not human-confirmed) test
+        """Groups of 2+ similar (not human-confirmed) test
         cases that matched the SAME mutating action, largest group
         first, as (label, members). Navigation-flow matches are
         deliberately NOT grouped: a navigation flow is a whole path
@@ -718,7 +718,7 @@ class GapAnalysis:
         groups: dict[str, list[TcmsCoverage]] = {}
         labels: dict[str, str] = {}
         for x in self.tcms_coverage:
-            if x.status == "covered" and not x.confirmed and (x.match_group or "").startswith("action:"):
+            if x.status == "similar" and not x.confirmed and (x.match_group or "").startswith("action:"):
                 groups.setdefault(x.match_group, []).append(x)
                 labels.setdefault(x.match_group, x.match_label or x.match_group)
         out = [(labels[k], sorted(v, key=lambda c: -c.score)) for k, v in groups.items() if len(v) >= 2]
@@ -733,12 +733,13 @@ class GapAnalysis:
             "tcms_overlap_groups": len(overlaps),
             "tcms_in_overlap_groups": sum(len(m) for _, m in overlaps),
             "flows_covered": sum(1 for x in self.flow_coverage if x.status == "covered"),
-            "flows_partial": sum(1 for x in self.flow_coverage if x.status == "partial"),
+            "flows_similar": sum(1 for x in self.flow_coverage if x.status == "similar"),
             "flows_gap": sum(1 for x in self.flow_coverage if x.status == "gap"),
             "flows_navigation": sum(1 for x in self.flow_coverage if x.status == "navigation"),
             "flows_external": sum(1 for x in self.flow_coverage if x.status == "external"),
             "flows_confirmed": sum(1 for x in self.flow_coverage if x.confirmed),
             "tcms_covered": sum(1 for x in self.tcms_coverage if x.status == "covered"),
+            "tcms_similar": sum(1 for x in self.tcms_coverage if x.status == "similar"),
             "tcms_not_found": sum(1 for x in self.tcms_coverage if x.status == "not_found"),
             "tcms_not_found_withheld": sum(1 for x in self.tcms_coverage if x.diagnosis == "withheld"),
             "tcms_not_found_errored": sum(1 for x in self.tcms_coverage if x.diagnosis == "errored"),
@@ -748,7 +749,7 @@ class GapAnalysis:
             "tcms_not_compared": not_compared_tests,
         }
         if nothing_compared:                    # a count that was not taken is null, not 0
-            for key in ("flows_partial", "flows_gap", "tcms_not_found", "tcms_not_found_withheld",
+            for key in ("flows_similar", "flows_gap", "tcms_similar", "tcms_not_found", "tcms_not_found_withheld",
                         "tcms_not_found_errored", "tcms_not_found_discovered_not_walked"):
                 out[key] = None
         return out

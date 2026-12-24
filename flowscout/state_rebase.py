@@ -271,7 +271,7 @@ def tcms_matches_for(run, items: list, threshold: float) -> tuple[dict, str]:
         return {}, f"gap analysis was not available ({type(exc).__name__}: {exc}): candidates come from structure and text only"
     by_flow = {f.id: flow_identity(f, run.states, getattr(run, "masker", None)) for f in run.flows if f.status == FlowStatus.UNIQUE}
     out = {c.tcms_id: by_flow[c.matched_flow_id] for c in gap.tcms_coverage
-           if c.status == "covered" and c.matched_flow_id in by_flow}
+           if c.status in ("covered", "similar") and c.matched_flow_id in by_flow}
     off = any(c.status == "not_compared" for c in gap.tcms_coverage)
     return out, ("embeddings off: test cases were not compared by meaning, candidates come from structure and text only"
                  if off else "")

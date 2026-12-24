@@ -12140,3 +12140,44 @@ way now exits 4.
 Prediction: no stored status changes in any baseline; in the amfit trial "Create Plan" becomes `blocked`. The three
 verification runs at 4df9da4 (above) hold no step with a blocked request to the app's own domains, which agrees
 with it; it has not been run on the new code.
+
+### TCMS, first part: the export, a refused purchase, "not checked" (2026-12-24)
+
+- **The export.** A Windows-1251 file (as Excel saves it here) ended in a raw `UnicodeDecodeError`, a semicolon file
+  in "Could not find a title column". Now: UTF-8 only, anything else is refused with what to do (an encoding is not
+  guessed: every byte decodes as something in cp1251); `;` or `,` is read from the header line; one case id on two
+  rows is refused. `gap`, `crawl`, `handoff`, `codegen`, `state rebase` and the web run check the file before they
+  start: before, a crawl of minutes could end in the error. Fixtures are three invented rows.
+- **A refused purchase** was still drafted as "Buy an item" (the shop's 504 runs). A draft whose last state-changing
+  step was `rejected` by the server says so in its title and is never "Buy an item"; an accepted path of the same
+  identity is preferred as the one written. `blocked` and `no-effect` are not covered by this.
+- **`build_info --check`** prints `not checked: <project> (<reason>)` from an entry's `not_checked`.
+
+### TCMS: review.csv dropped after the tester's trial; a score is not coverage (2026-12-24)
+
+**Trial verdict (Igor, amfit, 9 real cases): not a workable solution.** The three suggestions per case read as
+duplicated test cases; judged strictly almost every useful one was "part", so the answers separated nothing; one
+suggestion only switched the language. Excel 2016 saved the file tab-delimited in Windows-1251. The branch
+`tcms-stage-a` is not merged. A format was approved without asking what a tester needs from it.
+
+**Taken from it:** the export loader (now also tab), `--tcms-encoding` (and `tcms_encoding` in the web API), the
+declined-purchase title, "not checked" in `build_info --check`. **Changed in gap analysis:** a similarity score is
+never "covered". It is a new status, "similar", said to be not coverage; only `confirm` covers. "partial" is gone,
+`codegen` drafts similar flows too, `state rebase` still offers them.
+
+The crawler side of the code hash moved: one verification run per project follows the merge.
+
+### Trial: a chat model maps each step, the run says whether it was walked (2026-12-24, throwaway script)
+
+A model maps each step of a case to a recorded control, field or page; unknown ids and quotes that are not in the case
+are rejected. Walked / not and why are computed from the run. Expectations written first. `gemini-2.5-flash`
+(`gemini-3.8-flash` was tried first and was overloaded), three repeats, about 1 s and $0.001 a case.
+
+| | status right | first unwalked step and reason |
+|---|---|---|
+| amfit, 9 cases | 8 in each run (9 if reaching a page by any route counts; added after the results) | wrong in all four "in part" cases |
+| saucedemo, 10 cases | 8, 9, 8 | - |
+
+Why it misses: fields never filled are not in the run's list, and the model left some listed ones unmapped
+("enter a valid ..."); a precondition clause is read as a step (TC-06); one route per page is recorded, so steps the
+app allows are not found in order; the script's reason rules are rough. Not built: the tester decides first.

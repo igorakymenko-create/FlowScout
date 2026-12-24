@@ -22,12 +22,10 @@ from .testcase_draft import build_drafts, render_markdown
 
 def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: float,
                             approved_only: bool) -> tuple[list[Flow], str]:
-    """Returns (flows, note). Default: gap and partially-covered flows,
-    if a TCMS was given -- a fully covered flow already has a test;
-    regenerating one is noise. A partially-covered flow (see
-    gap_analysis.py: some but not all of its actions matched something)
-    still has real untested behavior in it, same as a full gap, so it's
-    included too. Without a TCMS there's nothing to diff against, so
+    """Returns (flows, note). Default: every flow a person has not confirmed
+    as covered, if a TCMS was given -- a confirmed flow already has a test;
+    regenerating one is noise. A similar text is not a test: such a flow is
+    drafted too. Without a TCMS there's nothing to diff against, so
     every unique flow is a candidate. --approved-only additionally
     requires `flowscout confirm --approve` on the flow's identity."""
     unique = run.testable_flows()
@@ -36,13 +34,13 @@ def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: flo
     if tcms_path:
         tcms_items = load_tcms_csv(tcms_path)
         gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state)
-        gap_ids = {x.flow_id for x in gap.flow_coverage if x.status in ("gap", "partial", "not_compared")}
+        gap_ids = {x.flow_id for x in gap.flow_coverage if x.status in ("gap", "similar", "not_compared")}
         flows = [f for f in unique if f.id in gap_ids]
         if any(x.status == "not_compared" for x in gap.flow_coverage):
             note = (f"embeddings off: {len(flows)} of {len(unique)} unique flows could not be compared with {tcms_path} "
                     "and are drafted anyway -- a test case may already cover any of them")
         else:
-            note = f"{len(flows)} of {len(unique)} unique flows are gap/partial (uncovered by {tcms_path})"
+            note = f"{len(flows)} of {len(unique)} unique flows have no confirmed test case in {tcms_path}"
     else:
         flows = unique
         note = f"no --tcms given: considering all {len(flows)} unique flows (no gap filter applied)"

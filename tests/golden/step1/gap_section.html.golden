@@ -3,10 +3,11 @@
   <p class="subhead">Compared against <span class="mono">tcms.csv</span> — ok</p>
   <div class="metrics">
     <div class="metric"><div class="num">3</div><div class="lbl">flows with no matching test</div></div>
-    <div class="metric"><div class="num">2</div><div class="lbl">flows partially covered</div></div>
+    <div class="metric"><div class="num">2</div><div class="lbl">flows with similar text, not coverage</div></div>
     <div class="metric"><div class="num">0</div><div class="lbl">tests not found in the app</div></div>
     <div class="metric"><div class="num">0</div><div class="lbl">flows covered</div></div>
     <div class="metric"><div class="num">0</div><div class="lbl">tests covered</div></div>
+    <div class="metric"><div class="num">0</div><div class="lbl">tests with similar text, not coverage</div></div>
     <div class="metric"><div class="num">0</div><div class="lbl">confirmed by operator</div></div>
   </div>
 
@@ -56,14 +57,13 @@
           
         </article><p class="flow-reason">Flow identity: <span class="mono">id-3</span> — once you know which TCMS case (if any) this should be, <span class="mono">flowscout confirm --identity id-3 --tcms-id &lt;ID&gt;</span> makes that link durable across future runs.</p>
   
-  <h3>Flows partially covered</h3>
-  <p class="subhead">Some of what this flow does matched a test case; some didn't — listed per action below.</p>
-  <div class="table-scroll"><table class="data-table"><thead><tr><th>Flow</th>
-    <th>Actions and their matches</th></tr></thead><tbody>
-        <tr><td>flow #4</td>
-        <td>a → <span class="mono">T-1</span> (90%)<br>b → <span class="risk-chip risk-mutating">no match</span></td></tr>
-        <tr><td>flow #5</td>
-        <td>a → <span class="mono">T-2</span> (90%)<br>b → <span class="risk-chip risk-mutating">no match</span></td></tr></tbody></table></div>
+  <h3>Similar text, not checked: this is not coverage</h3>
+  <p class="subhead">The wording of these test cases and flows is close. Nothing says the case's steps are walked.
+  Only your confirmation (<span class="mono">flowscout confirm</span>) makes a case or a flow covered.</p>
+  
+  <div class="table-scroll"><table class="data-table"><thead><tr><th>Flow</th><th>Test cases with similar text</th></tr></thead><tbody>
+        <tr><td>flow #4</td><td>a → <span class="mono">T-1</span> (90%)<br>b → <span class="risk-chip risk-mutating">no match</span></td></tr>
+        <tr><td>flow #5</td><td>a → <span class="mono">T-2</span> (90%)<br>b → <span class="risk-chip risk-mutating">no match</span></td></tr></tbody></table></div>
 
   <h3>Test cases not found in the explored flows</h3>
   <p class="subhead">Could be a stale test for behavior that no longer exists, an app change, or something this crawl's risk policy or limits didn't reach — the report doesn't guess which, worth a human look either way.</p>
