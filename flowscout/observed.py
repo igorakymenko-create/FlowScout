@@ -37,14 +37,16 @@ def step_words(seen: dict, item: str = "", sorting: bool = False, opened: str = 
     new = lambda kind: [text for k, text in appeared if k == kind]
     gone = lambda kind: [text for k, text in went if k == kind]
     parts = [f"Opens the {page_words(opened or human_page_label(seen['url_after']))}" if moved else "Stays on the page"]
+    # shown: outside the data regions only; an item still shown inside one is not said to be gone or not shown
     shown = any(text == item for _k, text in seen["after"])
+    aside = item in (seen.get("aside_after") or [])
     if item:                                             # what the flow acted on comes first
         appears = any(t == item for _k, t in appeared)
         if shown and (moved or appears or last):
             parts.append(f'"{item}" is shown')
-        elif not shown and not moved and any(t == item for _k, t in went):
+        elif not shown and not aside and not moved and any(t == item for _k, t in went):
             parts.append(f'"{item}" is gone')
-        elif last and not shown:
+        elif last and not shown and not aside:
             parts.append(f'"{item}" is not shown')
     headings = [text for text in new("heading") if text != item]
     if headings:

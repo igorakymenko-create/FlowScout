@@ -7,6 +7,9 @@ saw change nothing is then left out too, confirmed the same way (`without_idle`)
 joins a recorded flow with recorded steps that lead to an ending so far reached only without what that flow did; it is
 accepted only when the item it added is seen on the way and on the last page before the final step.
 
+Content the site fills by itself (the config's `data_regions`) is read apart: two replays are not compared on it, and
+an item seen only there is no proof that a path carried it. A UUID is compared as "a UUID".
+
 The result is written to `paths.json` in the run's folder; `codegen` reads it. The run itself is not changed.
 """
 from __future__ import annotations
@@ -234,10 +237,16 @@ def difference(before: list, after: list) -> tuple[list, list]:
     return ([list(x) for x in (had - has).elements()], [list(x) for x in (has - had).elements()])
 
 
+# An id a site makes anew on every load (an order id). Only this form: a numeric order number still differs.
+_UUID = re.compile(r"(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])", re.I)
+
+
 def change_of(seen: dict) -> tuple:
     """What one step did, as two replays are compared: the page it led to, what went and appeared, and a dialog."""
     went, appeared = difference(seen["before"], seen["after"])
-    return (seen["url_after"], sorted(map(tuple, went)), sorted(map(tuple, appeared)), seen.get("dialog", ""))
+    same = lambda text: _UUID.sub("<uuid>", text)
+    lines = lambda found: sorted((kind, same(text)) for kind, text in found)
+    return (seen["url_after"], lines(went), lines(appeared), same(seen.get("dialog", "")))
 
 
 def order_change(before: list[str], after: list[str]) -> str:
@@ -413,7 +422,9 @@ def load(run: RunResult, run_dir) -> tuple[dict | None, str]:
 
 
 # ------------------------------------------------------------------------------------------------------- real browser
-_READ = """() => {
+_READ = """regions => {
+  const data = (regions || []).filter(s => { try { document.querySelector(s); return true; } catch { return false; } });
+  const inData = e => data.some(s => e.closest(s));    // content the site fills by itself (config data_regions)
   const skip = 'nav,[role=menu],[role=navigation],script,style,noscript,select,template';
   const visible = e => e.checkVisibility ? e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})
                                          : !!e.getClientRects().length;
@@ -427,7 +438,7 @@ _READ = """() => {
     if (e.closest('button,a,[role=button],input')) return 'control';
     return 'text';
   };
-  const lines = [];
+  const lines = [], aside = [];                        // aside: what the data regions say
   for (const e of document.body.querySelectorAll('*')) {
     if (e.closest(skip) || !visible(e)) continue;
     const said = e.closest('[role=alert],[role=status],[aria-live]');
@@ -438,11 +449,11 @@ _READ = """() => {
     } else if ([...e.childNodes].some(n => n.nodeType === 3 && n.nodeValue.trim())) {
       text = clean(e.innerText);
     }
-    if (text && text.length <= 200) lines.push([kind(e), text]);
+    if (text && text.length <= 200) inData(e) ? aside.push(text) : lines.push([kind(e), text]);
   }
   const groups = new Map();
   for (const e of document.body.querySelectorAll('*')) {
-    if (e.closest(skip) || !visible(e) || !e.parentElement || typeof e.className !== 'string' || !e.className) continue;
+    if (e.closest(skip) || inData(e) || !visible(e) || !e.parentElement || typeof e.className !== 'string' || !e.className) continue;
     if (!groups.has(e.parentElement)) groups.set(e.parentElement, new Map());
     const by = groups.get(e.parentElement), key = e.tagName + ' ' + e.className;
     if (!by.has(key)) by.set(key, []);
@@ -457,7 +468,7 @@ _READ = """() => {
         listed = members.flatMap(m => (m.innerText || '').split('\\n').map(clean).filter(Boolean));
       }
     }
-  return {lines, items, listed};
+  return {lines, aside, items, listed};
 }""".replace("/*__SEEN__*/", SEEN_FN_JS)
 
 # The name of the thing a control acts on: the nearest surrounding block that names something.
@@ -482,19 +493,19 @@ _REQUIRED = """names => names.filter(n => [...document.querySelectorAll('input,s
   e => (e.name === n || e.id === n || e.placeholder === n) && (e.required || e.getAttribute('aria-required') === 'true')))"""
 
 
-def _settled(page, wait_ms: int = 300, limit: int = 20) -> dict:
+def _settled(page, regions: list | None = None, wait_ms: int = 300, limit: int = 20) -> dict:
     """The page read once two readings in a row agree (a lazily loaded list is still arriving otherwise)."""
     last = None
     for _ in range(limit):
         page.wait_for_timeout(wait_ms)
         try:
-            read = page.evaluate(_READ)
+            read = page.evaluate(_READ, regions or [])
         except Exception:                  # a navigation in progress
             continue
         if read == last:
             return read
         last = read
-    return last or {"lines": [], "items": [], "listed": []}
+    return last or {"lines": [], "aside": [], "items": [], "listed": []}
 
 
 def real_runner(run: RunResult, browser):
@@ -515,8 +526,8 @@ def real_runner(run: RunResult, browser):
 
         def watch(phase: str, page, i: int, t: Transition, outcome=None) -> None:
             if phase == "before":
-                read = _settled(page)
-                seen = {"before": read["lines"], "items_before": read["items"], "listed_before": read["listed"],
+                read = _settled(page, config.get("data_regions"))
+                seen = {"before": read["lines"], "aside_before": read["aside"], "items_before": read["items"], "listed_before": read["listed"],
                         "url_before": _pattern(page.url), "item": "", "required": [], "picture": None}
                 meta = json.loads(t.replay_meta)
                 try:
@@ -534,9 +545,9 @@ def real_runner(run: RunResult, browser):
                 sent.clear()
                 page.on("request", note_sent)
             else:
-                read = _settled(page)
+                read = _settled(page, config.get("data_regions"))
                 page.remove_listener("request", note_sent)
-                steps[i].update(after=read["lines"], items_after=read["items"], listed_after=read["listed"],
+                steps[i].update(after=read["lines"], aside_after=read["aside"], items_after=read["items"], listed_after=read["listed"],
                                 sent=list(sent), url_after=_pattern(page.url),
                                 dialog=outcome.dialog_message or "", new_page=outcome.opened_new_page or "")
 

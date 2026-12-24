@@ -11979,6 +11979,10 @@ Two hook failures on the way, both of them stopped the commit. (1) A test of the
 
 **Confirmation in `paths`, measured again (run 1):** 26 flows replayed, **0 shortened**, 23 as recorded, 3 failed; 1 stitched path confirmed. 19 flows still start with a step that changes nothing. The wait fix does not help here; random content still breaks the comparison.
 
+### Baselines after merging steps 3a and 3b (2026-12-23)
+
+baselines checked, no rebase, at merge commit c30c3a5 (crawler 5db0357d0dce). One verification round for both steps: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86), as predicted for step 3b. No load ended at the ceiling. Run times 342, 796 and 573 s against 271, 735 and 504 s before and about 318, 783 and 544 s predicted: longer than predicted on all three, by 24, 13 and 29 s; runs of different days, so the cause is not isolated. orangehrm not checked here; the shop has no baseline yet.
+
 ## Design (no code): confirmation where a path does not repeat itself
 
 The reviewer's proposal: replay the original twice and ignore only what differs between those two. Measured with a throwaway script on flows of run 1 (idle steps removed as the candidate path):
@@ -12005,3 +12009,59 @@ The weaker rule is used only on evidence that the strict one cannot work, as the
 **What it gives up, and what is not measured.** A real difference that shows only in plain text or controls (a total, a button that should have appeared) would not block on such a page. **Not yet shown: that the weaker rule rejects a wrong path.** Before code: a negative control (the same candidate with a needed step removed, and one that adds another item) must be rejected. If it is not, the rule is not used.
 
 **Questions for the reviewer.** (1) Is a path confirmed by evidence only acceptable in a draft when labelled, or should such a page get no shortening at all? (2) Should totals (prices next to "Total") be part of the evidence? Telling them from a recommendation's price needs a rule of its own.
+
+## Step 3c: the demo shop repeats itself, and `paths` leaves the site's own content out
+
+Answers the design above: the confirmation rule by "clear effects only" is **closed, not needed** by this data.
+
+### Shop with `data_regions` and `no_click_regions` (2026-12-23, code dae2f01, two `--no-state` crawls; demo healthy before and after, store OK)
+
+Selectors `[data-cy=recommendation-list]` and `[data-cy=ad]`, both settings. Predictions written before the runs.
+
+| | Predicted | Without regions (step 3b) | With regions |
+|---|---|---|---|
+| States, run 1 / run 2 | equal within 2, 9 to 16 | 15 / 8 | 12 / 12, the same fingerprints |
+| Flows | not predicted | 59 / 30 | 52 / 52, identical step by step |
+| "Place Order" pressed | both | run 1 only | both |
+| Error checkpoints / "not found" | 0 | 18 / 11, all not found | 0 / 0 |
+| Run time | not predicted | 565 s / 316 s | 260 s / 258 s |
+
+Cost: recommended products and the ad are no longer clicked.
+
+`paths` on run 1, before this step: with the config alone 40 flows, 0 shortened (predicted at most 2: held), because its page reader took no config. With a throwaway reader that skipped the two regions: 22 shortened, 18 as recorded.
+
+**My mistake in that report:** I gave "28 candidates, 22 confirmed, 4 correct rejections, 2 only by the order id". The 28 added 22 shortened flows to 6 flows with a rejected shorter path, and 4 flows were in both: distinct flows with a candidate are 24. (I then wrote that 5 flows, not 4, were rejected for adding another product. That was wrong too: see the results below. The wrong-product flows are 4, as first reported: 31, 33, 34, 36.)
+
+### Rules, as approved
+
+1. Lines inside `data_regions` are kept apart by the reader of `paths`. The comparison of two replays, "appeared/went", page headings, the item lists and the idle-step check do not read them. "Is the flow's item shown" counts the item only outside them: an item seen among recommendations is no proof of a purchase. A draft also does not say "is gone" or "is not shown" about an item that a data region still shows.
+2. A UUID is compared as "a UUID".
+3. **Known limitation:** any other id that changes on every load, a numeric order number for one, is still a difference, and a path whose page shows one is not confirmed.
+
+### Predictions for `paths` (written before the code)
+
+The saved shop run (40 flows): 24 shortened and 16 as recorded (before: 22 / 18); a rejected shorter path in 5 flows (19, 31, 33, 34, 36), each because it added another product, all 5 still shortened by dropping another step; flow 20 confirmed (inferred from its order id, not re-measured); the first step that changes nothing left in at most 3 flows (before: 5); 0 stitched paths; the "Buy an item" draft without `Open "/"`.
+
+### Results (2026-12-23, code 5d48961; `paths` three times over the saved run; demo healthy before and after, store OK)
+
+| | Predicted | Run 1 | Run 2 (two flows only, 4 times) | Run 3 |
+|---|---|---|---|---|
+| Shortened / as recorded / failed | 24 / 16 / 0 | 24 / 16 / 0 | flows 19 and 52: shortened 4 of 4 | 24 / 16 / 0 |
+| A rejected shorter path | 5 flows, all for another product | 31, 33, 34, 36 and **52** | none | 31, 33, 34, 36 and **51** |
+| Accepted paths that add from another product page | 0 | 0 of 24 | 0 | 0 of 24 |
+| First step that changes nothing left | at most 3 flows | **4** | not counted | 4 |
+| "Buy an item" draft | no `Open "/"` | no `Open "/"` | - | - |
+
+- **One correct path is rejected per full run, a different one each time** (flow 19 in the run before this step, then 52, then 51). Run 3 printed why: one replay read the cart before the shipping quote had arrived ("$ 0.00" shipping, total "$ 175.00", against "$ 8.99" and "$ 183.99"). The page reader takes two equal readings 300 ms apart as settled, and the quote can come later than that. The cause of the first two is not observed; the same is likely. The error is on the safe side (a path stays long), but the drafts of two runs can differ. Not changed here.
+- The 4 flows that keep a first step doing nothing visible all go Cart icon, then "Go to Shopping Cart": most likely the icon opens the panel that holds the next step, so it cannot be left out (not checked separately).
+- The other 4 rejections are right: the candidate put the Imager in the cart where the flow had the Eclipsmart.
+
+**Proposal (design only):** before a reading, `paths` waits for the page's own requests to finish, as the crawler does after a click (same settings, no fixed sleep), and only then compares two readings. To be measured: the number of false rejections over three runs, and the run time (618 s now for the first run).
+
+### Tests
+
+A candidate is rejected when: add-to-cart did nothing; another product was added; the cart is empty at checkout; the cart is empty and the item is shown in the recommendations. Real pages in a browser, with a recommendations block that always shows the item and changes on every load, and a control that shows the same broken shop passes when the block is read. 14 mutations of the new code, all caught.
+
+**For later (recorded only):** load a page twice, see which blocks change by themselves and suggest them to the operator as `data_regions`. Suggest, never apply. Also open: `shorten()` may take the same action on another page; the comparison rejects it, at the cost of a replay.
+
+**Deferred (2026-12-23, the reviewer's decision):** no verification round and no shop baseline for step 3c yet. The next branch (step 3d) changes the same code, so one `--state-readonly` round after its merge covers both (3c + 3d); the shop baseline follows that round (own project name, two identical runs, dry-run, Igor confirms). Until then the crawl hash of `main` is not in `verified_builds.json` for these two steps.
