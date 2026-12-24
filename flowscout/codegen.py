@@ -21,28 +21,30 @@ from .testcase_draft import build_drafts, render_markdown
 
 
 def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: float,
-                            approved_only: bool) -> tuple[list[Flow], str]:
-    """Returns (flows, note). Default: gap and partially-covered flows,
-    if a TCMS was given -- a fully covered flow already has a test;
-    regenerating one is noise. A partially-covered flow (see
-    gap_analysis.py: some but not all of its actions matched something)
-    still has real untested behavior in it, same as a full gap, so it's
-    included too. Without a TCMS there's nothing to diff against, so
-    every unique flow is a candidate. --approved-only additionally
-    requires `flowscout confirm --approve` on the flow's identity."""
+                            approved_only: bool, encoding: str | None = None,
+                            possibly: dict | None = None) -> tuple[list[Flow], str]:
+    """Returns (flows, note). Default, if a TCMS was given: every flow no confirmed case covers whole ("gap",
+    "partial", "possible"): a proposal nobody said yes to is no coverage, and a partly covered flow still has untested
+    behavior. `possibly` is filled with {flow id: the proposed case}, to be written on its draft. Without a TCMS there
+    is nothing to diff against, so every unique flow is a candidate. --approved-only additionally requires `flowscout
+    confirm --approve` on the flow's identity."""
     unique = run.testable_flows()
     state = project_state_module.load(run.project)
 
     if tcms_path:
-        tcms_items = load_tcms_csv(tcms_path)
+        tcms_items = load_tcms_csv(tcms_path, encoding)
         gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state)
-        gap_ids = {x.flow_id for x in gap.flow_coverage if x.status in ("gap", "partial", "not_compared")}
+        gap_ids = {x.flow_id for x in gap.flow_coverage if x.status in ("gap", "partial", "possible", "not_compared")}
+        if possibly is not None:
+            possibly.update({x.flow_id: ", ".join(f'{p["id"]} {p["title"]}' for p in x.possible)
+                             for x in gap.flow_coverage if x.status == "possible"})
         flows = [f for f in unique if f.id in gap_ids]
         if any(x.status == "not_compared" for x in gap.flow_coverage):
             note = (f"embeddings off: {len(flows)} of {len(unique)} unique flows could not be compared with {tcms_path} "
                     "and are drafted anyway -- a test case may already cover any of them")
         else:
-            note = f"{len(flows)} of {len(unique)} unique flows are gap/partial (uncovered by {tcms_path})"
+            note = (f"{len(flows)} of {len(unique)} unique flows are gap/partial/possible (no confirmed test case of "
+                    f"{tcms_path} covers them whole)")
     else:
         flows = unique
         note = f"no --tcms given: considering all {len(flows)} unique flows (no gap filter applied)"
@@ -102,7 +104,8 @@ def _written_form(run: RunResult):
     return written
 
 
-def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "heat", paths: dict | None = None) -> dict:
+def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "heat", paths: dict | None = None,
+             possibly: dict | None = None) -> dict:
     """Writes drafts.md and test_flowscout_drafts.py into
     out_dir. Returns a summary dict for CLI/log output.
 
@@ -116,6 +119,10 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "hea
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cases = build_drafts(splits, run, paths)
+    for case in cases:
+        proposed = [possibly[i] for i in case.flow_ids if i in (possibly or {})]
+        if proposed:
+            case.notes.append(f"Possibly covered by {'; '.join(dict.fromkeys(proposed))}: proposed, not confirmed.")
     ordered, records = heat.order_flows(run, flows) if order == "heat" else (list(flows), {})
     summary = heat.order_summary(run, records)
     if summary:

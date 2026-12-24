@@ -30,11 +30,11 @@ _EXCLUDED_PREFIXES = ("web/static/",)
 # The VIEW modules: they turn a finished run into something to read (the map, the report, generated tests) and decide
 # nothing a crawl, a baseline or a detection records. `crawl_hash()` leaves exactly these out, so a change to a map or a
 # report does not make a baseline "another FlowScout". The rule errs to the safe side: a module that is not named here is
-# crawler by default (a new module raises the check until someone proves it a view). `tests/test_build_hash.py` keeps the
+# crawler by default (a new module raises the check until someone proves it a view). The draft modules (testcase_draft,
+# draft_text, observed) are not here: a test case is compared with a draft's text, so they take part in a decision. `tests/test_build_hash.py` keeps the
 # list honest: no decision module may import one of these, and every name must be a real file.
 VIEW_MODULES = frozenset({"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py", "codegen.py",
-                          "testcase_draft.py", "playwright_codegen.py", "draft_text.py",
-                          "observed.py"})
+                          "playwright_codegen.py"})
 VERIFIED_FILE = "verified_builds.json"
 
 

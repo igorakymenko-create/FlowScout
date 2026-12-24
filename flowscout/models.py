@@ -6,7 +6,7 @@ truth consumed by report.py.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, fields
 from enum import Enum
 from typing import Optional
 
@@ -605,90 +605,46 @@ class RunResult:
 
 @dataclass
 class FlowCoverage:
-    """One discovered (unique) flow's coverage verdict against the TCMS.
+    """One testable flow against the test plan. **Only a person's confirmation covers a flow**; a method proposes.
 
-    Matching is action-level, not flow-level (see gap_analysis.py):
-    each of the flow's mutating actions gets its own independent verdict
-    against the TCMS, and this flow's overall status is derived from
-    them -- "covered" only when every action matched something,
-    "partial" when some did and some didn't (see action_matches for
-    exactly which), "gap" when none did, "navigation" for flows with no
-    mutating actions at all (pure browsing -- not compared, same
-    shared-step/precondition signal M4's codegen already uses),
-    "external" for a flow whose end state was reached on an operator-
-    approved excursion domain (see StateNode.external_domain) --
-    deliberately excluded from ordinary matching, not just left
-    unscored: a TCMS item describing "the app's own checkout page"
-    should never accidentally match a third party's own hosted UI text,
-    and never counted toward tcms_not_found either, since the app-side
-    TCMS item this flow might otherwise have satisfied was never really
-    tested against the app's own behavior at all."""
+    status: "covered" (a confirmed case covers it whole), "partial" (confirmed cases cover part of it), "possible"
+    (proposed for a case, nobody has said yes), "gap", "navigation" (only the steps every flow shares), "external"
+    (ends on an approved excursion domain: not compared), "not_compared" (no method and no confirmation)."""
     flow_id: int
-    status: str  # "covered" | "partial" | "gap" | "navigation" | "external" | "not_compared" (embeddings off)
-    # Quick-glance single match: the highest-scoring entry in
-    # action_matches below. For the common single-action flow this IS
-    # the whole story; for a multi-action flow, check action_matches for
-    # the per-action breakdown rather than trusting this alone.
-    matched_tcms_id: Optional[str]
+    status: str
+    matched_tcms_id: Optional[str]           # the confirmed case, else the closest proposed one
     matched_tcms_title: Optional[str]
     score: float
-    # identity.flow_identity(flow, states) -- the cross-run-stable handle
-    # an operator passes to `flowscout confirm` to make this pairing
-    # permanent. Empty when not computed (e.g. no project_state supplied).
-    identity: str = ""
-    # True when this verdict came from a project_state-recorded operator
-    # confirmation, not a fresh embedding guess -- score is then 1.0 by
-    # convention, not a real cosine similarity. A confirmation is about
-    # the whole flow, so it marks every one of its actions covered too.
+    identity: str = ""                       # what `flowscout confirm` takes
     confirmed: bool = False
-    # Every mutating action this flow actually performed (identity.
-    # mutating_signature_set, sorted). Kept alongside action_matches as a
-    # plain name list for callers (e.g. M4 codegen) that just need "what
-    # does this flow do", not the coverage detail.
     mutating_actions: list[str] = field(default_factory=list)
-    # Per-action breakdown: [{"action", "matched_tcms_id",
-    # "matched_tcms_title", "score", "covered"}, ...] -- one entry per
-    # mutating_actions entry, empty for "navigation" flows.
-    action_matches: list[dict] = field(default_factory=list)
+    links: list[dict] = field(default_factory=list)        # {"id", "title", "covers"}: confirmed, case unchanged
+    possible: list[dict] = field(default_factory=list)     # {"id", "title", "score"}
 
 
 @dataclass
 class TcmsCoverage:
-    """One TCMS test case's verdict against the discovered flows -- did
-    the crawl find *anything* resembling what this test describes.
-    Matched against individual actions now, not whole flow transcripts
-    (see gap_analysis.py); matched_flow_id is one flow that performs the
-    matching action, picked for the operator to have somewhere concrete
-    to look, not necessarily the only one that does."""
+    """One test case against the flows.
+
+    status: "covered" (confirmed whole), "partial" (confirmed in part only), "possible" (a flow is proposed),
+    "not_found" (nothing above the threshold), "not_compared" (no method: never read it as not found)."""
     tcms_id: str
     tcms_title: str
-    status: str  # "covered" | "not_found" | "not_compared" (embeddings off: never read it as not found)
-    matched_flow_id: Optional[int]
+    status: str
+    matched_flow_id: Optional[int]           # of the confirmed flow, else of the closest candidate
     score: float
     confirmed: bool = False
-    # Only meaningful when status == "not_found" -- see
-    # gap_analysis.py's _diagnose_not_found(). Turns a bare "not found"
-    # into a specific, grounded reason using data the crawl already
-    # collected (skipped_candidates, error checkpoints) -- never new
-    # browsing, never a guess about intent. None means neither matched:
-    # could be a stale test case, a reachable path this crawl never got
-    # close to, or a precondition (already-logged-in admin, an item
-    # already in the cart) this crawl's clean-slate-per-path model
-    # doesn't produce -- the report says so honestly rather than
-    # picking one.
-    diagnosis: Optional[str] = None         # "withheld" | "errored" | "discovered_not_walked" | None
-    diagnosis_detail: Optional[str] = None  # human-readable, ready for the report
-    # What this test case matched ON -- "action:<signature>" for a
-    # mutating action, "nav:<flow id>" for a navigation flow -- plus a
-    # human-readable label of it. Several test cases landing on the
-    # SAME action are a "review these together" signal (see
-    # GapAnalysis.overlap_groups; navigation keys are recorded but not
-    # grouped); matched_flow_id above can't serve as
-    # that key, since it's only one of possibly many flows performing
-    # the same action. None for confirmed (human-decided) pairings and
-    # for anything not_found.
-    match_group: Optional[str] = None
-    match_label: Optional[str] = None
+    # Only for "not_found" (gap_analysis._diagnose_not_found): "withheld" | "errored" | "discovered_not_walked".
+    diagnosis: Optional[str] = None
+    diagnosis_detail: Optional[str] = None
+    case_hash: str = ""                      # TcmsItem.case_hash(): what a confirmation is stored with
+    # The closest flows, at most three, also below the threshold ("weak": shown, no effect on any status):
+    # {"identity", "flow_id", "flow_title", "score", "possible", "suggested"}
+    candidates: list[dict] = field(default_factory=list)
+    # What a person confirmed: {"identity", "flow_id", "covers", "changed"} ("changed": the case's text is no longer
+    # what was confirmed, so it does not count), and the flows they refused for it.
+    links: list[dict] = field(default_factory=list)
+    refused: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -698,57 +654,33 @@ class GapAnalysis:
     status: str
     flow_coverage: list[FlowCoverage] = field(default_factory=list)
     tcms_coverage: list[TcmsCoverage] = field(default_factory=list)
-
-    def overlap_groups(self) -> list[tuple[str, list["TcmsCoverage"]]]:
-        """Groups of 2+ covered, inferred (not human-confirmed) test
-        cases that matched the SAME mutating action, largest group
-        first, as (label, members). Navigation-flow matches are
-        deliberately NOT grouped: a navigation flow is a whole path
-        (log in, then open a product...), so several clearly different
-        tests legitimately match it -- measured on a real run, "Login
-        with valid credentials" and "View a product's detail page"
-        both matched the same navigation flow, a misleading group.
-        A single action is a far tighter unit. A "review these together"
-        signal, NOT a duplicate verdict: matching is against the
-        discovered behavior, so several tests exercising one action
-        (valid input, empty input, repeat...) group here too even
-        though each is a different, legitimate check -- see the report's
-        own wording. Confirmed pairings are left out: a human already
-        decided what those mean."""
-        groups: dict[str, list[TcmsCoverage]] = {}
-        labels: dict[str, str] = {}
-        for x in self.tcms_coverage:
-            if x.status == "covered" and not x.confirmed and (x.match_group or "").startswith("action:"):
-                groups.setdefault(x.match_group, []).append(x)
-                labels.setdefault(x.match_group, x.match_label or x.match_group)
-        out = [(labels[k], sorted(v, key=lambda c: -c.score)) for k, v in groups.items() if len(v) >= 2]
-        return sorted(out, key=lambda g: (-len(g[1]), g[0]))
+    method: str = ""                         # what proposed the candidates, "" when nothing compared
+    model: str = ""
 
     def summary(self) -> dict:
-        overlaps = self.overlap_groups()
-        not_compared_flows = sum(1 for x in self.flow_coverage if x.status == "not_compared")
-        not_compared_tests = sum(1 for x in self.tcms_coverage if x.status == "not_compared")
-        nothing_compared = bool(not_compared_flows or not_compared_tests)
+        flows = [x.status for x in self.flow_coverage]
+        cases = [x.status for x in self.tcms_coverage]
         out = {
-            "tcms_overlap_groups": len(overlaps),
-            "tcms_in_overlap_groups": sum(len(m) for _, m in overlaps),
-            "flows_covered": sum(1 for x in self.flow_coverage if x.status == "covered"),
-            "flows_partial": sum(1 for x in self.flow_coverage if x.status == "partial"),
-            "flows_gap": sum(1 for x in self.flow_coverage if x.status == "gap"),
-            "flows_navigation": sum(1 for x in self.flow_coverage if x.status == "navigation"),
-            "flows_external": sum(1 for x in self.flow_coverage if x.status == "external"),
+            "flows_covered": flows.count("covered"),
+            "flows_partial": flows.count("partial"),
+            "flows_possible": flows.count("possible"),
+            "flows_gap": flows.count("gap"),
+            "flows_navigation": flows.count("navigation"),
+            "flows_external": flows.count("external"),
             "flows_confirmed": sum(1 for x in self.flow_coverage if x.confirmed),
-            "tcms_covered": sum(1 for x in self.tcms_coverage if x.status == "covered"),
-            "tcms_not_found": sum(1 for x in self.tcms_coverage if x.status == "not_found"),
+            "tcms_covered": cases.count("covered"),
+            "tcms_partial": cases.count("partial"),
+            "tcms_possible": cases.count("possible"),
+            "tcms_not_found": cases.count("not_found"),
             "tcms_not_found_withheld": sum(1 for x in self.tcms_coverage if x.diagnosis == "withheld"),
             "tcms_not_found_errored": sum(1 for x in self.tcms_coverage if x.diagnosis == "errored"),
             "tcms_not_found_discovered_not_walked": sum(
                 1 for x in self.tcms_coverage if x.diagnosis == "discovered_not_walked"),
-            "flows_not_compared": not_compared_flows,
-            "tcms_not_compared": not_compared_tests,
+            "flows_not_compared": flows.count("not_compared"),
+            "tcms_not_compared": cases.count("not_compared"),
         }
-        if nothing_compared:                    # a count that was not taken is null, not 0
-            for key in ("flows_partial", "flows_gap", "tcms_not_found", "tcms_not_found_withheld",
+        if out["flows_not_compared"] or out["tcms_not_compared"]:     # a count that was not taken is null, not 0
+            for key in ("flows_possible", "flows_gap", "tcms_possible", "tcms_not_found", "tcms_not_found_withheld",
                         "tcms_not_found_errored", "tcms_not_found_discovered_not_walked"):
                 out[key] = None
         return out
@@ -758,6 +690,8 @@ class GapAnalysis:
             "tcms_source": self.tcms_source,
             "threshold": self.threshold,
             "status": self.status,
+            "method": self.method,
+            "model": self.model,
             "flow_coverage": [asdict(x) for x in self.flow_coverage],
             "tcms_coverage": [asdict(x) for x in self.tcms_coverage],
             "summary": self.summary(),
@@ -765,21 +699,18 @@ class GapAnalysis:
 
     @classmethod
     def from_json(cls, d: dict) -> "GapAnalysis":
-        """Reconstruct from a saved gap_analysis.json -- both member
-        dataclasses (FlowCoverage, TcmsCoverage) are flat JSON-safe
-        fields already, so a plain **kwargs unpack is enough (unlike
-        RunResult.from_json's states/flows, which need real
-        reconstruction for their own nested types). Used when
-        re-rendering a report after resume_flow() extends a run's flows
-        without a fresh TCMS upload -- keeps whatever gap analysis
-        already existed visible rather than silently dropping it, even
-        though it's now stale relative to the newly-added flows (see
-        web/runs.py's own note on this at the resume call site)."""
-        return cls(
-            tcms_source=d["tcms_source"], threshold=d["threshold"], status=d["status"],
-            flow_coverage=[FlowCoverage(**x) for x in d.get("flow_coverage", [])],
-            tcms_coverage=[TcmsCoverage(**x) for x in d.get("tcms_coverage", [])],
-        )
+        """A saved gap_analysis.json. One written before only confirmations covered anything may say "covered" or
+        "partial" for a match nobody confirmed: that reads as "possible"."""
+        def read(kind, x):
+            known = {f.name for f in fields(kind)}
+            item = kind(**{k: v for k, v in x.items() if k in known})
+            if item.status in ("covered", "partial") and not item.confirmed and not item.links:
+                item.status = "possible"
+            return item
+        return cls(tcms_source=d["tcms_source"], threshold=d["threshold"], status=d["status"],
+                   flow_coverage=[read(FlowCoverage, x) for x in d.get("flow_coverage", [])],
+                   tcms_coverage=[read(TcmsCoverage, x) for x in d.get("tcms_coverage", [])],
+                   method=d.get("method", ""), model=d.get("model", ""))
 
 
 @dataclass

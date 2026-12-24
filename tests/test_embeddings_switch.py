@@ -165,10 +165,11 @@ def test_what_was_not_compared_is_never_shown_as_absent(sent, tmp_path, monkeypa
     gap = analyse(run)
     assert [x.status for x in gap.tcms_coverage] == ["not_compared"]
     assert [x.status for x in gap.flow_coverage] == ["not_compared", "not_compared"]
-    assert not any(m["covered"] or m["compared"] for x in gap.flow_coverage for m in x.action_matches)
+    assert not any(x.possible or x.links for x in gap.flow_coverage) and not gap.tcms_coverage[0].candidates
     s = gap.summary()
     assert (s["flows_not_compared"], s["tcms_not_compared"], s["tcms_covered"]) == (2, 1, 0)
-    assert s["flows_gap"] is None and s["flows_partial"] is None and s["tcms_not_found"] is None
+    assert s["flows_gap"] is None and s["flows_possible"] is None and s["tcms_not_found"] is None
+    assert s["flows_covered"] == 0 and s["flows_partial"] == 0          # confirmations are counted, with or without a method
     assert "undocumented" not in gap.status and "not found" not in gap.status
     html = render_html(run, gap)
     section = html[html.index("<h2>Gap analysis</h2>"):html.index("<h2>Flows</h2>") if html.index("<h2>Flows</h2>") >

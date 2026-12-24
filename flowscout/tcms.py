@@ -10,6 +10,7 @@ short title alone.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,10 @@ class TcmsItem:
     def text(self) -> str:
         return f"{self.title}. {self.steps}".strip()
 
+    def case_hash(self) -> str:
+        """Of the title and steps, whatever their spacing: a confirmation is of the case as it then read."""
+        return hashlib.sha256(" ".join(f"{self.title} {self.steps}".split()).encode("utf-8")).hexdigest()
+
 
 def _find_column(fieldnames: list[str], candidates: list[str]) -> str | None:
     lower = {f.lower().strip(): f for f in fieldnames}
@@ -41,21 +46,25 @@ class TcmsFileError(ValueError):
     """The export cannot be read as it is; the message says what to do."""
 
 
-def read_csv_text(path: str) -> tuple[str, str]:
-    """(text, delimiter) of a CSV file a person saved. UTF-8 only: guessing another encoding would load broken text
-    without a word. The delimiter is read from the header line: Excel writes ";" where the decimal sign is a comma."""
+def read_csv_text(path: str, encoding: str | None = None) -> tuple[str, str]:
+    """(text, delimiter) of a CSV file a person saved. UTF-8 unless `encoding` names another: guessing one would load
+    broken text without a word. The delimiter is read from the header line: Excel writes ";" where the decimal sign is a comma."""
     raw = Path(path).read_bytes()
     try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise TcmsFileError(f"{path} is not UTF-8. In Excel: Save As, then \"CSV UTF-8 (Comma delimited)\". "
-                            "Nothing was read from it.") from None
+        text = raw.decode(encoding or "utf-8-sig").lstrip("\ufeff")
+    except LookupError:
+        raise TcmsFileError(f"{encoding!r} is not an encoding Python knows (for example cp1251, cp1252)") from None
+    except UnicodeError:
+        if encoding:
+            raise TcmsFileError(f"{path} is not {encoding}. Nothing was read from it.") from None
+        raise TcmsFileError(f"{path} is not UTF-8. In Excel: Save As, then \"CSV UTF-8 (Comma delimited)\", or name "
+                            "its encoding (--tcms-encoding cp1251). Nothing was read from it.") from None
     header = text.split("\n", 1)[0]
     return text, ";" if header.count(";") > header.count(",") else ","
 
 
-def load_tcms_csv(path: str) -> list[TcmsItem]:
-    text, delimiter = read_csv_text(path)
+def load_tcms_csv(path: str, encoding: str | None = None) -> list[TcmsItem]:
+    text, delimiter = read_csv_text(path, encoding)
     reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=delimiter)
     fieldnames = reader.fieldnames or []
     id_col = _find_column(fieldnames, _ID_COLUMNS)

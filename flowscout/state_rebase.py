@@ -27,8 +27,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import project_state, unreached
-from .identity import flow_identity
-from .models import INCOMPLETE_RUN, FlowStatus
+from .models import INCOMPLETE_RUN
 from .project_state import FlowRecord, Observation, ProjectState
 
 TEXT_SIMILARITY_MIN = 0.6
@@ -83,7 +82,6 @@ class RebasePlan:
                      f"one) from {self.run_dir} (built by "
                      f"{_build_text(self.built_by)}, complete, {self.n_states} states)")
         lines += [f"  note: {n}" for n in self.notes]
-        decided = lambda recs: sum(1 for r in recs if r.tcms_id or r.approved_for_codegen)  # noqa: E731
         links = sum(1 for r in self.kept if r.tcms_id)
         approved = sum(1 for r in self.kept if r.approved_for_codegen)
         lines.append(f"  kept as is:          {len(self.kept)} identities ({links} with a TCMS link, {approved} approved)")
@@ -134,13 +132,15 @@ def _orphan_line(rec: FlowRecord) -> str:
     what = []
     if rec.tcms_id:
         what.append(f"TCMS {rec.tcms_id}" + (f" (confirmed {rec.confirmed_at[:10]})" if rec.confirmed_at else ""))
+    if rec.tcms_refused:
+        what.append("refused for TCMS " + ", ".join(x["id"] for x in rec.tcms_refused))
     if rec.approved_for_codegen:
         what.append("approved for codegen")
     return f"{rec.identity}  \"{rec.last_seen_summary or '(no summary)'}\"  " + ", ".join(what)
 
 
 def _decided(rec: FlowRecord) -> bool:
-    return bool(rec.tcms_id or rec.approved_for_codegen)
+    return bool(rec.tcms_links or rec.tcms_refused or rec.approved_for_codegen)
 
 
 # ----------------------------------------------------------------------------------------------------- the plan
@@ -163,6 +163,8 @@ def make_plan(state: ProjectState, run, run_dir: str, *, state_exists: bool = Tr
 
     new_by_id = {o.identity: o for o in observations}
     for identity, rec in state.flows.items():
+        if rec.last_seen_run is None:                  # only a person's word, no run saw it: apply_plan carries it
+            continue
         if identity in new_by_id:
             plan.kept.append(rec)
         elif unreached.is_locale_limit(unreached.why_not_reached(rec, run)):
@@ -245,8 +247,9 @@ def candidates_for(rec: FlowRecord, observations: list, tcms_matches: dict) -> l
             seen.add(identity)
             out.append({"identity": identity, "source": source, "detail": f'"{by_id[identity].summary}"' + detail})
 
-    if rec.tcms_id and rec.tcms_id in tcms_matches:
-        add(tcms_matches[rec.tcms_id], "gap analysis", f" is what gap analysis pairs with {rec.tcms_id}")
+    for case_id in [x["id"] for x in rec.tcms_links]:
+        if case_id in tcms_matches:
+            add(tcms_matches[case_id], "gap analysis", f" is what gap analysis pairs with {case_id}")
     if rec.end_url_pattern:
         for o in observations:
             if o.persona == rec.persona and o.end_url_pattern == rec.end_url_pattern and \
@@ -269,9 +272,8 @@ def tcms_matches_for(run, items: list, threshold: float) -> tuple[dict, str]:
         gap = analyze_gaps(run, items, tcms_source="rebase", threshold=threshold, project_state=None)
     except Exception as exc:
         return {}, f"gap analysis was not available ({type(exc).__name__}: {exc}): candidates come from structure and text only"
-    by_flow = {f.id: flow_identity(f, run.states, getattr(run, "masker", None)) for f in run.flows if f.status == FlowStatus.UNIQUE}
-    out = {c.tcms_id: by_flow[c.matched_flow_id] for c in gap.tcms_coverage
-           if c.status == "covered" and c.matched_flow_id in by_flow}
+    out = {c.tcms_id: c.candidates[0]["identity"] for c in gap.tcms_coverage
+           if c.candidates and c.candidates[0]["possible"]}
     off = any(c.status == "not_compared" for c in gap.tcms_coverage)
     return out, ("embeddings off: test cases were not compared by meaning, candidates come from structure and text only"
                  if off else "")
@@ -307,7 +309,11 @@ def apply_plan(plan: RebasePlan, state: ProjectState) -> Optional[Path]:
                                 o.mutations, o.steps, stops_at=o.stops_at)
         old = carried.get(o.identity)
         if old is not None:
-            rec.tcms_id, rec.confirmed_at, rec.approved_for_codegen = old.tcms_id, old.confirmed_at, old.approved_for_codegen
+            rec.tcms_links, rec.tcms_refused = list(old.tcms_links), list(old.tcms_refused)
+            rec.confirmed_at, rec.approved_for_codegen = old.confirmed_at, old.approved_for_codegen
+    for identity, rec in state.flows.items():
+        if rec.last_seen_run is None and identity not in fresh.flows:
+            fresh.flows[identity] = FlowRecord(**asdict(rec))
     for rec, _limit in plan.unreached:
         fresh.flows[rec.identity] = FlowRecord(**asdict(rec))
     for o in plan.orphaned:
@@ -336,13 +342,15 @@ def resolve(state: ProjectState, identity: str, to: Optional[str] = None, drop: 
     target = state.flows.get(to)
     if target is None:
         raise ValueError(f"{to} is not a flow of the baseline")
-    if orphan.tcms_id:
-        if target.tcms_id and target.tcms_id != orphan.tcms_id:
-            raise ValueError(f"{to} is already linked to TCMS {target.tcms_id}, not {orphan.tcms_id}")
-        holder = state.confirmed_identity_for_tcms(orphan.tcms_id)
-        if holder and holder != to:
-            raise ValueError(f"TCMS {orphan.tcms_id} is already linked to {holder}")
-        target.tcms_id, target.confirmed_at = orphan.tcms_id, orphan.confirmed_at or project_state._now()
+    # Both records' cases are kept; where both say something about one case, what is on the target stays.
+    linked = {x["id"] for x in target.tcms_links}
+    refused = {x["id"] for x in target.tcms_refused}
+    target.tcms_links = target.tcms_links + [x for x in orphan.tcms_links if x["id"] not in linked]
+    linked = {x["id"] for x in target.tcms_links}
+    target.tcms_refused = [x for x in target.tcms_refused if x["id"] not in linked] + [
+        x for x in orphan.tcms_refused if x["id"] not in linked | refused]
+    if orphan.tcms_links:
+        target.confirmed_at = target.confirmed_at or orphan.confirmed_at or project_state._now()
     if orphan.approved_for_codegen:
         target.approved_for_codegen = True
     del state.orphans[identity]

@@ -101,7 +101,7 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
     covered_by_flow_id: dict[int, str] = {
         fc.flow_id: fc.matched_tcms_id
         for fc in (gap.flow_coverage if gap is not None else [])
-        if fc.status in ("covered", "partial") and fc.matched_tcms_id
+        if fc.status in ("covered", "partial", "possible") and fc.matched_tcms_id
     }
 
     # One flow per identity, the same one whatever the length of the crawl (project_state.representatives).
@@ -117,10 +117,10 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
         prior_rec = prior.flows.get(ident)
         if ident in restored:
             continue
-        if prior_rec is None:
+        if prior_rec is None or prior_rec.last_seen_run is None:     # None: only ever named by a person
             events.append(ChangeEvent(
                 identity=ident, kind="new", flow_id=flow_id, summary=summary,
-                tcms_id=covered_by_flow_id.get(flow_id),
+                tcms_id=(prior_rec.tcms_id if prior_rec else None) or covered_by_flow_id.get(flow_id),
             ))
         elif prior_rec.last_seen_content_hash != chash:
             events.append(ChangeEvent(
@@ -131,7 +131,8 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
 
     stops = run.budget_stops()
     for ident, prior_rec in prior.flows.items():
-        if ident not in current:
+        # A record no run has seen (the shared steps, a composed path: a person's word about it) cannot go missing.
+        if ident not in current and prior_rec.last_seen_run is not None:
             # A walk a limit cut proves nothing by absence, as a run with embeddings off proves nothing about test
             # cases: what it did not get to is not "missing". Whichever limit it was; unreached.py decides it from
             # what the run itself recorded as withheld.

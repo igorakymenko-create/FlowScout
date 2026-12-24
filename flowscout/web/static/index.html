@@ -259,6 +259,8 @@ button.secondary {
       <p class="hint">Attach a TCMS export now so this run's report has flows AND gap analysis together as soon as it finishes — no second step after. Leave empty to just crawl; a TCMS can still be uploaded afterward from a run's detail page.</p>
       <label for="f-tcms">TCMS CSV</label>
       <input id="f-tcms" type="file" accept=".csv">
+      <label for="f-tcms-encoding">TCMS encoding</label>
+      <input id="f-tcms-encoding" type="text" placeholder="only if not UTF-8, e.g. cp1251">
       <label for="f-gap-threshold">Gap threshold</label>
       <input id="f-gap-threshold" type="number" min="0" max="1" step="0.01" placeholder="default">
     </details>
@@ -924,6 +926,7 @@ function resetForm() {
   // File inputs can't be set programmatically (browser security) -- this
   // just clears whatever was previously chosen, same as every other field.
   document.getElementById('f-tcms').value = '';
+  document.getElementById('f-tcms-encoding').value = '';
   document.getElementById('f-gap-threshold').value = '';
 }
 
@@ -984,6 +987,7 @@ function fillForm(cfg) {
   // rather than leave a stale file from before attached to a config it
   // has nothing to do with.
   document.getElementById('f-tcms').value = '';
+  document.getElementById('f-tcms-encoding').value = '';
   document.getElementById('f-gap-threshold').value = '';
 
   // Open exactly the collapsed groups this config actually uses --
@@ -1099,6 +1103,8 @@ document.getElementById('f-submit').onclick = async () => {
       const form = new FormData();
       form.append('config', JSON.stringify(cfg));
       form.append('tcms', tcmsFile);
+      const tcmsEncoding = document.getElementById('f-tcms-encoding').value.trim();
+      if (tcmsEncoding) form.append('tcms_encoding', tcmsEncoding);
       const gapThreshold = document.getElementById('f-gap-threshold').value;
       if (gapThreshold !== '') form.append('gap_threshold', gapThreshold);
       res = await fetch(API + '/api/runs', { method: 'POST', body: form });
@@ -1195,6 +1201,7 @@ function renderGapUploadUI(runId, hasGapAnalysis) {
   // Left empty (and omitted from the POST) if status hasn't loaded yet, so
   // the backend applies its own default rather than a stale copy of it.
   if (GAP_DEFAULT_THRESHOLD !== null) threshIn.value = String(GAP_DEFAULT_THRESHOLD);
+  const encIn = el('input'); encIn.type = 'text'; encIn.id = 'gap-encoding'; encIn.placeholder = 'encoding, if not UTF-8';
   const btn = el('button', 'secondary', hasGapAnalysis ? 'Re-run gap analysis' : 'Run gap analysis vs TCMS');
   btn.type = 'button';
   const btnLabel = () => hasGapAnalysis ? 'Re-run gap analysis' : 'Run gap analysis vs TCMS';
@@ -1203,6 +1210,7 @@ function renderGapUploadUI(runId, hasGapAnalysis) {
     btn.disabled = true; btn.textContent = 'Analyzing…';
     const form = new FormData();
     form.append('tcms', fileIn.files[0]);
+    if (encIn.value.trim()) form.append('tcms_encoding', encIn.value.trim());
     if (threshIn.value !== '') form.append('threshold', threshIn.value);
     try {
       const res = await fetch(`${API}/api/runs/${runId}/gap`, { method: 'POST', body: form });
@@ -1214,7 +1222,7 @@ function renderGapUploadUI(runId, hasGapAnalysis) {
       btn.disabled = false; btn.textContent = btnLabel();
     }
   };
-  wrap.append(fileIn, threshIn, btn);
+  wrap.append(fileIn, threshIn, encIn, btn);
   section.appendChild(wrap);
   return section;
 }

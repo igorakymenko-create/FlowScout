@@ -247,25 +247,14 @@ def test_the_cli_prints_the_order_line_or_says_crawl_order(tmp_path, capsys):
 def build_gap():
     cov = [FlowCoverage(flow_id=i, status="gap", matched_tcms_id=None, matched_tcms_title=None, score=0.0,
                         identity=f"id-{i}") for i in (1, 2, 3)]
-    cov.append(FlowCoverage(flow_id=4, status="partial", matched_tcms_id=None, matched_tcms_title=None, score=0.0,
-                            identity="id-4", mutating_actions=["a", "b"],
-                            action_matches=[{"action": "a", "matched_tcms_id": "T-1", "matched_tcms_title": "t", "score": 0.9,
-                                             "covered": True}, {"action": "b", "matched_tcms_id": None,
-                                                                "matched_tcms_title": None, "score": 0.1, "covered": False}]))
-    cov.append(FlowCoverage(flow_id=5, status="partial", matched_tcms_id=None, matched_tcms_title=None, score=0.0,
-                            identity="id-5", mutating_actions=["a", "b"], action_matches=[
-                                {"action": "a", "matched_tcms_id": "T-2", "matched_tcms_title": "t", "score": 0.9, "covered": True},
-                                {"action": "b", "matched_tcms_id": None, "matched_tcms_title": None, "score": 0.1, "covered": False}]))
+    cov += [FlowCoverage(flow_id=i, status="possible", matched_tcms_id=f"T-{i}", matched_tcms_title="t", score=0.9,
+                         identity=f"id-{i}", possible=[{"id": f"T-{i}", "title": "t", "score": 0.9}]) for i in (4, 5)]
     cov.append(FlowCoverage(flow_id=9, status="navigation", matched_tcms_id=None, matched_tcms_title=None, score=0.0))
     return GapAnalysis(tcms_source="tcms.csv", threshold=0.74, status="ok", flow_coverage=cov, tcms_coverage=[])
 
 
 def card_order(html):
     return [int(n) for n in re.findall(r'<span class="flow-id">#(\d+)</span>', html)]
-
-
-def partial_order(html):
-    return [int(n) for n in re.findall(r"<td>flow #(\d+)", html)]
 
 
 def test_without_heat_the_gap_section_is_what_it_was():
@@ -277,31 +266,25 @@ def test_order_crawl_gives_the_same_section_even_when_the_run_has_heat():
     assert report._gap_section_html(build_gap(), build_run(heat_doc(ROWS)), "crawl") == plain
 
 
-def test_with_heat_the_gap_cards_and_the_partial_table_are_in_traffic_order_with_a_legend_and_a_line_each():
+def test_with_heat_possible_and_gap_flows_are_one_list_in_traffic_order_with_a_legend_and_a_line_each():
+    assert card_order(report._gap_section_html(build_gap(), build_run())) == [1, 2, 3, 4, 5]
     html = report._gap_section_html(build_gap(), build_run(heat_doc(ROWS, ["the counts are sampled"])))
-    assert card_order(html) == [2, 1, 3]                    # 2 (500), 1 (10), then 3 (shared: no count) in crawl order
-    assert partial_order(html) == [4, 5]                    # 4 (70) counted, 5 (low) not
+    assert card_order(html) == [2, 4, 1, 3, 5]      # 2 (500), 4 (70, "possible"), 1 (10); 3 and 5 have no usable count
     assert html.count("Shown ordered by production traffic from traffic.json") == 1
     assert "Traffic file warning: the counts are sampled" in html
     assert html.count('class="flow-reason heat-line"') == 5
-    assert html.count("weak estimate") == 3 + 1 + 0         # flows 2, 1 and 4 have a count; the legend says it once; none for 3, 5
+    assert html.count("weak estimate") == 3 + 1             # flows 2, 4 and 1 have a count; the legend says it once
     assert "no usable count" in html
 
 
-def test_the_partial_table_has_its_own_order_by_traffic():
-    run = build_run(heat_doc([row(5, 80, rank=1), row(4, 70, "medium", rank=2)]))
-    assert partial_order(report._gap_section_html(build_gap(), build_run())) == [4, 5]
-    assert partial_order(report._gap_section_html(build_gap(), run)) == [5, 4]
-    assert card_order(report._gap_section_html(build_gap(), run)) == [1, 2, 3]       # no gap flow has a count: crawl order
-
-
 def test_the_gap_section_decides_nothing_with_heat():
-    """The same flows, the same cards and rows, whatever the traffic says: only their order and the heat lines differ."""
+    """The same flows with the same marks, whatever the traffic says: only their order and the heat lines differ."""
     plain = report._gap_section_html(build_gap(), build_run())
     hot = report._gap_section_html(build_gap(), build_run(heat_doc(ROWS)))
-    assert sorted(card_order(plain)) == sorted(card_order(hot)) and sorted(partial_order(plain)) == sorted(partial_order(hot))
+    assert sorted(card_order(plain)) == sorted(card_order(hot))
     stripped = re.sub(r'<p class="flow-reason heat-line">.*?</p>|<p class="subhead heat-order">.*?</p>', "", hot, flags=re.S)
-    assert sorted(re.findall(r"<tr>", stripped)) == sorted(re.findall(r"<tr>", plain))
+    marks = lambda h: sorted(re.findall(r'<p class="flow-reason"><span class="risk-chip.*?</p>', h, flags=re.S))
+    assert marks(stripped) == marks(plain) and len(marks(plain)) == 5
 
 
 def test_a_section_with_no_gap_flows_shows_no_legend():

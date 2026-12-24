@@ -136,6 +136,7 @@ async def create_run(request: Request):
     content_type = request.headers.get("content-type", "")
     tcms_path = None
     gap_threshold = DEFAULT_THRESHOLD
+    tcms_encoding = None
 
     if content_type.startswith("multipart/form-data"):
         form = await request.form()
@@ -152,13 +153,14 @@ async def create_run(request: Request):
                 gap_threshold = float(raw_threshold)
             except ValueError:
                 raise HTTPException(400, "gap_threshold must be a number") from None
+        tcms_encoding = str(form.get("tcms_encoding") or "").strip() or None
         tcms_file = form.get("tcms")
         if tcms_file is not None and getattr(tcms_file, "filename", ""):
             with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
                 shutil.copyfileobj(tcms_file.file, tmp)
                 tcms_path = tmp.name
             try:
-                load_tcms_csv(tcms_path)          # told now, not after the crawl
+                load_tcms_csv(tcms_path, tcms_encoding)          # told now, not after the crawl
             except TcmsFileError as exc:
                 Path(tcms_path).unlink(missing_ok=True)
                 raise HTTPException(400, str(exc).replace(tcms_path, tcms_file.filename)) from None
@@ -178,7 +180,8 @@ async def create_run(request: Request):
         embeddings.require(config)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    run_id = runs_module.start_run(config, tcms_path=tcms_path, gap_threshold=gap_threshold)
+    run_id = runs_module.start_run(config, tcms_path=tcms_path, gap_threshold=gap_threshold,
+                                   tcms_encoding=tcms_encoding)
     return {"run_id": run_id}
 
 
@@ -254,14 +257,16 @@ def get_changes(run_id: str):
 
 
 @app.post("/api/runs/{run_id}/gap")
-async def post_gap(run_id: str, tcms: UploadFile, threshold: float = Form(DEFAULT_THRESHOLD)):
+async def post_gap(run_id: str, tcms: UploadFile, threshold: float = Form(DEFAULT_THRESHOLD),
+                   tcms_encoding: str = Form("")):
     if not (runs_module.get_run_dir(run_id) / "flows.json").exists():
         raise HTTPException(404, "run not found or not completed yet")
     with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
         shutil.copyfileobj(tcms.file, tmp)
         tmp_path = tmp.name
     try:
-        gap = runs_module.run_gap_analysis(run_id, tmp_path, threshold=threshold)
+        gap = runs_module.run_gap_analysis(run_id, tmp_path, threshold=threshold,
+                                             encoding=tcms_encoding.strip() or None)
     except Exception as exc:
         raise HTTPException(400, f"gap analysis failed: {exc}") from None
     finally:
@@ -398,7 +403,11 @@ async def confirm_link(project: str, body: dict):
     tcms_id = body.get("tcms_id")
     if not identity or not tcms_id:
         raise HTTPException(400, "identity and tcms_id are required")
-    runs_module.confirm_tcms_link(project, identity, tcms_id, str(body.get("variant") or "").strip())
+    covers = str(body.get("covers") or "whole")
+    if covers not in ("whole", "part"):
+        raise HTTPException(400, 'covers must be "whole" or "part"')
+    runs_module.confirm_tcms_link(project, str(identity).split(".")[0], tcms_id, str(body.get("variant") or "").strip(),
+                                  covers=covers, remove=body.get("remove") is True)
     return {"ok": True}
 
 

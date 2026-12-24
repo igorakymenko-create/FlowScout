@@ -12283,3 +12283,35 @@ An old `tcms_id` with `confirmed_at` reads as a list of one, `covers: whole`. `t
   identity is preferred as the one written. `blocked` and `no-effect` are not covered by this.
 - **`build_info --check`** prints `not checked: <project> (<reason>)` from an entry's `not_checked`.
 
+
+### TCMS, second part: statuses, review.csv, confirm, the report (2026-12-24)
+
+Built as in the design above, without stage b.
+
+- **A method only proposes.** Flow: covered / partial (confirmed), possible, gap, navigation, external, not compared.
+  Case: confirmed, confirmed in part, possible, without a candidate, not compared. `flows_covered` counts confirmed
+  flows only. The unit compared is a flow identity as its draft's text (confirmed and composed paths when the run has
+  `paths.json`), a navigation flow as "Open the <page> page" with its steps, and the shared steps as one unit.
+- **Per case**, the three closest units, also below the threshold ("weak similarity", no effect). The overlap groups
+  and the per-action matching are gone.
+- **review.csv / `confirm --file`**, several ids per flow, the hash of the case text, refusals kept. `--tcms-encoding`
+  on every command that reads an export.
+- **A state record no run has seen** (the shared steps, a composed path, an identity typed in before a recorded run)
+  is never "missing" or orphaned, and `state rebase` carries it over as it is.
+- **Differs from the design:** review.csv has two more columns (`status`, `case_hash`); steps in it are joined with
+  " > " and not an arrow, which a file saved as Windows-1251 would lose; `codegen` compares against the recorded paths,
+  not the replayed ones (it selects flows before it loads `paths.json`); a composed draft in `drafts.md` is not marked
+  "Possibly covered by".
+- **Not built: the local model** (and lexical matching), agreed with the reviewer. The measurement that decided it, on
+  9 cases of a second application (key: 1 whole, 4 part, 4 none), local MiniLM at 0.59 against Gemini at 0.74: of the
+  4 cases with a flow (AM-05 counted apart) Gemini had the right one first in all 4 (one of them "weak"), MiniLM in 2,
+  with the other 2 not in the first three (6th and 7th); with AM-05, 3 of 5. MiniLM also proposed three blog articles
+  as "possible" for a case the app has no flow for. On 8 public saucedemo cases, counting weak candidates (first /
+  2nd-3rd / absent), Gemini: en 5/1/2, uk 4/2/2, ru 5/1/2; MiniLM: 4/1/3, 3/1/4, 4/0/4. Without a method the report
+  says "not compared" and a case is linked by hand. (The design's table above is kept as what was measured before.)
+- **The crawler side of the code hash moved** (`tcms_review.py`, models, gap analysis, state): one verification run per
+  project follows the merge.
+- **`testcase_draft.py`, `draft_text.py`, `observed.py` left the view list.** A case is now compared with a draft's
+  text, so they take part in a decision (`test_crawl_hash` refused the first commit: I had not run that file). From now
+  on a change of draft wording moves the crawl hash and needs the verification runs. The test that recomputes the first verified
+  entry now reads that commit by the view list of its time.

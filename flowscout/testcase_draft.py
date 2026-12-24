@@ -425,14 +425,15 @@ def _stitched_cases(run: RunResult, prefix: list, doc: dict, shown: _Shown) -> l
         if not _rejected(primary.split):                    # a refused purchase keeps the title that says so
             case.title = BUY_TITLE if _BUYS.search(deeds[-1]) else f"{case.title} with an item in the cart"
         case.notes.append(f'Composed from recorded steps and confirmed by replay on {str(doc.get("at", ""))[:10]}: '
-                          f'"{item}" was seen on the way. Not compared with a TCMS export.')
+                          f'"{item}" was seen on the way. A TCMS case is not marked on it here: see review.csv.')
         case.notes.append(f"Note: {paths_module.STITCH_PROVEN}.")
         _with_observed(run, case, primary, True, shown)
         cases.append(case)
     return cases
 
 
-def build_drafts(splits: list[FlowSplit], run: RunResult, paths: dict | None = None) -> list[DraftCase]:
+def build_drafts(splits: list[FlowSplit], run: RunResult, paths: dict | None = None,
+                 merge_variants: bool = True) -> list[DraftCase]:
     """Drafts in the order of the first flow each one covers, stitched ones after them. `paths`: the run's
     `paths.json` (paths.load), None when nothing was replayed."""
     groups: dict = {}
@@ -452,7 +453,7 @@ def build_drafts(splits: list[FlowSplit], run: RunResult, paths: dict | None = N
         primary = next(m for m in members if m.split is case.split)
         _with_observed(run, case, primary, paths is not None, shown)
         cases.append((case, primary))
-    drafts = _merge_variants(run, cases, shown)
+    drafts = _merge_variants(run, cases, shown) if merge_variants else [c for c, _ in cases]
     if paths is not None and splits:
         drafts += _stitched_cases(run, splits[0].prefix, paths, shown)
     _make_titles_unique(drafts)

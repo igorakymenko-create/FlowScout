@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import locales as locales_module
 from . import urlscrub
-from . import blast, build_info, codegen, embeddings, heat, project_state, redaction, rerun, state_rebase
+from . import blast, build_info, codegen, embeddings, heat, project_state, redaction, rerun, state_rebase, tcms_review
 from . import paths as paths_module
 from .run_loading import load_run
 from .unreached import never_pressed
@@ -24,17 +24,19 @@ from .report import render_html
 from .tcms import TcmsFileError, load_tcms_csv
 
 
-def _run_gap_analysis(run: RunResult, tcms_path: str, threshold: float) -> GapAnalysis:
-    tcms_items = load_tcms_csv(tcms_path)
+def _run_gap_analysis(run: RunResult, tcms_path: str, threshold: float, encoding: str | None = None,
+                      paths: dict | None = None) -> GapAnalysis:
+    tcms_items = load_tcms_csv(tcms_path, encoding)
     print(f"[flowscout] gap analysis: {len(tcms_items)} TCMS items from {tcms_path} ...", file=sys.stderr)
     state = project_state.load(run.project, project_state.variant_of(run.config), run.masker)
-    gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state)
+    gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state, paths=paths)
     print(f"[flowscout] gap analysis: {gap.status}", file=sys.stderr)
     return gap
 
 
 def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
-                    changes: ChangeReport | None = None, refresh_blast: bool = True, order: str = "heat") -> None:
+                    changes: ChangeReport | None = None, refresh_blast: bool = True, order: str = "heat",
+                    review: bool = False, paths: dict | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     if run.blast and refresh_blast:
         # Derived from the footprints and the heat in this same run: whatever
@@ -48,6 +50,10 @@ def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
     (out_dir / "flows.json").write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
     if gap is not None:
         (out_dir / "gap_analysis.json").write_text(json.dumps(run.masked(gap.to_json()), indent=2), encoding="utf-8")
+    reviewed = review and gap is not None and bool(gap.tcms_coverage)
+    if reviewed:        # only where the comparison was just made: a re-render must not move an answered file aside
+        for line in tcms_review.write_review(out_dir, gap, run, paths):
+            print(f"[flowscout] {line}", file=sys.stderr)
     if changes is not None:
         (out_dir / "change_report.json").write_text(json.dumps(run.masked(changes.to_json()), indent=2), encoding="utf-8")
     (out_dir / "report.html").write_text(render_html(run, gap, changes, order=order),
@@ -55,6 +61,7 @@ def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
     print(f"[flowscout] wrote {out_dir / 'flows.json'}"
           + (f", {out_dir / 'gap_analysis.json'}" if gap is not None else "")
           + (f", {out_dir / 'change_report.json'}" if changes is not None else "")
+          + (f", {out_dir / tcms_review.REVIEW_FILE}" if reviewed else "")
           + f", {out_dir / 'report.html'}", file=sys.stderr)
 
 
@@ -108,7 +115,7 @@ def _finish_run(run: RunResult, args) -> None:
     if run.guard is not None and run.guard.report_line():
         print(f"[flowscout] {run.guard.report_line()}", file=sys.stderr)
 
-    gap = _run_gap_analysis(run, args.tcms, args.gap_threshold) if args.tcms else None
+    gap = (_run_gap_analysis(run, args.tcms, args.gap_threshold, args.tcms_encoding) if args.tcms else None)
     print(f"[flowscout] external embeddings: {embeddings.describe(getattr(run, "embeddings", None))}", file=sys.stderr)
 
     # Must run before record_run() below overwrites what it would compare
@@ -168,7 +175,7 @@ def _finish_run(run: RunResult, args) -> None:
         print(f"[flowscout] project state: {len(state.flows)} known flow identities "
               f"({project_state.state_path(run.project, project_state.variant_of(run.config))})", file=sys.stderr)
 
-    _write_outputs(run, out_dir, gap, changes)
+    _write_outputs(run, out_dir, gap, changes, review=True)
     if stopped:
         sys.exit(3)         # reports were written; a CI job still has to see that the run was cut short
     if changes is not None and changes.locale_mismatch:
@@ -236,7 +243,8 @@ def _handoff(args) -> None:
 def cmd_gap(args) -> None:
     flows_path = Path(args.run) / "flows.json"
     run = load_run(args.run)
-    gap = _run_gap_analysis(run, args.tcms, args.threshold)
+    paths, _ = paths_module.load(run, args.run)          # confirmed paths shorten the steps a case is compared with
+    gap = _run_gap_analysis(run, args.tcms, args.threshold, args.tcms_encoding, paths)
     # No new crawl happened, so there's no fresh change_report to compute --
     # but if the original crawl already wrote one, regenerating report.html
     # here shouldn't silently drop that section.
@@ -245,7 +253,8 @@ def cmd_gap(args) -> None:
     if existing.exists():
         data = json.loads(existing.read_text(encoding="utf-8"))
         changes = ChangeReport.from_json(data)
-    _write_outputs(run, Path(args.out or args.run), gap, changes, order=getattr(args, "order", "heat"))
+    _write_outputs(run, Path(args.out or args.run), gap, changes, order=getattr(args, "order", "heat"), review=True,
+                   paths=paths)
 
 
 def cmd_footprint(args) -> None:
@@ -610,10 +619,41 @@ def cmd_confirm(args) -> None:
     # --variant must match whatever the crawl ran under, or this writes
     # a confirmation into the wrong (or a brand-new) state file --
     # see project_state.state_path for why the variant is part of the key.
+    one = args.tcms_id or args.approve or args.unapprove or args.identity
+    if args.file and (one or args.part or args.remove):
+        sys.exit("flowscout: --file takes its decisions from the file: do not name a flow or a case beside it")
+    if not args.file and not args.identity:
+        sys.exit("flowscout: confirm needs --file review.csv, or --identity with --tcms-id / --approve / --unapprove")
+    if (args.part or args.remove) and not args.tcms_id or args.part and args.remove:
+        sys.exit("flowscout: --part or --remove (one of them) says what to do with --tcms-id")
     state = project_state.load(args.project, (args.variant or "").strip())
+    cases = ({t.id: t.case_hash() for t in load_tcms_csv(args.tcms, args.tcms_encoding)} if args.tcms else None)
+    if args.file:
+        run = load_run(args.run) if args.run else None
+        known = tcms_review.known_identities(state, args.file, run)
+        decisions = tcms_review.read_decisions(args.file, known, cases)
+        if not decisions:
+            print(f"[flowscout] confirm: no decision in {args.file}, nothing written", file=sys.stderr)
+            return
+        backup = tcms_review.apply_decisions(state, decisions)
+        for d in decisions:
+            print(f"[flowscout] confirm: {d}", file=sys.stderr)
+        print(f"[flowscout] confirm: {len(decisions)} decision(s) written"
+              + (f" (the old state, byte for byte: {backup})" if backup else ""), file=sys.stderr)
+        return
     if args.tcms_id:
-        rec = state.confirm_tcms_link(args.identity, args.tcms_id)
-        print(f"[flowscout] confirmed: flow identity {args.identity} -> TCMS {args.tcms_id}", file=sys.stderr)
+        if cases is not None and args.tcms_id not in cases:
+            sys.exit(f"flowscout: {args.tcms} has no case {args.tcms_id}")
+        identity = args.identity.split(".")[0]
+        if args.remove:
+            found = state.remove_tcms_link(identity, args.tcms_id)
+            print(f"[flowscout] {'removed' if found else 'there was no link'}: {identity} -> TCMS {args.tcms_id}",
+                  file=sys.stderr)
+        else:
+            state.confirm_tcms_link(identity, args.tcms_id, "part" if args.part else "whole",
+                                    (cases or {}).get(args.tcms_id, ""))
+            print(f"[flowscout] confirmed: flow identity {identity} -> TCMS {args.tcms_id}"
+                  + (" (part of the case)" if args.part else ""), file=sys.stderr)
     if args.approve or args.unapprove:
         rec = state.set_approved(args.identity, approved=bool(args.approve))
         print(f"[flowscout] approved_for_codegen = {rec.approved_for_codegen} for {args.identity}", file=sys.stderr)
@@ -635,7 +675,8 @@ def cmd_state_rebase(args) -> None:
     exists = project_state.state_path(run.project, variant).exists()
     matches, note = {}, ""
     if args.tcms:
-        matches, note = state_rebase.tcms_matches_for(run, load_tcms_csv(args.tcms), args.gap_threshold)
+        matches, note = state_rebase.tcms_matches_for(run, load_tcms_csv(args.tcms, args.tcms_encoding),
+                                                      args.gap_threshold)
     plan = state_rebase.make_plan(
         state, run, args.from_run, state_exists=exists, tcms_matches=matches, tcms_note=note,
         allow_other_start_url=args.allow_other_start_url, allow_other_personas=args.allow_other_personas,
@@ -684,8 +725,10 @@ def cmd_state_resolve(args) -> None:
 def cmd_codegen(args) -> None:
     flows_path = Path(args.run) / "flows.json"
     run = load_run(args.run)
+    possibly: dict = {}
     flows, note = codegen.select_candidate_flows(
-        run, args.tcms, args.threshold, approved_only=args.approved_only)
+        run, args.tcms, args.threshold, approved_only=args.approved_only, encoding=args.tcms_encoding,
+        possibly=possibly)
     print(f"[flowscout] codegen: {note}", file=sys.stderr)
     order = getattr(args, "order", "heat")
     replayed, why = paths_module.load(run, args.run)
@@ -693,7 +736,7 @@ def cmd_codegen(args) -> None:
         print(f"[flowscout] codegen: paths not confirmed, the recorded ones are written: {why}", file=sys.stderr)
     elif args.approved_only:
         replayed["stitched"] = []                    # nobody has approved a composed path
-    summary = codegen.generate(run, flows, Path(args.out), order=order, paths=replayed)
+    summary = codegen.generate(run, flows, Path(args.out), order=order, paths=replayed, possibly=possibly)
     if summary["order"]:
         print(f"[flowscout] codegen: {heat.summary_text(summary['order'])}", file=sys.stderr)
         for w in summary["order"]["warnings"]:
@@ -741,6 +784,9 @@ def cmd_serve(args) -> None:
     uvicorn.run("flowscout.web.app:app", host=args.host, port=args.port, reload=False)
 
 
+ENCODING_HELP = "encoding of the TCMS CSV when it is not UTF-8, for example cp1251"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="flowscout")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -749,6 +795,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_crawl.add_argument("--config", required=True, help="path to a run config JSON")
     p_crawl.add_argument("--out", required=True, help="output directory for flows.json / report.html")
     p_crawl.add_argument("--tcms", help="optional TCMS CSV export to run gap analysis against")
+    p_crawl.add_argument("--tcms-encoding", help=ENCODING_HELP)
     p_crawl.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
     p_crawl.add_argument("--no-state", action="store_true",
                         help="a check run: do not compare with the project baseline and do not record into it "
@@ -763,6 +810,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_handoff.add_argument("--config", required=True, help="path to a run config JSON with a \"handoff\" section")
     p_handoff.add_argument("--out", required=True, help="output directory for flows.json / report.html")
     p_handoff.add_argument("--tcms", help="optional TCMS CSV export to run gap analysis against")
+    p_handoff.add_argument("--tcms-encoding", help=ENCODING_HELP)
     p_handoff.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
     p_handoff.add_argument("--no-state", action="store_true",
                         help="a check run: do not compare with the project baseline and do not record into it "
@@ -775,6 +823,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gap = sub.add_parser("gap", help="run gap analysis against an existing crawl (no re-crawl)")
     p_gap.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
     p_gap.add_argument("--tcms", required=True, help="TCMS CSV export")
+    p_gap.add_argument("--tcms-encoding", help=ENCODING_HELP)
     p_gap.add_argument("--out", help="output directory (default: overwrite --run in place)")
     p_gap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     p_gap.add_argument("--order", choices=("heat", "crawl"), default="heat",
@@ -939,6 +988,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rebase.add_argument("--config", default="", help="where to take the credential values from, if not the file flows.json names")
     p_rebase.add_argument("--apply", action="store_true", help="write the baseline (the old file is copied byte for byte first)")
     p_rebase.add_argument("--tcms", help="TCMS CSV: lets gap analysis suggest where an orphaned TCMS link now belongs")
+    p_rebase.add_argument("--tcms-encoding", help=ENCODING_HELP)
     p_rebase.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
     p_rebase.add_argument("--allow-other-start-url", action="store_true")
     p_rebase.add_argument("--allow-other-personas", action="store_true")
@@ -964,7 +1014,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_confirm.add_argument("--variant", default="",
                             help="configuration label the crawl ran under (config's \"variant\": a customer/tenant, "
                                  "feature-flag set, or environment) -- must match, or this targets a different state file")
-    p_confirm.add_argument("--identity", required=True, help="flow identity, from a gap-analysis or report output")
+    p_confirm.add_argument("--identity", help="flow identity, from a gap-analysis or report output")
+    p_confirm.add_argument("--file", help="a review.csv with decisions (yes, part, no, remove): all are written, or none")
+    p_confirm.add_argument("--run", help="with --file: the run directory, whose flow identities may be named too")
+    p_confirm.add_argument("--part", action="store_true", help="with --tcms-id: the flow covers part of the case")
+    p_confirm.add_argument("--remove", action="store_true", help="with --tcms-id: take the confirmed link away")
+    p_confirm.add_argument("--tcms", help="TCMS CSV: refuse an unknown case id and remember the case's text")
+    p_confirm.add_argument("--tcms-encoding", help=ENCODING_HELP)
     p_confirm.add_argument("--tcms-id", help="confirm this flow corresponds to this TCMS case id")
     p_confirm.add_argument("--approve", action="store_true", help="approve this flow for future test-case codegen")
     p_confirm.add_argument("--unapprove", action="store_true", help="revoke a previous --approve")
@@ -975,6 +1031,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_codegen.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
     p_codegen.add_argument("--out", required=True, help="output directory for drafts.md / test file")
     p_codegen.add_argument("--tcms", help="TCMS CSV export -- default filter is gap flows only when given")
+    p_codegen.add_argument("--tcms-encoding", help=ENCODING_HELP)
     p_codegen.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="gap-analysis threshold")
     p_codegen.add_argument("--approved-only", action="store_true",
                             help="only flows explicitly approved via 'flowscout confirm --approve'")
@@ -1022,7 +1079,7 @@ def main(argv=None):
     sys.stdout, sys.stderr = MaskedStream(out), MaskedStream(err)      # the console is run output too (CI keeps it)
     try:
         if getattr(args, "tcms", None):
-            load_tcms_csv(args.tcms)            # before any crawl: a file that cannot be read is told at once
+            load_tcms_csv(args.tcms, args.tcms_encoding)    # before any crawl: a file that cannot be read is told at once
         args.func(args)
     except (TcmsFileError, FileNotFoundError) as exc:
         if isinstance(exc, FileNotFoundError) and exc.filename != getattr(args, "tcms", None):

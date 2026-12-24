@@ -40,13 +40,9 @@ verify quickly — it doesn't replace knowing what to point it at.
   you turn on and your own API key, off by default — semantic (different
   steps, same intent).
 - **Compares against your TCMS** (a CSV export from TestRail, Zephyr,
-  Xray, qTest, or similar) and reports each flow as covered, partially
-  covered, or a gap — plus which of your test cases the crawl never
-  touched at all.
-- **Points out test cases that look redundant**: when several of your
-  test cases matched one and the same action the crawl performed, the
-  report groups them as "review together" -- a prompt, not a verdict
-  (distinct checks of one action land there too).
+  Xray, qTest, or similar): for each test case it proposes the closest flows,
+  and lists the flows no case is confirmed for. **Nothing is covered until you
+  say so** (see "Confirming test cases" below).
 - **Generates test-case drafts** (Markdown) and
   runnable `pytest-playwright` specs from what it found.
 - **Tracks changes across runs** for the same project, so a second
@@ -224,8 +220,8 @@ verify quickly — it doesn't replace knowing what to point it at.
   changes data on the site exactly where the crawl did. Without `paths.json` the drafts are the recorded paths.
 - **Orders gap, drafts and the report by production traffic.** When a run holds production heat
   (`flowscout heat --run DIR --file heat.json` stores it in the run), `codegen` writes `drafts.md` and the
-  pytest file with the flows whose last step is called most often first, and the report's gap section lists its gap and
-  partial flows the same way. Only the ORDER changes: a draft is named by its flow key (see below), which does not depend on
+  pytest file with the flows whose last step is called most often first, and the report's gap section lists the
+  flows without a confirmed case the same way. Only the ORDER changes: a draft is named by its flow key (see below), which does not depend on
   the order, and gap analysis decides what it always decided. Every count is shown with what it is:
   the calls of the flow's last step, a weak estimate of how often the flow is walked; a flow with no usable count
   (shared call, page route only, not in the file) follows the counted ones in crawl order and says why. The header names
@@ -326,7 +322,8 @@ flowscout crawl --config configs/saucedemo.json --out runs/demo \
 
 Open `runs/demo/report.html` when it finishes — every flow the crawler
 actually found; with embeddings on, each one matched against those 10 test
-cases and marked covered, partially covered, or a gap.
+cases: the report names the closest flows of each case and marks a flow
+"possible" or "gap". Nothing is covered until you confirm it.
 
 ## `handoff` exit codes
 
@@ -497,7 +494,35 @@ flowscout crawl --config configs/my-app.json --out runs/my-app \
 
 The export must be UTF-8 (in Excel: Save As, "CSV UTF-8"). Commas or semicolons are both read; which one is told by
 the header line. A file in another encoding, or with one case id on two rows, is refused with the reason before the
-crawl starts, never read as broken text.
+crawl starts, never read as broken text. To load such a file as it is, name its encoding:
+`--tcms-encoding cp1251` (every command that takes `--tcms`; the web upload has a field for it). It is never guessed.
+
+## Confirming test cases
+
+A comparison proposes; only your answer counts. `crawl`, `handoff` and `gap` write `review.csv` next to the report:
+every test case, its closest flows (at most three; "weak similarity" is below the threshold and changes no status), and
+what you confirmed or refused before. A case with nothing proposed still has a row, so you can type a flow identity in
+(`review_flows.csv` lists them all). Write one of these in the `decision` column:
+
+| decision | meaning |
+|---|---|
+| `yes` | the flow covers the case |
+| `part` | the flow covers part of it |
+| `no` | it does not: the pair is not proposed again unless the case's text changes |
+| `remove` | take a confirmed link away |
+
+```bash
+flowscout confirm --project my-app --file runs/my-app/review.csv            # all of it, or nothing
+flowscout confirm --project my-app --identity 0f43a1b2c3d4e5f6 --tcms-id TC-1 --part     # one link (or --remove)
+```
+
+A file with one unknown identity, case id or decision is refused as a whole. The old `state.json` is copied byte for
+byte first. A case whose text changed after you confirmed it is not counted and says "review again". A review.csv that
+holds decisions is never overwritten: the next comparison renames it to `review.before-<time>.csv`.
+
+In the report and `gap_analysis.json`, `flows_covered` counts confirmed flows only. A file written by an older
+FlowScout may say "covered" for a match nobody confirmed; it is read as "possible". An older FlowScout cannot read a
+`state.json` that holds links in the new form.
 
 ...or start the local UI and do the same thing through a form:
 

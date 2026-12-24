@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Optional
 
 from .. import project_state as project_state_module
+from .. import paths as paths_module, tcms_review
 from ..change_detection import detect_changes
 from ..crawler import crawl, explore_combination, explore_combinations_pairwise, resume_flow, run_handoff_scenario
 from ..gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
@@ -58,7 +59,8 @@ def _slugify(project: str) -> str:
     return safe.strip("-") or "run"
 
 
-def start_run(config: dict, tcms_path: Optional[str] = None, gap_threshold: float = DEFAULT_THRESHOLD) -> str:
+def start_run(config: dict, tcms_path: Optional[str] = None, gap_threshold: float = DEFAULT_THRESHOLD,
+              tcms_encoding: Optional[str] = None) -> str:
     """`tcms_path` (Aug 2026): attach a TCMS export at crawl-creation time
     so a single API call produces a complete report -- flows AND gap
     analysis -- with nothing left for a human to do afterward. The step
@@ -72,12 +74,13 @@ def start_run(config: dict, tcms_path: Optional[str] = None, gap_threshold: floa
     handle = RunHandle(run_id=run_id, config=config)
     with _lock:
         _runs[run_id] = handle
-    threading.Thread(target=_execute, args=(run_id, config, tcms_path, gap_threshold), daemon=True).start()
+    threading.Thread(target=_execute, args=(run_id, config, tcms_path, gap_threshold, tcms_encoding),
+                     daemon=True).start()
     return run_id
 
 
 def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
-             gap_threshold: float = DEFAULT_THRESHOLD) -> None:
+             gap_threshold: float = DEFAULT_THRESHOLD, tcms_encoding: Optional[str] = None) -> None:
     handle = _runs[run_id]
     out_dir = RUNS_DIR / run_id
     try:
@@ -98,11 +101,13 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
             # already degrades gracefully for a missing key; this catches
             # load_tcms_csv() raising on a genuinely bad file.
             try:
-                tcms_items = load_tcms_csv(tcms_path)
+                tcms_items = load_tcms_csv(tcms_path, tcms_encoding)
                 state = project_state_module.load(run.project, project_state_module.variant_of(run.config), run.masker)
                 gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path,
                                     threshold=gap_threshold, project_state=state)
                 (out_dir / "gap_analysis.json").write_text(json.dumps(run.masked(gap.to_json()), indent=2), encoding="utf-8")
+                if gap.tcms_coverage:
+                    tcms_review.write_review(out_dir, gap, run)
             except Exception as exc:
                 handle.gap_error = shown(str(exc), True)[:500]
             # what the gap analysis sent is part of the run's record
@@ -287,17 +292,22 @@ def _load_change_report(out_dir: Path) -> Optional[ChangeReport]:
     return ChangeReport.from_json(data)     # every field: a report drawn again must say what the first one said
 
 
-def run_gap_analysis(run_id: str, tcms_path: str, threshold: float = DEFAULT_THRESHOLD) -> GapAnalysis:
+def run_gap_analysis(run_id: str, tcms_path: str, threshold: float = DEFAULT_THRESHOLD,
+                     encoding: Optional[str] = None) -> GapAnalysis:
     out_dir = get_run_dir(run_id)
     flows_path = out_dir / "flows.json"
     if not flows_path.exists():
         raise FileNotFoundError(f"no completed run at {run_id}")
     run = _load_run(run_id)
-    tcms_items: list[TcmsItem] = load_tcms_csv(tcms_path)
+    tcms_items: list[TcmsItem] = load_tcms_csv(tcms_path, encoding)
     state = project_state_module.load(run.project, project_state_module.variant_of(run.config), run.masker)
-    gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state)
+    paths = paths_module.load(run, out_dir)[0]
+    gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state,
+                       paths=paths)
     flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
     (out_dir / "gap_analysis.json").write_text(json.dumps(run.masked(gap.to_json()), indent=2), encoding="utf-8")
+    if gap.tcms_coverage:
+        tcms_review.write_review(out_dir, gap, run, paths)
     # Regenerating report.html here shouldn't silently drop a change-report
     # section the original crawl already produced.
     changes = _load_change_report(out_dir)
@@ -566,9 +576,13 @@ def explore_combinations_pairwise_in_run(run_id: str, state_fp: str, limit_overr
     return {"run": run, "delta": delta, "pairwise": pairwise_summary}
 
 
-def confirm_tcms_link(project: str, identity: str, tcms_id: str, variant: str = "") -> None:
+def confirm_tcms_link(project: str, identity: str, tcms_id: str, variant: str = "", covers: str = "whole",
+                      remove: bool = False) -> None:
     state = project_state_module.load(project, variant)
-    state.confirm_tcms_link(identity, tcms_id)
+    if remove:
+        state.remove_tcms_link(identity, tcms_id)
+    else:
+        state.confirm_tcms_link(identity, tcms_id, covers)
     project_state_module.save(state)
 
 

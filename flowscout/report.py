@@ -11,6 +11,7 @@ from .timing import SLOWEST_SHOWN
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .link_clusters import unstable_link_pages
+from . import project_state
 from .models import INCOMPLETE_RUN, STOPS_AT_DEPTH, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
 from .otel import unfinished_calls
 from .unreached import never_pressed
@@ -421,9 +422,8 @@ def _change_report_html(changes: ChangeReport | None) -> str:
         # A fuzzy match, not a certain one, so worded that way rather than
         # "confirmed" (see models.py's ChangeEvent.tcms_id docstring).
         rows = "".join(_event_row(
-            e, "Matches an existing test case (tagged above) — likely a newly-covered capability, "
-               "not undocumented behavior. Gap-analysis match, not a confirmed link — worth a quick "
-               "look, not necessarily a concern." if e.tcms_id else ""
+            e, "A test case is tagged above: possibly a capability that already has one. It is what gap analysis "
+               "proposes or what you confirmed for another flow, so worth a quick look." if e.tcms_id else ""
         ) for e in new)
         new_html = f"""
   <details class="dup-details">
@@ -471,27 +471,64 @@ def _change_report_html(changes: ChangeReport | None) -> str:
   {new_html}"""
 
 
-def _not_compared_html(gap: GapAnalysis, s: dict) -> str:
-    """Embeddings off: nothing was compared by meaning, so the section has no gap, no "not found" and no
-    "everything matched" -- only what was not compared, and what a person had confirmed."""
-    tests = "".join(f"""
+_LINK_TEXT = {"whole": "whole", "part": "in part"}
+
+
+def _case_flows_html(x) -> str:
+    """What one case has: what a person confirmed or refused, else the closest flows (weak ones shown as weak)."""
+    def name(identity, flow_id):
+        where = "the shared steps" if identity == "shared-steps" else (
+            f"flow #{flow_id}" if flow_id is not None else "no single flow of this run")
+        return f'{where} <span class="mono">{_esc(identity.split(".")[0])}</span>'
+
+    parts = []
+    for link in x.links:
+        chip = ('<span class="risk-chip risk-mutating">confirmed, but the case changed since - review again</span>'
+                if link["changed"] else
+                f'<span class="risk-chip risk-safe">confirmed, {_LINK_TEXT.get(link["covers"], "whole")}</span>')
+        parts.append(f'{chip} {name(link["identity"], link["flow_id"])}')
+    for c in x.candidates:
+        chip = ('<span class="risk-chip risk-neutral">possible</span>' if c["possible"]
+                else '<span class="flow-reason">weak similarity</span>')
+        part = " (part of the case?)" if c.get("suggested") == "part" else ""
+        parts.append(f'{chip} {name(c["identity"], c["flow_id"])} {c["score"]:.0%} {_esc(c["flow_title"])}{part}')
+    if x.refused:
+        parts.append(f'<span class="flow-reason">refused by you: {len(x.refused)}</span>')
+    return "<br>".join(parts) or '<span class="flow-reason">no candidate</span>'
+
+
+def _diagnosis_chip(x) -> str:
+    """Why a case without a candidate may have none (gap_analysis._diagnose_not_found): from what the crawl saw."""
+    chips = {"withheld": ("risk-mutating", "withheld"), "errored": ("risk-destructive", "attempted, errored"),
+             "discovered_not_walked": ("risk-safe", "seen, not tried")}
+    if x.diagnosis in chips:
+        css, text = chips[x.diagnosis]
+        return f'<span class="risk-chip {css}" title="{_esc(x.diagnosis_detail)}">{text}</span>'
+    return '<span class="risk-chip risk-neutral">no evidence found</span>'
+
+
+_CASE_RESULT = {"covered": "confirmed", "partial": "confirmed in part", "possible": "possible",
+                "not_found": "without a candidate", "not_compared": "not compared"}
+
+
+def _cases_html(gap: GapAnalysis) -> str:
+    rows = "".join(f"""
         <tr><td class="mono">{_esc(x.tcms_id)}</td><td>{_esc(x.tcms_title)}</td>
-        <td>{f'confirmed: flow #{x.matched_flow_id}' if x.status == "covered" else
-             '<span class="risk-chip risk-neutral">not compared (embeddings off)</span>'}</td></tr>"""
-                    for x in gap.tcms_coverage)
-    return f"""
-  <h2>Gap analysis</h2>
-  <p class="subhead">Compared against <span class="mono">{_esc(gap.tcms_source)}</span> — {_esc(gap.status)}</p>
-  <div class="metrics">
-    <div class="metric"><div class="num">{s['flows_not_compared']}</div><div class="lbl">flows not compared</div></div>
-    <div class="metric"><div class="num">{s['tcms_not_compared']}</div><div class="lbl">tests not compared</div></div>
-    <div class="metric"><div class="num">{s['flows_confirmed']}</div><div class="lbl">confirmed by operator</div></div>
-  </div>
-  <p class="subhead"><b>Embeddings are off, so flows and test cases were not compared by meaning.</b> This says nothing
-  about whether the application does what a test describes, or whether a flow has a test. To compare, set
-  <span class="mono">"embeddings": {{"enabled": true}}</span> in the config, with your own key, and crawl again.</p>
-  <div class="table-scroll"><table class="data-table"><thead><tr><th>ID</th><th>Title</th><th>Result</th></tr></thead>
-  <tbody>{tests}</tbody></table></div>"""
+        <td>{_CASE_RESULT.get(x.status, _esc(x.status))}{'<br>' + _diagnosis_chip(x) if x.status == "not_found" else ''}</td>
+        <td>{_case_flows_html(x)}</td></tr>""" for x in gap.tcms_coverage)
+    return ('<div class="table-scroll"><table class="data-table"><thead><tr><th>ID</th><th>Title</th><th>Result</th>'
+            f'<th>Flows</th></tr></thead><tbody>{rows}</tbody></table></div>')
+
+
+def _how_to_confirm(run: RunResult) -> str:
+    variant = project_state.variant_of(run.config)
+    which = f"--project {run.project}" + (f" --variant {variant}" if variant else "")
+    return (
+        '<p class="subhead"><b>Nothing is covered until you confirm it.</b> Open <span class="mono">review.csv</span> '
+        'in the run folder, write <span class="mono">yes</span>, <span class="mono">part</span>, '
+        '<span class="mono">no</span> or <span class="mono">remove</span> in the decision column (a flow identity can '
+        'be typed in by hand, see <span class="mono">review_flows.csv</span>), then run '
+        f'<span class="mono">flowscout confirm {_esc(which)} --file review.csv</span>.</p>')
 
 
 def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "heat") -> str:
@@ -501,41 +538,51 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
     tests."""
     if gap is None:
         return ""
-    if not gap.flow_coverage and not gap.tcms_coverage:
-        return f"""
+    head = f"""
   <h2>Gap analysis</h2>
   <p class="subhead">Compared against <span class="mono">{_esc(gap.tcms_source)}</span> — {_esc(gap.status)}</p>"""
-
+    if not gap.flow_coverage and not gap.tcms_coverage:
+        return head
     s = gap.summary()
-    if s["flows_not_compared"] or s["tcms_not_compared"]:
-        return _not_compared_html(gap, s)
+    compared = not (s["flows_not_compared"] or s["tcms_not_compared"])
     flows_by_id = {f.id: f for f in run.flows}
+    nav_flows = [x for x in gap.flow_coverage if x.status == "navigation"]
+    open_flows = [x for x in gap.flow_coverage
+                  if x.status in ("possible", "gap", "not_compared") and x.flow_id in flows_by_id]
+    done_flows = [x for x in gap.flow_coverage if x.status in ("covered", "partial")]
+    show_persona = len({f.persona for f in run.flows}) > 1
 
     def depth_note(flow_id):
         f = flows_by_id.get(flow_id)
         return f' <span class="flow-reason">({_esc(STOPS_AT_DEPTH)})</span>' if f is not None and f.stopped_at_depth else ""
 
-    gap_flows = [x for x in gap.flow_coverage if x.status == "gap"]
-    partial_flows = [x for x in gap.flow_coverage if x.status == "partial"]
-    nav_flows = [x for x in gap.flow_coverage if x.status == "navigation"]
-    not_found = [x for x in gap.tcms_coverage if x.status == "not_found"]
-    covered_tcms = [x for x in gap.tcms_coverage if x.status == "covered"]
-    show_persona = len({f.persona for f in run.flows}) > 1
+    confirmed_cases = s["tcms_covered"] + s["tcms_partial"]
+    metrics = [(confirmed_cases, "test cases confirmed")]
+    if compared:
+        metrics += [(s["tcms_possible"], "test cases possible"), (s["tcms_not_found"], "test cases without a candidate")]
+    else:
+        metrics += [(s["tcms_not_compared"], "test cases not compared")]
+    metrics += [(s["flows_covered"], "flows covered"), (s["flows_partial"], "flows partially covered"),
+                (len(open_flows), "flows without a confirmed case")]
+    metrics_html = "".join(f'<div class="metric"><div class="num">{n}</div><div class="lbl">{label}</div></div>'
+                           for n, label in metrics)
+    off_note = ""
+    if not compared:
+        off_note = """
+  <p class="subhead"><b>Embeddings are off, so flows and test cases were not compared by meaning.</b> This says nothing
+  about whether the application does what a test describes, or whether a flow has a test. To compare, set
+  <span class="mono">"embeddings": {"enabled": true}</span> in the config, with your own key, and crawl again.</p>"""
 
-    # Production traffic (step 1): the gap and partial flows are SHOWN in the order of the calls their last step gets,
-    # when the run has it and `order` is "heat"; nothing is decided by it (the analysis above is done). One legend, one
-    # line per flow, and without heat none of this exists and the section is what it always was.
-    shown = [flows_by_id[x.flow_id] for x in gap_flows + partial_flows if x.flow_id in flows_by_id]
-    _, records = heat_mod.order_flows(run, shown) if order == "heat" else ([], {})
-    by_flow = {x.flow_id: x for x in gap_flows + partial_flows}
+    # Production traffic (step 1): the open flows are SHOWN in the order of the calls their last step gets, when the run
+    # has it and `order` is "heat"; nothing is decided by it. One list: a wrong "possible" must not hide a gap.
+    shown = [flows_by_id[x.flow_id] for x in open_flows]
+    ordered, records = heat_mod.order_flows(run, shown) if order == "heat" else ([], {})
     if records:
-        def by_heat(items):
-            ordered, _ = heat_mod.order_flows(run, [flows_by_id[x.flow_id] for x in items if x.flow_id in flows_by_id])
-            return [by_flow[f.id] for f in ordered]
-        gap_flows, partial_flows = by_heat(gap_flows), by_heat(partial_flows)
+        by_flow = {x.flow_id: x for x in open_flows}
+        open_flows = [by_flow[f.id] for f in ordered]
     order_summary = heat_mod.order_summary(run, records)
     order_html = ""
-    if order_summary:                       # (records exist only for the gap and partial flows shown)
+    if order_summary:
         order_html = (f'<p class="subhead heat-order">Shown {_esc(heat_mod.summary_text(order_summary))}.'
                       + "".join(f' <i>Traffic file warning: {_esc(w)}</i>' for w in order_summary["warnings"]) + '</p>')
 
@@ -543,30 +590,37 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
         text = heat_mod.record_text(records.get(flow_id))
         return f'<p class="flow-reason heat-line">{_esc(text)}</p>' if text else ""
 
-    gap_flows_parts = []
-    for x in gap_flows:
-        gap_flows_parts.append(_flow_card_html(flows_by_id[x.flow_id], run.states, show_persona))
-        gap_flows_parts.append(production_html(x.flow_id))
-        gap_flows_parts.append(
-            f'<p class="flow-reason">Flow identity: <span class="mono">{_esc(x.identity)}</span> — '
-            f'once you know which TCMS case (if any) this should be, '
-            f'<span class="mono">flowscout confirm --identity {_esc(x.identity)} --tcms-id &lt;ID&gt;</span> '
-            f'makes that link durable across future runs.</p>')
-    gap_flows_html = "".join(gap_flows_parts) or (
-        '<p class="empty">Every discovered flow matched something in the test plan.</p>')
+    if not compared:
+        rows = "".join(f'<tr><td>flow #{x.flow_id}{depth_note(x.flow_id)}{production_html(x.flow_id)}</td>'
+                       f'<td class="mono">{_esc(x.identity)}</td><td>not compared</td></tr>' for x in open_flows)
+        open_html = ('<div class="table-scroll"><table class="data-table"><thead><tr><th>Flow</th>'
+                     f'<th>Flow identity</th><th>Result</th></tr></thead><tbody>{rows}</tbody></table></div>')
+    else:
+        parts = []
+        for x in open_flows:
+            if x.status == "possible":
+                cases = ", ".join(f'{p["id"]} {p["title"]} ({p["score"]:.0%})' for p in x.possible)
+                mark = (f'<p class="flow-reason"><span class="risk-chip risk-neutral">possible</span> '
+                        f'{_esc(cases)} — proposed, not confirmed. Flow identity: '
+                        f'<span class="mono">{_esc(x.identity)}</span></p>')
+            else:
+                mark = (f'<p class="flow-reason"><span class="risk-chip risk-mutating">gap</span> no test case was '
+                        f'proposed. Flow identity: <span class="mono">{_esc(x.identity)}</span></p>')
+            parts += [_flow_card_html(flows_by_id[x.flow_id], run.states, show_persona), production_html(x.flow_id), mark]
+        open_html = "".join(parts)
+    if not open_flows:
+        open_html = '<p class="empty">Every flow that was compared has a confirmed test case.</p>'
 
-    partial_html = ""
-    if partial_flows:
+    done_html = ""
+    if done_flows:
         rows = "".join(f"""
-        <tr><td>flow #{x.flow_id}{depth_note(x.flow_id)}{production_html(x.flow_id)}</td>
-        <td>{'<br>'.join(f'{_esc(m["action"])} → ' + (f'<span class="mono">{_esc(m["matched_tcms_id"])}</span> ({m["score"]:.0%})' if m["covered"] else '<span class="risk-chip risk-mutating">no match</span>') for m in x.action_matches)}</td></tr>"""
-                        for x in partial_flows)
-        n = len(partial_flows)
-        partial_html = f"""
-  <h3>Flows partially covered</h3>
-  <p class="subhead">Some of what this flow does matched a test case; some didn't — listed per action below.</p>
-  <div class="table-scroll"><table class="data-table"><thead><tr><th>Flow</th>
-    <th>Actions and their matches</th></tr></thead><tbody>{rows}</tbody></table></div>"""
+        <tr><td>flow #{x.flow_id}{depth_note(x.flow_id)}</td><td class="mono">{_esc(x.identity)}</td>
+        <td>{'<br>'.join(f'<span class="mono">{_esc(c["id"])}</span> {_esc(c["title"])} ({_LINK_TEXT.get(c["covers"], "whole")})' for c in x.links)}</td></tr>"""
+                       for x in done_flows)
+        done_html = f"""
+  <h3>Flows with a confirmed test case</h3>
+  <div class="table-scroll"><table class="data-table"><thead><tr><th>Flow</th><th>Flow identity</th>
+    <th>Confirmed cases</th></tr></thead><tbody>{rows}</tbody></table></div>"""
 
     nav_note = ""
     if nav_flows:
@@ -574,118 +628,22 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
         nav_note = (f'<p class="subhead">{n} flow{"s" if n != 1 else ""} excluded as navigation-only '
                     f'(no state-changing action to test — same shared-step signal M4 codegen uses).</p>')
 
-    if not_found:
-        # Reverse direction (Aug 2026): a bare "not_found" doesn't say
-        # WHY -- could be a stale test case, a path this crawl never got
-        # close to, or a precondition (already-logged-in admin, an item
-        # already in the cart) the clean-slate-per-path model doesn't
-        # produce. `diagnosis` (see gap_analysis.py's _diagnose_not_found)
-        # is a grounded reason drawn from data the crawl already
-        # collected -- withheld by risk/limit policy, attempted and
-        # errored, or discovered but never tried (a budget gap on
-        # FlowScout's own side, not the app's) -- when one was found;
-        # honestly labeled "no evidence" rather than guessed at when
-        # none matched.
-        def _diagnosis_chip(x):
-            if x.diagnosis == "withheld":
-                return f'<span class="risk-chip risk-mutating" title="{_esc(x.diagnosis_detail)}">withheld</span>'
-            if x.diagnosis == "errored":
-                return f'<span class="risk-chip risk-destructive" title="{_esc(x.diagnosis_detail)}">attempted, errored</span>'
-            if x.diagnosis == "discovered_not_walked":
-                return f'<span class="risk-chip risk-safe" title="{_esc(x.diagnosis_detail)}">seen, not tried</span>'
-            return '<span class="risk-chip risk-neutral">no evidence found</span>'
+    heading = "Flows without a confirmed test case"
+    sub = ("“Gap”: no test case was proposed. “Possible”: one was, and nobody has said yes."
+           if compared else "Not compared, so none of these is called a gap.")
+    return f"""{head}
+  <div class="metrics">{metrics_html}</div>{off_note}
+  {_how_to_confirm(run)}
 
-        rows = "".join(f"""
-        <tr><td class="mono">{_esc(x.tcms_id)}</td><td>{_esc(x.tcms_title)}</td>
-        <td class="num">{x.score:.0%}</td><td>{_diagnosis_chip(x)}</td></tr>""" for x in not_found)
-        not_found_html = (f'<table class="data-table"><thead><tr><th>ID</th><th>Title</th>'
-                           f'<th class="num">Best match score</th><th>Diagnosis</th></tr></thead>'
-                           f'<tbody>{rows}</tbody></table>'
-                           f'<p class="subhead">"Withheld"/"attempted, errored"/"seen, not tried" are drawn '
-                           f'from what this crawl actually saw (hover for detail) -- "seen, not tried" means '
-                           f'the crawl discovered the control but ran out of budget before trying it (raise '
-                           f'max_flows/max_states to close it); "no evidence found" means none of the three '
-                           f'matched, which could mean a stale test case or a precondition this crawl '
-                           f'doesn\'t set up on its own.</p>')
-    else:
-        not_found_html = '<p class="empty">Every test case matched a discovered flow.</p>'
+  <h3>Test cases</h3>
+  <p class="subhead">The closest flows of each case, at most three. “Weak similarity” is below the threshold: shown to
+  help you look, it changes no status.</p>
+  {_cases_html(gap)}
 
-    covered_html = ""
-    if covered_tcms:
-        rows = "".join(f"""
-        <tr><td class="mono">{_esc(x.tcms_id)}</td><td>{_esc(x.tcms_title)}</td>
-        <td>flow #{x.matched_flow_id}</td><td class="num">{x.score:.0%}</td>
-        <td>{'<span class="risk-chip risk-safe">confirmed</span>' if x.confirmed else '<span class="risk-chip risk-neutral">inferred</span>'}</td></tr>"""
-                        for x in covered_tcms)
-        n = len(covered_tcms)
-        covered_html = f"""
-  <details class="dup-details">
-    <summary class="dup-summary">Show {n} covered test case{'s' if n != 1 else ''}</summary>
-    <div class="dup-body"><table class="data-table"><thead><tr><th>ID</th><th>Title</th>
-      <th>Matched flow</th><th class="num">Score</th><th>Source</th></tr></thead><tbody>{rows}</tbody></table></div>
-  </details>"""
-
-    overlaps = gap.overlap_groups()
-    overlap_html = ""
-    if overlaps:
-        n_tests = sum(len(m) for _, m in overlaps)
-        blocks = "".join(f"""
-        <tr><td>{_esc(label)}</td><td class="num">{len(members)}</td><td>{'<br>'.join(
-            f'<span class="mono">{_esc(x.tcms_id)}</span> {_esc(x.tcms_title)} ({x.score:.0%})' for x in members)}</td></tr>"""
-                         for label, members in overlaps)
-        overlap_html = f"""
-  <h3>Test cases that matched the same behavior</h3>
-  <p class="subhead">{n_tests} test case{'s' if n_tests != 1 else ''} fall into {len(overlaps)} group{'s' if len(overlaps) != 1 else ''}
-  where several tests matched one and the same state-changing action the crawl performed. A prompt to review them
-  together, <b>not a verdict that they are duplicates</b>: matching compares each test to what the app does, so
-  distinct checks of one action (valid input, empty input, repeat...) land here too. Tests that only matched
-  plain navigation, and tests you've confirmed by hand, are not included.</p>
-  <div class="table-scroll"><table class="data-table"><thead><tr><th>Matched behavior</th>
-    <th class="num">Tests</th><th>Test cases (score against that behavior)</th></tr></thead>
-    <tbody>{blocks}</tbody></table></div>"""
-
-    # Matching is action-level now (see gap_analysis.py docstring), so a
-    # "covered" flow doing several things has each of them independently
-    # verified, not just guessed as a whole -- worth showing the evidence,
-    # not a warning like this section used to be before that fix.
-    multi_action = [x for x in gap.flow_coverage if x.status == "covered" and len(x.mutating_actions) > 1]
-    multi_action_html = ""
-    if multi_action:
-        rows = "".join(f"""
-        <tr><td>flow #{x.flow_id}{depth_note(x.flow_id)}</td>
-        <td>{'<br>'.join(f'{_esc(m["action"])} → <span class="mono">{_esc(m["matched_tcms_id"])}</span> ({m["score"]:.0%})' for m in x.action_matches)}</td></tr>"""
-                        for x in multi_action)
-        n = len(multi_action)
-        multi_action_html = f"""
-  <details class="dup-details">
-    <summary class="dup-summary">Show {n} covered flow{'s' if n != 1 else ''} verified across multiple actions</summary>
-    <div class="dup-body"><table class="data-table"><thead><tr><th>Flow</th>
-      <th>Each action's own match</th></tr></thead><tbody>{rows}</tbody></table></div>
-  </details>"""
-
-    return f"""
-  <h2>Gap analysis</h2>
-  <p class="subhead">Compared against <span class="mono">{_esc(gap.tcms_source)}</span> — {_esc(gap.status)}</p>
-  <div class="metrics">
-    <div class="metric"><div class="num">{s['flows_gap']}</div><div class="lbl">flows with no matching test</div></div>
-    <div class="metric"><div class="num">{s['flows_partial']}</div><div class="lbl">flows partially covered</div></div>
-    <div class="metric"><div class="num">{s['tcms_not_found']}</div><div class="lbl">tests not found in the app</div></div>
-    <div class="metric"><div class="num">{s['flows_covered']}</div><div class="lbl">flows covered</div></div>
-    <div class="metric"><div class="num">{s['tcms_covered']}</div><div class="lbl">tests covered</div></div>
-    <div class="metric"><div class="num">{s['flows_confirmed']}</div><div class="lbl">confirmed by operator</div></div>
-  </div>
-
-  <h3>Flows with no matching test case</h3>
-  <p class="subhead">The application does this. Nothing in the test plan says it should — that's the gap.</p>
-  {order_html}{gap_flows_html}
-  {partial_html}
-
-  <h3>Test cases not found in the explored flows</h3>
-  <p class="subhead">Could be a stale test for behavior that no longer exists, an app change, or something this crawl's risk policy or limits didn't reach — the report doesn't guess which, worth a human look either way.</p>
-  <div class="table-scroll">{not_found_html}</div>
-  {covered_html}
-  {overlap_html}
-  {multi_action_html}
+  <h3>{heading}</h3>
+  <p class="subhead">{sub}</p>
+  {order_html}{open_html}
+  {done_html}
   {nav_note}"""
 
 
@@ -1052,6 +1010,9 @@ _HEAT_CONFIDENCE = {
 }
 
 
+_HEAT_TCMS = {"covered": "confirmed", "partial": "confirmed in part", "not_compared": "not compared"}
+
+
 def _heat_section_html(run: RunResult, gap: GapAnalysis | None) -> str:
     """Production heat (heat.py): flows ranked by how often real traffic hits
     their most specific API call, plus what production does that the crawl
@@ -1079,7 +1040,7 @@ def _heat_section_html(run: RunResult, gap: GapAnalysis | None) -> str:
         body = []
         for f in ph["flows"]:
             c = cov.get(f["flow_id"])
-            tcms = (f'{_esc("not compared (embeddings off)" if c.status == "not_compared" else c.status)}' + (f' &rarr; {_esc(c.matched_tcms_id)}' if c.matched_tcms_id else "")) if c else "&ndash;"
+            tcms = (f'{_esc(_HEAT_TCMS.get(c.status, c.status))}' + (f' &rarr; {_esc(c.matched_tcms_id)}' if c.matched_tcms_id else "")) if c else "&ndash;"
             count = "&ndash;" if f["count"] is None else str(f["count"])
             rank = "&ndash;" if f["rank"] is None else str(f["rank"])
             hot = ' <b class="api-err">hot</b>' if f["hot"] else ""

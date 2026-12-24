@@ -86,7 +86,7 @@ def test_the_state_keeps_what_an_identity_is_made_of_and_the_scope(projects, mon
 
 def test_orphans_survive_save_and_load_and_a_file_without_them_loads(projects):
     state = project_state.ProjectState(project="p")
-    state.orphans["old"] = project_state.FlowRecord(identity="old", tcms_id="TC-1", orphaned_by="r9")
+    state.orphans["old"] = project_state.FlowRecord(identity="old", tcms_links=[{"id": "TC-1", "covers": "whole"}], orphaned_by="r9")
     project_state.save(state)
     again = project_state.load("p")
     assert again.orphans["old"].tcms_id == "TC-1" and again.orphans["old"].orphaned_by == "r9"
@@ -214,7 +214,7 @@ def test_the_same_scope_says_nothing_and_an_unrecorded_scope_says_so(projects):
 def test_every_record_goes_to_exactly_one_place(projects):
     base = real_run([A, B, C, D])
     state = baseline_state(projects, base, decisions={1: {"tcms_id": "TC-2"}, 3: {"approved": True}})
-    project_state_orphan = FlowRecord(identity="earlier", tcms_id="TC-9", last_seen_summary="earlier orphan")
+    project_state_orphan = FlowRecord(identity="earlier", tcms_links=[{"id": "TC-9", "covers": "whole"}], last_seen_summary="earlier orphan")
     state.orphans["earlier"] = project_state_orphan
     project_state.save(state)
     state = project_state.load("p")
@@ -264,7 +264,7 @@ Observation = project_state.Observation
 
 
 def test_candidates_come_from_gap_analysis_first_then_structure_then_text():
-    rec = FlowRecord(identity="old", tcms_id="TC-17", last_seen_summary="login > open profile", persona="user",
+    rec = FlowRecord(identity="old", tcms_links=[{"id": "TC-17", "covers": "whole"}], last_seen_summary="login > open profile", persona="user",
                      end_url_pattern="/profile", mutations=["save"])
     new = [obs("n-text", "login > open profile page"), obs("n-struct", "totally different", "user", "/profile", ["save"]),
            obs("n-gap", "unrelated words", "user", "/elsewhere")]
@@ -282,14 +282,14 @@ def test_structure_needs_the_same_persona_end_page_and_actions_and_text_needs_si
 
 
 def test_a_record_written_before_structure_was_kept_still_gets_text_candidates_and_no_duplicates():
-    rec = FlowRecord(identity="old", tcms_id="TC-1", last_seen_summary="open cart > checkout")
+    rec = FlowRecord(identity="old", tcms_links=[{"id": "TC-1", "covers": "whole"}], last_seen_summary="open cart > checkout")
     new = [obs("n1", "open cart > checkout now")]
     got = state_rebase.candidates_for(rec, new, {"TC-1": "n1"})
     assert [c["identity"] for c in got] == ["n1"] and got[0]["source"] == "gap analysis"      # once, by the best source
 
 
 def test_candidates_are_capped_and_ignore_identities_the_run_does_not_have():
-    rec = FlowRecord(identity="old", tcms_id="TC-1", last_seen_summary="same text")
+    rec = FlowRecord(identity="old", tcms_links=[{"id": "TC-1", "covers": "whole"}], last_seen_summary="same text")
     new = [obs(f"n{i}", "same text") for i in range(9)]
     assert len(state_rebase.candidates_for(rec, new, {"TC-1": "not-in-the-run"})) == state_rebase.MAX_CANDIDATES
 
@@ -366,17 +366,48 @@ def test_resolve_moves_the_link_and_the_approval_onto_a_flow_of_the_baseline(pro
     assert msg.startswith("moved") and "TC-7" in msg
 
 
-def test_resolve_refuses_to_overwrite_another_link_or_duplicate_a_tcms_id(projects):
+def test_resolve_keeps_both_records_cases_and_the_targets_word_wins_for_the_same_case(projects):
     state, old, new = orphaned_state(projects, tcms_id="TC-7")
-    state.flows[new].tcms_id = "TC-8"
-    with pytest.raises(ValueError, match="already linked to TCMS TC-8"):
-        state_rebase.resolve(state, old, to=new)
-    state.flows[new].tcms_id = None
+    state.orphans[old].tcms_refused = [{"id": "TC-9", "case_sha256": "h9"}, {"id": "TC-8", "case_sha256": "h8"}]
+    state.confirm_tcms_link(new, "TC-8", "part")
+    state.confirm_tcms_link(new, "TC-5")
     other = next(i for i in state.flows if i != new)
-    state.flows[other].tcms_id = "TC-7"
-    with pytest.raises(ValueError, match="already linked to"):
-        state_rebase.resolve(state, old, to=new)
-    assert old in state.orphans                                                                # nothing changed
+    state.confirm_tcms_link(other, "TC-7")                                # one case on two flows is allowed
+    state_rebase.resolve(state, old, to=new)
+    target = state.flows[new]
+    assert [(x["id"], x["covers"]) for x in target.tcms_links] == [("TC-8", "part"), ("TC-5", "whole"), ("TC-7", "whole")]
+    assert [x["id"] for x in target.tcms_refused] == ["TC-9"]             # the confirmed TC-8 is not also refused
+    assert state.orphans == {} and [x["id"] for x in state.flows[other].tcms_links] == ["TC-7"]
+
+
+def test_a_refusal_is_a_decision_that_a_rebase_keeps(projects):
+    base = real_run([A, B])
+    state = baseline_state(projects, base)
+    state.refuse_tcms_link(ident(base, 0), "TC-1", "h1")
+    state.refuse_tcms_link(ident(base, 1), "TC-2", "h2")
+    project_state.save(state)
+    new = real_run([A, ("/b2", "open b")])
+    plan = plan_for(project_state.load("p"), new)
+    assert [o.record.identity for o in plan.orphaned] == [ident(base, 1)]
+    assert "refused for TCMS TC-2" in plan.render()
+    state_rebase.apply_plan(plan, project_state.load("p"))
+    after = project_state.load("p")
+    assert [x["id"] for x in after.flows[ident(base, 0)].tcms_refused] == ["TC-1"]
+    assert [x["id"] for x in after.orphans[ident(base, 1)].tcms_refused] == ["TC-2"]
+
+
+def test_what_was_said_about_the_shared_steps_survives_a_rebase_and_is_never_missing(projects):
+    from flowscout import change_detection
+    base = real_run([A, B])
+    state = baseline_state(projects, base)
+    state.confirm_tcms_link("shared-steps", "TC-1", "part", "h1")
+    project_state.save(state)
+    assert change_detection.detect_changes(real_run([A, B])).summary()["missing"] == 0
+    plan = plan_for(project_state.load("p"), real_run([A, B]))
+    assert plan.orphaned == [] and plan.dropped == []
+    state_rebase.apply_plan(plan, project_state.load("p"))
+    link = project_state.load("p").flows["shared-steps"].tcms_links[0]
+    assert (link["id"], link["covers"], link["case_sha256"]) == ("TC-1", "part", "h1")
 
 
 def test_resolve_drop_says_what_is_lost_and_the_arguments_are_checked(projects):
@@ -487,18 +518,20 @@ def test_an_orphan_nobody_settled_survives_the_next_rebase(projects):
     assert after.orphans[old].tcms_id == "TC-7" and after.orphans[old].orphaned_by == "check"
 
 
-def test_tcms_matches_pair_each_covered_case_with_the_identity_of_its_flow(monkeypatch):
+def test_tcms_matches_pair_each_case_with_its_closest_possible_flow(monkeypatch):
     from flowscout import gap_analysis
     from flowscout.models import GapAnalysis, TcmsCoverage
-    run = real_run([A, B])
+
+    def case(tcms_id, *candidates):
+        return TcmsCoverage(tcms_id=tcms_id, tcms_title="a", status="possible", matched_flow_id=None, score=0.0,
+                            candidates=[{"identity": i, "possible": p} for i, p in candidates])
+
     gap = GapAnalysis(tcms_source="x", threshold=0.7, status="ok", tcms_coverage=[
-        TcmsCoverage(tcms_id="TC-1", tcms_title="a", status="covered", matched_flow_id=2, score=0.9),
-        TcmsCoverage(tcms_id="TC-2", tcms_title="b", status="not_found", matched_flow_id=1, score=0.0),
-        TcmsCoverage(tcms_id="TC-3", tcms_title="c", status="covered", matched_flow_id=99, score=0.9)])
+        case("TC-1", ("first", True), ("second", True)), case("TC-2", ("weak", False)), case("TC-3")])
     seen = {}
     monkeypatch.setattr(gap_analysis, "analyze_gaps", lambda r, items, **kw: seen.update(kw) or gap)
-    matches, note = state_rebase.tcms_matches_for(run, [object()], 0.7)
-    assert matches == {"TC-1": ident(run, 1)} and note == ""
+    matches, note = state_rebase.tcms_matches_for(real_run([A, B]), [object()], 0.7)
+    assert matches == {"TC-1": "first"} and note == ""
     assert seen["project_state"] is None                           # earlier confirmations are what is being re-attached
 
 

@@ -43,8 +43,7 @@ def _now() -> str:
 @dataclass
 class FlowRecord:
     identity: str
-    tcms_id: Optional[str] = None
-    confirmed_at: Optional[str] = None
+    confirmed_at: Optional[str] = None                       # of the latest confirmation
     approved_for_codegen: bool = False
     last_seen_run: Optional[str] = None
     last_seen_content_hash: Optional[str] = None
@@ -71,6 +70,31 @@ class FlowRecord:
     # Only on an orphan: the flows of the run it was rebased onto that it may now belong to, as
     # {"identity", "source", "detail"}; suggestions made at rebase time, never applied by themselves.
     candidates: list = field(default_factory=list)
+    # The test cases a person said cover this flow: {"id", "covers": "whole"|"part", "confirmed_at", "case_sha256"}
+    # ("case_sha256" empty: the case's text was not recorded). And the pairs a person refused, not proposed again
+    # until the case's text changes: {"id", "case_sha256", "at"}. Neither is written when empty.
+    tcms_links: list = field(default_factory=list)
+    tcms_refused: list = field(default_factory=list)
+
+    @property
+    def tcms_id(self) -> Optional[str]:
+        """The linked case ids in one string, None without a link: what lines of text name."""
+        return ", ".join(x["id"] for x in self.tcms_links) or None
+
+    @tcms_id.setter
+    def tcms_id(self, value: Optional[str]) -> None:
+        self.tcms_links = [{"id": value, "covers": "whole", "confirmed_at": self.confirmed_at,
+                            "case_sha256": ""}] if value else []
+
+
+def record_from(data: dict) -> "FlowRecord":
+    """A record as a state file holds it; a file of an older FlowScout has one `tcms_id` instead of a list."""
+    data = dict(data)
+    old = data.pop("tcms_id", None)
+    rec = FlowRecord(**data)
+    if old and not rec.tcms_links:
+        rec.tcms_id = old
+    return rec
 
 
 def scope_of(config: dict) -> dict:
@@ -195,13 +219,33 @@ class ProjectState:
             rec.steps = list(steps)
         return rec
 
-    def confirm_tcms_link(self, identity: str, tcms_id: str) -> FlowRecord:
+    def _record(self, identity: str) -> FlowRecord:
         rec = self.flows.get(identity)
         if rec is None:
             rec = FlowRecord(identity=identity)
             self.flows[identity] = rec
-        rec.tcms_id = tcms_id
+        return rec
+
+    def confirm_tcms_link(self, identity: str, tcms_id: str, covers: str = "whole", case_sha256: str = "") -> FlowRecord:
+        rec = self._record(identity)
         rec.confirmed_at = _now()
+        rec.tcms_links = [x for x in rec.tcms_links if x["id"] != tcms_id] + [
+            {"id": tcms_id, "covers": covers, "confirmed_at": rec.confirmed_at, "case_sha256": case_sha256}]
+        rec.tcms_refused = [x for x in rec.tcms_refused if x["id"] != tcms_id]
+        return rec
+
+    def remove_tcms_link(self, identity: str, tcms_id: str) -> bool:
+        rec = self.flows.get(identity)
+        if rec is None or not any(x["id"] == tcms_id for x in rec.tcms_links):
+            return False
+        rec.tcms_links = [x for x in rec.tcms_links if x["id"] != tcms_id]
+        return True
+
+    def refuse_tcms_link(self, identity: str, tcms_id: str, case_sha256: str) -> FlowRecord:
+        self.remove_tcms_link(identity, tcms_id)
+        rec = self._record(identity)
+        rec.tcms_refused = [x for x in rec.tcms_refused if x["id"] != tcms_id] + [
+            {"id": tcms_id, "case_sha256": case_sha256, "at": _now()}]
         return rec
 
     def set_approved(self, identity: str, approved: bool) -> FlowRecord:
@@ -217,7 +261,7 @@ class ProjectState:
         confirmed as the match for this TCMS item. Used by gap_analysis
         to skip re-guessing a pairing a human already settled."""
         for identity, rec in self.flows.items():
-            if rec.tcms_id == tcms_id:
+            if any(x["id"] == tcms_id for x in rec.tcms_links):
                 return identity
         return None
 
@@ -262,8 +306,8 @@ def load(project: str, variant: str = "", masker=None) -> ProjectState:
     data = json.loads(path.read_text(encoding="utf-8"))
     if masker is not None:
         data = masker.unmask(data)
-    flows = {k: FlowRecord(**v) for k, v in data.get("flows", {}).items()}
-    orphans = {k: FlowRecord(**v) for k, v in data.get("orphans", {}).items()}
+    flows = {k: record_from(v) for k, v in data.get("flows", {}).items()}
+    orphans = {k: record_from(v) for k, v in data.get("orphans", {}).items()}
     return ProjectState(project=data.get("project", project), start_url=data.get("start_url", ""),
                          variant=data.get("variant", variant),
                          last_built_by=data.get("last_built_by") or data.get("built_by") or {},
@@ -317,8 +361,9 @@ def save(state: ProjectState) -> None:
     }
     for records in (data["flows"], data.get("orphans", {})):
         for record in records.values():
-            if not record["stops_at"]:
-                del record["stops_at"]             # a record without the mark reads and writes as it always did
+            for key in ("stops_at", "tcms_links", "tcms_refused"):
+                if not record[key]:
+                    del record[key]                # a record without the mark reads and writes as it always did
     data = urlscrub.scrub_doc(data)              # query values never reach a file (urlscrub.py)
     if state.masker is not None:
         data = state.masker.mask(data)

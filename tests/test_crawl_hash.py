@@ -98,7 +98,7 @@ def test_label_names_the_crawler_hash_when_there_is_one():
 def test_the_view_list_is_the_approved_one():
     """Pinned on purpose: moving a module in or out of the list is a decision (reviewed 2026-12-20; draft_text.py added 2026-12-21, step 2c; observed.py, step 2e), not a refactor."""
     assert build_info.VIEW_MODULES == {"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py",
-                                       "codegen.py", "testcase_draft.py", "playwright_codegen.py", "draft_text.py", "observed.py"}
+                                       "codegen.py", "playwright_codegen.py"}
 
 
 def test_every_name_in_the_view_list_is_a_real_top_level_module():
@@ -268,7 +268,13 @@ def test_the_committed_file_parses_and_names_full_hashes_and_projects():
             assert {"new", "changed", "missing"} <= set(counts), name
 
 
-def test_the_hash_that_the_file_records_is_the_crawl_hash_of_the_commit_it_names():
+# The view list the entries made before 2026-12-24 were computed with; then the draft modules left it (a test case is
+# compared with a draft's text, so they take part in a decision). A recorded hash is read by the rule it was made by.
+VIEWS_OF_THE_FIRST_ENTRIES = {"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py", "codegen.py",
+                              "testcase_draft.py", "playwright_codegen.py", "draft_text.py", "observed.py"}
+
+
+def test_the_hash_that_the_file_records_is_the_crawl_hash_of_the_commit_it_names(monkeypatch):
     """Not the hash of the working tree (it moves with every crawler change): the commit named in the entry, taken from
     git. Skipped where the commit is not in the checkout."""
     import subprocess
@@ -283,6 +289,7 @@ def test_the_hash_that_the_file_records_is_the_crawl_hash_of_the_commit_it_names
         import tarfile
         with tarfile.open(tar) as t:
             t.extractall(tmp, filter="data")
+        monkeypatch.setattr(build_info, "VIEW_MODULES", frozenset(VIEWS_OF_THE_FIRST_ENTRIES))
         assert build_info.hash_code(Path(tmp) / "flowscout", crawl=True) == first["crawl_hash"]
 
 
