@@ -12101,3 +12101,22 @@ baselines checked, no rebase, at merge commit f51978b (crawler a31c9e6634b6). On
 **The first two runs were no result, and the conditions set for the baseline did not catch it.** Both gave identical identities and a "Buy an item" draft, but `POST /api/checkout` answered 504 both times and no order was placed (`checkout` at 19.35 of its 20 MiB; the health check used, `/api/products`, answered 200). After a restart of `checkout`, five test orders answered 200 and both runs were repeated. From now on a shop run counts only when its "Place Order" was accepted.
 
 **Finding, not fixed:** a flow whose purchase the server refused is still drafted as "Buy an item", with "Reaches Cart" as its check. The title should not claim a purchase when the step's outcome is "rejected".
+
+### A withheld control is named as withheld by safety, not by a limit (2026-12-24)
+
+Found while reading amfit's run for the answer key: "Send Message" and "Register" were listed as `max_depth limit
+reached`, although safety would not press them at any depth. A limit named there invites raising it.
+
+- **Where it happened:** every place that records a control as skipped because of a limit (breadth, depth,
+  `max_flows`, both excursion rules) did so without asking the risk. They now ask first
+  (`crawler._withheld_by_safety`): destructive always, mutating when `allow_mutating` is false. The same controls
+  leave the report's "never pressed because of a limit" list, which already claimed to hold none of them.
+- **Not changed:** the flow-level line `Truncated: max_depth limit reached with N further action(s)`. It decides
+  which flows are testable, so its wording and status stay; N still counts withheld controls.
+- **Proof, on a local copy of the two pages** (one plain load each, nothing pressed; served from 127.0.0.1 with a
+  script that POSTs on submit): with depth to spare and the guard on, both buttons are withheld and the server got
+  0 POSTs; with `allow_mutating: true` (the control) both are pressed and it got 2; at `max_depth` 1 both now read
+  `mutating action withheld`, before the change `max_depth limit reached`.
+- **What withholds them:** the structure alone (a button of a form that does not say `method=get`). No label
+  keyword matches "Send Message" or "Register": with `allow_mutating: true` both are classed safe.
+

@@ -1072,8 +1072,27 @@ def _submits_first_in(node: StateNode, idxs: list[int], breadth: int, revisit_hi
     return kept + over
 
 
+def _withheld_by_safety(candidate, allow_mutating: bool) -> tuple[str, str] | None:
+    """(reason, risk) when safety would never press this control, None when it may. Asked before a limit is named:
+    where both apply, safety is the reason, since raising the limit would not get the control pressed."""
+    if candidate.risk == Risk.DESTRUCTIVE:
+        return candidate.risk_reason, "destructive"
+    if candidate.risk == Risk.MUTATING and not allow_mutating:
+        why = f": {candidate.risk_reason}" if candidate.risk_reason else ""
+        return f"mutating action withheld (allow_mutating=false){why}", "mutating"
+    return None
+
+
+def _skip(candidate, fp: str, limit_reason: str, allow_mutating: bool) -> dict:
+    """The record of a control that was not pressed because of `limit_reason`, or because of safety where that too
+    applies."""
+    reason, risk = _withheld_by_safety(candidate, allow_mutating) or (limit_reason, candidate.risk.value)
+    return {"state_fp": fp, "label": describe_action(json.loads(candidate.selector), None),
+            "reason": reason, "risk": risk}
+
+
 def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_history: set[str],
-                excursion_max_breadth: int | None = None) -> list[int]:
+                excursion_max_breadth: int | None = None, allow_mutating: bool | None = None) -> list[int]:
     """`excursion_max_breadth` (Sep 2026): when `node.external_domain`
     is set (this state was reached on an operator-approved third-party
     integration domain -- see StateNode.external_domain), candidates
@@ -1133,17 +1152,16 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
     switcher repeated on every page is exactly global chrome."""
     idxs = list(range(len(node.candidates)))
     effective_breadth = max_breadth
+    if allow_mutating is None:                       # a resumed walk may override what the run's config says
+        allow_mutating = run.config.get("allow_mutating", True)
     if node.external_domain and excursion_max_breadth is not None:
         eligible = [i for i in idxs if _excursion_eligible(node.candidates[i])]
         for i in idxs:
             if i not in eligible:
                 c = node.candidates[i]
-                run.skipped_candidates.append({
-                    "state_fp": node.fingerprint, "label": describe_action(json.loads(c.selector), None),
-                    "reason": f"outside excursion scope (not a form field/submit or a progression-"
-                              f"like action on {node.external_domain})",
-                    "risk": c.risk.value,
-                })
+                run.skipped_candidates.append(_skip(
+                    c, node.fingerprint, f"outside excursion scope (not a form field/submit or a progression-"
+                                         f"like action on {node.external_domain})", allow_mutating))
         idxs = eligible
         effective_breadth = excursion_max_breadth
     idxs = _sample_choice_groups(node, idxs, run)
@@ -1162,10 +1180,7 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
         run.cut_controls[node.fingerprint] = [i for i in overflow if i not in tail]
         for i in overflow:
             c = node.candidates[i]
-            run.skipped_candidates.append({
-                "state_fp": node.fingerprint, "label": describe_action(json.loads(c.selector), None),
-                "reason": BREADTH_SKIP, "risk": c.risk.value,
-            })
+            run.skipped_candidates.append(_skip(c, node.fingerprint, BREADTH_SKIP, allow_mutating))
         idxs = idxs[:effective_breadth]
     return idxs
 
@@ -1535,10 +1550,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             for f in stack:                          # named, so what was never pressed can say which limit
                 for i in f.order[f.pos:]:
                     c = run.states[f.fp].candidates[i]
-                    run.skipped_candidates.append({
-                        "state_fp": f.fp, "label": describe_action(json.loads(c.selector), None),
-                        "reason": MAX_FLOWS_SKIP, "risk": c.risk.value,
-                    })
+                    run.skipped_candidates.append(_skip(c, f.fp, MAX_FLOWS_SKIP, allow_mutating))
             run.checkpoints.append(Checkpoint(
                 kind="blocked", flow_id=None, state_fp=None,
                 message=f"{MAX_FLOWS_STOP} ({max_flows}) reached"
@@ -1584,11 +1596,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                     run.depth_controls[frame.fp] = list(remaining)      # the second pass may reach them another way
                     for i in remaining:
                         c = node.candidates[i]
-                        run.skipped_candidates.append({
-                            "state_fp": frame.fp,
-                            "label": describe_action(json.loads(c.selector), None),
-                            "reason": "max_depth limit reached", "risk": c.risk.value,
-                        })
+                        run.skipped_candidates.append(_skip(c, frame.fp, "max_depth limit reached", allow_mutating))
                     emit_flow(frame.path, frame.fp, forced_status=FlowStatus.BLOCKED,
                               extra_reason=f"Truncated: max_depth limit reached with "
                                            f"{len(remaining)} further action(s) available from here, "
@@ -1598,12 +1606,9 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                     remaining = frame.order[frame.pos:]
                     for i in remaining:
                         c = node.candidates[i]
-                        run.skipped_candidates.append({
-                            "state_fp": frame.fp,
-                            "label": describe_action(json.loads(c.selector), None),
-                            "reason": f"excursion depth limit reached (excursion_max_depth={excursion_max_depth})",
-                            "risk": c.risk.value,
-                        })
+                        run.skipped_candidates.append(_skip(
+                            c, frame.fp, f"excursion depth limit reached (excursion_max_depth={excursion_max_depth})",
+                            allow_mutating))
                     emit_flow(frame.path, frame.fp, forced_status=FlowStatus.BLOCKED,
                               extra_reason=f"Truncated: excursion depth limit reached "
                                            f"({frame.excursion_depth} consecutive step(s) outside "
@@ -1639,19 +1644,12 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         frame.pos += 1
         candidate = node.candidates[cand_idx]
 
-        if candidate.risk == Risk.DESTRUCTIVE:
+        withheld = _withheld_by_safety(candidate, allow_mutating)
+        if withheld:
             frame.any_risk_skipped = True
             run.skipped_candidates.append({
                 "state_fp": frame.fp, "label": describe_action(json.loads(candidate.selector), None),
-                "reason": candidate.risk_reason, "risk": "destructive",
-            })
-            continue
-        if candidate.risk == Risk.MUTATING and not allow_mutating:
-            frame.any_risk_skipped = True
-            run.skipped_candidates.append({
-                "state_fp": frame.fp, "label": describe_action(json.loads(candidate.selector), None),
-                "reason": "mutating action withheld (allow_mutating=false)"
-                          + (f": {candidate.risk_reason}" if candidate.risk_reason else ""), "risk": "mutating",
+                "reason": withheld[0], "risk": withheld[1],
             })
             continue
 
@@ -1815,7 +1813,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         # integration resumes ordinary exploration with the ordinary
         # budget, exactly as if the excursion never happened.
         child.excursion_depth = frame.excursion_depth + 1 if external_domain else 0
-        child.order = _order_for(new_node, max_breadth, run, revisit_history, excursion_max_breadth)
+        child.order = _order_for(new_node, max_breadth, run, revisit_history, excursion_max_breadth, allow_mutating)
         # _order_for already recorded WHY each ineligible candidate was
         # withheld in skipped_candidates; this only flags it on the
         # frame itself so the dead-end message below (if every
@@ -2317,7 +2315,7 @@ def resume_flow(run: RunResult, flow: Flow, limit_overrides: dict, credentials: 
                     frame.excursion_depth += 1
                 else:
                     break
-            frame.order = _order_for(node, max_breadth, run, revisit_history, excursion_max_breadth)
+            frame.order = _order_for(node, max_breadth, run, revisit_history, excursion_max_breadth, allow_mutating)
             stack: list[_Frame] = [frame]
 
             states_before = len(run.states)
@@ -2521,7 +2519,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
             frame.excursion_depth += 1
         else:
             break
-    frame.order = _order_for(new_node, max_breadth, run, revisit_history, excursion_max_breadth)
+    frame.order = _order_for(new_node, max_breadth, run, revisit_history, excursion_max_breadth, allow_mutating)
     stack: list[_Frame] = [frame]
     states_before = len(run.states) - 1
     flows_before = len(run.flows) - 1
