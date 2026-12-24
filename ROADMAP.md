@@ -12120,3 +12120,7 @@ reached`, although safety would not press them at any depth. A limit named there
 - **What withholds them:** the structure alone (a button of a form that does not say `method=get`). No label
   keyword matches "Send Message" or "Register": with `allow_mutating: true` both are classed safe.
 
+
+### After merging the safety-reason fix (2026-12-24)
+
+baselines checked, no rebase, at merge commit 4df9da4 (crawler 2b2f3717ba96, clean worktree, `projects/` byte-identical after): the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows, 370 s), saucedemo 0/0/0 (21, 115, 782 s), amfit 0/0/0 (28, 86, 565 s; locale check 0 failed, 4 switcher clicks, click_ms 297, 250, 307, 260, no second press). The demo shop was not checked: the demo and Docker were stopped.
