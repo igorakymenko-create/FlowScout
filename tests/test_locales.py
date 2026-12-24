@@ -192,7 +192,8 @@ def test_an_ambiguous_label_fails_the_check_until_a_selector_names_the_one_to_pr
     bad = [s for s in bare.locales["check"]["switcher"] if s["locale"] == "ru"]
     assert bad and all(s["verdict"] == "fail" and "2 elements match 'RU'" in s["detail"] for s in bad)
     fixed = run_site({"ua": "UA", "ru": {"label": "RU", "role": "button", "selector": "nav"}}, site=Ambiguous)
-    assert all(s["verdict"] == "ok" for s in fixed.locales["check"]["switcher"] if s["locale"] == "ru")
+    ru = [s for s in fixed.locales["check"]["switcher"] if s["locale"] == "ru"]
+    assert all(s["verdict"] == "ok" for s in ru), ru          # says why: this failed once under the full suite
 
 
 def test_a_pin_makes_the_crawl_start_in_that_locale_and_says_so():

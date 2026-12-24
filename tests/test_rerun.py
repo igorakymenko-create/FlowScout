@@ -1070,6 +1070,7 @@ def scenario_runner(monkeypatch, urls=None, fail_at=None, browser=None, performs
         step_log.extend(obs(t.action_label) for t in path)
         return type("R", (), {"raw_url": urls.get(len(seen), "https://app.test/x")})()
     monkeypatch.setattr(crawler, "_run_path", fake_run_path)
+    monkeypatch.setattr(actions, "load_and_wait", lambda page, url, config, **kw: page.goto(url, wait_until="load"))
     monkeypatch.setattr(actions, "perform_action", lambda page, meta, creds, **kw: (performs.append(meta) if performs is not None else None))
     return rerun.real_handoff_runner(browser or _Browser()), seen
 

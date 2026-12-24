@@ -41,7 +41,7 @@ from . import locales as locales_module
 from . import urlscrub
 from . import timing
 from .trace_propagation import TraceInjector, new_run_id, step_key
-from .actions import (api_wait_ms_from, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
+from .actions import (api_wait_ms_from, load_and_wait, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
                       _wait_for_render)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
@@ -536,6 +536,16 @@ def _still_at(open_page: "_OpenPage", config: dict, run: RunResult, fp: str) -> 
         return False
 
 
+def _note_load(run: RunResult, loaded: dict) -> None:
+    """Add one page load's wait (actions.note_settle) to the run's summary, apart from the steps."""
+    if not loaded:
+        return                                  # the stable check is off
+    run.settle.setdefault("quiet_ms", loaded["quiet_ms"])
+    run.settle["loads"] = run.settle.get("loads", 0) + 1
+    if loaded.get("unsettled"):
+        run.settle["loads_unsettled"] = run.settle.get("loads_unsettled", 0) + 1
+
+
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict,
               step_log: "list[StepObservation] | None" = None,
               open_page: "_OpenPage | None" = None, watch_step=None,
@@ -711,7 +721,9 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     try:
         try:
             if not in_place:
-                page.goto(config["start_url"], wait_until="load")
+                loaded: dict = {}
+                load_and_wait(page, config["start_url"], config, settle=loaded)
+                _note_load(run, loaded)
         except Exception as exc:
             timing.add(run, "load_ms", "loads", load_began)          # a load that timed out costs the most
             # Found live, not assumed: this specific page.goto() -- unlike
@@ -733,7 +745,6 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             ))
             return None
         if not in_place:
-            page.wait_for_timeout(200)
             timing.add(run, "load_ms", "loads", load_began)
         if mock_clock and mock_clock.get("fast_forward"):
             try:
@@ -3191,7 +3202,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
                     context = guarded_context(browser, config, run_guard_for(run, config), storage_state)
                     page = context.new_page()
                     try:
-                        page.goto(config["start_url"], wait_until="load")
+                        load_and_wait(page, config["start_url"], config)
                         for t in path:
                             perform_action(page, json.loads(t.replay_meta), credentials,
                                             timeout_ms=config.get("limits", {}).get("action_timeout_ms", 8000))

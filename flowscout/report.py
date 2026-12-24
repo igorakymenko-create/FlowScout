@@ -1337,15 +1337,19 @@ def _settle_note(run: RunResult) -> str:
     signature was still changing. Empty when the wait was off. A site where this is not 0 reads its steps
     at the ceiling, slowly, and the parts say which one to relax."""
     st = run.settle
+    loads = ""
+    if st and st.get("loads_unsettled"):
+        loads = (f'<p class="subhead"><b>{st["loads_unsettled"]} of {st["loads"]} page loads</b> ended at the ceiling '
+                 f'with the page still changing or still waiting for a request.</p>')
     if not st or not st.get("steps"):
-        return ""
+        return loads
     unsettled = st.get("unsettled", 0)
     if not unsettled:
         return (f'<p class="subhead">Waited for the page to stop changing after each of {st["steps"]} steps '
-                f'(window {st["quiet_ms"]} ms): every one settled.</p>')
+                f'(window {st["quiet_ms"]} ms): every one settled.</p>') + loads
     parts = ", ".join(f"{_esc(k)} {n}" for k, n in sorted(st.get("parts", {}).items(), key=lambda kv: -kv[1]))
     return (f'<p class="subhead"><b>{unsettled} of {st["steps"]} steps</b> ended at the ceiling with the page still '
-            f'changing (window {st["quiet_ms"]} ms); still changing: {parts}.</p>')
+            f'changing (window {st["quiet_ms"]} ms); still changing: {parts}.</p>') + loads
 
 
 def _unstable_pages_note(run: RunResult) -> str:
