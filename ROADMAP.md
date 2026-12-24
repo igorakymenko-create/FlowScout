@@ -12003,3 +12003,9 @@ Predicted baselines: amfit, saucedemo, the-internet 0 new, 0 changed, 0 missing 
 - It lists what it will write, refuses the whole file on an unknown identity or test id, or on two `yes` rows for one identity, keeps a byte copy of `state.json`, and writes once.
 
 **Question for the reviewer.** A flow identity holds **one** TCMS id (`FlowRecord.tcms_id`), and confirming a second one overwrites the first. Several test cases can rightly belong to one flow. Keep one, or make it a list (a change of the state format)?
+
+### TCMS matching: the reviewer's answers (2026-12-23, no code)
+
+- **TC-04:** the exact draft (`d26`) is the right answer; longer flows that contain it are partial when an exact one exists. The tables stand (Gemini 0.74, English: 5/3/2/0). **TC-05:** "Buy an item" stays right, since no exact flow exists.
+- **Ranking:** an exact flow always comes above a longer one that contains it. A short case confirmed on a longer flow covers only part of that flow: it is shown, and the flow is not counted as fully covered.
+- **State:** a flow holds a **list** of TCMS ids, and one id may be on several flows (TC-07 has two). An old single-id record is read as a list of one. Removing a confirmation must be possible. This replaces the open question above, and the bulk file's refusal of two `yes` rows for one identity goes.
