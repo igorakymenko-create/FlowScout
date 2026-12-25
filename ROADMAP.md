@@ -12464,3 +12464,6 @@ no place at all, which is the DS-05 case. Skipped controls (not clicked, covered
 **Open, for the reviewer:** the shop's "You May Also Like" is an `h3` **inside** `[data-cy=recommendation-list]`, a data
 region, so by the rule it is recorded as the region and its words are lost. A step naming that block cannot be matched
 by its title.
+
+On the final commit (58e7e91) the demo shop was run once more: 0 / 0 / 0, no failed step, `projects/` unchanged,
+`flows.json` 1762 → 1920 KB (+9.0 %), 201 of 844 skipped entries carry `places`. The other three were measured on 1e48bed.
