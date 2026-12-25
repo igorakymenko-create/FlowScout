@@ -52,6 +52,14 @@ PAGES = {
                        '<select name="country"><option value="">Choose</option><option value="ua">Ukraine</option></select>'
                        '<select name="year"><option value="2027">2027</option><option value="2030">2030</option></select>'),
     "/slow-bad": form("await post('/api/slow-bad');"),
+    # buttons and lists outside any form: a click, not a submission
+    "/plain": '<button data-test="send" onclick="fetch(\'/api/ok\', {method: \'POST\', body: \'x\'})">Send</button>',
+    "/plain-elsewhere": '<button data-test="send" onclick="fetch(location.origin.replace(\'127.0.0.1\', '
+                        '\'localhost\') + \'/api/ok\', {method: \'POST\', body: \'x\'}).catch(() => {})">Send</button>',
+    "/plain-beacon": '<button data-test="send" onclick="navigator.sendBeacon(\'/api/ok\', \'x\')">Send</button>',
+    "/plain-nothing": '<button data-test="send">Send</button>',
+    "/plain-list": '<select data-test="send" onchange="fetch(\'/api/ok\', {method: \'POST\', body: \'x\'})">'
+                   '<option value="a">a</option><option value="b">b</option></select>',
     "/cancel": '<form><input name="note"><button type="button" data-test="send">Send</button></form>',
     "/prefilled-bad": form("await post('/api/ok');", '<input type="email" name="email" value="kim.private-at-home">'),
 }
@@ -217,6 +225,40 @@ def test_a_click_that_is_not_a_submission_is_not_judged(browser, url):
     t = Transition(from_fp="x", to_fp=None, action_label="next", action_norm_signature="next", risk=Risk.SAFE,
                    risk_reason="", replay_meta=json.dumps(link))
     assert _run_path(browser, cfg, [t], run, {}).verdict == ""
+
+
+def press(browser, url, path, tag="button", **config):
+    """A click (or a choice) that submits no form, the way the crawl takes it."""
+    from flowscout.crawler import _run_path
+    cfg = _config(url, **config)
+    run = RunResult(project="it", start_url=cfg["start_url"], config=cfg)
+    before = _run_path(browser, cfg, [_nav(url, path)], run, {})
+    meta = {"tag": tag, "dataTest": "send", "text": "Send", "inForm": False, "selectValue": "b"}
+    click = Transition(from_fp=before.fp, to_fp=None, action_label="send", action_norm_signature="send",
+                       risk=Risk.SAFE, risk_reason="", replay_meta=json.dumps(meta))
+    result = _run_path(browser, cfg, [_nav(url, path), click], run, {})
+    assert result is not None, [c.detail for c in run.checkpoints]
+    return result
+
+
+@pytest.mark.parametrize("path, tag", [("/plain", "button"), ("/plain-list", "select")])
+def test_a_click_outside_a_form_whose_request_the_guard_stops_is_blocked(browser, url, path, tag):
+    before = len(_H.received)
+    result = press(browser, url, path, tag, allow_mutating=False)
+    assert (result.verdict, result.verdict_detail) == (
+        "blocked", "stopped by the network guard: POST /api/ok was not sent")
+    assert len(_H.received) == before
+
+
+@pytest.mark.parametrize("path, config", [
+    ("/plain", {}),                                               # sent: nothing is said of a click that went through
+    ("/plain-elsewhere", {"allow_mutating": False}),              # another host: not a request to the app
+    ("/plain-beacon", {"allow_mutating": False}),                 # a beacon is no action of the person's
+    ("/plain-nothing", {"allow_mutating": False}),                # never "no-effect" for a plain click
+])
+def test_nothing_else_is_judged_for_a_click_outside_a_form(browser, url, path, config):
+    result = press(browser, url, path, **config)
+    assert (result.verdict, result.verdict_detail) == ("", "")
 
 
 # --------------------------------------------------------------------------- what the filler types
@@ -409,3 +451,11 @@ def test_telemetry_and_beacons_are_not_the_steps_requests():
     assert watch.effect.requests == 1 and watch.effect.sent == []
     watch.on_failed(Request("http://ads.test/p", kind="ping", failure="net::ERR_BLOCKED_BY_CLIENT"))
     assert watch.effect.blocked == []
+
+
+def test_a_click_that_also_got_a_request_through_is_not_called_blocked():
+    from flowscout.step_effect import Effect, classify
+    stopped = [{"method": "POST", "path": "/api/b", "own": True}]
+    through = [{"method": "POST", "path": "/api/a", "status": 200, "failed": False}]
+    assert classify(Effect(click_only=True, blocked=stopped), [], False)[0] == "blocked"
+    assert classify(Effect(click_only=True, blocked=stopped, sent=through), [], False) == ("", "")
