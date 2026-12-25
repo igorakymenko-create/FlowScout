@@ -452,20 +452,22 @@ def _change_report_html(changes: ChangeReport | None) -> str:
   <p class="subhead">Seen before, not found this time because a limit kept the run from the step that leads
   to them: they proved nothing by absence.</p>
   {rows}"""
+    failed_block = ""
     if failed:
         rows = "".join(_event_row(e, f"A step raised an error, so this flow was not walked: <b>{_esc(e.error)}</b>. "
                                      "Nothing says it changed or is gone; the baseline keeps it as it was.")
                        for e in failed)
-        missing_block += f"""
-  <h3>Failed: {len(failed)}</h3>
+        failed_block = f"""
+  <h3 style="color:var(--sem-destructive)">Failed: {len(failed)} ({s['failed_confirmed']} confirmed test cases)</h3>
   <p class="subhead">The run tried the recorded path and a step of it did not work.</p>
   {rows}"""
 
     return f"""
   <h2>Change detection</h2>
   <p class="subhead">Compared against this project's previous run.</p>
-  {env_html}
+  {env_html}{failed_block}
   <div class="metrics">
+    <div class="metric"><div class="num">{s['failed']}</div><div class="lbl">failed: a step did not work</div></div>
     <div class="metric"><div class="num">{'not checked' if changes.incomplete else s['missing']}</div><div class="lbl">missing since last run</div></div>
     <div class="metric"><div class="num">{'not checked' if changes.incomplete else s['missing_confirmed']}</div><div class="lbl">missing, confirmed test cases</div></div>
     <div class="metric"><div class="num">{s['changed']}</div><div class="lbl">path changed</div></div>

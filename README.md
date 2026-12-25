@@ -359,8 +359,13 @@ With 1, 4, 5 and 6 the scenario stops at that step and the reports are written.
 | 3 | The run did not finish (the browser closed, a stop), or never reached the application |
 | 7 | The run finished, and the short **locale check** failed (see "Locales" below); the crawl itself is fine |
 | 8 | The run's primary locale is not the one the baseline was taken in: **nothing was compared** and the state was not changed |
+| 9 | A flow of the baseline **failed**: its recorded path was tried and a step raised (see "failed" above). `handoff`'s own codes win over it |
 
-3 wins over 8 and 8 over 7. A run with `--no-state` still gives 7.
+`missing`, `changed` and `new` do not change the exit code (0): read them in `change_report.json`. A script that
+counted only `summary.missing` should count `summary.failed` too. With `--no-state` nothing is compared, so there is
+no 9. A control that is gone from its page is never tried, so it reads `missing`, not `failed`.
+
+3 wins over 8, 8 over 9 and 9 over 7. A run with `--no-state` still gives 7.
 
 ## Locales
 

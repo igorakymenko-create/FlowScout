@@ -148,6 +148,7 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
                 tcms_id=prior_rec.tcms_id, summary=prior_rec.last_seen_summary, limit=limit, error=error,
             ))
 
+    events.sort(key=lambda e: (e.kind != "failed", not e.tcms_id if e.kind == "failed" else False))     # failures first
     return ChangeReport(project=run.project, baseline=baseline, environment_mismatch=env_mismatch, events=events,
                         builder_note=None if baseline else _builder_note(prior, project_state_module, now_build),
                         baseline_build_note=None if baseline else _baseline_build_note(prior, now_build),

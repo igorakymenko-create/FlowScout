@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from flowscout import change_detection, project_state, state_rebase, unreached
+from flowscout import change_detection, cli, project_state, state_rebase, unreached
 from flowscout.crawler import crawl
 from flowscout.models import Flow, FlowStatus, Risk, RunResult, StateNode, Transition
 from flowscout.report import render_html
@@ -145,3 +145,47 @@ def test_the_crawler_records_the_step_that_raised():
         server.shutdown()
     assert [(f["label"], len(f["path"])) for f in run.failed_steps] == [('Open "b"', 2)], run.failed_steps
     assert run.failed_steps[0]["state_fp"] in run.states and run.failed_steps[0]["detail"]
+
+
+def run_cli(monkeypatch, tmp_path, run, command="crawl"):
+    """The exit code of `crawl` / `handoff` on a finished `run`, against the baseline in place."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "c.json").write_text('{"project": "p", "start_url": "http://x.test/", "handoff": {"steps": []}}',
+                                     encoding="utf-8")
+    monkeypatch.setattr(cli, "crawl", lambda config: run)
+    monkeypatch.setattr(cli, "run_handoff_scenario", lambda config: run)
+    try:
+        cli.main([command, "--config", "c.json", "--out", str(tmp_path / "out"), "--state-readonly"])
+    except SystemExit as exc:
+        return exc.code
+    return 0
+
+
+def test_a_failed_flow_is_the_first_thing_said_and_the_run_does_not_pass(baseline, tmp_path, monkeypatch, capsys):
+    assert run_cli(monkeypatch, tmp_path, broken_run(failed=[FAILED])) == cli.EXIT_FAILED_FLOWS == 9
+    err = capsys.readouterr().err
+    assert "FAILED: 1 flow(s)" in err and "not found: select #2" in err
+    assert err.index("FAILED: 1 flow(s)") < err.index("change detection:")
+    html = (tmp_path / "out" / "report.html").read_text(encoding="utf-8")
+    section = html[html.index("<h2>Change detection</h2>"):]
+    assert section.index("Failed: 1") < section.index('<div class="metrics">')
+
+
+def test_without_a_failure_the_exit_code_is_as_before(baseline, tmp_path, monkeypatch):
+    assert run_cli(monkeypatch, tmp_path, make_run([flow(1, OPEN, ADD, PICK)])) == 0
+    assert run_cli(monkeypatch, tmp_path, make_run([flow(1, OPEN, ADD)])) == 0          # missing: 0, as it was
+
+
+def test_a_handoff_keeps_its_own_code(baseline, tmp_path, monkeypatch):
+    run = broken_run(failed=[FAILED])
+    run.handoff_stop = "error"
+    assert run_cli(monkeypatch, tmp_path, run, "handoff") == cli.HANDOFF_EXIT["error"]
+
+
+def test_failures_come_first_in_the_report_confirmed_ones_before_others(tmp_path, monkeypatch):
+    monkeypatch.setattr(project_state, "PROJECTS_DIR", tmp_path / "projects")
+    other = step("home", "cart", "Cart")
+    state = project_state.record_run(make_run([flow(1, other), flow(2, OPEN, ADD, PICK)]), "base")
+    assert len(state.flows) == 2
+    run = broken_run(failed=[FAILED])                              # "Cart" is missing, the other failed
+    assert [e.kind for e in change_detection.detect_changes(run).events if e.kind != "new"] == ["failed", "missing"]

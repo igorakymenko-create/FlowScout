@@ -12317,6 +12317,12 @@ hash moves. A run saved before this has no `failed_steps`: its failed last steps
 
 Mutation check: 12 changes of the new branches, all fail the tests.
 
+Made louder than `missing` (reviewer): first in the console with each flow named, first in the change report, and exit
+code **9**. Before this, `crawl` exited 0 for `missing`, `changed`, `new` and `failed` alike, and it still does for the
+first three: a control that vanished from its page passes a CI job that reads only the exit code. `failed` is not
+in `summary.missing`, so a script that counted only that must count `summary.failed` too. On a flaky page (the demo
+shop) 9 can come from one bad replay until the wait rule is built.
+
 ## Demo shop's failed replay step: reproduced (2026-12-25, not fixed)
 
 With the product answer delayed 2 s by a proxy, the crawler's `perform_action` run as a replayed step read the page at
@@ -12325,3 +12331,11 @@ replayed step gets no request recorder and waits for a quiet DOM alone; the two 
 for neither. The third early read after the start page and `paths`. Proposed rule, not built: every load and step waits
 for the requests it started and for a quiet DOM, under `limits.api_wait_ms`; recording stays on the final step. Until
 it is built, **a crawl of the demo shop can fail one step per run**; it now reads `failed`.
+
+**Two tests failed in the hook on the commit above (2378 passed), and were looked into.**
+`test_a_registration_failing_inside_perform_action...` relied on an earlier test of its file to have opened a page;
+under the parallel run it can be alone on a worker, on `about:blank`. It failed every time when run alone; its fixture
+now opens the page. `test_a_plain_handoff_exits_with...[/nothing-5]`: the load of the test's own local server raised
+`net::ERR_NO_BUFFER_SPACE` (Windows had no socket buffer to give), so the scenario errored before the code under test.
+What used the sockets up at that moment is **not established** (279 connections in TIME_WAIT afterwards, of 16384
+ports); if it repeats, it needs its own look.
