@@ -12224,3 +12224,29 @@ first; both sets were already tuned on. amfit: status 8 of 9, first unwalked ste
 10 statuses. The rule (more than 1 wrong in 5) drops the reason: what ships, if anything, is the status and the step
 where the walk stopped. New cases are the real check. To build it the crawler would have to record, per state, the
 visible input, textarea and select elements: label, type, form, no values.
+
+## Verification of the merge of tcms-salvage (2026-12-25)
+
+baselines checked, no rebase, at merge commit 071ac9c (crawler 8509e5cc1d1a, clean worktree, `--state-readonly`,
+`projects/` byte-identical after): the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows, 321 s), saucedemo
+0/0/0 (21, 115, 798 s), amfit 0/0/0 (28, 86, 573 s; locale check 4 switcher clicks, click_ms 344, 291, 322, 276, no
+second press), demo shop (`otel-demo-shop-regions`, "Place Order" accepted) 0/0/0 (12, 52, 274 s) with 1 not reached.
+The amfit config and `.env.local` were copied unread into the worktree and deleted.
+
+**Demo shop: one replay step failed, and it is not explained.**
+- Run 1: `Select "6" in "dropdown"` after `Open "Eclipsmart..."`: "not found: select #2 of the page: 1 selects on
+  replay, 2 at discovery". The replay chose the quantity before the quantity list was on the page. That baseline flow
+  was reported "not reached (max_depth)".
+- Run 2 (a repeat): the same fault on the flow with "Add To Cart" before the choice; 1 changed (the identity is now
+  shown by another path to it), 0 not reached.
+- Run 3 (control, code `f51978b`, the last one the shop was verified with, same running demo): no failed step, 52
+  flows. Its change counts are void: at that commit the config still named the old project, so it was compared with
+  the old 2-flow baseline. It wrote nothing.
+- The 11 saved shop runs with the same 52-flow walk (23-24 December) have no failed step; the same message appears once
+  in each of two older runs. The code change since `f51978b` around a choice adds request listening and no wait. One
+  clean control run does not separate the code from the demo: **cause not established**. No baseline rebase.
+
+**Found, not fixed: a failed step can be reported as "not reached by a limit".** `unreached.py` does not count a step
+that was tried and failed as taken (it led nowhere), then looks for a withheld record of the same control on the same
+page address, and there was one, left at `max_depth` in another state. The flow should read as failed or missing. Older
+than this merge; crawler side, so not changed here.
