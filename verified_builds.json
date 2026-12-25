@@ -408,6 +408,43 @@
      "flows": 52
     }
    }
-  }
- ]
+  },
+    {
+      "crawl_hash": "5d21b9f52196c526b2614929384e176e524949c24891e91cbe6ba8efbaecad99",
+      "commit": "95e3ef0",
+      "date": "2026-12-25",
+      "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
+      "site_health": "all four exit 0, usual counts, no failed step; the-internet names GET /slow_external; amfit locale check 17 pages, 4 switcher clicks, one click_ms each (303, 267, 322, 283), so no second press; demo shop order accepted (/api/checkout 200). Run times 392, 801, 573, 266 s; the-internet slower than the 325 predicted, spread over loads and steps, cause not established.",
+      "projects": {
+        "the-internet": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 76,
+          "flows": 92
+        },
+        "saucedemo": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 21,
+          "flows": 115
+        },
+        "amfit": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 28,
+          "flows": 86
+        },
+        "otel-demo-shop-regions": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 12,
+          "flows": 52
+        }
+      }
+    }
+  ]
 }

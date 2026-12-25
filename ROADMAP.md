@@ -12408,3 +12408,11 @@ Nothing was tuned afterwards.
 - Idea, design later: `no_click_regions` cost coverage (2 of 7 cases are about the ad and the recommendations). Press
   one item per such region, with an identity that names the region and not the random item, so runs still repeat.
 - Idea, design later: values named in the test cases ("CAD", "5") are tried first when a choice group is sampled.
+
+## Post-merge: baselines checked, no rebase, at merge commit 95e3ef0 (PR #60 failed-step, PR #61 wait-rule; 2026-12-25)
+
+One round for both, predictions written first. the-internet 76/92, saucedemo 21/115, amfit 28/86, demo shop 12/52:
+0 new / 0 changed / 0 missing and no failed step, as predicted; `projects/` byte-identical; the demo's order was
+accepted; amfit locale check with one `click_ms` each (303, 267, 322, 283). Missed: the-internet took 392 s, predicted
+about 325. Page loads (157 → 183 s) and steps (160 → 201 s) were both slower than on the wait-rule run, with the same
+number of each; a slow public site is likely, **not established**.
