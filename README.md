@@ -615,6 +615,12 @@ requests it started (XHR and fetch to `allowed_domains`) are answered and the pa
 telemetry are not waited for. A request still unanswered when the ceiling is reached is not waited for again in that
 run (by method and path template), and the console and the report name it.
 
+**Fields and places.** `flows.json` also records, for each state, the visible form fields (`fields`: type, label,
+required, form; never a value, no hidden inputs, none inside a `data_regions` block) and, for each control and each
+pressed step, where it sits (`places` / `place`: landmark, nearest heading, configured regions). They describe the page
+and change no identity. A draft of a form that was never filled names its fields. In a run made before this they are
+`null`, which means "not recorded".
+
 ## Regions of a page that hold data
 
 A feed, other visitors' records, a block the site picks at random: such controls

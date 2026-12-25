@@ -12416,3 +12416,28 @@ One round for both, predictions written first. the-internet 76/92, saucedemo 21/
 accepted; amfit locale check with one `click_ms` each (303, 267, 322, 283). Missed: the-internet took 392 s, predicted
 about 325. Page loads (157 → 183 s) and steps (160 → 201 s) were both slower than on the wait-rule run, with the same
 number of each; a slow public site is likely, **not established**.
+
+## Step mapping, build 1: visible fields and the place of a control (2026-12-25)
+
+Both product designs approved with changes; order: step mapping 1-3, then load profiles. This step records only; nothing
+reads it for a decision.
+
+- `states[fp].fields`: visible inputs, textareas and selects as first seen: tag, type, label, `labelled_by`, required,
+  form. No values, no hidden inputs, nothing inside a data region; a label that mirrors the current value is passed over.
+  At most 50, the rest counted. A draft of a never-filled form now names its fields.
+- Place: the landmark, the nearest heading above inside it, the operator's regions. On each listed control (`places`:
+  controls with one signature are one candidate, so it keeps every place) and on the pressed step (`place`, read from
+  the element pressed). A heading inside a data region is recorded as the region.
+- Heading rule: a previous sibling that is a heading, or a block holding exactly one; never a previous card of the same
+  shape, never another section.
+- Old runs: `null`, which reads "not recorded".
+
+Predicted before any run on a site: 0 new / 0 changed / 0 missing on all four projects (nothing enters an identity);
+`flows.json` 5-15 % larger. The crawl hash moves.
+
+Mutation check: 12 breakages of the new branches. One survived at first (the type filter for hidden and button inputs:
+hidden ones also fail the visibility test, and the test page had no `input type=submit`); the page has one now and all
+12 fail the tests.
+
+The first commit attempt was refused by the hook: 1 failed, 2391 passed. A stand-in for a path result in
+`test_trace_propagation_integration.py` had no `place`. The stand-in is completed; the code reads the field directly.

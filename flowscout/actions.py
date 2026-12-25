@@ -143,6 +143,77 @@ SEEN_FN_JS = r"""
     }
 """
 
+# Where an element sits, in the page's own words: the landmark around it, the nearest heading above it inside that
+# landmark, and the operator's regions it is in. One source for discovery (every listed control) and for the press
+# itself (the element actually pressed). A description only: nothing in a signature, fingerprint or identity reads it.
+_PLACE_FN_JS = r"""
+    const PLACE_HEADINGS = 'h1, h2, h3, h4, h5, h6, [role=heading]';
+    const PLACE_LANDMARKS = {HEADER: 'header', NAV: 'nav', MAIN: 'main', ASIDE: 'aside', FOOTER: 'footer'};
+    const PLACE_ROLES = {banner: 'header', navigation: 'nav', main: 'main', complementary: 'aside',
+                         contentinfo: 'footer', search: 'search'};
+    const placeUp = n => n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+    const placeText = s => ((s || '').split(/\n+/).map(x => x.replace(/\s+/g, ' ').trim()).find(x => x) || '').slice(0, 80);
+    const placeShown = n => n.getClientRects().length > 0 && getComputedStyle(n).visibility !== 'hidden';
+    function placeRegionOf(n, list) {
+        for (let e = n; e; e = placeUp(e)) {
+            const hit = list.find(s => s && e.matches(s));
+            if (hit) return hit;
+        }
+        return null;
+    }
+    function placeLandmark(n) {
+        const role = (n.getAttribute('role') || '').trim().split(/\s+/)[0];
+        const by = (n.getAttribute('aria-labelledby') || '').split(/\s+/).map(i => i && document.getElementById(i))
+            .find(x => x);
+        const name = placeText(n.getAttribute('aria-label') || (by ? by.textContent : ''));
+        const kind = PLACE_ROLES[role] || PLACE_LANDMARKS[n.tagName]
+            || ((role === 'region' || n.tagName === 'SECTION' || n.tagName === 'FORM') && name ? 'region' : '');
+        return kind ? {kind, name} : null;
+    }
+    // The heading a sibling stands for: itself, or the only heading of a block that is not one more of the same
+    // (a previous card's title is that card's, not the next one's) and not a section of its own.
+    function placeHeadingOf(sib, like) {
+        if (sib.matches(PLACE_HEADINGS)) return placeShown(sib) ? sib : null;
+        if (sib.tagName === like.tagName && sib.className === like.className) return null;
+        if (placeLandmark(sib) || sib.tagName === 'SECTION' || sib.tagName === 'ARTICLE') return null;
+        const inside = Array.from(sib.querySelectorAll(PLACE_HEADINGS)).filter(placeShown);
+        return inside.length === 1 ? inside[0] : null;
+    }
+    function placeOf(el, dataSel, noClickSel) {
+        const out = {};
+        const regions = [...new Set([...dataSel, ...noClickSel].filter(s => s && el.closest(s)))];
+        if (regions.length) out.region = regions;
+        let heading = null;
+        for (let n = el; n && n !== document.body && n !== document.documentElement; n = placeUp(n)) {
+            const mark = n !== el && placeLandmark(n);
+            if (!heading) {
+                for (let s = n.previousElementSibling; s && !heading; s = s.previousElementSibling) {
+                    heading = placeHeadingOf(s, n);
+                }
+            }
+            if (mark) {
+                const hidden = mark.name && placeRegionOf(n, dataSel);
+                out.landmark = mark.name && !hidden ? mark.kind + ': ' + mark.name : mark.kind;
+                break;                       // a heading outside the element's landmark names something else
+            }
+        }
+        if (heading) {
+            const data = placeRegionOf(heading, dataSel);
+            if (data) out.heading_region = data;          // the region, never its changing content
+            else if (placeText(heading.innerText)) out.heading = placeText(heading.innerText);
+        }
+        return out;
+    }
+"""
+
+_PLACE_ONE_JS = r"""
+(el, regions) => {
+    /*__PLACE__*/
+    const valid = list => (list || []).filter(s => { try { document.querySelector(s); return true; } catch (e) { return false; } });
+    return placeOf(el, valid(regions.data), valid(regions.noClick));
+}
+""".replace("/*__PLACE__*/", _PLACE_FN_JS)
+
 _DISCOVER_JS = r"""
 (regions) => {
     // The operator's own regions (config: data_regions / no_click_regions, see regions.py): an element inside one
@@ -154,8 +225,9 @@ _DISCOVER_JS = r"""
     const dataSel = validSelectors((regions || {}).data), noClickSel = validSelectors((regions || {}).noClick);
     // locales.py: the CSS selector of each locale's switcher ('' = none); an element inside one carries its index.
     const switchSel = validSelectors((regions || {}).switch);
+    /*__PLACE__*/
     function regionFlags(n) {
-        const out = {};
+        const out = {place: placeOf(n, dataSel.filter(s => s), noClickSel.filter(s => s))};
         const inside = list => list.map((s, i) => (s && n.closest(s)) ? i : -1).filter(i => i >= 0);
         const d = inside(dataSel), c = inside(noClickSel), w = inside(switchSel);
         if (d.length) out.dataRegion = d;
@@ -977,8 +1049,63 @@ _DISCOVER_JS = r"""
         }
     }
 
+    // The visible fields a user could fill (never hidden or button-like inputs, never a value). The label never
+    // comes from what the field holds now.
+    const fieldForms = [];
+    function fieldLabel(el) {
+        const plain = node => { const c = node.cloneNode(true);
+            c.querySelectorAll('input, select, textarea, option, [contenteditable]').forEach(x => x.remove());
+            return spaced(c.textContent); };
+        const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map(i => i && document.getElementById(i))
+            .filter(x => x).map(plain).join(' ');
+        const now = [];
+        if (!['checkbox', 'radio'].includes(el.type)) {
+            now.push(el.value);
+            if (el.tagName === 'SELECT') now.push(...Array.from(el.selectedOptions).map(o => o.textContent));
+        }
+        const values = now.map(v => spaced(v).toLowerCase()).filter(v => v);
+        const mirrors = text => { const t = text.toLowerCase(), words = t.split(/[^\p{L}\p{N}]+/u);
+            return values.some(v => words.includes(v) || (v.length >= 3 && t.includes(v))); };
+        const tries = [['label', Array.from(el.labels || []).map(plain).join(' ')],
+                       ['aria-label', el.getAttribute('aria-label') || by],
+                       ['placeholder', el.getAttribute('placeholder')], ['name', el.getAttribute('name')]];
+        for (const [from, raw] of tries) {
+            const text = spaced(raw).slice(0, 80);
+            if (text && !mirrors(text)) return {label: text, labelled_by: from};
+        }
+        return {label: '', labelled_by: ''};
+    }
+    function fieldForm(el) {
+        const real = el.closest('form');
+        if (real && !isPageChrome(real)) return real;
+        for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
+            if (isPageChrome(n)) return null;
+            if (n.querySelector('button, input[type=submit], input[type=button], [role=button]')) return n;
+        }
+        return null;
+    }
+    const fields = [];
+    for (const el of queryAllDeep(document, 'input, textarea, select')) {
+        const tag = el.tagName.toLowerCase(), type = tag === 'input' ? (el.type || 'text') : tag;
+        if (['hidden', 'submit', 'button', 'image', 'reset'].includes(type)) continue;
+        const r = el.getBoundingClientRect(), style = getComputedStyle(el);
+        if (r.width <= 0 || r.height <= 0 || style.visibility === 'hidden' || style.display === 'none' || el.disabled) continue;
+        if (isFixedPositioned(el) && !(r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw)) continue;
+        if (dataSel.some(s => s && el.closest(s))) continue;          // a field inside a data region is data
+        const out = {tag, type, ...fieldLabel(el), required: !!(el.required || el.getAttribute('aria-required') === 'true')};
+        const box = fieldForm(el);
+        if (box) {
+            if (!fieldForms.includes(box)) fieldForms.push(box);
+            out.form = fieldForms.indexOf(box) + 1;
+            const real = box.tagName === 'FORM';
+            out.form_kind = !real ? 'loose' : (box.getAttribute('method') || '').toLowerCase() === 'get' ? 'get' : 'post';
+            if (real) out.form_target = formTargetOf(el);
+        }
+        fields.push(out);
+    }
+
     return {
-        candidates, pool, legacyUnclassified, selects, radios, checkboxes, roleControls,
+        candidates, pool, legacyUnclassified, selects, radios, checkboxes, roleControls, fields,
         validationSignals, captchaSignals: Array.from(captchaSignals),
         regionStats: {data: dataSel.map(regionStat), noClick: noClickSel.map(regionStat)},
     };
@@ -986,6 +1113,7 @@ _DISCOVER_JS = r"""
 """
 _DISCOVER_JS = _DISCOVER_JS.replace("/*__CLOSEST_FORM_LIKE__*/", _CLOSEST_FORM_LIKE_FN_JS)
 _DISCOVER_JS = _DISCOVER_JS.replace("/*__SEEN__*/", SEEN_FN_JS)
+_DISCOVER_JS = _DISCOVER_JS.replace("/*__PLACE__*/", _PLACE_FN_JS)
 
 
 # Ordered so a more specific pattern (hamburger) wins over a broader one
@@ -1202,6 +1330,16 @@ def _detect_choice_groups(page, indices: list[int]) -> set[int]:
         indices,
     )
     return set(kept)
+
+
+class _Seen(set):
+    """The signatures already built, remembering the one last asked about: the caller of _build_candidate learns
+    which candidate a duplicate element belongs to."""
+    asked = None
+
+    def __contains__(self, signature) -> bool:
+        self.asked = signature
+        return super().__contains__(signature)
 
 
 def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: list[str],
@@ -1502,7 +1640,8 @@ ALERT_APPEAR_MS = 1500
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                          exclude_patterns: list[str] | None = None,
                          excursion_domains: list[str] | None = None, block_forms: bool = False, form_allowed=None,
-                         regions=None, locales=None) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
+                         regions=None, locales=None, fields: list | None = None
+                         ) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
     """Returns (candidates, occluded, unclassified, disabled, validation_signals,
     captcha_signals). `excursion_domains` is passed straight through to
     every classify() call -- see its own docstring for what it does.
@@ -1589,6 +1728,8 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
         frame_url = "" if is_main else frame.url
         if regions is not None:
             regions.note_matches(payload.get("regionStats"))
+        if fields is not None:
+            fields.extend(payload.get("fields", []))
         for key in ("candidates", "selects", "radios", "checkboxes", "roleControls"):
             for el in payload.get(key, []):
                 if frame_url:
@@ -1634,10 +1775,19 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
 
     candidates: list[ElementCandidate] = []
     occluded: list[dict] = []
-    seen: set = set()
+    seen = _Seen()
+    places: dict = {}                 # signature -> every place an element of that signature was found at
     for el, via, is_choice in formal + promoted:
+        place = el.pop("place", None)             # out of the element's description: it goes into its selector
+        seen.asked = None
         cand, occ = _build_candidate(el, via, current_domain, allowed_domains, exclude_patterns, seen,
                                       is_choice=is_choice, excursion_domains=excursion_domains)
+        if place is not None and seen.asked is not None:
+            at = places.setdefault(seen.asked, [])
+            if place not in at:
+                at.append(place)
+            if cand is not None:
+                cand.places = at
         if regions is not None and (cand is not None or occ is not None):
             regions.note_control(el)
         if el.get("dataRegion"):
@@ -2374,6 +2524,7 @@ class ActionOutcome(NamedTuple):
     located: dict | None = None     # how the element was found when only its text could find it (locate)
     focused_first: bool = False     # it was out of reach of scrolling and got focus before the click
     click_ms: int | None = None     # click (or selection, or direct navigation) until the page stopped changing
+    place: dict | None = None           # where the pressed element sits (_PLACE_FN_JS); None: not read
 
 
 def _noop():
@@ -2696,6 +2847,18 @@ def load_and_wait(page, url: str, config: dict, settle: dict | None = None, run=
         remove()
 
 
+def _place_of_pressed(loc, waits: "Waits | None", timeout_ms: int) -> dict | None:
+    """The place of the element about to be pressed; None when it cannot be read (not recorded, never "no place")."""
+    config = waits.config if waits is not None else {}
+    regions = {"data": config.get("data_regions") or [], "noClick": config.get("no_click_regions") or []}
+    try:
+        if not loc.count():                  # not there: the press says so itself, without a second wait
+            return None
+        return loc.evaluate(_PLACE_ONE_JS, regions, timeout=min(2000, timeout_ms))
+    except PlaywrightError:
+        return None
+
+
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
                    api_recorder=None, trace_injector=None, api_wait_ms: int = DEFAULT_API_WAIT_MS,
                    stable_quiet_ms: int = 0, settle: dict | None = None,
@@ -2776,6 +2939,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
                              page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id,
                              click_ms=click_ms)
     loc, located = locate(page, el_meta, timeout_ms)
+    place = _place_of_pressed(loc, waits, timeout_ms)       # before the press: the element may be gone after it
     # Bounded occlusion recheck (Aug 2026), same grace period for both
     # branches below -- see _wait_until_unoccluded's own docstring for
     # why this exists and why it's capped well under timeout_ms.
@@ -2825,7 +2989,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         trace_ids, trace_note, own_trace_id = _trace_fields(trace_injector)
         return ActionOutcome(None, {}, holder["status"], "; ".join(dlg_holder["messages"]),
                              page_holder["url"], api_calls, api_truncated, trace_ids, trace_note, own_trace_id,
-                             effect=watch.effect if watch is not None else None, click_ms=click_ms)
+                             effect=watch.effect if watch is not None else None, click_ms=click_ms, place=place)
     validation_before = None
     if watch is not None and el_meta.get("inForm"):      # what the page already complained of, before any typing
         try:
@@ -2890,7 +3054,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     return ActionOutcome(fill_summary, choice_state, holder["status"],
                          "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note,
                          own_trace_id, kept or None, effect, validation_before, located,
-                         focused_first, click_ms)
+                         focused_first, click_ms, place)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {
