@@ -102,6 +102,55 @@ def steps_of(rec) -> tuple[list[str], bool]:
     return ([s for s in summary.split(" > ") if s], len(summary) < SUMMARY_CUT)
 
 
+def _failures(run) -> list[tuple[list[str], str, str]]:
+    """(path up to the step that raised, the state it was tried on, what it said) of every failed step of the run. A run
+    saved before `failed_steps` has only its flows, where the error sits on the last step."""
+    recorded = [(f["path"], f["state_fp"], f.get("detail", "")) for f in getattr(run, "failed_steps", ())]
+    if recorded:
+        return recorded
+    return [([s.action_label for s in flow.transitions[:i + 1]], t.from_fp, t.detail or "")
+            for flow in run.flows for i, t in enumerate(flow.transitions) if getattr(t, "outcome", "") == "error"]
+
+
+def failed_step(rec, run) -> str:
+    """"<step>: <error>" when `run` tried the path of the baseline flow `rec` and a step of it raised, "" otherwise.
+    Such a flow was not shown to be gone, changed or out of a limit's reach: it was not walked. "" as well when
+    another flow of this run walked the whole recorded path without an error."""
+    steps, whole = steps_of(rec)
+    failures = _failures(run)
+    if not steps or not failures:
+        return ""
+    if whole and any([t.action_label for t in f.transitions[:len(steps)]] == steps
+                     and all(t.outcome != "error" for t in f.transitions[:len(steps)]) for f in run.flows):
+        return ""
+
+    def said(label, detail):
+        return f"{label}: {(detail.splitlines() or [''])[0][:200]}"
+
+    for path, _fp, detail in failures:             # this very path
+        if path == steps[:len(path)]:
+            return said(path[-1], detail)
+    page_of = {fp: st.url_pattern for fp, st in run.states.items()}
+    taken: dict = defaultdict(set)
+    pages: set = set()
+    for flow in run.flows:
+        for i, t in enumerate(flow.transitions):
+            if t.from_fp in page_of:
+                if i == 0:
+                    pages.add(page_of[t.from_fp])
+                if t.to_fp in page_of:
+                    taken[(page_of[t.from_fp], t.action_label)].add(page_of[t.to_fp])
+    for label in steps:                            # else: the first step the run never got past, tried there and failed
+        led_to = {to for page in pages for to in taken.get((page, label), ())}
+        if not led_to:
+            for path, fp, detail in failures:
+                if path[-1] == label and page_of.get(fp) in pages:
+                    return said(label, detail)
+            return ""
+        pages = led_to
+    return ""
+
+
 def limit_that_withheld(rec, run) -> str:
     """The limit that kept `run` from walking the baseline flow `rec`, "" when no recorded limit explains it."""
     steps, whole = steps_of(rec)

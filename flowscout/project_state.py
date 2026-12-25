@@ -26,6 +26,7 @@ from typing import Optional
 
 from . import build_info, urlscrub
 from .identity import content_hash, flow_identity, mutating_signature_set
+from .unreached import failed_step
 from .models import RunResult
 
 PROJECTS_DIR = Path("projects")
@@ -288,6 +289,9 @@ def record_run(run: RunResult, run_id: str) -> ProjectState:
     state.scope = scope_of(run.config)
     state.locale = locale_of_run(run)
     for o in representatives(observations(run)):
+        old = state.flows.get(o.identity)
+        if old is not None and old.last_seen_content_hash != o.content_hash and failed_step(old, run):
+            continue                      # the recorded path raised this time: what stands in for it is not recorded
         orphan = state.orphans.pop(o.identity, None)
         if orphan is not None and o.identity not in state.flows:
             # The same identity is back: an exact match, not a guess. It returns with its confirmation.

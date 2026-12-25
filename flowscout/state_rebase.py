@@ -95,8 +95,8 @@ class RebasePlan:
         if self.unreached:
             kept_links = sum(1 for r, _ in self.unreached if r.tcms_id)
             lines.append(f"  kept, not reached in this run: {len(self.unreached)} identities ({kept_links} with a TCMS "
-                         "link), left as they were: a limit kept the run from them, so they are not dropped, and "
-                         "they will read as not reached, not missing")
+                         "link), left as they were: a limit kept the run from them or a step raised an error, so they are "
+                         "not dropped")
             for r, limit in self.unreached[:EXAMPLES]:
                 lines.append(f"      {r.identity}  [{limit}]  {r.last_seen_summary or '(no summary)'}")
             if len(self.unreached) > EXAMPLES:
@@ -162,6 +162,11 @@ def make_plan(state: ProjectState, run, run_dir: str, *, state_exists: bool = Tr
         return plan
 
     new_by_id = {o.identity: o for o in observations}
+    stand_ins = sum(1 for i, rec in state.flows.items() if i in new_by_id
+                    and rec.last_seen_content_hash != new_by_id[i].content_hash and unreached.failed_step(rec, run))
+    if stand_ins:
+        plan.notes.append(f"{stand_ins} flow(s): the recorded path raised an error in this run and another path stands "
+                          "in for it; applying records that other path")
     for identity, rec in state.flows.items():
         if identity in new_by_id:
             plan.kept.append(rec)
@@ -171,6 +176,8 @@ def make_plan(state: ProjectState, run, run_dir: str, *, state_exists: bool = Tr
                 plan.orphaned.append(OrphanPlan(rec, candidates_for(rec, observations, tcms_matches or {})))
             else:
                 plan.dropped_locale.append((rec, why))
+        elif unreached.failed_step(rec, run):
+            plan.unreached.append((rec, "a step failed"))
         elif unreached.why_not_reached(rec, run):
             plan.unreached.append((rec, unreached.why_not_reached(rec, run)))
         elif _decided(rec):
