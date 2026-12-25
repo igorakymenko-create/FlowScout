@@ -41,7 +41,7 @@ from . import locales as locales_module
 from . import urlscrub
 from . import timing
 from .trace_propagation import TraceInjector, new_run_id, step_key
-from .actions import (api_wait_ms_from, load_and_wait, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
+from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
                       _wait_for_render)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
@@ -722,7 +722,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         try:
             if not in_place:
                 loaded: dict = {}
-                load_and_wait(page, config["start_url"], config, settle=loaded)
+                load_and_wait(page, config["start_url"], config, settle=loaded, run=run)
                 _note_load(run, loaded)
         except Exception as exc:
             timing.add(run, "load_ms", "loads", load_began)          # a load that timed out costs the most
@@ -802,7 +802,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
                                              api_recorder=recorder, trace_injector=injector,
                                              stable_quiet_ms=stable_quiet_ms, settle=run.settle if stable_quiet_ms else None,
-                                             watch=SubmitWatch(config) if observe else None)
+                                             watch=SubmitWatch(config) if observe else None, waits=Waits(config, run))
                 except Exception:
                     timing.step(run, t, el_meta, step_began, None, failed=True)
                     raise
@@ -3205,10 +3205,11 @@ def run_handoff_scenario(config: dict) -> RunResult:
                     context = guarded_context(browser, config, run_guard_for(run, config), storage_state)
                     page = context.new_page()
                     try:
-                        load_and_wait(page, config["start_url"], config)
+                        load_and_wait(page, config["start_url"], config, run=run)
                         for t in path:
                             perform_action(page, json.loads(t.replay_meta), credentials,
-                                            timeout_ms=config.get("limits", {}).get("action_timeout_ms", 8000))
+                                            timeout_ms=config.get("limits", {}).get("action_timeout_ms", 8000),
+                                            waits=Waits(config, run))
                         captured_sessions[session_name] = context.storage_state()
                     except Exception as exc:
                         run.checkpoints.append(Checkpoint(

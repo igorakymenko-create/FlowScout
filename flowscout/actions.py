@@ -2631,6 +2631,8 @@ def _wait_for_api_calls(page, recorder, max_wait_ms: int = DEFAULT_API_WAIT_MS, 
             page.wait_for_timeout(poll_ms)
         except Exception:
             return
+    if recorder is not None and max_wait_ms and time.monotonic() >= deadline:
+        recorder.give_up(max_wait_ms / 2000)          # half the ceiling: it was there for most of the wait
     if stable_ms:
         if stable_now:
             note_settle(settle, stable_ms, None)
@@ -2654,17 +2656,34 @@ def _api_fields(recorder, injector=None) -> tuple[list | None, bool]:
     return recorder.result(injector.by_request.get if injector is not None else None)
 
 
-def load_and_wait(page, url: str, config: dict, settle: dict | None = None) -> None:
+class Waits:
+    """The one wait rule of a run: every load and every step, replayed or final, waits for the requests it started
+    (XHR/fetch to the allowed domains) and for the page to stop changing. A replayed step records nothing, and still
+    needs a recorder to know what is pending."""
+
+    def __init__(self, config: dict, run=None):
+        self.config, self.run = config, run
+        self.api_wait_ms, self.stable_ms = api_wait_ms_from(config), stable_quiet_ms_from(config)
+
+    @property
+    def unwaited(self) -> list | None:
+        return None if self.run is None else self.run.unwaited
+
+    def recorder(self) -> ApiCallRecorder:
+        return ApiCallRecorder(self.config.get("allowed_domains", []), self.config.get("graphql_paths"),
+                               telemetry_paths=self.config.get("telemetry_paths"),
+                               ignored_content_types=self.config.get("api_ignore_content_types"),
+                               ignored_extensions=self.config.get("api_ignore_extensions"), unwaited=self.unwaited)
+
+
+def load_and_wait(page, url: str, config: dict, settle: dict | None = None, run=None) -> None:
     """Open `url` and wait as after a click: for the requests the load started and for the page to stop changing, under
     the same `limits.stable_quiet_ms` and `limits.api_wait_ms`. `load` does not wait for fetch/XHR: without this a page
     is read, or clicked, before what it asks for has arrived (ROADMAP step 3b). The recorder is attached before the
     navigation, only to know what is pending; its result is not kept. `settle`: a dict of the run's own for page loads
     (note_settle), apart from the steps."""
-    api_wait_ms, stable_ms = api_wait_ms_from(config), stable_quiet_ms_from(config)
-    recorder = ApiCallRecorder(config.get("allowed_domains", []), config.get("graphql_paths"),
-                               telemetry_paths=config.get("telemetry_paths"),
-                               ignored_content_types=config.get("api_ignore_content_types"),
-                               ignored_extensions=config.get("api_ignore_extensions"))
+    waits = Waits(config, run)
+    api_wait_ms, stable_ms, recorder = waits.api_wait_ms, waits.stable_ms, waits.recorder()
     remove = _capture_api_calls(page, recorder)
     try:
         page.goto(url, wait_until="load")
@@ -2680,7 +2699,7 @@ def load_and_wait(page, url: str, config: dict, settle: dict | None = None) -> N
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
                    api_recorder=None, trace_injector=None, api_wait_ms: int = DEFAULT_API_WAIT_MS,
                    stable_quiet_ms: int = 0, settle: dict | None = None,
-                   watch: SubmitWatch | None = None) -> ActionOutcome:
+                   watch: SubmitWatch | None = None, waits: Waits | None = None) -> ActionOutcome:
     """Returns an ActionOutcome(fill_summary, choice_state,
     response_status, dialog_message, opened_new_page, api_calls,
     api_calls_truncated). `api_recorder` (api_calls.ApiCallRecorder or
@@ -2714,6 +2733,14 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     limits.get("action_timeout_ms", 8000), so a config can raise it for
     a known-slow site without patching code; 8000 stays the default,
     identical to every crawl run before this existed."""
+    # `waits` (every walk of a site passes it) makes the step wait by the run's one rule, whether or not it records.
+    waiting = api_recorder
+    if waits is not None:
+        api_wait_ms, stable_quiet_ms = waits.api_wait_ms, waits.stable_ms
+        if waiting is None:
+            waiting = waits.recorder()
+        else:
+            waiting.unwaited = waits.unwaited
     # tag == "direct-nav" (Sep 2026): a synthetic pseudo-candidate built
     # by crawler.py from a config's seed_urls/sitemap_url, not something
     # discovered on any page -- there's no DOM element to locate at all,
@@ -2728,12 +2755,12 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         page_holder, page_remove = _capture_new_page(page)
         api_remove = trace_remove = _noop
         try:
-            api_remove = _capture_api_calls(page, api_recorder)
+            api_remove = _capture_api_calls(page, waiting)
             trace_remove = _capture_trace_context(page, trace_injector)
             clicked_at = time.monotonic()
             page.goto(el_meta["href"], wait_until="load", timeout=timeout_ms)
             _settle(page)
-            _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
+            _wait_for_api_calls(page, waiting, max_wait_ms=api_wait_ms,
                                 also_pending=getattr(trace_remove, "pending", None),
                                 stable_ms=stable_quiet_ms, settle=settle)
             click_ms = int((time.monotonic() - clicked_at) * 1000)
@@ -2770,7 +2797,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         if api_recorder is not None:
             api_recorder.choice = el_meta.get("selectValue")     # compared with each request's query values, never stored
         try:
-            api_remove = _capture_api_calls(page, api_recorder)
+            api_remove = _capture_api_calls(page, waiting)
             trace_remove = _capture_trace_context(page, trace_injector)
             if watch is not None:
                 watch.listen(page)
@@ -2782,7 +2809,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             except Exception:
                 pass
             _settle(page)
-            _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms,
+            _wait_for_api_calls(page, waiting, max_wait_ms=api_wait_ms,
                                 also_pending=getattr(trace_remove, "pending", None),
                                 stable_ms=stable_quiet_ms, settle=settle)
             click_ms = int((time.monotonic() - clicked_at) * 1000)
@@ -2824,7 +2851,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     page_holder, page_remove = _capture_new_page(page)
     api_remove = trace_remove = _noop
     try:
-        api_remove = _capture_api_calls(page, api_recorder)
+        api_remove = _capture_api_calls(page, waiting)
         trace_remove = _capture_trace_context(page, trace_injector)
         if watch is not None:
             watch.start(page, loc)
@@ -2840,7 +2867,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         redirects = getattr(trace_remove, "pending", None)
         also_pending = redirects if watch is None else (
             lambda: watch.pending() + (redirects() if redirects else 0))
-        _wait_for_api_calls(page, api_recorder, max_wait_ms=api_wait_ms, also_pending=also_pending,
+        _wait_for_api_calls(page, waiting, max_wait_ms=api_wait_ms, also_pending=also_pending,
                             stable_ms=stable_quiet_ms, settle=settle)
         if watch is not None:
             effect = watch.finish(max(stable_quiet_ms, DEFAULT_STABLE_QUIET_MS),

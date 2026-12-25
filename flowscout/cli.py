@@ -107,6 +107,9 @@ def _finish_run(run: RunResult, args) -> None:
         print(line, file=sys.stderr)
     if run.run_status != "complete":
         print(f"[flowscout] RUN DID NOT FINISH -- {run.run_status}", file=sys.stderr)
+    if run.unwaited:
+        print(f"[flowscout] not waited for after reaching limits.api_wait_ms once: "
+              + ", ".join(f"{r['method']} {r['path']}" for r in run.unwaited), file=sys.stderr)
     if run.guard is not None and run.guard.report_line():
         print(f"[flowscout] {run.guard.report_line()}", file=sys.stderr)
 

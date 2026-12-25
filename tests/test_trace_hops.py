@@ -297,6 +297,9 @@ def test_the_call_wait_and_the_hop_wait_share_one_ceiling():
         def settled(self, quiet):
             return False
 
+        def give_up(self, age_s):
+            pass
+
     class Page_:
         def wait_for_timeout(self, ms):
             clock[0] += ms / 1000

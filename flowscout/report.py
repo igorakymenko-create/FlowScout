@@ -1363,18 +1363,23 @@ def _settle_note(run: RunResult) -> str:
     at the ceiling, slowly, and the parts say which one to relax."""
     st = run.settle
     loads = ""
+    given_up = ""
+    if run.unwaited:
+        names = ", ".join(f'<span class="mono">{_esc(r["method"])} {_esc(r["path"])}</span>' for r in run.unwaited)
+        given_up = (f'<p class="subhead"><b>Not waited for after the first time</b> (it reached limits.api_wait_ms): '
+                    f'{names}. A page that needs one of these may be read before it has arrived.</p>')
     if st and st.get("loads_unsettled"):
         loads = (f'<p class="subhead"><b>{st["loads_unsettled"]} of {st["loads"]} page loads</b> ended at the ceiling '
                  f'with the page still changing or still waiting for a request.</p>')
     if not st or not st.get("steps"):
-        return loads
+        return given_up + loads
     unsettled = st.get("unsettled", 0)
     if not unsettled:
         return (f'<p class="subhead">Waited for the page to stop changing after each of {st["steps"]} steps '
-                f'(window {st["quiet_ms"]} ms): every one settled.</p>') + loads
+                f'(window {st["quiet_ms"]} ms): every one settled.</p>') + given_up + loads
     parts = ", ".join(f"{_esc(k)} {n}" for k, n in sorted(st.get("parts", {}).items(), key=lambda kv: -kv[1]))
     return (f'<p class="subhead"><b>{unsettled} of {st["steps"]} steps</b> ended at the ceiling with the page still '
-            f'changing (window {st["quiet_ms"]} ms); still changing: {parts}.</p>') + loads
+            f'changing (window {st["quiet_ms"]} ms); still changing: {parts}.</p>') + given_up + loads
 
 
 def _unstable_pages_note(run: RunResult) -> str:

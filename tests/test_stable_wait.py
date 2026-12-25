@@ -150,6 +150,9 @@ def test_it_is_one_wait_under_one_ceiling(browser):
     class Never:
         def settled(self, _):
             return False
+
+        def give_up(self, age_s):
+            pass
     pg = _page_with(browser, "setInterval(() => { const b = document.createElement('button'); document.getElementById('out').appendChild(b); }, 60);")
     t = time.monotonic()
     _wait_for_api_calls(pg, Never(), max_wait_ms=1000, stable_ms=400, also_pending=lambda: 1)

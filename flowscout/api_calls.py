@@ -171,7 +171,10 @@ class ApiCallRecorder:
 
     def __init__(self, allowed_domains: list[str], graphql_paths: list[str] | None = None,
                  max_entries: int = MAX_ENTRIES_PER_STEP, clock=time.monotonic,
-                 telemetry_paths: list[str] | None = None, ignored_content_types=None, ignored_extensions=None):
+                 telemetry_paths: list[str] | None = None, ignored_content_types=None, ignored_extensions=None,
+                 unwaited: list | None = None):
+        # The run's requests that once reached the ceiling of a wait, [{"method", "path"}]: never waited for again.
+        self.unwaited = unwaited
         self.allowed_domains = list(allowed_domains or [])
         self.ignored_content_types = tuple(
             str(t).lower() for t in (DEFAULT_IGNORED_CONTENT_TYPES if ignored_content_types is None else ignored_content_types))
@@ -222,10 +225,12 @@ class ApiCallRecorder:
             # poll would keep every step at the full wait ceiling.
             key = (record["method"], record["path"], record["operation"])
             record["repeat"] = key in self._seen_keys
+            record["given_up"] = {"method": method, "path": record["path"]} in (self.unwaited or [])
+            record["started"] = self._clock()
             self._seen_keys.add(key)
             self._records.append(record)
             self._by_request[request] = record
-            if not record["repeat"]:
+            if not record["repeat"] and not record["given_up"]:
                 self._last_activity = self._clock()
         except Exception:
             pass
@@ -239,7 +244,7 @@ class ApiCallRecorder:
                 return
             if record is not None:
                 record["status"] = response.status
-                if not record["repeat"]:
+                if not record["repeat"] and not record["given_up"]:
                     self._last_activity = self._clock()
         except Exception:
             pass
@@ -265,7 +270,7 @@ class ApiCallRecorder:
                 if record["aborted"] and is_asset_path(urlsplit(request.url).path, self.ignored_extensions):
                     self._records.remove(record)           # a cancelled asset fetch: not an API call, and it has no type to tell
                     return
-                if not record["repeat"]:
+                if not record["repeat"] and not record["given_up"]:
                     self._last_activity = self._clock()
         except Exception:
             pass
@@ -286,8 +291,19 @@ class ApiCallRecorder:
         if self._last_activity is None:
             return True
         blocking = sum(1 for r in self._records
-                       if r["status"] is None and not r["failed"] and not r["repeat"])
+                       if r["status"] is None and not r["failed"] and not r["repeat"] and not r.get("given_up"))
         return blocking == 0 and (self._clock() - self._last_activity) >= quiet_s
+
+    def give_up(self, age_s: float) -> None:
+        """Called when a wait reached its ceiling: every request still unanswered that is at least `age_s` old is added
+        to `unwaited`. A younger one only happened to start late, and is not blamed."""
+        if self.unwaited is None:
+            return
+        for r in self._records:
+            if r["status"] is None and not r["failed"] and not r["repeat"] and self._clock() - r["started"] >= age_s:
+                named = {"method": r["method"], "path": r["path"]}
+                if named not in self.unwaited:
+                    self.unwaited.append(named)
 
     def result(self, trace_of=None) -> tuple[list[dict], bool]:
         """(entries, truncated). Entries are deduplicated on
