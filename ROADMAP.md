@@ -12279,6 +12279,10 @@ slow answer can be taken for a finished page. That matches "1 selects on replay,
 reproduced**, and why the answer would be slower today than on 23-24 December was not measured. Waiting for a control
 the run has already seen there is a crawler change: a separate task, design first.
 
+**Until the replay wait is fixed: a crawl of the demo shop can fail one step per run** (a control that the page draws
+after a late answer), and the change report can then name it as not reached or changed. Read a single such difference
+with the run's failed steps beside it.
+
 Seen by hand while writing test cases, and invisible to FlowScout: the arrow image of the shop's dropdowns lies over
 the list and takes the click. The crawler chooses the value by code, not by clicking, so it cannot notice this kind of
 defect.
