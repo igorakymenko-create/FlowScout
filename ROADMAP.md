@@ -12317,3 +12317,31 @@ shop runs without a failed step; the 2 s delay reads 2 selects. Results are belo
 
 The first commit attempt was refused by the hook: 4 tests failed (2369 passed) because their stand-ins for the run and
 the recorder had no `unwaited` / `give_up`. The two reads now tolerate that.
+
+### Results (commit 007240f, clean worktree, `--state-readonly`)
+
+The 2 s delay test: the replayed step is now read at 3799 ms with 2 selects (before: 1493 ms, 1 select).
+
+| project | states / flows | new / changed / missing | failed steps | crawl time (071ac9c → now; predicted) |
+|---|---|---|---|---|
+| the-internet | 76 / 92 | 0 / 0 / 0 | 0 | 321 → 325 s; 310-345 |
+| saucedemo | 21 / 115 | 0 / 0 / 0 | 0 | 798 → 799 s; 780-830 |
+| amfit (remote) | 28 / 86 | 0 / 0 / 0 | 0 | 573 → 572 s; 560-640 |
+| demo shop, run 1 | 12 / 52 | 0 / 0 / 0 | 0 | 274 → 262 s; 270-310 |
+| demo shop, run 2 | 12 / 52 | 0 / 0 / 0 | 0 | 274 → 259 s |
+| demo shop, run 3 | 12 / 52 | 0 / 0 / 0 | 0 | 274 → 261 s |
+
+`projects/` byte-identical after. The order was accepted (`/api/checkout` 200) in all three shop runs. amfit locale
+check: 4 switcher clicks, one `click_ms` each (248, 324, 252, 257), so no second press.
+
+Two predictions were wrong:
+
+- "No request reaches the ceiling": on the-internet `GET /slow_external` did (ceiling 1500 ms, the default; the page
+  is slow on purpose) and was not waited for again; the report names it. It was already pending in the 071ac9c run
+  too, so the data did not change: I had not looked there before predicting.
+- Shop run time was 8-11 s below the range. Page loads and steps took about the same as before (207-212 s of load +
+  step in both); the difference is in the rest of the run. Cause not established.
+
+Shop run 2 also found the recommendation list in 9 states, not 10: `/api/recommendations` answered 500 once on the way
+to one product page. A fault of the demo, answered and therefore waited for; data regions are not part of the
+comparison, so it shows only in the region count (and 840 withheld actions instead of 844).
