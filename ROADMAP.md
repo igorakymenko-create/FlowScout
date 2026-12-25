@@ -12385,3 +12385,85 @@ Two predictions were wrong:
 Shop run 2 also found the recommendation list in 9 states, not 10: `/api/recommendations` answered 500 once on the way
 to one product page. A fault of the demo, answered and therefore waited for; data regions are not part of the
 comparison, so it shows only in the region count (and 840 withheld actions instead of 844).
+
+## Step mapping, the frozen measurement on Igor's demo-shop cases (2026-12-25)
+
+Frozen setup, shop run 1, answer key written before the model ran and confirmed by Igor; hashes checked before and
+after. Pass bar agreed before the run: at least 6 of 7 statuses right and no false "full". Three repeats, each counted
+by itself.
+
+**Passed on each repeat: 7 of 7, no false "full"** (DS-02, DS-04, DS-07 full; DS-05, DS-06 part; DS-01, DS-03 not).
+
+"Stops at", counted separately: 2 of the 4 not-full cases match the key (DS-01, DS-03), the same in all repeats.
+- DS-05 has a false "walked" step: the "You May Also Like" step was satisfied by a product link with the same name
+  pressed on the cart page (the recommended ones are in a `no_click_region`). The status is right, the step named is
+  one later than the true one. A control is matched by name, not by where it sits.
+- DS-06 stops at "open the currency menu", the key said "select CAD": no currency was pressed from the cart page.
+
+Nothing was tuned afterwards.
+
+### For the product design
+- "Another value was tried" is said: "walked with quantity 2, 6, 10; not with 5", "currency AUD, ISK, ZAR; not CAD".
+  The status stays strict.
+- Idea, design later: `no_click_regions` cost coverage (2 of 7 cases are about the ad and the recommendations). Press
+  one item per such region, with an identity that names the region and not the random item, so runs still repeat.
+- Idea, design later: values named in the test cases ("CAD", "5") are tried first when a choice group is sampled.
+
+## Post-merge: baselines checked, no rebase, at merge commit 95e3ef0 (PR #60 failed-step, PR #61 wait-rule; 2026-12-25)
+
+One round for both, predictions written first. the-internet 76/92, saucedemo 21/115, amfit 28/86, demo shop 12/52:
+0 new / 0 changed / 0 missing and no failed step, as predicted; `projects/` byte-identical; the demo's order was
+accepted; amfit locale check with one `click_ms` each (303, 267, 322, 283). Missed: the-internet took 392 s, predicted
+about 325. Page loads (157 → 183 s) and steps (160 → 201 s) were both slower than on the wait-rule run, with the same
+number of each; a slow public site is likely, **not established**.
+
+## Step mapping, build 1: visible fields and the place of a control (2026-12-25)
+
+Both product designs approved with changes; order: step mapping 1-3, then load profiles. This step records only; nothing
+reads it for a decision.
+
+- `states[fp].fields`: visible inputs, textareas and selects as first seen: tag, type, label, `labelled_by`, required,
+  form. No values, no hidden inputs, nothing inside a data region; a label that mirrors the current value is passed over.
+  At most 50, the rest counted. A draft of a never-filled form now names its fields.
+- Place: the landmark, the nearest heading above inside it, the operator's regions. On each listed control (`places`:
+  controls with one signature are one candidate, so it keeps every place) and on the pressed step (`place`, read from
+  the element pressed). A heading inside a data region is recorded as the region.
+- Heading rule: a previous sibling that is a heading, or a block holding exactly one; never a previous card of the same
+  shape, never another section.
+- Old runs: `null`, which reads "not recorded".
+
+Predicted before any run on a site: 0 new / 0 changed / 0 missing on all four projects (nothing enters an identity);
+`flows.json` 5-15 % larger. The crawl hash moves.
+
+Mutation check: 12 breakages of the new branches. One survived at first (the type filter for hidden and button inputs:
+hidden ones also fail the visibility test, and the test page had no `input type=submit`); the page has one now and all
+12 fail the tests.
+
+The first commit attempt was refused by the hook: 1 failed, 2391 passed. A stand-in for a path result in
+`test_trace_propagation_integration.py` had no `place`. The stand-in is completed; the code reads the field directly.
+
+### Acceptance (commit 1e48bed, clean worktree, `--state-readonly`)
+
+0 new / 0 changed / 0 missing and no failed step on all four; `projects/` byte-identical.
+
+| project | flows.json before → after |
+|---|---|
+| the-internet | 854 → 945 KB (+10.8 %) |
+| saucedemo | 1496 → 1573 KB (+5.1 %) |
+| amfit | 1291 → 1357 KB (+5.1 %) |
+| demo shop | 1762 → 1877 KB (+6.5 %) |
+
+Within the predicted 5-15 %. State fingerprints are the same as before on saucedemo, amfit and the shop; on the-internet
+three differ, the pages the site changes by itself (`disappearing_elements`, `download`, `challenging_dom`), which
+also differed between two runs without this change. amfit locale check: `click_ms` 279, 304, 314 then 1075, 305: **one
+click needed a second press** (`/en/about` to ua). Run times 341, 801, 568, 256 s.
+
+Found while reading the result, and fixed after that run: a control in a `no_click_region` is not a candidate, so it had
+no place at all, which is the DS-05 case. Skipped controls (not clicked, covered, another locale) now carry `places`.
+
+**Open, for the reviewer:** the shop's "You May Also Like" is an `h3` **inside** `[data-cy=recommendation-list]`, a data
+region, so by the rule it is recorded as the region and its words are lost. A step naming that block cannot be matched
+by its title.
+
+On the final commit (58e7e91) the demo shop was run once more: 0 / 0 / 0, no failed step, `projects/` unchanged,
+`flows.json` 1762 → 1920 KB (+9.0 %), 201 of 844 skipped entries carry `places`. The other three were measured on 1e48bed.

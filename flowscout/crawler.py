@@ -263,9 +263,10 @@ def _discover_state(page, allowed_domains, run: RunResult
     watch = run.region_watch
     if watch is not None:
         watch.begin()
+    fields: list = []
     candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
         page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
-        regions=watch, locales=run.locale_watch)
+        regions=watch, locales=run.locale_watch, fields=fields)
     if not candidates and not occluded and not unclassified:
         # Found literally nothing at all -- could be a genuinely empty
         # page, or a modern SPA whose own async data-fetch-then-render
@@ -294,9 +295,10 @@ def _discover_state(page, allowed_domains, run: RunResult
         _wait_for_render(page)
         if watch is not None:
             watch.begin()
+        fields.clear()
         candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
             page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
-            regions=watch, locales=run.locale_watch)
+            regions=watch, locales=run.locale_watch, fields=fields)
     # validation_signals folded into the fingerprint itself (not just
     # reported afterward, like dialog_message/response_status are) --
     # see actions.py's discover_candidates docstring and Transition.
@@ -307,9 +309,11 @@ def _discover_state(page, allowed_domains, run: RunResult
     # in here -- see Transition.captcha_detected's own docstring.
     fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config, occluded),
                            run.masker, validation_signals)
+    run.seen_fields.setdefault(fp, fields)
     for o in occluded:
         run.skipped_candidates.append({
             "state_fp": fp, "label": o["label"], "reason": o["reason"], "risk": "n/a",
+            **({"places": o["places"]} if "places" in o else {}),
         })
     if watch is not None:
         watch.end(fp)
@@ -381,6 +385,7 @@ class PathResult(NamedTuple):
     located: dict | None = None
     focused_first: bool = False
     click_ms: int | None = None
+    place: dict | None = None          # of the final step's pressed element (actions._PLACE_FN_JS)
 
 
 @dataclass
@@ -397,6 +402,7 @@ class StepObservation:
     own_trace_id: str = ""
     response_status: int | None = None
     located: dict | None = None
+    place: dict | None = None
     # The state the step left the page in (read only in step-log mode, on a throwaway run so
     # no checkpoint of the discovery lands anywhere): the fourth thing `verify` compares.
     state_fp: str = ""
@@ -413,6 +419,7 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     ids) onto the Transition that step was. One place, so a new observed
     field can't be forgotten at one of the several call sites."""
     t.located, t.focused_first, t.ms = result.located, result.focused_first, result.click_ms
+    t.place = result.place
     t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
     t.injected_trace_id = result.injected_trace_id
@@ -818,7 +825,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                         api_calls=outcome.api_calls, api_calls_truncated=outcome.api_calls_truncated,
                         trace_ids=outcome.trace_ids, trace_note=outcome.trace_note,
                         own_trace_id=outcome.own_trace_id, response_status=outcome.response_status,
-                        located=outcome.located)
+                        located=outcome.located, place=outcome.place)
                     try:                # on a throwaway run: a discovery checkpoint must not land in the caller's
                         scratch = RunResult(project=run.project, start_url=run.start_url, config=run.config)
                         found = _discover_state(page, config["allowed_domains"], scratch)
@@ -899,7 +906,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             verdict=verdict, verdict_detail=verdict_detail, fields_kept=last_fields_kept,
             located=last_outcome.located if last_outcome is not None else None,
             focused_first=last_outcome.focused_first if last_outcome is not None else False,
-            click_ms=last_outcome.click_ms if last_outcome is not None else None)
+            click_ms=last_outcome.click_ms if last_outcome is not None else None,
+            place=last_outcome.place if last_outcome is not None else None)
     finally:
         try:
             if open_page is not None and ended_well:
@@ -2068,6 +2076,7 @@ def crawl(config: dict) -> RunResult:
                     root = _run_path(browser, config, [], run, credentials)
                     if root is None:
                         run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                        run.attach_fields()
                         _close_quietly(browser)
                         timing.finish(run, began)
                         return run
@@ -2099,6 +2108,7 @@ def crawl(config: dict) -> RunResult:
                             detail=root_captcha,
                         ))
                         run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                        run.attach_fields()
                         _close_quietly(browser)
                         timing.finish(run, began)
                         return run
@@ -2231,6 +2241,7 @@ def crawl(config: dict) -> RunResult:
 
     run_footprint_pass(run, config)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    run.attach_fields()
     timing.finish(run, began)
     return run
 
@@ -3268,4 +3279,5 @@ def run_handoff_scenario(config: dict) -> RunResult:
 
     run_footprint_pass(run, config)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    run.attach_fields()
     return run

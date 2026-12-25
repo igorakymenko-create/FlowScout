@@ -69,6 +69,9 @@ class ElementCandidate:
     # anecdote (a bank FAQ page whose topic link had no matching anchor
     # and silently "led to itself").
     anchor_target_missing: bool = False
+    # Where the elements of this signature sit on the page (actions._PLACE_FN_JS), the first one first; a description,
+    # read by no identity. None: the run did not record places. [{}]: recorded, nothing names the place.
+    places: Optional[list] = None
     # Non-empty only when is_choice is True: identifies WHICH underlying
     # control this is an option of (a <select>'s own dataTest/id, a
     # radio group's name, a checkbox's own dataTest/id) -- the same
@@ -129,6 +132,10 @@ class StateNode:
     # test case describing "the checkout page" should never accidentally
     # match Stripe's own hosted UI text).
     external_domain: str = ""
+    # The visible fields of the state as first seen: tag, type, label, labelled_by, required, form. Never a value.
+    # Read by no identity. None: the run did not record fields, which is not "no fields".
+    fields: Optional[list] = None
+    fields_left_out: int = 0
 
 
 @dataclass
@@ -150,6 +157,8 @@ class Transition:
     focused_first: bool = False
     # Click to stable of the execution that was observed (actions.ActionOutcome.click_ms); None: not clicked.
     ms: Optional[int] = None
+    # Where the element that was pressed sits (actions._PLACE_FN_JS). None: not recorded; {}: nothing names it.
+    place: Optional[dict] = None
     # Field NAMES only (e.g. "user-name", "password") when this step filled
     # and submitted a form -- never values. action_label's own fill summary
     # masks password values for display and doesn't even store real ones for
@@ -387,6 +396,8 @@ class RunResult:
     # pass can fail a route without leaving a flow, so the flows alone do not tell.
     failed_steps: list = field(default_factory=list)
     timing_on: bool = field(default=False, repr=False, compare=False)          # runtime only: crawl() is running
+    # Runtime only: {state_fp: fields of its first read}, put on the states when the run is written or finished.
+    seen_fields: dict = field(default_factory=dict, repr=False, compare=False)
     # For the second pass while the crawl runs, never written: {state_fp: [candidate indices cut by breadth]} and
     # the normalized signatures clicked, of the persona being walked.
     cut_controls: dict = field(default_factory=dict)
@@ -455,7 +466,15 @@ class RunResult:
         doc = urlscrub.scrub_doc(doc)            # query values never reach a file (urlscrub.py)
         return self.masker.mask(doc) if self.masker is not None else doc
 
+    def attach_fields(self, limit: int = 50) -> None:
+        """Put the fields of each state's first read on the state. A state never read by this crawl keeps what it has."""
+        for fp, node in self.states.items():
+            if node.fields is None and fp in self.seen_fields:
+                found = self.seen_fields[fp]
+                node.fields, node.fields_left_out = found[:limit], max(0, len(found) - limit)
+
     def to_json(self) -> dict:
+        self.attach_fields()
         return self.masked(self._document())
 
     def _document(self) -> dict:
@@ -539,6 +558,7 @@ class RunResult:
                 disabled_interactive=s.get("disabled_interactive", []),
                 captcha_detected=s.get("captcha_detected", ""),
                 external_domain=s.get("external_domain", ""),
+                fields=s.get("fields"), fields_left_out=s.get("fields_left_out", 0),
             )
         for f in d.get("flows", []):
             transitions = [

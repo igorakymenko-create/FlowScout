@@ -556,6 +556,17 @@ def _filled_on(run: RunResult, states: list, target: str) -> list:
     return found
 
 
+def _form_labels(state, target: str) -> list[str]:
+    """The labels of the fields to type or choose in the form that sends to `target`, from the state's recorded fields.
+    [] when the run recorded none, or the page does not tell which form is meant."""
+    found = [f for f in (state.fields or []) if f.get("form")]
+    if target:
+        found = [f for f in found if f.get("form_target") == target]
+    if len({f["form"] for f in found}) != 1:
+        return []
+    return list(dict.fromkeys(f["label"] for f in found if f.get("label") and f.get("type") not in ("checkbox", "radio")))
+
+
 def add_end_drafts(run: RunResult, cases: list[DraftCase], prefix: list, paths: dict | None = None) -> list[DraftCase]:
     """`cases` and the drafts that end where FlowScout stopped. A recorded flow that filled the form gets the extra
     step, and the choices of one form are one draft; a form nobody filled is written by the shortest way to its page,
@@ -576,9 +587,12 @@ def add_end_drafts(run: RunResult, cases: list[DraftCase], prefix: list, paths: 
             continue
         page = shown.page(run, states[0])
         click = f'Click "{c.label}".' if filled else f'Fill in the form and click "{c.label}".'
+        labels = [] if filled else _form_labels(run.states[states[0]], target)
+        if labels:
+            click = f'Fill in {", ".join(chr(34) + x + chr(34) for x in labels)} and click "{c.label}".'
         case = _end_case(run, shown, prefix, path, flow, f"{page_path}|{signature}",
                          title=f"{c.label} on the {draft_text.page_words(page)}", last_step=click, why=WITHHELD)
-        if not filled:
+        if not filled and not labels:
             case.notes.append("The run records no field names for a form that was never sent: fill in what it asks for.")
         same = [(p, f) for p, f in filled
                 if [t.action_norm_signature for t in p[:-1]] == [t.action_norm_signature for t in path[:-1]]]
