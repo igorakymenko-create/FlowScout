@@ -12302,6 +12302,44 @@ README, next to the switch, and one console line when a command first sends text
 sent. Also for `gap` on a saved run that had already sent texts (it used to print nothing there). This is in
 `embeddings.py`, on the crawler side: **the crawl hash moves**, so one verification round follows the merge.
 
+## A step that was tried and failed reads "failed" (2026-12-25)
+
+Found on the demo shop: one replay step raised, and the change report called the flow "not reached (max_depth)" in one
+run and "changed" in the next. Wider than first reported: a failure of any step of a path, or of a second-pass route
+(which leaves no flow), could be explained away by a limit; and a normal run recorded the path that stood in, moving the
+baseline. The run now records `failed_steps`; `failed` comes before a limit and before `changed`; `record_run` leaves
+such a record alone; `state rebase` keeps it and names a stand-in.
+
+Predicted before the code, then measured offline on the saved runs of the 071ac9c round against the byte copy of
+`projects/`: the-internet, saucedemo, amfit no events; shop run 1 `1 failed` (was 1 not reached), shop run 2 `1 failed`
+(was 1 changed). All as predicted. No identity, content hash or state format changes, no baseline to rebase. The crawl
+hash moves. A run saved before this has no `failed_steps`: its failed last steps are read from its flows.
+
+Mutation check: 12 changes of the new branches, all fail the tests.
+
+Made louder than `missing` (reviewer): first in the console with each flow named, first in the change report, and exit
+code **9**. Before this, `crawl` exited 0 for `missing`, `changed`, `new` and `failed` alike, and it still does for the
+first three: a control that vanished from its page passes a CI job that reads only the exit code. `failed` is not
+in `summary.missing`, so a script that counted only that must count `summary.failed` too. On a flaky page (the demo
+shop) 9 can come from one bad replay until the wait rule is built.
+
+## Demo shop's failed replay step: reproduced (2026-12-25, not fixed)
+
+With the product answer delayed 2 s by a proxy, the crawler's `perform_action` run as a replayed step read the page at
+1.49 s with the product request in flight and 1 `<select>`; run as a final step it read at 3.73 s with 2. Cause: a
+replayed step gets no request recorder and waits for a quiet DOM alone; the two session captures (handoff, rerun) wait
+for neither. The third early read after the start page and `paths`. Proposed rule, not built: every load and step waits
+for the requests it started and for a quiet DOM, under `limits.api_wait_ms`; recording stays on the final step. Until
+it is built, **a crawl of the demo shop can fail one step per run**; it now reads `failed`.
+
+**Two tests failed in the hook on the commit above (2378 passed), and were looked into.**
+`test_a_registration_failing_inside_perform_action...` relied on an earlier test of its file to have opened a page;
+under the parallel run it can be alone on a worker, on `about:blank`. It failed every time when run alone; its fixture
+now opens the page. `test_a_plain_handoff_exits_with...[/nothing-5]`: the load of the test's own local server raised
+`net::ERR_NO_BUFFER_SPACE` (Windows had no socket buffer to give), so the scenario errored before the code under test.
+What used the sockets up at that moment is **not established** (279 connections in TIME_WAIT afterwards, of 16384
+ports); if it repeats, it needs its own look.
+
 ## One wait rule for every load and step (2026-12-25)
 
 Approved. A replayed step got no request recorder and waited for a quiet page only, and the handoff and rerun session

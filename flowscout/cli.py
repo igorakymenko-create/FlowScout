@@ -60,9 +60,11 @@ def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
 
 # Exit codes of `crawl` besides 0 (finished) and 2 (could not run): 3 the run was cut short or never reached the
 # application; 7 the short locale check of the other locales failed (the crawl itself is fine); 8 the primary locale of
-# this run is not the baseline's, so nothing was compared. 3 wins over 8, 8 over 7.
+# this run is not the baseline's, so nothing was compared; 9 a flow of the baseline failed: its path was tried and a
+# step raised. 3 wins over 8, 8 over 9, 9 over 7.
 EXIT_LOCALE_CHECK = 7
 EXIT_OTHER_LOCALE = 8
+EXIT_FAILED_FLOWS = 9
 
 
 def _finish_run(run: RunResult, args) -> None:
@@ -139,12 +141,20 @@ def _finish_run(run: RunResult, args) -> None:
         print("[flowscout] change detection: baseline run, nothing to compare against yet", file=sys.stderr)
     else:
         cs = changes.summary()
+        failed = [e for e in changes.events if e.kind == "failed"]
+        if failed:                       # first, and each by name: louder than the counts below
+            print(f"[flowscout] FAILED: {len(failed)} flow(s) of the baseline could not be walked, "
+                  f"{cs['failed_confirmed']} of them confirmed test cases", file=sys.stderr)
+            for e in failed:
+                print(f"[flowscout]   FAILED {e.tcms_id or e.identity}: {e.summary} -- {e.error}", file=sys.stderr)
         print(f"[flowscout] change detection: {cs['new']} new ({cs['new_matched']} already match a "
               f"test case), {cs['changed']} changed ({cs['changed_confirmed']} confirmed), "
               + (f"{cs['not_reached']} not reached ({cs['not_reached_confirmed']} confirmed)" if changes.incomplete
                  else f"{cs['missing']} missing ({cs['missing_confirmed']} confirmed)"
                  + (f", {cs['not_reached']} not reached by a limit ({cs['not_reached_confirmed']} confirmed)"
                     if cs["not_reached"] else ""))
+              + (f", {cs['failed']} failed, a step raised an error ({cs['failed_confirmed']} confirmed)"
+                 if cs["failed"] else "")
               + (f" -- {changes.environment_mismatch}" if changes.environment_mismatch else ""), file=sys.stderr)
     if changes is not None and changes.builder_note:
         print(f"[flowscout] change detection: NOTE: {changes.builder_note}", file=sys.stderr)
@@ -181,6 +191,9 @@ def _finish_run(run: RunResult, args) -> None:
         # The start page never loaded: the run did not take place, whatever the empty report looks like.
         print("[flowscout] RUN DID NOT REACH THE APPLICATION -- exit code 3", file=sys.stderr)
         sys.exit(3)
+    if changes is not None and changes.summary()["failed"] and not getattr(run, "handoff_stop", None):   # a handoff has its own codes
+        print(f"[flowscout] FAILED FLOWS -- exit code {EXIT_FAILED_FLOWS}", file=sys.stderr)
+        sys.exit(EXIT_FAILED_FLOWS)
     if locales_module.failures(getattr(run, "locales", None)):
         print(f"[flowscout] LOCALE CHECK FAILED -- exit code {EXIT_LOCALE_CHECK}", file=sys.stderr)
         sys.exit(EXIT_LOCALE_CHECK)

@@ -45,7 +45,7 @@ from urllib.parse import urlsplit
 
 from . import build_info
 from . import project_state as project_state_module
-from .unreached import why_not_reached
+from .unreached import failed_step, why_not_reached
 from .models import INCOMPLETE_RUN, ChangeEvent, ChangeReport, GapAnalysis, RunResult
 
 
@@ -122,6 +122,12 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
                 identity=ident, kind="new", flow_id=flow_id, summary=summary,
                 tcms_id=covered_by_flow_id.get(flow_id),
             ))
+        elif prior_rec.last_seen_content_hash != chash and failed_step(prior_rec, run):
+            # Another path stands in only because the recorded one raised: nothing says the application changed.
+            events.append(ChangeEvent(
+                identity=ident, kind="failed", tcms_id=prior_rec.tcms_id, flow_id=flow_id,
+                summary=prior_rec.last_seen_summary, error=failed_step(prior_rec, run),
+            ))
         elif prior_rec.last_seen_content_hash != chash:
             events.append(ChangeEvent(
                 identity=ident, kind="changed", tcms_id=prior_rec.tcms_id, flow_id=flow_id,
@@ -135,12 +141,14 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
             # A walk a limit cut proves nothing by absence, as a run with embeddings off proves nothing about test
             # cases: what it did not get to is not "missing". Whichever limit it was; unreached.py decides it from
             # what the run itself recorded as withheld.
-            limit = why_not_reached(prior_rec, run)
+            error = failed_step(prior_rec, run)          # before any limit: a step that was tried and failed
+            limit = "" if error else why_not_reached(prior_rec, run)
             events.append(ChangeEvent(
-                identity=ident, kind="not_reached" if limit else "missing", tcms_id=prior_rec.tcms_id,
-                summary=prior_rec.last_seen_summary, limit=limit,
+                identity=ident, kind="failed" if error else "not_reached" if limit else "missing",
+                tcms_id=prior_rec.tcms_id, summary=prior_rec.last_seen_summary, limit=limit, error=error,
             ))
 
+    events.sort(key=lambda e: (e.kind != "failed", not e.tcms_id if e.kind == "failed" else False))     # failures first
     return ChangeReport(project=run.project, baseline=baseline, environment_mismatch=env_mismatch, events=events,
                         builder_note=None if baseline else _builder_note(prior, project_state_module, now_build),
                         baseline_build_note=None if baseline else _baseline_build_note(prior, now_build),

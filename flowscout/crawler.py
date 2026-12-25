@@ -855,6 +855,9 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     message=f"Action '{t.action_label}' raised an error ({where})",
                     detail=(_not_found_on_replay_note(exc) + str(exc))[:1200],
                 ))
+                run.failed_steps.append({"path": [s.action_label for s in path[:i + 1]], "state_fp": t.from_fp,
+                                         "label": t.action_label,
+                                         "detail": (_not_found_on_replay_note(exc) + str(exc))[:300]})
                 return None
         try:
             read_began = time.monotonic()

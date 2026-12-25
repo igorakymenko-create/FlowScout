@@ -38,6 +38,7 @@ def page_and_url():
         srv.shutdown()
         pytest.skip(f"Chromium unavailable: {exc}")
     page = browser.new_context().new_page()
+    page.goto(f"http://127.0.0.1:{srv.server_address[1]}/")      # no test relies on an earlier one having opened a page
     yield page, f"http://127.0.0.1:{srv.server_address[1]}"
     browser.close()
     pw.stop()
