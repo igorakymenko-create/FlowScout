@@ -686,6 +686,11 @@ Semantic dedup and TCMS gap-matching compare texts by meaning through an
 "embeddings": { "enabled": true }
 ```
 
+**On the free Gemini tier, the texts sent may be used by Google** to improve its products, and human reviewers may
+read them ([Gemini API terms](https://ai.google.dev/gemini-api/terms); other rules apply in the EEA, Switzerland and
+the UK). Turn the switch on only for texts that may be used that way, or use a key with billing enabled. The console
+says so when a command first sends texts.
+
 A key in the environment alone turns nothing on. The key is **your own**: copy
 `.env.example` to `.env.local` and set `GEMINI_API_KEY=...`. With the switch on
 and no key, the command stops before a browser starts.

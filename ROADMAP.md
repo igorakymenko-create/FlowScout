@@ -12291,3 +12291,9 @@ On the tuned sets: amfit 8 of 9 statuses, saucedemo 10 of 10, no false "walked".
 (gemini-2.5-flash) and rules were hashed before any demo-shop case was seen: prompt `6713dbf95a06`, script
 `b21a13c206ff`, rules `90a55afca1f0`. The answer key is written from the first shop run of the 071ac9c round before the
 model is run. Pass: status right in at least 5 of 6 and no false "walked".
+
+## The free Gemini tier is said out loud (2026-12-25)
+
+README, next to the switch, and one console line when a command first sends texts: the free tier may use the texts
+sent. Also for `gap` on a saved run that had already sent texts (it used to print nothing there). This is in
+`embeddings.py`, on the crawler side: **the crawl hash moves**, so one verification round follows the merge.
