@@ -361,15 +361,21 @@ def record(config: dict) -> dict:
     return {"enabled": True, "service": provider, "host": HOSTS.get(provider, ""), "texts_sent": 0}
 
 
+FREE_TIER_NOTE = "the free Gemini tier may use the texts sent (https://ai.google.dev/gemini-api/terms)"
+
+
 def note_sent(run, count: int) -> None:
     """Called BEFORE a request: the texts leave with it whether or not the answer is good."""
     if not count:
         return
     if not run.embeddings.get("enabled"):
         run.embeddings = record(run.config)
-    if not run.embeddings["texts_sent"]:
+    if not getattr(run, "_told_sending", False):     # once per command, also for a saved run that had sent before
+        run._told_sending = True
         print(f"[flowscout] embeddings: sending page texts to {run.embeddings['service']} "
               f"({run.embeddings['host']})", file=sys.stderr)
+        if run.embeddings["service"] == "gemini":
+            print(f"[flowscout] embeddings: {FREE_TIER_NOTE}", file=sys.stderr)
     run.embeddings["texts_sent"] += count
 
 

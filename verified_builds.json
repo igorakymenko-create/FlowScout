@@ -371,6 +371,43 @@
    "not_checked": {
     "otel-demo-shop-regions": "the demo and Docker were stopped"
    }
+  },
+  {
+   "crawl_hash": "8509e5cc1d1a0f240651d4e6278feb0f713951a259176c9908f070529f854800",
+   "commit": "071ac9c",
+   "date": "2026-12-25",
+   "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
+   "site_health": "the-internet, saucedemo, amfit: exit 0, usual counts; amfit locale check 17 pages, 4 switcher clicks, one click_ms value each (344, 291, 322, 276), so no second press. Run times 321, 798, 573 s. Demo shop: the order was accepted (confirmation page with an order id), and one replay step failed, which the change report showed as 1 not reached; a repeat run showed 1 changed from the same fault on another flow. Cause not established: see the ROADMAP section.",
+   "projects": {
+    "the-internet": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 76,
+     "flows": 92
+    },
+    "saucedemo": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 21,
+     "flows": 115
+    },
+    "amfit": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 28,
+     "flows": 86
+    },
+    "otel-demo-shop-regions": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 12,
+     "flows": 52
+    }
+   }
   }
  ]
 }

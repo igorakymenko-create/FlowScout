@@ -98,6 +98,17 @@ def test_on_the_run_says_what_was_sent_and_to_whom(sent, capsys):
     assert f"gemini (generativelanguage.googleapis.com), {len(sent)} text(s) sent" in render_html(run)
 
 
+def test_the_free_tier_note_is_said_once_per_command_also_for_a_saved_run_that_had_sent(sent, capsys):
+    run = make_run(dict(ON))
+    analyse(run)
+    analyse(run)
+    assert capsys.readouterr().err.count(embeddings.FREE_TIER_NOTE) == 1
+    analyse(RunResult.from_json(run.to_json()))             # `gap` on the folder, a later command
+    assert capsys.readouterr().err.count(embeddings.FREE_TIER_NOTE) == 1
+    analyse(make_run({}))
+    assert embeddings.FREE_TIER_NOTE not in capsys.readouterr().err
+
+
 def test_the_header_says_off_and_says_when_it_was_not_recorded():
     assert "off, no text was sent" in render_html(make_run({}))
     old = make_run({}).to_json()
