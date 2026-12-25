@@ -12225,6 +12225,83 @@ first; both sets were already tuned on. amfit: status 8 of 9, first unwalked ste
 where the walk stopped. New cases are the real check. To build it the crawler would have to record, per state, the
 visible input, textarea and select elements: label, type, form, no values.
 
+## Verification of the merge of tcms-salvage (2026-12-25)
+
+baselines checked, no rebase, at merge commit 071ac9c (crawler 8509e5cc1d1a, clean worktree, `--state-readonly`,
+`projects/` byte-identical after): the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows, 321 s), saucedemo
+0/0/0 (21, 115, 798 s), amfit 0/0/0 (28, 86, 573 s; locale check 4 switcher clicks, click_ms 344, 291, 322, 276, no
+second press), demo shop (`otel-demo-shop-regions`, "Place Order" accepted) 0/0/0 (12, 52, 274 s) with 1 not reached.
+The amfit config and `.env.local` were copied unread into the worktree and deleted.
+
+**Demo shop: one replay step failed, and it is not explained.**
+- Run 1: `Select "6" in "dropdown"` after `Open "Eclipsmart..."`: "not found: select #2 of the page: 1 selects on
+  replay, 2 at discovery". The replay chose the quantity before the quantity list was on the page. That baseline flow
+  was reported "not reached (max_depth)".
+- Run 2 (a repeat): the same fault on the flow with "Add To Cart" before the choice; 1 changed (the identity is now
+  shown by another path to it), 0 not reached.
+- Run 3 (control, code `f51978b`, the last one the shop was verified with, same running demo): no failed step, 52
+  flows. Its change counts are void: at that commit the config still named the old project, so it was compared with
+  the old 2-flow baseline. It wrote nothing.
+- The 11 saved shop runs with the same 52-flow walk (23-24 December) have no failed step; the same message appears once
+  in each of two older runs. The code change since `f51978b` around a choice adds request listening and no wait. One
+  clean control run does not separate the code from the demo: **cause not established**. No baseline rebase.
+
+**Found, not fixed: a failed step can be reported as "not reached by a limit".** `unreached.py` does not count a step
+that was tried and failed as taken (it led nowhere), then looks for a withheld record of the same control on the same
+page address, and there was one, left at `max_depth` in another state. The flow should read as failed or missing. Older
+than this merge; crawler side, so not changed here.
+
+## Withheld-step drafts: the path ends where FlowScout stopped (2026-12-25)
+
+Built as approved. With `allow_mutating: false`, every button that would send a form (not `method=get`) and was never
+pressed gets a draft: the recorded way to its page, then the last step marked **Not performed by FlowScout**. The
+choices of one form are one draft with a table; so are the amount buttons of one page, with "This may charge real
+money."; a press the network guard blocked ends the same way and says it was pressed. The pytest version is skipped
+and never performs the step. `--approved-only` leaves these drafts out. The drafts are built in view modules, but
+passing `--approved-only` through is one line of `cli.py`, so **the crawl hash moves** (I first said it would not). On the saved amfit run: 5 such drafts (Sign In, Send reset link, Register, Send Message with 3
+choices, the pricing page with 4 amounts); on saucedemo none.
+
+**Not built from the approved design:** `gap` and the project state do not count these drafts (no class "ends at a
+withheld control", no matching, no linking: their keys contain `~`). That is crawler-side code, and on `main` an
+identity that was confirmed and never seen would be reported missing.
+
+Known: the draft of a contact form still walks the recorded choice of its first topic before the step it does not
+perform.
+
+Mutation check: 12 changes of the new branches; the first round left one alive (a button that was pressed must get no
+such draft: no test), a test was added and all 12 fail the tests.
+
+## Demo shop's failed replay step: a likely cause, read in its source (2026-12-25)
+
+The product page draws the quantity list only after the product request has answered; until then it shows a static
+placeholder (`pages/product/[productId]/index.tsx`, `isPending`). The crawler waits for the page to stop changing, so a
+slow answer can be taken for a finished page. That matches "1 selects on replay, 2 at discovery". **Likely, not
+reproduced**, and why the answer would be slower today than on 23-24 December was not measured. Waiting for a control
+the run has already seen there is a crawler change: a separate task, design first.
+
+**Until the replay wait is fixed: a crawl of the demo shop can fail one step per run** (a control that the page draws
+after a late answer), and the change report can then name it as not reached or changed. Read a single such difference
+with the run's failed steps beside it.
+
+Seen by hand while writing test cases, and invisible to FlowScout: the arrow image of the shop's dropdowns lies over
+the list and takes the click. The crawler chooses the value by code, not by clicking, so it cannot notice this kind of
+defect.
+
+## Step mapping: frozen for the check on new cases (2026-12-25, throwaway)
+
+Added: a "needs first: ... - not checked by FlowScout" line for a precondition the case states, or "met on the recorded
+path" when a recorded flow did it or the press was on the page named; status and the step where it stopped, no reason.
+On the tuned sets: amfit 8 of 9 statuses, saucedemo 10 of 10, no false "walked". Prompt, script, model
+(gemini-2.5-flash) and rules were hashed before any demo-shop case was seen: prompt `6713dbf95a06`, script
+`b21a13c206ff`, rules `90a55afca1f0`. The answer key is written from the first shop run of the 071ac9c round before the
+model is run. Pass: status right in at least 5 of 6 and no false "walked".
+
+## The free Gemini tier is said out loud (2026-12-25)
+
+README, next to the switch, and one console line when a command first sends texts: the free tier may use the texts
+sent. Also for `gap` on a saved run that had already sent texts (it used to print nothing there). This is in
+`embeddings.py`, on the crawler side: **the crawl hash moves**, so one verification round follows the merge.
+
 ## A step that was tried and failed reads "failed" (2026-12-25)
 
 Found on the demo shop: one replay step raised, and the change report called the flow "not reached (max_depth)" in one

@@ -17,7 +17,7 @@ from .models import Flow, RunResult
 from .playwright_codegen import PYTEST_IMPORTS, render_pytest, pytest_name
 from .shared_steps import split_flows
 from .tcms import load_tcms_csv
-from .testcase_draft import build_drafts, render_markdown
+from .testcase_draft import add_end_drafts, build_drafts, render_markdown
 
 
 def select_candidate_flows(run: RunResult, tcms_path: str | None, threshold: float,
@@ -100,7 +100,8 @@ def _written_form(run: RunResult):
     return written
 
 
-def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "heat", paths: dict | None = None) -> dict:
+def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "heat", paths: dict | None = None,
+             end_drafts: bool = True) -> dict:
     """Writes drafts.md and test_flowscout_drafts.py into
     out_dir. Returns a summary dict for CLI/log output.
 
@@ -122,6 +123,8 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "hea
         cases.sort(key=lambda c: position.get(best[c.key], len(position)))     # a stitched path is in no count: last
         for c in cases:
             c.production = heat.record_text(records.get(best[c.key]))
+    if end_drafts:                            # after the ordering: no traffic count is theirs
+        cases = add_end_drafts(run, cases, prefix, paths)
     written = _written_form(run)
     note = heat.summary_text(summary) if summary else ""
     (out_dir / "drafts.md").write_text(written(render_markdown(
@@ -145,7 +148,7 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "hea
 
     if func_bodies:
         imports = PYTEST_IMPORTS
-        if any(c.variants for c in cases):
+        if any(c.variants or c.not_performed for c in cases):
             imports = imports.replace("from playwright", "import pytest\nfrom playwright")
         py_source = imports + "\n\n" + (f"# Order: {note}.\n\n" if summary else "") + "\n\n".join(func_bodies)
     else:
@@ -158,5 +161,6 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "hea
         "test_worthy": len(worthy),
         "not_worthy": len(splits) - len(worthy),
         "fragile_tests": fragile_count,
+        "not_performed": sum(1 for c in cases if c.not_performed),
         "order": summary,
     }
