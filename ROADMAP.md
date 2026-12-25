@@ -12385,3 +12385,26 @@ Two predictions were wrong:
 Shop run 2 also found the recommendation list in 9 states, not 10: `/api/recommendations` answered 500 once on the way
 to one product page. A fault of the demo, answered and therefore waited for; data regions are not part of the
 comparison, so it shows only in the region count (and 840 withheld actions instead of 844).
+
+## Step mapping, the frozen measurement on Igor's demo-shop cases (2026-12-25)
+
+Frozen setup, shop run 1, answer key written before the model ran and confirmed by Igor; hashes checked before and
+after. Pass bar agreed before the run: at least 6 of 7 statuses right and no false "full". Three repeats, each counted
+by itself.
+
+**Passed on each repeat: 7 of 7, no false "full"** (DS-02, DS-04, DS-07 full; DS-05, DS-06 part; DS-01, DS-03 not).
+
+"Stops at", counted separately: 2 of the 4 not-full cases match the key (DS-01, DS-03), the same in all repeats.
+- DS-05 has a false "walked" step: the "You May Also Like" step was satisfied by a product link with the same name
+  pressed on the cart page (the recommended ones are in a `no_click_region`). The status is right, the step named is
+  one later than the true one. A control is matched by name, not by where it sits.
+- DS-06 stops at "open the currency menu", the key said "select CAD": no currency was pressed from the cart page.
+
+Nothing was tuned afterwards.
+
+### For the product design
+- "Another value was tried" is said: "walked with quantity 2, 6, 10; not with 5", "currency AUD, ISK, ZAR; not CAD".
+  The status stays strict.
+- Idea, design later: `no_click_regions` cost coverage (2 of 7 cases are about the ad and the recommendations). Press
+  one item per such region, with an identity that names the region and not the random item, so runs still repeat.
+- Idea, design later: values named in the test cases ("CAD", "5") are tried first when a choice group is sampled.
