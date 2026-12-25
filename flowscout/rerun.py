@@ -300,7 +300,7 @@ def real_handoff_runner(browser):
     `run_handoff_scenario` for the step kinds it can replay: a seed_url (placeholders filled from the values
     captured in THIS replay), a recorded find path; `capture` and `capture_session` as there. Returns
     {step number: {"log", "checkpoints", "error"}}; the scenario stops at the first step that fails."""
-    from .actions import load_and_wait, perform_action
+    from .actions import Waits, load_and_wait, perform_action
     from .crawler import _run_path
 
     def run(cfg: dict, steps: list, recorded: dict, upto: int, creds_by_persona: dict) -> dict:
@@ -351,9 +351,10 @@ def real_handoff_runner(browser):
                 context = guarded_context(browser, cfg, run_guard_for(scratch, cfg), storage)
                 try:
                     page = context.new_page()
-                    load_and_wait(page, cfg["start_url"], cfg)
+                    load_and_wait(page, cfg["start_url"], cfg, run=scratch)
                     for tr in path:
-                        perform_action(page, json.loads(tr.replay_meta), creds, timeout_ms=timeout)
+                        perform_action(page, json.loads(tr.replay_meta), creds, timeout_ms=timeout,
+                                       waits=Waits(cfg, scratch))
                     sessions[name] = context.storage_state()
                 except Exception as exc:
                     res["error"] = f"could not capture session {name!r}: {str(exc)[:300]}"

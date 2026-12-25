@@ -380,6 +380,8 @@ class RunResult:
     second_pass: dict = field(default_factory=dict)
     # Where the run's time went (timing.py): totals and one row per step, replays included. {} = not recorded.
     timing: dict = field(default_factory=dict)
+    # Requests that once reached the ceiling of a wait, [{"method", "path"}]: not waited for again in this run.
+    unwaited: list = field(default_factory=list)
     timing_on: bool = field(default=False, repr=False, compare=False)          # runtime only: crawl() is running
     # For the second pass while the crawl runs, never written: {state_fp: [candidate indices cut by breadth]} and
     # the normalized signatures clicked, of the persona being walked.
@@ -470,6 +472,7 @@ class RunResult:
             **({"built_by": self.built_by} if self.built_by else {}),
             **({"browser_version": self.browser_version} if self.browser_version else {}),
             **({"settle": self.settle} if self.settle else {}),
+            **({"unwaited": self.unwaited} if self.unwaited else {}),
             **({"network_guard": self.guard.summary()} if self.guard is not None else
                ({"network_guard": self.network_guard} if self.network_guard else {})),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
@@ -503,6 +506,7 @@ class RunResult:
         run.blast = d.get("blast")
         run.built_by = d.get("built_by") or {}
         run.settle = d.get("settle") or {}
+        run.unwaited = d.get("unwaited") or []
         run.network_guard = d.get("network_guard") or {}
         run.browser_version = d.get("browser_version") or ""
         run.skipped_candidates = d.get("skipped_candidates", [])

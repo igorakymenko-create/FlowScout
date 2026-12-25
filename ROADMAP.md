@@ -12301,3 +12301,19 @@ model is run. Pass: status right in at least 5 of 6 and no false "walked".
 README, next to the switch, and one console line when a command first sends texts: the free tier may use the texts
 sent. Also for `gap` on a saved run that had already sent texts (it used to print nothing there). This is in
 `embeddings.py`, on the crawler side: **the crawl hash moves**, so one verification round follows the merge.
+
+## One wait rule for every load and step (2026-12-25)
+
+Approved. A replayed step got no request recorder and waited for a quiet page only, and the handoff and rerun session
+captures waited for neither: the third early read after the start page and `paths` (the demo shop's failed quantity
+list). `Waits` now gives every load and step a recorder; recording stays on the final step. A request that reached the
+ceiling once (and was there for at least half of it, so one that merely started late is not blamed) is not waited for
+again, and is named. Not covered: the locale check and field detection, which load pages outside the walk. Mutation
+check: 8 changes of the new branches, all fail the tests.
+
+Predicted before the code (crawl time on 071ac9c → predicted): the-internet 321 → 310-345 s, saucedemo 798 → 780-830,
+amfit 573 → 560-640, demo shop 274 → 270-310; no request at the ceiling; 0 new / changed / missing everywhere; three
+shop runs without a failed step; the 2 s delay reads 2 selects. Results are below.
+
+The first commit attempt was refused by the hook: 4 tests failed (2369 passed) because their stand-ins for the run and
+the recorder had no `unwaited` / `give_up`. The two reads now tolerate that.

@@ -598,6 +598,12 @@ Every run records where its time went. `flows.json` has `ms` on each clicked ste
 included) and a `timing` block with the totals and one row per step, replays
 included. The report's "Slowest steps" block shows the ten slowest.
 
+**One wait, everywhere.** After every page load and every step, replayed or final, the crawler waits until the
+requests it started (XHR and fetch to `allowed_domains`) are answered and the page has stopped changing
+(`limits.stable_quiet_ms`), at most `limits.api_wait_ms`. Event streams, websockets, other hosts and the app's own
+telemetry are not waited for. A request still unanswered when the ceiling is reached is not waited for again in that
+run (by method and path template), and the console and the report name it.
+
 ## Regions of a page that hold data
 
 A feed, other visitors' records, a block the site picks at random: such controls
