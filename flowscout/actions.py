@@ -1790,6 +1790,8 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                 cand.places = at
         if regions is not None and (cand is not None or occ is not None):
             regions.note_control(el)
+        # A control that is listed but not clicked has its place too: "the one in that block" must be tellable.
+        where = {} if place is None else {"places": [place]}
         if el.get("dataRegion"):
             # Its signature stays out of the state's fingerprint (a data region); it is still explored, last.
             if cand is not None:
@@ -1799,7 +1801,7 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
         if cand is not None and el.get("noClick"):
             # Never clicked, but on the page: counts in the fingerprint like a covered control, unless it is data.
             names = ", ".join(repr(regions.no_click[i]) for i in el["noClick"]) if regions is not None else ""
-            occluded.append({"label": describe_action(el, None), "reason": f"in a no_click_region ({names})",
+            occluded.append({"label": describe_action(el, None), "reason": f"in a no_click_region ({names})", **where,
                              **({} if el.get("dataRegion") else {"counted": cand})})
             continue
         if cand is not None and locales is not None:
@@ -1808,7 +1810,7 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                 # The crawl stays inside the primary locale: a way into another one is counted, not followed. It is
                 # still on the page, so it counts in the state's fingerprint (unless it is data).
                 occluded.append({"label": describe_action(el, None), "locale": target,
-                                 "reason": f"leads to locale {target} (not followed: the locale check covers it)",
+                                 "reason": f"leads to locale {target} (not followed: the locale check covers it)", **where,
                                  **({} if el.get("dataRegion") else {"counted": cand})})
                 continue
         if cand is not None:
@@ -1818,7 +1820,7 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                     cand.risk, cand.risk_reason = Risk.MUTATING, f"{why} (structure, allow_mutating is false)"
             candidates.append(cand)
         elif occ is not None:
-            occluded.append(occ)
+            occluded.append({**occ, **where})
     # priority order for exploration: safe, then mutating, then destructive.
     # Within a tier, handler-discovered candidates sort before markup ones --
     # found necessary on a real crawl: Site B's wizard cards, positioned

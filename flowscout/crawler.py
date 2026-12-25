@@ -313,6 +313,7 @@ def _discover_state(page, allowed_domains, run: RunResult
     for o in occluded:
         run.skipped_candidates.append({
             "state_fp": fp, "label": o["label"], "reason": o["reason"], "risk": "n/a",
+            **({"places": o["places"]} if "places" in o else {}),
         })
     if watch is not None:
         watch.end(fp)

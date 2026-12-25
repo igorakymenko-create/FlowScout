@@ -12441,3 +12441,26 @@ hidden ones also fail the visibility test, and the test page had no `input type=
 
 The first commit attempt was refused by the hook: 1 failed, 2391 passed. A stand-in for a path result in
 `test_trace_propagation_integration.py` had no `place`. The stand-in is completed; the code reads the field directly.
+
+### Acceptance (commit 1e48bed, clean worktree, `--state-readonly`)
+
+0 new / 0 changed / 0 missing and no failed step on all four; `projects/` byte-identical.
+
+| project | flows.json before → after |
+|---|---|
+| the-internet | 854 → 945 KB (+10.8 %) |
+| saucedemo | 1496 → 1573 KB (+5.1 %) |
+| amfit | 1291 → 1357 KB (+5.1 %) |
+| demo shop | 1762 → 1877 KB (+6.5 %) |
+
+Within the predicted 5-15 %. State fingerprints are the same as before on saucedemo, amfit and the shop; on the-internet
+three differ, the pages the site changes by itself (`disappearing_elements`, `download`, `challenging_dom`), which
+also differed between two runs without this change. amfit locale check: `click_ms` 279, 304, 314 then 1075, 305: **one
+click needed a second press** (`/en/about` to ua). Run times 341, 801, 568, 256 s.
+
+Found while reading the result, and fixed after that run: a control in a `no_click_region` is not a candidate, so it had
+no place at all, which is the DS-05 case. Skipped controls (not clicked, covered, another locale) now carry `places`.
+
+**Open, for the reviewer:** the shop's "You May Also Like" is an `h3` **inside** `[data-cy=recommendation-list]`, a data
+region, so by the rule it is recorded as the region and its words are lost. A step naming that block cannot be matched
+by its title.

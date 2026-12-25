@@ -94,6 +94,13 @@ def test_places_of_controls(run):
     assert all("place" not in json.loads(c.selector) for s in run.states.values() for c in s.candidates)
 
 
+def test_a_control_that_is_not_clicked_has_its_place(base):
+    cfg = {**config(base), "no_click_regions": ["[data-cy=reco]"]}
+    skipped = [s for s in crawl(cfg).skipped_candidates if "no_click_region" in s["reason"]]
+    assert len(skipped) >= 2                                   # the two links of the block
+    assert all(s["places"][0]["region"] == ["[data-cy=reco]"] and s["places"][0]["landmark"] == "main" for s in skipped)
+
+
 def test_the_pressed_element_has_its_own_place(run):
     pressed = {(t.action_label, json.dumps(t.place, sort_keys=True)) for f in run.flows for t in f.transitions
                if t.action_label.endswith('"Widget"')}
