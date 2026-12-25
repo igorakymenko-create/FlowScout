@@ -547,6 +547,12 @@ limit. A flow the site no longer offers, or one withheld for another reason (a
 mutating action, an excluded pattern), stays `missing`. `state rebase` keeps what a
 run did not reach, with its TCMS link, instead of dropping it.
 
+A baseline flow whose recorded path was tried and **failed** (a step raised: the control was not there on the replay,
+a click did not go through) reads as `failed`, with the step and the error: never `not_reached`, `changed` or
+`missing`. Nothing says the application changed, so the baseline keeps the flow as it was, also when another path to the
+same result stood in for it, and `state rebase` does not drop it. A feature that broke for good reads `failed` on every
+run: the console line counts these, and how many are confirmed test cases.
+
 ## What a state is, and what gets clicked
 
 A state is the page's address and the controls on it, wherever the page happens to

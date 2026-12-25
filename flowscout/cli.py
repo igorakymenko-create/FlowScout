@@ -142,6 +142,8 @@ def _finish_run(run: RunResult, args) -> None:
                  else f"{cs['missing']} missing ({cs['missing_confirmed']} confirmed)"
                  + (f", {cs['not_reached']} not reached by a limit ({cs['not_reached_confirmed']} confirmed)"
                     if cs["not_reached"] else ""))
+              + (f", {cs['failed']} failed, a step raised an error ({cs['failed_confirmed']} confirmed)"
+                 if cs["failed"] else "")
               + (f" -- {changes.environment_mismatch}" if changes.environment_mismatch else ""), file=sys.stderr)
     if changes is not None and changes.builder_note:
         print(f"[flowscout] change detection: NOTE: {changes.builder_note}", file=sys.stderr)

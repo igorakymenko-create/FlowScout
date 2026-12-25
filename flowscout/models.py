@@ -380,6 +380,10 @@ class RunResult:
     second_pass: dict = field(default_factory=dict)
     # Where the run's time went (timing.py): totals and one row per step, replays included. {} = not recorded.
     timing: dict = field(default_factory=dict)
+    # Every step that raised an error, wherever it was on its path: {"path": [labels up to and including it],
+    # "state_fp": where it was tried, "label", "detail"}. A replay can fail a step of a path's prefix, and the second
+    # pass can fail a route without leaving a flow, so the flows alone do not tell.
+    failed_steps: list = field(default_factory=list)
     timing_on: bool = field(default=False, repr=False, compare=False)          # runtime only: crawl() is running
     # For the second pass while the crawl runs, never written: {state_fp: [candidate indices cut by breadth]} and
     # the normalized signatures clicked, of the persona being walked.
@@ -478,6 +482,7 @@ class RunResult:
             "skipped_candidates": self.skipped_candidates,
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
             **({"in_place": self.in_place} if self.in_place else {}),
+            **({"failed_steps": self.failed_steps} if self.failed_steps else {}),
             **({"second_pass": self.second_pass} if self.second_pass else {}),
             **({"timing": self.timing} if self.timing else {}),
             **({"regions": self.regions} if self.regions else {}),
@@ -508,6 +513,7 @@ class RunResult:
         run.skipped_candidates = d.get("skipped_candidates", [])
         run.anchor_clicks = d.get("anchor_clicks", [])
         run.in_place = d.get("in_place") or {}
+        run.failed_steps = d.get("failed_steps") or []
         run.second_pass = d.get("second_pass") or {}
         run.timing = d.get("timing") or {}
         run.regions = d.get("regions") or {}
@@ -793,7 +799,7 @@ class ChangeEvent:
     sources of run-to-run non-determinism on some targets -- see
     ROADMAP.md). The operator decides; the report states the fact."""
     identity: str
-    kind: str  # "new" | "changed" | "missing" | "not_reached" (a limit kept the run from getting there)
+    kind: str  # "new" | "changed" | "missing" | "not_reached" (a limit kept the run from getting there) | "failed"
     # For "changed"/"missing": populated when this identity has a
     # confirmed TCMS link from a PRIOR run (project_state, a human's own
     # `flowscout confirm`) -- a certain pairing. For "new" (Aug 2026):
@@ -808,6 +814,7 @@ class ChangeEvent:
     summary: str = ""                   # current (new/changed) or last-known (missing) step text
     previous_summary: str = ""          # only meaningful for "changed"
     limit: str = ""                     # only for "not_reached": the limit that kept the run from getting there
+    error: str = ""                     # only for "failed": the step that raised, and what it said
 
 
 @dataclass
@@ -859,6 +866,8 @@ class ChangeReport:
             "changed": sum(1 for e in self.events if e.kind == "changed"),
             "missing": sum(1 for e in self.events if e.kind == "missing"),
             "not_reached": sum(1 for e in self.events if e.kind == "not_reached"),
+            "failed": sum(1 for e in self.events if e.kind == "failed"),
+            "failed_confirmed": sum(1 for e in self.events if e.kind == "failed" and e.tcms_id),
             "changed_confirmed": sum(1 for e in self.events if e.kind == "changed" and e.tcms_id),
             "missing_confirmed": sum(1 for e in self.events if e.kind == "missing" and e.tcms_id),
             "not_reached_confirmed": sum(1 for e in self.events if e.kind == "not_reached" and e.tcms_id),

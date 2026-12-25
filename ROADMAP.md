@@ -12224,3 +12224,18 @@ first; both sets were already tuned on. amfit: status 8 of 9, first unwalked ste
 10 statuses. The rule (more than 1 wrong in 5) drops the reason: what ships, if anything, is the status and the step
 where the walk stopped. New cases are the real check. To build it the crawler would have to record, per state, the
 visible input, textarea and select elements: label, type, form, no values.
+
+## A step that was tried and failed reads "failed" (2026-12-25)
+
+Found on the demo shop: one replay step raised, and the change report called the flow "not reached (max_depth)" in one
+run and "changed" in the next. Wider than first reported: a failure of any step of a path, or of a second-pass route
+(which leaves no flow), could be explained away by a limit; and a normal run recorded the path that stood in, moving the
+baseline. The run now records `failed_steps`; `failed` comes before a limit and before `changed`; `record_run` leaves
+such a record alone; `state rebase` keeps it and names a stand-in.
+
+Predicted before the code, then measured offline on the saved runs of the 071ac9c round against the byte copy of
+`projects/`: the-internet, saucedemo, amfit no events; shop run 1 `1 failed` (was 1 not reached), shop run 2 `1 failed`
+(was 1 changed). All as predicted. No identity, content hash or state format changes, no baseline to rebase. The crawl
+hash moves. A run saved before this has no `failed_steps`: its failed last steps are read from its flows.
+
+Mutation check: 12 changes of the new branches, all fail the tests.

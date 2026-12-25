@@ -397,6 +397,7 @@ def _change_report_html(changes: ChangeReport | None) -> str:
         </article>"""
 
     missing = [e for e in changes.events if e.kind == "missing"]
+    failed = [e for e in changes.events if e.kind == "failed"]
     not_reached = [e for e in changes.events if e.kind == "not_reached"]
     changed = [e for e in changes.events if e.kind == "changed"]
     new = [e for e in changes.events if e.kind == "new"]
@@ -450,6 +451,14 @@ def _change_report_html(changes: ChangeReport | None) -> str:
   <h3>Not reached: {len(not_reached)}</h3>
   <p class="subhead">Seen before, not found this time because a limit kept the run from the step that leads
   to them: they proved nothing by absence.</p>
+  {rows}"""
+    if failed:
+        rows = "".join(_event_row(e, f"A step raised an error, so this flow was not walked: <b>{_esc(e.error)}</b>. "
+                                     "Nothing says it changed or is gone; the baseline keeps it as it was.")
+                       for e in failed)
+        missing_block += f"""
+  <h3>Failed: {len(failed)}</h3>
+  <p class="subhead">The run tried the recorded path and a step of it did not work.</p>
   {rows}"""
 
     return f"""
