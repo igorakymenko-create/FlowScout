@@ -12,7 +12,9 @@ all; each of these was once recorded as `ok`. The verdict is one of:
   ""         anything else (the step keeps its usual outcome); the detail then says if a request is unanswered
 
 Field values and page text are compared in memory and never kept: the evidence holds names, methods, normalized
-paths and statuses only. Applies to form submissions; other clicks keep their outcomes.
+paths and statuses only. The verdicts apply to form submissions. Any other click (and a choice in a list) is only
+listened to, and can be "blocked": the guard stopped its own request to the app's domains. Nothing else is judged for
+it, and nothing more is waited for.
 """
 from __future__ import annotations
 
@@ -70,6 +72,7 @@ class Effect:
     new_page: bool = False
     download: bool = False
     window_ms: int = 0
+    click_only: bool = False                                # not a submission: only "blocked" can be said of it
 
     def quiet(self) -> bool:
         """Nothing observable so far."""
@@ -139,6 +142,12 @@ class SubmitWatch:
         self.effect.download = True
 
     # -- around the click ----------------------------------------------------
+    def listen(self, page) -> None:
+        """A click that is not a submission: its requests are listened to, the page is not read."""
+        self.effect.click_only = True
+        self._page = page
+        self._listen(page)
+
     def start(self, page, locator) -> None:
         self._page, self._url = page, page.url
         try:
@@ -146,6 +155,9 @@ class SubmitWatch:
             self._before = self._root.evaluate(_SNAPSHOT_JS)
         except Exception:
             self._root = None                               # no snapshot: a change is assumed (finish)
+        self._listen(page)
+
+    def _listen(self, page) -> None:
         self._events = (("request", self.on_request), ("response", self.on_response),
                         ("requestfailed", self.on_failed), ("download", self._on_download))
         for event, handler in self._events:
@@ -208,6 +220,10 @@ def classify(effect: Effect, new_signals: list, state_changed: bool) -> tuple[st
     answered = [s for s in effect.sent if s["status"] is not None]
     accepted = [s for s in answered if s["status"] < 400]
     own_blocked = [b for b in effect.blocked if b["own"]]
+    if effect.click_only:
+        if own_blocked and not accepted:
+            return BLOCKED, f"stopped by the network guard: {_calls(own_blocked)} was not sent"
+        return "", ""
     # a form that posts to another host: the block is the step's only when nothing else came of the click
     elsewhere = effect.blocked and not (effect.requests or effect.changed or effect.dialog or effect.new_page
                                         or effect.download or state_changed)

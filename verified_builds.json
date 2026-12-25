@@ -301,6 +301,76 @@
      "flows": 86
     }
    }
+  },
+  {
+   "crawl_hash": "a31c9e6634b655eb806b39162c1286ad013aee05a52d84e746ce2e44d6adb7b9",
+   "commit": "f51978b",
+   "date": "2026-12-24",
+   "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after; the demo shop from the main checkout at the same commit",
+   "site_health": "covers steps 3c and 3d together. the-internet, saucedemo, amfit: exit 0, sites answered before the runs; no page load ended at the ceiling; amfit locale check 0 failed, 4 switcher clicks, 1 needed a second press (/en/about to ua: 259 ms then 1013 ms after load; the others 321, 345, 257 ms). Run times 328, 801, 574 s. Demo shop: the baseline was taken at this commit (project otel-demo-shop-regions) and compared once with --state-readonly, the order accepted in every run counted.",
+   "projects": {
+    "the-internet": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 76,
+     "flows": 92
+    },
+    "saucedemo": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 21,
+     "flows": 115
+    },
+    "amfit": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 28,
+     "flows": 86
+    },
+    "otel-demo-shop-regions": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 12,
+     "flows": 52
+    }
+   }
+  },
+  {
+   "crawl_hash": "2b2f3717ba9682c935625fdb7222d346ae26986bbf77bbe90cfacb7aa7b23cf5",
+   "commit": "4df9da4",
+   "date": "2026-12-24",
+   "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
+   "site_health": "the-internet, saucedemo, amfit: exit 0, the three start pages answered 200 before the runs; amfit locale check 0 failed, 0 warnings, 4 switcher clicks, none needed a second press (click_ms 297, 250, 307, 260). Run times 370, 782, 565 s.",
+   "projects": {
+    "the-internet": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 76,
+     "flows": 92
+    },
+    "saucedemo": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 21,
+     "flows": 115
+    },
+    "amfit": {
+     "new": 0,
+     "changed": 0,
+     "missing": 0,
+     "states": 28,
+     "flows": 86
+    }
+   },
+   "not_checked": {
+    "otel-demo-shop-regions": "the demo and Docker were stopped"
+   }
   }
  ]
 }

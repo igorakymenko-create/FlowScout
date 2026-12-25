@@ -1,5 +1,5 @@
 {
-  "project": "otel-demo-shop",
+  "project": "otel-demo-shop-regions",
   "start_url": "http://localhost:8080/",
   "limits": {
     "max_depth": 4,
