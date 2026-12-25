@@ -12316,7 +12316,9 @@ amfit 573 → 560-640, demo shop 274 → 270-310; no request at the ceiling; 0 n
 shop runs without a failed step; the 2 s delay reads 2 selects. Results are below.
 
 The first commit attempt was refused by the hook: 4 tests failed (2369 passed) because their stand-ins for the run and
-the recorder had no `unwaited` / `give_up`. The two reads now tolerate that.
+the recorder had no `unwaited` / `give_up`. I made the two reads tolerate that; the reviewer rejected it (a missing
+attribute must fail loudly, or the rule can switch itself off unnoticed, as with the network guard). The reads are
+direct again and the stand-ins are complete.
 
 ### Results (commit 007240f, clean worktree, `--state-readonly`)
 

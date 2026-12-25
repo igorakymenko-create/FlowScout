@@ -2632,7 +2632,7 @@ def _wait_for_api_calls(page, recorder, max_wait_ms: int = DEFAULT_API_WAIT_MS, 
         except Exception:
             return
     if recorder is not None and max_wait_ms and time.monotonic() >= deadline:
-        getattr(recorder, "give_up", lambda _age: None)(max_wait_ms / 2000)  # half the ceiling: there for most of it
+        recorder.give_up(max_wait_ms / 2000)          # half the ceiling: it was there for most of the wait
     if stable_ms:
         if stable_now:
             note_settle(settle, stable_ms, None)
