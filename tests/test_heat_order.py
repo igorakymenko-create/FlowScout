@@ -247,14 +247,14 @@ def test_the_cli_prints_the_order_line_or_says_crawl_order(tmp_path, capsys):
 def build_gap():
     cov = [FlowCoverage(flow_id=i, status="gap", matched_tcms_id=None, matched_tcms_title=None, score=0.0,
                         identity=f"id-{i}") for i in (1, 2, 3)]
-    cov.append(FlowCoverage(flow_id=4, status="partial", matched_tcms_id=None, matched_tcms_title=None, score=0.0,
+    cov.append(FlowCoverage(flow_id=4, status="similar", matched_tcms_id=None, matched_tcms_title=None, score=0.0,
                             identity="id-4", mutating_actions=["a", "b"],
                             action_matches=[{"action": "a", "matched_tcms_id": "T-1", "matched_tcms_title": "t", "score": 0.9,
-                                             "covered": True}, {"action": "b", "matched_tcms_id": None,
+                                             "covered": False, "similar": True}, {"action": "b", "matched_tcms_id": None,
                                                                 "matched_tcms_title": None, "score": 0.1, "covered": False}]))
-    cov.append(FlowCoverage(flow_id=5, status="partial", matched_tcms_id=None, matched_tcms_title=None, score=0.0,
+    cov.append(FlowCoverage(flow_id=5, status="similar", matched_tcms_id=None, matched_tcms_title=None, score=0.0,
                             identity="id-5", mutating_actions=["a", "b"], action_matches=[
-                                {"action": "a", "matched_tcms_id": "T-2", "matched_tcms_title": "t", "score": 0.9, "covered": True},
+                                {"action": "a", "matched_tcms_id": "T-2", "matched_tcms_title": "t", "score": 0.9, "covered": False, "similar": True},
                                 {"action": "b", "matched_tcms_id": None, "matched_tcms_title": None, "score": 0.1, "covered": False}]))
     cov.append(FlowCoverage(flow_id=9, status="navigation", matched_tcms_id=None, matched_tcms_title=None, score=0.0))
     return GapAnalysis(tcms_source="tcms.csv", threshold=0.74, status="ok", flow_coverage=cov, tcms_coverage=[])

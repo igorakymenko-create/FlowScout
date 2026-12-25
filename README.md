@@ -40,8 +40,8 @@ verify quickly — it doesn't replace knowing what to point it at.
   you turn on and your own API key, off by default — semantic (different
   steps, same intent).
 - **Compares against your TCMS** (a CSV export from TestRail, Zephyr,
-  Xray, qTest, or similar) and reports each flow as covered, partially
-  covered, or a gap — plus which of your test cases the crawl never
+  Xray, qTest, or similar) and reports each flow as covered (only what you
+  have confirmed), similar in text to a case (not coverage), or a gap — plus which of your test cases the crawl never
   touched at all.
 - **Points out test cases that look redundant**: when several of your
   test cases matched one and the same action the crawl performed, the
@@ -225,7 +225,7 @@ verify quickly — it doesn't replace knowing what to point it at.
 - **Orders gap, drafts and the report by production traffic.** When a run holds production heat
   (`flowscout heat --run DIR --file heat.json` stores it in the run), `codegen` writes `drafts.md` and the
   pytest file with the flows whose last step is called most often first, and the report's gap section lists its gap and
-  partial flows the same way. Only the ORDER changes: a draft is named by its flow key (see below), which does not depend on
+  similar-text flows the same way. Only the ORDER changes: a draft is named by its flow key (see below), which does not depend on
   the order, and gap analysis decides what it always decided. Every count is shown with what it is:
   the calls of the flow's last step, a weak estimate of how often the flow is walked; a flow with no usable count
   (shared call, page route only, not in the file) follows the counted ones in crawl order and says why. The header names
@@ -326,7 +326,7 @@ flowscout crawl --config configs/saucedemo.json --out runs/demo \
 
 Open `runs/demo/report.html` when it finishes — every flow the crawler
 actually found; with embeddings on, each one matched against those 10 test
-cases and marked covered, partially covered, or a gap.
+cases and marked similar in text (not coverage) or a gap; only what you confirm is covered.
 
 ## `handoff` exit codes
 
@@ -494,6 +494,14 @@ Then either:
 flowscout crawl --config configs/my-app.json --out runs/my-app \
   --tcms my_export.csv
 ```
+
+The export is read as UTF-8 (in Excel: Save As, "CSV UTF-8"); for any other encoding name it with
+`--tcms-encoding cp1251` (web API: `tcms_encoding`). Commas, semicolons or tabs are read; which one is told by the
+header line. A file that cannot be decoded, or with one case id on two rows, is refused with the reason before the
+crawl starts, never read as broken text.
+
+A case or a flow is **covered** only when you have confirmed it (`flowscout confirm`). With embeddings on, close wording
+is shown as **similar**: not checked, and not coverage.
 
 ...or start the local UI and do the same thing through a form:
 

@@ -1,3 +1,6 @@
 .githooks/* text eol=lf
 
 tests/golden/** -text
+
+fixtures/tcms_cp1251.csv -text
+fixtures/tcms_semicolon.csv -text

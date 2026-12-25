@@ -375,3 +375,15 @@ def test_verify_still_warns_about_uncommitted_changes_only_where_the_hash_does_n
     assert any("uncommitted" in w for w in V.check_comparable([doc("c1", dirty_old)], doc("f", dirty_old, "fault")))
     dirty_new = dict(SAME, dirty=True)
     assert not any("uncommitted" in w for w in V.check_comparable([doc("c1", dirty_new)], doc("f", dirty_new, "fault")))
+
+
+def test_a_project_with_no_run_is_said_as_not_checked_never_as_checked():
+    from flowscout import build_info
+    entry = {"crawl_hash": "a" * 64, "commit": "c", "date": "d", "projects": {"one": {}},
+             "not_checked": {"shop": "the demo was not running"}}
+    ok, text = build_info.check_verified("a" * 64, [entry])
+    assert ok and "not checked: shop (the demo was not running)" in text and "verified for: one (" in text
+    ok, text = build_info.check_verified("a" * 64, [entry], ["shop"])
+    assert not ok and "not checked: shop" in text
+    ok, text = build_info.check_verified("a" * 64, [{**entry, "projects": {"one": {}, "shop": {}}}])
+    assert ok and "not checked" not in text                      # a run since then covers it

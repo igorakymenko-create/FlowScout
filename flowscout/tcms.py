@@ -10,6 +10,7 @@ short title alone.
 from __future__ import annotations
 
 import csv
+import io
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,24 +37,49 @@ def _find_column(fieldnames: list[str], candidates: list[str]) -> str | None:
     return None
 
 
-def load_tcms_csv(path: str) -> list[TcmsItem]:
-    with open(path, encoding="utf-8-sig", newline="") as f:
-        reader = csv.DictReader(f)
-        fieldnames = reader.fieldnames or []
-        id_col = _find_column(fieldnames, _ID_COLUMNS)
-        title_col = _find_column(fieldnames, _TITLE_COLUMNS)
-        steps_col = _find_column(fieldnames, _STEPS_COLUMNS)
-        if not title_col:
-            raise ValueError(
-                f"Could not find a title/name/summary column in {path}. "
-                f"Columns found: {fieldnames}"
-            )
-        items = []
-        for i, row in enumerate(reader, start=1):
-            item_id = (row.get(id_col) if id_col else None) or f"row-{i}"
-            title = (row.get(title_col) or "").strip()
-            if not title:
-                continue
-            steps = (row.get(steps_col) or "").strip() if steps_col else ""
-            items.append(TcmsItem(id=item_id.strip(), title=title, steps=steps))
-        return items
+class TcmsFileError(ValueError):
+    """The export cannot be read as it is; the message says what to do."""
+
+
+def read_csv_text(path: str, encoding: str | None = None) -> tuple[str, str]:
+    """(text, delimiter) of a CSV file a person saved. UTF-8 unless `encoding` names another: guessing one would load
+    broken text without a word. The delimiter is read from the header line: a comma, the ";" Excel writes where the
+    decimal sign is a comma, or the tab of its "Text (Tab delimited)"."""
+    raw = Path(path).read_bytes()
+    try:
+        text = raw.decode(encoding or "utf-8-sig").lstrip("\ufeff")
+    except LookupError:
+        raise TcmsFileError(f"{encoding!r} is not an encoding Python knows (for example cp1251, cp1252)") from None
+    except UnicodeError:
+        if encoding:
+            raise TcmsFileError(f"{path} is not {encoding}. Nothing was read from it.") from None
+        raise TcmsFileError(f"{path} is not UTF-8. In Excel: Save As, then \"CSV UTF-8 (Comma delimited)\", or name "
+                            "its encoding (--tcms-encoding cp1251). Nothing was read from it.") from None
+    header = text.split("\n", 1)[0]
+    return text, max((",", ";", "\t"), key=header.count)
+
+
+def load_tcms_csv(path: str, encoding: str | None = None) -> list[TcmsItem]:
+    text, delimiter = read_csv_text(path, encoding)
+    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=delimiter)
+    fieldnames = reader.fieldnames or []
+    id_col = _find_column(fieldnames, _ID_COLUMNS)
+    title_col = _find_column(fieldnames, _TITLE_COLUMNS)
+    steps_col = _find_column(fieldnames, _STEPS_COLUMNS)
+    if not title_col:
+        raise TcmsFileError(
+            f"Could not find a title/name/summary column in {path}. "
+            f"Columns found: {fieldnames}"
+        )
+    items = []
+    for i, row in enumerate(reader, start=1):
+        item_id = (row.get(id_col) if id_col else None) or f"row-{i}"
+        title = (row.get(title_col) or "").strip()
+        if not title:
+            continue
+        steps = (row.get(steps_col) or "").strip() if steps_col else ""
+        if any(x.id == item_id.strip() for x in items):
+            raise TcmsFileError(f"{path}: the case id {item_id.strip()!r} is on two rows; a confirmation names "
+                                "a case by its id, so each must be unique")
+        items.append(TcmsItem(id=item_id.strip(), title=title, steps=steps))
+    return items

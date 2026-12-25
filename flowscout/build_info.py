@@ -235,12 +235,14 @@ def check_verified(current: str, entries: list[dict], projects: list[str] | None
                        f"{VERIFIED_FILE}")
     entry = hit[-1]
     covered = entry.get("projects") or {}
+    skipped = entry.get("not_checked") or {}                 # {project: why no run was made}
+    said = "".join(f"\nnot checked: {p} ({why})" for p, why in skipped.items() if p not in covered)
     missing = [p for p in projects or [] if p not in covered]
     if missing:
         return False, (f"crawl hash {current[:12]} is verified, but not for: {', '.join(missing)} (verified for: "
-                       f"{', '.join(covered) or 'no project'}): one --state-readonly run for each of them")
+                       f"{', '.join(covered) or 'no project'}): one --state-readonly run for each of them") + said
     return True, (f"crawl hash {current[:12]} is verified for: {', '.join(covered)} (commit {entry.get('commit', '?')}, "
-                  f"{entry.get('date', '?')}): no run needed")
+                  f"{entry.get('date', '?')}): no run needed") + said
 
 
 def main(argv: list[str] | None = None) -> int:

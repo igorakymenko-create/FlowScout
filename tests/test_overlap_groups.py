@@ -4,8 +4,8 @@ verdict, and never including human-confirmed pairings or not_found tests."""
 from flowscout.models import GapAnalysis, TcmsCoverage
 
 
-def _cov(tid, group, score=0.8, status="covered", confirmed=False, label="On Cart: Click \"Checkout\""):
-    return TcmsCoverage(tid, f"title {tid}", status, 1 if status == "covered" else None, score,
+def _cov(tid, group, score=0.8, status="similar", confirmed=False, label="On Cart: Click \"Checkout\""):
+    return TcmsCoverage(tid, f"title {tid}", status, 1 if status == "similar" else None, score,
                         confirmed=confirmed, match_group=group, match_label=label if group else None)
 
 
@@ -62,4 +62,4 @@ def test_round_trip_keeps_the_group_and_old_files_without_it_still_load():
     for row in old["tcms_coverage"]:
         row.pop("match_group"); row.pop("match_label")
     legacy = GapAnalysis.from_json(old)
-    assert legacy.overlap_groups() == [] and legacy.summary()["tcms_covered"] == 2
+    assert legacy.overlap_groups() == [] and legacy.summary()["tcms_similar"] == 2

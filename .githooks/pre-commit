@@ -17,11 +17,13 @@ echo "[pre-commit] this commit changes more than documentation: running the whol
 mkdir -p .hook-logs
 log=".hook-logs/pytest-$(date +%Y%m%d-%H%M%S)-$$.log"
 echo "[pre-commit] full output: $log" >&2
-{ python -B -m pytest -q -x -rfE -p no:cacheprovider 2>&1; echo $? > "$log.status"; } | tee "$log"
+# In 8 processes (pytest-xdist, in the dev dependencies): about 5 minutes instead of 28. No -x, so every failure of
+# the run is named. A failure is looked into, never just run again (CLAUDE.md).
+{ python -B -m pytest -q -n 8 -rfE -p no:cacheprovider 2>&1; echo $? > "$log.status"; } | tee "$log"
 status=$(cat "$log.status" 2>/dev/null)
 rm -f "$log.status"
 if [ "$status" != 0 ]; then
-    echo "[pre-commit] the tests are red: commit refused. Failed (the run stops at the first):" >&2
+    echo "[pre-commit] the tests are red: commit refused. Failed:" >&2
     grep -E '^(FAILED|ERROR) ' "$log" >&2 || echo "(pytest named no test: see the log)" >&2
     echo "[pre-commit] full output: $log" >&2
     exit 1

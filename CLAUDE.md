@@ -10,7 +10,8 @@ These come from the review of this project; each one exists because it was broke
 
 ## Process
 - **Design first, in writing, then code.** For anything non-trivial: send the design (with what the operator will see) and wait for the reviewer's answer before implementing. Write expectations BEFORE an acceptance run, results after.
-- **Tests are not decoration:** after writing tests, mutate the new branches and check the tests fail; red tests never get committed (`git config core.hooksPath .githooks`: the pre-commit hook runs the whole suite for anything but `.md` files).
+- **Tests are not decoration:** after writing tests, mutate the new branches and check the tests fail; red tests never get committed (`git config core.hooksPath .githooks`: the pre-commit hook runs the whole suite, in parallel, for anything but `.md` files).
+- **A test that failed is looked into, never just run again:** keep the log, say what failed in the answer and in `ROADMAP.md`, find the cause.
 - Report outcomes as they are: a failed step, a skipped step, your own mistake, goes into the answer and into `ROADMAP.md`, not around it.
 
 ## Git

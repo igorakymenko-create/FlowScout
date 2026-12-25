@@ -67,13 +67,23 @@ def _shape(run):
               f.end_state_fp) for f in run.flows], sorted(run.states))
 
 
+def _told(run):
+    """Every flow with each step's outcome and error, and the checkpoints: what a failure here needs to be explained."""
+    lines = [f"  #{f.id} {f.status.value} ({f.dedup_reason}): "
+             + " > ".join(f"{t.action_label} [{t.outcome}]" + (f" {t.detail[:300]}" if t.detail else "")
+                          for t in f.transitions) for f in run.flows]
+    lines += [f"  checkpoint {c.kind}: {c.message} {c.detail[:300]}" for c in run.checkpoints]
+    return "\n".join(lines)
+
+
 def test_a_crawl_is_the_same_with_and_without_and_loads_less(site, monkeypatch):
     with_it = crawl(_config(site))
     loads_with = sum(_Site.hits.values())
     _Site.hits.clear()
     monkeypatch.setattr(_OpenPage, "is_at", lambda self, path: False)
     without = crawl(_config(site))
-    assert _shape(with_it) == _shape(without)
+    told = f"with the page kept open:\n{_told(with_it)}\nwithout:\n{_told(without)}"
+    assert _shape(with_it) == _shape(without), told
     assert not without.in_place
     assert with_it.in_place["reused"] >= 3 and with_it.in_place["steps_not_replayed"] > with_it.in_place["reused"]
     assert with_it.in_place.get("differed", 0) == 0

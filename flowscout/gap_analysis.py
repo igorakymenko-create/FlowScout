@@ -33,9 +33,9 @@ Fix, two pools instead of one:
    same action shared by many flows costs one embedding, not one per
    flow; an action that errored instead of completing is excluded --
    see `_action_pool_from()`'s own note, Aug 2026 fix). *Reportable
-   flow status* stays scoped to unique flows only -- "covered" only if
-   every one of a flow's own actions matched something, "partial" if
-   some did and some didn't (see `FlowCoverage.action_matches` for
+   flow status* stays scoped to unique flows only -- "similar" if any of
+   a flow's own actions has a test case with close wording (a score is
+   never "covered": only a person's confirmation is) (see `FlowCoverage.action_matches` for
    exactly which), "gap" if none did -- but the *pool of known
    capabilities* an action gets compared against is drawn from
    everything the crawl actually did, including inside flows that got
@@ -255,7 +255,7 @@ def _match_pool(pool_vecs: dict, tcms_pool: list[TcmsItem], tcms_vecs: dict,
             if score > best_score:
                 best_id, best_title, best_score = t.id, t.title, score
         covered = best_score >= threshold
-        verdict[key] = ("covered" if covered else "gap",
+        verdict[key] = ("similar" if covered else "gap",
                          best_id if covered else None, best_title if covered else None,
                          round(best_score, 4))
 
@@ -515,7 +515,7 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
         action_verdict, action_tcms_matches = _match_pool(action_vecs, remaining_tcms, tcms_vecs, threshold)
         for tid, (sig, score) in action_tcms_matches.items():
             tcms_coverage[tid] = TcmsCoverage(
-                tcms_id=tid, tcms_title=tcms_by_id[tid].title, status="covered",
+                tcms_id=tid, tcms_title=tcms_by_id[tid].title, status="similar",
                 matched_flow_id=_pick_matched_flow_id(action_owners[sig], unique_flow_ids), score=score,
                 match_group=f"action:{sig}", match_label=action_text[sig],
             )
@@ -527,7 +527,7 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
             nav_verdict, nav_tcms_matches = _match_pool(nav_vecs, remaining_tcms_after_actions, nav_tcms_vecs, threshold)
             for tid, (fid, score) in nav_tcms_matches.items():
                 tcms_coverage[tid] = TcmsCoverage(
-                    tcms_id=tid, tcms_title=tcms_by_id[tid].title, status="covered",
+                    tcms_id=tid, tcms_title=tcms_by_id[tid].title, status="similar",
                     matched_flow_id=fid, score=score,
                     match_group=f"nav:{fid}", match_label=nav_text.get(fid, f"flow #{fid}"),
                 )
@@ -553,16 +553,14 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
         for sig in mutations[f.id]:
             status, tid, title, score = action_verdict.get(sig, ("gap", None, None, 0.0))
             matches.append({"action": sig, "matched_tcms_id": tid, "matched_tcms_title": title,
-                             "score": score, "covered": status == "covered", "compared": compared})
-        n_covered = sum(1 for m in matches if m["covered"])
+                             "score": score, "covered": False, "similar": status == "similar", "compared": compared})
+        n_similar = sum(1 for m in matches if m["similar"])
         if not compared:
             flow_status = "not_compared"
-        elif n_covered == len(matches):
-            flow_status = "covered"
-        elif n_covered == 0:
-            flow_status = "gap"
+        elif n_similar:                      # a score is not coverage: only a person's confirmation is
+            flow_status = "similar"
         else:
-            flow_status = "partial"
+            flow_status = "gap"
         best = max(matches, key=lambda m: m["score"])
         flow_coverage[f.id] = FlowCoverage(
             flow_id=f.id, status=flow_status,
@@ -595,7 +593,7 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
     _diagnose_not_found(not_found_items, tcms_by_id, run, provider, threshold)
 
     gaps = sum(1 for x in flow_coverage_list if x.status == "gap")
-    partial = sum(1 for x in flow_coverage_list if x.status == "partial")
+    similar = sum(1 for x in flow_coverage_list if x.status == "similar")
     not_found = sum(1 for x in tcms_coverage_list if x.status == "not_found")
     withheld_n = sum(1 for x in not_found_items if x.diagnosis == "withheld")
     errored_n = sum(1 for x in not_found_items if x.diagnosis == "errored")
@@ -608,7 +606,7 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
     if fuzzy_note:
         status += f"; {fuzzy_note}"
     if compared:
-        status += f" — {gaps} flow(s) undocumented, {partial} partially covered, {not_found} test(s) not found in the app"
+        status += f" — {gaps} flow(s) undocumented, {similar} with similar text (not coverage), {not_found} test(s) not found in the app"
     else:
         unmatched_flows = sum(1 for x in flow_coverage_list if x.status == "not_compared")
         unmatched_tests = sum(1 for x in tcms_coverage_list if x.status == "not_compared")

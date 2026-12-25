@@ -12140,3 +12140,87 @@ way now exits 4.
 Prediction: no stored status changes in any baseline; in the amfit trial "Create Plan" becomes `blocked`. The three
 verification runs at 4df9da4 (above) hold no step with a blocked request to the app's own domains, which agrees
 with it; it has not been run on the new code.
+
+### TCMS, first part: the export, a refused purchase, "not checked" (2026-12-24)
+
+- **The export.** A Windows-1251 file (as Excel saves it here) ended in a raw `UnicodeDecodeError`, a semicolon file
+  in "Could not find a title column". Now: UTF-8 only, anything else is refused with what to do (an encoding is not
+  guessed: every byte decodes as something in cp1251); `;` or `,` is read from the header line; one case id on two
+  rows is refused. `gap`, `crawl`, `handoff`, `codegen`, `state rebase` and the web run check the file before they
+  start: before, a crawl of minutes could end in the error. Fixtures are three invented rows.
+- **A refused purchase** was still drafted as "Buy an item" (the shop's 504 runs). A draft whose last state-changing
+  step was `rejected` by the server says so in its title and is never "Buy an item"; an accepted path of the same
+  identity is preferred as the one written. `blocked` and `no-effect` are not covered by this.
+- **`build_info --check`** prints `not checked: <project> (<reason>)` from an entry's `not_checked`.
+
+### TCMS: review.csv dropped after the tester's trial; a score is not coverage (2026-12-24)
+
+**Trial verdict (Igor, amfit, 9 real cases): not a workable solution.** The three suggestions per case read as
+duplicated test cases; judged strictly almost every useful one was "part", so the answers separated nothing; one
+suggestion only switched the language. Excel 2016 saved the file tab-delimited in Windows-1251. The branch
+`tcms-stage-a` is not merged. A format was approved without asking what a tester needs from it.
+
+**Taken from it:** the export loader (now also tab), `--tcms-encoding` (and `tcms_encoding` in the web API), the
+declined-purchase title, "not checked" in `build_info --check`. **Changed in gap analysis:** a similarity score is
+never "covered". It is a new status, "similar", said to be not coverage; only `confirm` covers. "partial" is gone,
+`codegen` drafts similar flows too, `state rebase` still offers them.
+
+The crawler side of the code hash moved: one verification run per project follows the merge.
+
+### Trial: a chat model maps each step, the run says whether it was walked (2026-12-24, throwaway script)
+
+A model maps each step of a case to a recorded control, field or page; unknown ids and quotes that are not in the case
+are rejected. Walked / not and why are computed from the run. Expectations written first. `gemini-2.5-flash`
+(`gemini-3.8-flash` was tried first and was overloaded), three repeats, about 1 s and $0.001 a case.
+
+| | status right | first unwalked step and reason |
+|---|---|---|
+| amfit, 9 cases | 8 in each run (9 if reaching a page by any route counts; added after the results) | wrong in all four "in part" cases |
+| saucedemo, 10 cases | 8, 9, 8 | - |
+
+Why it misses: fields never filled are not in the run's list, and the model left some listed ones unmapped
+("enter a valid ..."); a precondition clause is read as a step (TC-06); one route per page is recorded, so steps the
+app allows are not found in order; the script's reason rules are rough. Not built: the tester decides first.
+
+## The hook runs the suite in parallel (2026-12-24)
+
+`pytest -n 8` (pytest-xdist, now in the dev dependencies): 282 to 288 s against about 28 min. No `-x`, so every failed
+test of a run is named.
+
+`test_page_in_place::test_a_crawl_is_the_same_with_and_without_and_loads_less` failed once in 9 full parallel runs on
+2026-12-24 (one flow "duplicate" with the page kept open, "blocked" without it), and once in the serial hook on
+2026-12-17. **Cause not found.** Six of the runs watched for network errors and saw none; `ERR_NO_BUFFER_SPACE`
+appeared only under an artificial load far above a real run, which does not show it was the cause. The test now prints
+every flow's outcomes and errors and the checkpoints of both crawls when the two differ. A failure is looked into,
+never just run again.
+
+## Recorded, not built (2026-12-24)
+
+**Open: could case matching run after the crawl as a derived step, outside the crawl hash?** A test case is compared
+with a draft's text, so the draft modules are in the hash and a change of wording costs a verification round. If the
+matching read a finished run and wrote only its own files, and neither the baseline nor change detection depended on
+it, the draft modules could be view modules again. Not designed.
+
+**Second-pass expansion: design accepted, not built.** For amfit it gives 2 presses and no new identity; on
+the-internet it would be cut by that project's limits and could take up to about 18 minutes (not measured).
+- The second pass presses a control a limit cut, once, and looks no further from the page it reaches.
+- Expansion: from each page it reached that no flow leaves from, press only controls pressed nowhere in the pass, by
+  the shortest recorded route with the arrival check, within `max_depth`, `max_states`, `max_flows`; safety rules
+  unchanged; new pages join one queue.
+- **Same template, from recorded data:** the controls agree in order (tag, role, type, class, inside a form, form
+  kind, risk) and in each position have the same signature or the same link or form target. No URL words. One page is
+  expanded, the others are named. On amfit this groups exactly the 8 articles; without the target condition unrelated
+  small pages of the-internet would merge.
+- Stop: a press uses a control up, and depth and budgets are bounded.
+- Proposed switch `limits.second_pass_expand`, default off.
+
+### Step mapping, second trial: the reason is dropped by the stop rule (2026-12-24, throwaway)
+
+Changes: an unmapped step is "step not recognised"; parts labelled precondition / action / expected, only actions
+mapped; never-filled fields in the list (labels read from saved page copies: the crawler does not record them); a step
+walked by any recorded edge; reasons only from the run, else "reason unknown". Rules and expected answers written
+first; both sets were already tuned on. amfit: status 8 of 9, first unwalked step 8 of 9, **reason wrong in 3 of 8
+"in part / not walked" rows** (limit not recorded, a one-URL wizard, unmapped e-mail and password). saucedemo: 10 of
+10 statuses. The rule (more than 1 wrong in 5) drops the reason: what ships, if anything, is the status and the step
+where the walk stopped. New cases are the real check. To build it the crawler would have to record, per state, the
+visible input, textarea and select elements: label, type, form, no values.

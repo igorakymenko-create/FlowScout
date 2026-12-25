@@ -168,7 +168,7 @@ def test_what_was_not_compared_is_never_shown_as_absent(sent, tmp_path, monkeypa
     assert not any(m["covered"] or m["compared"] for x in gap.flow_coverage for m in x.action_matches)
     s = gap.summary()
     assert (s["flows_not_compared"], s["tcms_not_compared"], s["tcms_covered"]) == (2, 1, 0)
-    assert s["flows_gap"] is None and s["flows_partial"] is None and s["tcms_not_found"] is None
+    assert s["flows_gap"] is None and s["flows_similar"] is None and s["tcms_not_found"] is None
     assert "undocumented" not in gap.status and "not found" not in gap.status
     html = render_html(run, gap)
     section = html[html.index("<h2>Gap analysis</h2>"):html.index("<h2>Flows</h2>") if html.index("<h2>Flows</h2>") >
@@ -193,3 +193,24 @@ def test_codegen_and_rebase_say_that_nothing_was_compared(sent, tmp_path, monkey
     assert len(flows) == 2 and "could not be compared" in note and "uncovered" not in note
     matches, warning = state_rebase.tcms_matches_for(make_run({}), [TcmsItem("T1", "Save the form")], 0.74)
     assert matches == {} and "not compared" in warning and sent == []
+
+
+def test_a_score_alone_is_never_shown_as_covered(sent, tmp_path, monkeypatch):
+    """Every text here scores 1.0: as close as a score can be, and still nothing is covered."""
+    from flowscout import codegen, state_rebase
+    monkeypatch.chdir(tmp_path)
+    run = make_run(dict(ON))
+    gap = analyse(run)
+    assert [x.status for x in gap.tcms_coverage] == ["similar"]
+    assert [x.status for x in gap.flow_coverage] == ["similar", "similar"]
+    assert not any(m["covered"] for x in gap.flow_coverage for m in x.action_matches)
+    s = gap.summary()
+    assert (s["flows_covered"], s["tcms_covered"], s["flows_similar"], s["tcms_similar"]) == (0, 0, 2, 1)
+    assert "with similar text (not coverage)" in gap.status
+    html = render_html(run, gap)
+    assert "Similar text, not checked: this is not coverage" in html and "covered test case" not in html
+    (tmp_path / "t.csv").write_text("ID,Title\nT1,Save the form\n", encoding="utf-8")
+    flows, note = codegen.select_candidate_flows(run, "t.csv", 0.74, approved_only=False)
+    assert len(flows) == 2 and "no confirmed test case" in note             # a similar text is not a test
+    matches, _ = state_rebase.tcms_matches_for(run, [TcmsItem("T1", "Save the form")], 0.74)
+    assert "T1" in matches                                                  # still offered where a link may belong

@@ -31,7 +31,7 @@ app, or in FlowScout's own crawler) -- this project can't tell those
 apart and doesn't pretend to. But there's a real, checkable follow-up
 question a "new" event alone couldn't answer before this: does this
 new flow already match something in the test plan? If gap analysis
-(run.flow_coverage) already marked it "covered" or "partial" this same
+(run.flow_coverage) already marked it "covered" or "similar" this same
 run, that's the honest, actionable difference between "genuinely
 undocumented behavior, worth a human's attention" and "a new capability
 that already has a test case waiting for it" -- the second case isn't
@@ -101,7 +101,7 @@ def detect_changes(run: RunResult, gap: GapAnalysis | None = None) -> ChangeRepo
     covered_by_flow_id: dict[int, str] = {
         fc.flow_id: fc.matched_tcms_id
         for fc in (gap.flow_coverage if gap is not None else [])
-        if fc.status in ("covered", "partial") and fc.matched_tcms_id
+        if fc.status in ("covered", "similar") and fc.matched_tcms_id
     }
 
     # One flow per identity, the same one whatever the length of the crawl (project_state.representatives).

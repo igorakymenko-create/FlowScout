@@ -454,7 +454,7 @@ const HELP_TOPICS = {
   'gap-analysis': {
     title: 'Gap analysis',
     body: `
-      <p>Compares this run's own discovered flows against a test-case export (TestRail, Zephyr, Xray, qTest, or any CSV with an id/title/steps-shaped column) and reports each flow as covered, partially covered, or a gap — plus which of your test cases the crawl never touched at all. Needs an embeddings provider key (see Embeddings provider) to compare by meaning rather than exact text; without one every TCMS item is reported as unmatched instead.</p>
+      <p>Compares this run's own discovered flows against a test-case export (TestRail, Zephyr, Xray, qTest, or any CSV with an id/title/steps-shaped column) and reports each flow as covered (only what you have confirmed), similar in text to a test case (not coverage), or a gap — plus which of your test cases the crawl never touched at all. Needs an embeddings provider key (see Embeddings provider) to compare by meaning rather than exact text; without one every TCMS item is reported as unmatched instead.</p>
       <h4>TCMS CSV</h4>
       <p>Attach it now so this run's report has flows AND gap analysis together as soon as it finishes — no second step after. Leave empty to just crawl; a TCMS can still be uploaded afterward from a run's own detail page.</p>
       <h4>Gap threshold</h4>

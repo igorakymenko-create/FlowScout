@@ -21,11 +21,11 @@ from . import run_notes
 from . import verify as verify_mod
 from .models import INCOMPLETE_RUN, ChangeReport, GapAnalysis, RunResult
 from .report import render_html
-from .tcms import load_tcms_csv
+from .tcms import TcmsFileError, load_tcms_csv
 
 
-def _run_gap_analysis(run: RunResult, tcms_path: str, threshold: float) -> GapAnalysis:
-    tcms_items = load_tcms_csv(tcms_path)
+def _run_gap_analysis(run: RunResult, tcms_path: str, threshold: float, encoding: str | None = None) -> GapAnalysis:
+    tcms_items = load_tcms_csv(tcms_path, encoding)
     print(f"[flowscout] gap analysis: {len(tcms_items)} TCMS items from {tcms_path} ...", file=sys.stderr)
     state = project_state.load(run.project, project_state.variant_of(run.config), run.masker)
     gap = analyze_gaps(run, tcms_items, tcms_source=tcms_path, threshold=threshold, project_state=state)
@@ -108,7 +108,7 @@ def _finish_run(run: RunResult, args) -> None:
     if run.guard is not None and run.guard.report_line():
         print(f"[flowscout] {run.guard.report_line()}", file=sys.stderr)
 
-    gap = _run_gap_analysis(run, args.tcms, args.gap_threshold) if args.tcms else None
+    gap = _run_gap_analysis(run, args.tcms, args.gap_threshold, args.tcms_encoding) if args.tcms else None
     print(f"[flowscout] external embeddings: {embeddings.describe(getattr(run, "embeddings", None))}", file=sys.stderr)
 
     # Must run before record_run() below overwrites what it would compare
@@ -236,7 +236,7 @@ def _handoff(args) -> None:
 def cmd_gap(args) -> None:
     flows_path = Path(args.run) / "flows.json"
     run = load_run(args.run)
-    gap = _run_gap_analysis(run, args.tcms, args.threshold)
+    gap = _run_gap_analysis(run, args.tcms, args.threshold, args.tcms_encoding)
     # No new crawl happened, so there's no fresh change_report to compute --
     # but if the original crawl already wrote one, regenerating report.html
     # here shouldn't silently drop that section.
@@ -635,7 +635,7 @@ def cmd_state_rebase(args) -> None:
     exists = project_state.state_path(run.project, variant).exists()
     matches, note = {}, ""
     if args.tcms:
-        matches, note = state_rebase.tcms_matches_for(run, load_tcms_csv(args.tcms), args.gap_threshold)
+        matches, note = state_rebase.tcms_matches_for(run, load_tcms_csv(args.tcms, args.tcms_encoding), args.gap_threshold)
     plan = state_rebase.make_plan(
         state, run, args.from_run, state_exists=exists, tcms_matches=matches, tcms_note=note,
         allow_other_start_url=args.allow_other_start_url, allow_other_personas=args.allow_other_personas,
@@ -749,6 +749,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_crawl.add_argument("--config", required=True, help="path to a run config JSON")
     p_crawl.add_argument("--out", required=True, help="output directory for flows.json / report.html")
     p_crawl.add_argument("--tcms", help="optional TCMS CSV export to run gap analysis against")
+    p_crawl.add_argument("--tcms-encoding", help="encoding of the TCMS export when it is not UTF-8, for example cp1251")
     p_crawl.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
     p_crawl.add_argument("--no-state", action="store_true",
                         help="a check run: do not compare with the project baseline and do not record into it "
@@ -763,6 +764,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_handoff.add_argument("--config", required=True, help="path to a run config JSON with a \"handoff\" section")
     p_handoff.add_argument("--out", required=True, help="output directory for flows.json / report.html")
     p_handoff.add_argument("--tcms", help="optional TCMS CSV export to run gap analysis against")
+    p_handoff.add_argument("--tcms-encoding", help="encoding of the TCMS export when it is not UTF-8, for example cp1251")
     p_handoff.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
     p_handoff.add_argument("--no-state", action="store_true",
                         help="a check run: do not compare with the project baseline and do not record into it "
@@ -775,6 +777,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gap = sub.add_parser("gap", help="run gap analysis against an existing crawl (no re-crawl)")
     p_gap.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
     p_gap.add_argument("--tcms", required=True, help="TCMS CSV export")
+    p_gap.add_argument("--tcms-encoding", help="encoding of the TCMS export when it is not UTF-8, for example cp1251")
     p_gap.add_argument("--out", help="output directory (default: overwrite --run in place)")
     p_gap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     p_gap.add_argument("--order", choices=("heat", "crawl"), default="heat",
@@ -939,6 +942,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rebase.add_argument("--config", default="", help="where to take the credential values from, if not the file flows.json names")
     p_rebase.add_argument("--apply", action="store_true", help="write the baseline (the old file is copied byte for byte first)")
     p_rebase.add_argument("--tcms", help="TCMS CSV: lets gap analysis suggest where an orphaned TCMS link now belongs")
+    p_rebase.add_argument("--tcms-encoding", help="encoding of the TCMS export when it is not UTF-8, for example cp1251")
     p_rebase.add_argument("--gap-threshold", type=float, default=DEFAULT_THRESHOLD)
     p_rebase.add_argument("--allow-other-start-url", action="store_true")
     p_rebase.add_argument("--allow-other-personas", action="store_true")
@@ -975,6 +979,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_codegen.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
     p_codegen.add_argument("--out", required=True, help="output directory for drafts.md / test file")
     p_codegen.add_argument("--tcms", help="TCMS CSV export -- default filter is gap flows only when given")
+    p_codegen.add_argument("--tcms-encoding", help="encoding of the TCMS export when it is not UTF-8, for example cp1251")
     p_codegen.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="gap-analysis threshold")
     p_codegen.add_argument("--approved-only", action="store_true",
                             help="only flows explicitly approved via 'flowscout confirm --approve'")
@@ -1021,7 +1026,14 @@ def main(argv=None):
     out, err = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = MaskedStream(out), MaskedStream(err)      # the console is run output too (CI keeps it)
     try:
+        if getattr(args, "tcms", None):
+            load_tcms_csv(args.tcms, args.tcms_encoding)   # before any crawl: a file that cannot be read is told at once
         args.func(args)
+    except (TcmsFileError, FileNotFoundError) as exc:
+        if isinstance(exc, FileNotFoundError) and exc.filename != getattr(args, "tcms", None):
+            raise
+        print(f"[flowscout] {exc}", file=sys.stderr)
+        sys.exit(COULD_NOT_RUN)
     except redaction.ConfigError as exc:        # the config cannot be used as written: a message, not a traceback
         print(f"[flowscout] {exc}", file=sys.stderr)
         sys.exit(COULD_NOT_RUN)
