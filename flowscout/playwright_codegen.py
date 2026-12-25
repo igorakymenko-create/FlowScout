@@ -32,6 +32,7 @@ import re
 from .actions import id_selector, tag_step
 from .draft_text import step_text
 from .models import RunResult, Transition
+from .testcase_draft import HAND
 
 # Shared header for a combined output file -- render_pytest() below
 # returns only a function body, so multiple flows' tests can share one
@@ -169,6 +170,11 @@ def render_pytest(case, prefix: list[Transition], run: RunResult, func_name: str
         body += lines
         body.append("")
 
+    if case.not_performed:
+        body += [f"# NOT PERFORMED by FlowScout ({case.not_performed}).",
+                 f"# Do it by hand on a test environment: {case.steps[-1].replace(HAND, '').strip()}",
+                 *[f"#   {what}" for what, _ in case.choices], ""]
+
     end_state = run.states.get(split.flow.end_state_fp)
     if end_state:
         regex = _url_pattern_to_regex(end_state.url_pattern)
@@ -197,6 +203,8 @@ def render_pytest(case, prefix: list[Transition], run: RunResult, func_name: str
     notes += [f"    Note: {n}" for n in case.notes]
     documented = "\n".join(notes).replace("\\", "\\\\").replace('"' * 3, "'" * 3)
     decorator, arguments = "", "page: Page"
+    if case.not_performed:
+        decorator = f"@pytest.mark.skip(reason={json.dumps('not performed by FlowScout: ' + case.not_performed)})\n"
     if case.variants:
         decorator = ('@pytest.mark.parametrize("option", ' + json.dumps([v.value for v in case.variants])
                      + ", ids=" + json.dumps([v.key for v in case.variants]) + ")\n")

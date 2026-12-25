@@ -12250,3 +12250,44 @@ The amfit config and `.env.local` were copied unread into the worktree and delet
 that was tried and failed as taken (it led nowhere), then looks for a withheld record of the same control on the same
 page address, and there was one, left at `max_depth` in another state. The flow should read as failed or missing. Older
 than this merge; crawler side, so not changed here.
+
+## Withheld-step drafts: the path ends where FlowScout stopped (2026-12-25)
+
+Built as approved. With `allow_mutating: false`, every button that would send a form (not `method=get`) and was never
+pressed gets a draft: the recorded way to its page, then the last step marked **Not performed by FlowScout**. The
+choices of one form are one draft with a table; so are the amount buttons of one page, with "This may charge real
+money."; a press the network guard blocked ends the same way and says it was pressed. The pytest version is skipped
+and never performs the step. `--approved-only` leaves these drafts out. The drafts are built in view modules, but
+passing `--approved-only` through is one line of `cli.py`, so **the crawl hash moves** (I first said it would not). On the saved amfit run: 5 such drafts (Sign In, Send reset link, Register, Send Message with 3
+choices, the pricing page with 4 amounts); on saucedemo none.
+
+**Not built from the approved design:** `gap` and the project state do not count these drafts (no class "ends at a
+withheld control", no matching, no linking: their keys contain `~`). That is crawler-side code, and on `main` an
+identity that was confirmed and never seen would be reported missing.
+
+Known: the draft of a contact form still walks the recorded choice of its first topic before the step it does not
+perform.
+
+Mutation check: 12 changes of the new branches; the first round left one alive (a button that was pressed must get no
+such draft: no test), a test was added and all 12 fail the tests.
+
+## Demo shop's failed replay step: a likely cause, read in its source (2026-12-25)
+
+The product page draws the quantity list only after the product request has answered; until then it shows a static
+placeholder (`pages/product/[productId]/index.tsx`, `isPending`). The crawler waits for the page to stop changing, so a
+slow answer can be taken for a finished page. That matches "1 selects on replay, 2 at discovery". **Likely, not
+reproduced**, and why the answer would be slower today than on 23-24 December was not measured. Waiting for a control
+the run has already seen there is a crawler change: a separate task, design first.
+
+Seen by hand while writing test cases, and invisible to FlowScout: the arrow image of the shop's dropdowns lies over
+the list and takes the click. The crawler chooses the value by code, not by clicking, so it cannot notice this kind of
+defect.
+
+## Step mapping: frozen for the check on new cases (2026-12-25, throwaway)
+
+Added: a "needs first: ... - not checked by FlowScout" line for a precondition the case states, or "met on the recorded
+path" when a recorded flow did it or the press was on the page named; status and the step where it stopped, no reason.
+On the tuned sets: amfit 8 of 9 statuses, saucedemo 10 of 10, no false "walked". Prompt, script, model
+(gemini-2.5-flash) and rules were hashed before any demo-shop case was seen: prompt `6713dbf95a06`, script
+`b21a13c206ff`, rules `90a55afca1f0`. The answer key is written from the first shop run of the 071ac9c round before the
+model is run. Pass: status right in at least 5 of 6 and no false "walked".

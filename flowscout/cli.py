@@ -693,7 +693,8 @@ def cmd_codegen(args) -> None:
         print(f"[flowscout] codegen: paths not confirmed, the recorded ones are written: {why}", file=sys.stderr)
     elif args.approved_only:
         replayed["stitched"] = []                    # nobody has approved a composed path
-    summary = codegen.generate(run, flows, Path(args.out), order=order, paths=replayed)
+    summary = codegen.generate(run, flows, Path(args.out), order=order, paths=replayed,
+                               end_drafts=not args.approved_only)
     if summary["order"]:
         print(f"[flowscout] codegen: {heat.summary_text(summary['order'])}", file=sys.stderr)
         for w in summary["order"]["warnings"]:

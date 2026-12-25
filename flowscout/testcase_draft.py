@@ -20,8 +20,11 @@ guessed.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from . import draft_text, observed, paths as paths_module
 from .fingerprint import human_page_label
@@ -69,6 +72,9 @@ class DraftCase:
     observed: list[str] = field(default_factory=list)     # one line per step; empty when the run has no paths.json
     required: set[str] = field(default_factory=set)       # test-data fields the page marked required
     notes: list[str] = field(default_factory=list)
+    # A draft that ends where FlowScout stopped: its last step is in `steps` but not in `split`, so nothing presses it.
+    not_performed: str = ""                                # why, "" for a draft whose every step was walked
+    choices: list[tuple[str, str]] = field(default_factory=list)   # (what to choose or press, its key), one run each
 
 
 @dataclass
@@ -361,7 +367,7 @@ def _make_titles_unique(cases: list[DraftCase]) -> None:
     used: set[str] = set()
     for c in cases:
         title = c.title
-        if title in used and c.split is not None:
+        if title in used and c.split is not None and c.split.remainder and not c.not_performed:
             remainder = c.split.remainder
             titled = _title_step(c.split)
             tried = []
@@ -459,7 +465,184 @@ def build_drafts(splits: list[FlowSplit], run: RunResult, paths: dict | None = N
     return drafts
 
 
+# -------------------------------------------------------------------- drafts that end at a control FlowScout did not use
+HAND = "**Not performed by FlowScout: do it by hand on a test environment.**"
+WITHHELD = "a control withheld for safety"
+BLOCKED = "FlowScout pressed it, the request was blocked: finish by hand on a test environment"
+MONEY_NOTE = "This may charge real money."
+_MONEY = re.compile(r"[$€£₴]\s?\d|\d\s?(?:[$€£₴]|(?:usd|eur|грн)\b)", re.I)
+
+
+def _page_path(run: RunResult, fp: str) -> str:
+    """The page of a state without its query: `/login?next=...` is the same form as `/login`."""
+    state = run.states.get(fp)
+    return urlsplit(state.url_pattern).path.rstrip("/") if state else ""
+
+
+def _control_of(meta: dict) -> tuple:
+    return (meta.get("tag", ""), meta.get("type", ""), meta.get("formKind", ""))
+
+
+def _withheld_submits(run: RunResult) -> dict:
+    """{(page path, norm_signature): (candidate, [state fps])} for every button that would send a form and was never
+    pressed because `allow_mutating` is false: a form that does not say method=get, or a form-like block a script
+    sends. Not a choice in a form, and not a control outside any form that only a keyword names."""
+    if run.config.get("allow_mutating"):
+        return {}
+    pressed = {(_page_path(run, t.from_fp), t.action_norm_signature, _control_of(draft_text.meta(t)))
+               for f in run.flows for t in f.transitions}
+    found: dict = {}
+    for fp, state in run.states.items():
+        for c in state.candidates:
+            m = json.loads(c.selector) if c.selector else {}
+            if (c.risk.value != "mutating" or c.is_choice or m.get("tag") not in ("button", "input")
+                    or not m.get("inForm") or m.get("formKind") not in ("post", "loose")):
+                continue
+            page = _page_path(run, fp)
+            if (page, c.norm_signature, _control_of(m)) in pressed:
+                continue
+            found.setdefault((page, c.norm_signature), (c, []))[1].append(fp)
+    return found
+
+
+def _shortest_path(run: RunResult, states: list) -> tuple[list, Flow | None]:
+    """(steps, the flow they are from) of the shortest recorded way to one of `states`; ([], None) when none is."""
+    best: tuple | None = None
+    for f in run.flows:
+        if f.transitions and f.transitions[0].from_fp in states:
+            return [], f
+        for i, t in enumerate(f.transitions):
+            if t.to_fp in states and (best is None or i + 1 < len(best[0])):
+                best = (f.transitions[:i + 1], f)
+                break
+    return best if best else ([], None)
+
+
+def _end_case(run: RunResult, shown: _Shown, prefix: list, path: list, flow: Flow, control: str, *,
+              title: str, last_step: str, why: str) -> DraftCase:
+    """The draft of `path`, then a step nothing performs. `control` is what tells two such drafts of one path apart."""
+    masker = getattr(run, "masker", None)
+    end = path[-1].to_fp if path else flow.transitions[0].from_fp
+    walked = Flow(id=flow.id, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=list(path),
+                  end_state_fp=end, persona=flow.persona)
+    n = len(prefix)
+    shares = [t.action_norm_signature for t in path[:n]] == [t.action_norm_signature for t in prefix]
+    split = FlowSplit(flow=walked, prefix=prefix if shares else [], remainder=path[n:] if shares else list(path),
+                      test_worthy=True)
+    identity = flow_identity(walked, run.states, masker) if path else "start"
+    key = f"{identity}~{hashlib.sha256(control.encode('utf-8')).hexdigest()[:6]}"
+    state = run.states.get(end)
+    page = shown.page(run, end)
+    one = _One(split=split, identity=identity, key=key, title_step=None)
+    preconditions = (_preconditions(run, one, shown) if split.remainder
+                     else [f"A new browser session at {run.start_url} (nothing added or changed before)."])
+    return DraftCase(
+        key=key, title=f"{title} (not performed)", identity=identity, end_page=page,
+        steps=[draft_text.step_text(t) for t in split.remainder] + [f"{last_step} {HAND}"],
+        structural_check=f'Reaches "{page}" — {state.url_pattern}' if state else f'Reaches "{page}".',
+        flow_id=flow.id, keys=[key], flow_ids=[flow.id], preconditions=preconditions,
+        test_data=_test_data(run, flow.persona, split.remainder), split=split, not_performed=why)
+
+
+def _filled_on(run: RunResult, states: list, target: str) -> list:
+    """(steps up to and including it, flow) of every recorded press that filled the form on one of `states`."""
+    found = []
+    for f in run.flows:
+        for i, t in enumerate(f.transitions):
+            theirs = draft_text.meta(t).get("formTarget", "")
+            if t.form_fields and t.from_fp in states and (not target or not theirs or theirs == target):
+                found.append((f.transitions[:i + 1], f))
+                break
+    return found
+
+
+def add_end_drafts(run: RunResult, cases: list[DraftCase], prefix: list, paths: dict | None = None) -> list[DraftCase]:
+    """`cases` and the drafts that end where FlowScout stopped. A recorded flow that filled the form gets the extra
+    step, and the choices of one form are one draft; a form nobody filled is written by the shortest way to its page,
+    with no field names invented. Controls of one page whose labels carry an amount are one draft."""
+    shown = _Shown(run, paths)
+    masker = getattr(run, "masker", None)
+    added: list[DraftCase] = []
+    absorbed: set[int] = set()
+    money: dict[str, list] = {}
+    for (page_path, signature), (c, states) in _withheld_submits(run).items():
+        if _MONEY.search(c.label):
+            money.setdefault(page_path, []).append((signature, c, states))
+            continue
+        target = json.loads(c.selector).get("formTarget", "")
+        filled = _filled_on(run, states, target)
+        path, flow = min(filled, key=lambda x: len(x[0])) if filled else _shortest_path(run, states)
+        if flow is None:
+            continue
+        page = shown.page(run, states[0])
+        click = f'Click "{c.label}".' if filled else f'Fill in the form and click "{c.label}".'
+        case = _end_case(run, shown, prefix, path, flow, f"{page_path}|{signature}",
+                         title=f"{c.label} on the {draft_text.page_words(page)}", last_step=click, why=WITHHELD)
+        if not filled:
+            case.notes.append("The run records no field names for a form that was never sent: fill in what it asks for.")
+        same = [(p, f) for p, f in filled
+                if [t.action_norm_signature for t in p[:-1]] == [t.action_norm_signature for t in path[:-1]]]
+        if len({p[-1].action_norm_signature for p, _ in same}) > 1:
+            case.choices = [(draft_text.short_name(p[-1]), flow_key(f, run.states, masker)) for p, f in same]
+            fields = ", ".join(draft_text.field_words(n) for n in path[-1].form_fields)
+            case.steps[-2] = f"Fill in {fields}, then make one choice of the table below, one run per choice"
+        left = [o.label for o in run.states[states[0]].candidates if o.is_choice and o.risk.value == "mutating"
+                and json.loads(o.selector or "{}").get("formTarget", "") == target]
+        if filled and left:
+            case.notes.append(f"Also in this form and never chosen (withheld for safety): {', '.join(left)}.")
+        for p, f in same:
+            absorbed.add(f.id)
+            key = flow_key(f, run.states, masker)
+            if key not in case.keys:
+                case.keys.append(key)
+        added.append(case)
+    for page_path, group in money.items():
+        states = [fp for _, _, s in group for fp in s]
+        path, flow = _shortest_path(run, states)
+        if flow is None:
+            continue
+        page = shown.page(run, states[0])
+        case = _end_case(run, shown, prefix, path, flow, f"{page_path}|money",
+                         title=f"Pay on the {draft_text.page_words(page)}",
+                         last_step="Click one of the buttons in the table below, one run per button.", why=WITHHELD)
+        case.choices = [(c.label, f"{case.identity}~{hashlib.sha256(f'{page_path}|{s}'.encode()).hexdigest()[:6]}")
+                        for s, c, _ in group]
+        case.keys += [key for _, key in case.choices]
+        case.notes.append(MONEY_NOTE)
+        added.append(case)
+    # pressed, and the network guard stopped what the press tried to send
+    stopped: dict = {}
+    for f in run.flows:
+        for i, t in enumerate(f.transitions):
+            if t.outcome == "blocked":
+                key = (_page_path(run, t.from_fp), t.action_norm_signature)
+                if key not in stopped or i < len(stopped[key][0]) - 1:
+                    stopped[key] = (f.transitions[:i + 1], f)
+                break
+    for (page_path, signature), (path, flow) in stopped.items():
+        press = path[-1]
+        case = _end_case(run, shown, prefix, path[:-1], flow, f"{page_path}|{signature}",
+                         title=f"{draft_text.short_name(press)} on the "
+                               f"{draft_text.page_words(shown.page(run, press.from_fp))}",
+                         last_step=f"{draft_text.step_text(press)}.", why=BLOCKED)
+        case.notes.append(BLOCKED + ".")
+        for c in cases:                       # a draft that walks the same press would read as if it had worked
+            if c.split and any(t.action_norm_signature == signature and _page_path(run, t.from_fp) == page_path
+                               and t.outcome == "blocked" for t in c.split.remainder):
+                absorbed.update(c.flow_ids)
+                case.keys += [k for k in c.keys if k not in case.keys]
+        added.append(case)
+    kept = [c for c in cases if not (c.flow_ids and set(c.flow_ids) <= absorbed)]
+    out = kept + added
+    _make_titles_unique(out)
+    return out
+
+
 def _keys_line(c: DraftCase) -> str:
+    if c.not_performed:
+        return (f"**Key{'s' if len(c.keys) > 1 else ''}:** {', '.join(f'`{k}`' for k in c.keys)} — ends at "
+                f"{'a control withheld for safety' if c.not_performed == WITHHELD else 'a blocked request'}; a key "
+                "with `~` cannot be linked to a test case yet.")
     keys = ", ".join(f"`{k}`" for k in c.keys or [c.key])
     identity = (f"`flowscout confirm --identity {c.identity} --tcms-id ...`" if len(c.keys) <= 1 or not c.variants
                 else "`flowscout confirm --identity <the part of a key before the dot> --tcms-id ...`")
@@ -501,6 +684,9 @@ def render_markdown(cases: list[DraftCase], run: RunResult, order_note: str = ""
             for i, step in enumerate(c.steps, start=1):
                 lines.append(f"| {i} | {step} | _(fill in)_ |")
         lines.append("")
+        if c.choices:
+            lines += ["| Choice | Expected result |", "|--------|------------------|",
+                      *[f"| {what} | _(fill in)_ |" for what, _ in c.choices], ""]
         if c.variants:
             if any(v.order for v in c.variants):            # an option changed the order: say it for each
                 lines += ["| Option | Observed order of the items | Expected result |",

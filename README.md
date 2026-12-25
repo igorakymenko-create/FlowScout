@@ -214,6 +214,14 @@ verify quickly — it doesn't replace knowing what to point it at.
   Each draft lists its preconditions (a new session at the start URL; the sign-in, with credentials by config
   reference and never by value; an empty cart only when the recorded page says so) and its test data. Titles say what
   is done and on which page, and no two are equal. "Expected result" is left for the tester.
+- **Where `allow_mutating: false` stopped, the draft ends there and says so.** A button that would send a form and was
+  never pressed gets a draft: the recorded way to its page, then "**Not performed by FlowScout: do it by hand on a test
+  environment.**" The choices of one form are one draft with a table, and so are buttons that carry an amount of money
+  (with "This may charge real money."). A press whose request the network guard blocked ends the same way and says it
+  was pressed. The pytest version of such a draft is marked `skip` and never performs the last step. No field name or
+  value is invented. `codegen --approved-only` leaves these drafts out. **Limits:** `gap` and the project state do not
+  see them, so their keys (they contain `~`) cannot be linked to a test case yet; a control outside any form that only
+  its wording marks as dangerous gets no draft.
 - **`flowscout paths --run DIR` replays the paths and makes the drafts shorter and fuller.** It opens the live site and
   takes only steps the crawl itself took. A path is shortened only on the way: every state-changing step, in order, and
   the last step stay as recorded, and the short path is kept when its replay shows the same change at each of them and
