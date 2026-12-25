@@ -12239,3 +12239,12 @@ Predicted before the code, then measured offline on the saved runs of the 071ac9
 hash moves. A run saved before this has no `failed_steps`: its failed last steps are read from its flows.
 
 Mutation check: 12 changes of the new branches, all fail the tests.
+
+## Demo shop's failed replay step: reproduced (2026-12-25, not fixed)
+
+With the product answer delayed 2 s by a proxy, the crawler's `perform_action` run as a replayed step read the page at
+1.49 s with the product request in flight and 1 `<select>`; run as a final step it read at 3.73 s with 2. Cause: a
+replayed step gets no request recorder and waits for a quiet DOM alone; the two session captures (handoff, rerun) wait
+for neither. The third early read after the start page and `paths`. Proposed rule, not built: every load and step waits
+for the requests it started and for a quiet DOM, under `limits.api_wait_ms`; recording stays on the final step. Until
+it is built, **a crawl of the demo shop can fail one step per run**; it now reads `failed`.
