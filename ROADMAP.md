@@ -12467,3 +12467,11 @@ by its title.
 
 On the final commit (58e7e91) the demo shop was run once more: 0 / 0 / 0, no failed step, `projects/` unchanged,
 `flows.json` 1762 → 1920 KB (+9.0 %), 201 of 844 skipped entries carry `places`. The other three were measured on 1e48bed.
+
+## Verification of the fields-and-place merge (2026-12-25)
+
+**Baselines checked, no rebase, at merge commit 78208cd** (crawl hash 14023cf12b62). One `--state-readonly` run per
+project from a clean worktree: the-internet 76/92, saucedemo 21/115, amfit 28/86, demo shop 12/52, each 0 new / 0
+changed / 0 missing, no failed step, exit 0; `projects/` byte-identical; the shop's order accepted. Times 349, 799,
+574, 278 s (predicted about 340-390, 800, 570, 260). amfit locale check: one `click_ms` per click (358, 325, 254,
+329), no second press. State fingerprints equal the branch runs' on three projects; three of the-internet differ.
