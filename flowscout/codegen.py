@@ -14,7 +14,7 @@ from . import urlscrub
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from .identity import flow_identity
 from .models import Flow, RunResult
-from .playwright_codegen import PYTEST_IMPORTS, render_pytest, pytest_name
+from .playwright_codegen import PYTEST_IMPORTS, _link_helper, render_pytest, pytest_name
 from .shared_steps import split_flows
 from .tcms import load_tcms_csv
 from .testcase_draft import add_end_drafts, build_drafts, render_markdown
@@ -150,6 +150,8 @@ def generate(run: RunResult, flows: list[Flow], out_dir: Path, order: str = "hea
         imports = PYTEST_IMPORTS
         if any(c.variants or c.not_performed for c in cases):
             imports = imports.replace("from playwright", "import pytest\nfrom playwright")
+        if any("_link(page, " in body for body in func_bodies):
+            imports += _link_helper()
         py_source = imports + "\n\n" + (f"# Order: {note}.\n\n" if summary else "") + "\n\n".join(func_bodies)
     else:
         py_source = PYTEST_IMPORTS + "\n\n# No test-worthy flows in this batch -- nothing to generate.\n"
