@@ -12554,3 +12554,30 @@ project from a clean worktree: the-internet 76/92, saucedemo 21/115, amfit 28/86
 changed / 0 missing, no failed step, no "several links" failure, exit 0; `projects/` byte-identical; the shop's order
 accepted. Times 326, 787, 574, 270 s (predicted about 350, 800, 575, 280). amfit locale check: one `click_ms` per click
 (344, 329, 284, 275), no second press.
+
+## What has no test: step 3, what a step leaves behind (branch `scenario-table`, 2026-12-26)
+
+Moved before the report: without it saucedemo lacked three of the approved page's rows and amfit its preselected values.
+Recorded on the final step of a replay (`effects.py`, part of the crawler): `storage_changed` (cookie and storage key
+names), `download` (name pattern, type; the file is cancelled), `selection` (preselected, the group's texts); on fields
+`prefilled` and `required_by`. Read by no identity. A key that two plain loads of the same address change is dropped,
+with no list of names. A card is "preselected" only when pressing it changes no mark in its group and the group marks it
+apart; otherwise unknown. In the table: a storage change (not a link that moves to another page) or a download counts as
+changing something, a download is what to check, "Could also be tested" is back.
+
+The test that crawls took the module's Playwright thread and failed on first run (the same mistake as with the link
+tests); it now crawls in its own thread. 36 mutations of the new branches: 34 caught at once, 2 after two more checks
+(a group of one value; a known address is not loaded again).
+
+The hook refused the first commit after it (2 failed, 2465 passed; log `.hook-logs/pytest-20261226-145407-917.log`),
+both from this step: the noise load called `load_and_wait` without `run=`, so it did not follow the run's wait rule
+(`test_every_walk_of_a_site_passes_the_rule` is there for that), and a test's hand-made replay result lacked the three
+new fields.
+
+A second refusal (1 failed, 2466 passed; log `.hook-logs/pytest-20261226-150616-1050.log`):
+`test_a_page_that_cannot_be_read_before_the_click_is_not_clicked`, `KeyError: 'shorter'` (the second pass had nothing to
+try by a shorter route). The same code had passed the whole suite ten minutes before. **Cause not found**: 64 repeats of
+the scenario, eight at a time, all had the attempt; nothing in the System log; no earlier failure of this test in the
+kept logs. That run took 388 s against about 300 s, so the machine was slower, and the test gives a step 2 s; that a
+step timed out is a guess, not shown. The fixture's shop keeps its basket in a cookie and this step adds two loads of a
+page after a storage change, so the new code is not ruled out. The assertion now prints the run's checkpoints.

@@ -41,6 +41,7 @@ from . import locales as locales_module
 from . import urlscrub
 from . import timing
 from .trace_propagation import TraceInjector, new_run_id, step_key
+from .effects import StepEffects, key_name, noisy_keys
 from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
                       _wait_for_render, step_meta)
 from .combinatorics import generate_pairwise_combinations
@@ -386,6 +387,9 @@ class PathResult(NamedTuple):
     focused_first: bool = False
     click_ms: int | None = None
     place: dict | None = None          # of the final step's pressed element (actions._PLACE_FN_JS)
+    storage_changed: list | None = None  # of the final step (effects.py): key names, a download, a choice
+    download: dict | None = None
+    selection: dict | None = None
 
 
 @dataclass
@@ -425,6 +429,7 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     field can't be forgotten at one of the several call sites."""
     t.located, t.focused_first, t.ms = result.located, result.focused_first, result.click_ms
     t.place = result.place
+    t.storage_changed, t.download, t.selection = result.storage_changed, result.download, result.selection
     t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
     t.injected_trace_id = result.injected_trace_id
@@ -703,6 +708,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     last_fill_summary = None
     last_fields_kept = 0
     last_outcome = None                        # perform_action's answer for the final step
+    last_effects = None                        # what the final step left behind (effects.py)
     last_choice_state: dict = {}
     last_response_status: int | None = None
     last_dialog_message = ""
@@ -810,11 +816,13 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 if watch_step is not None:
                     watch_step("before", page, i, t)
                 step_began = time.monotonic()
+                effects = StepEffects(choice=bool(t.is_choice)) if is_final else None
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
                                              api_recorder=recorder, trace_injector=injector,
                                              stable_quiet_ms=stable_quiet_ms, settle=run.settle if stable_quiet_ms else None,
-                                             watch=SubmitWatch(config) if observe else None, waits=Waits(config, run))
+                                             watch=SubmitWatch(config) if observe else None, waits=Waits(config, run),
+                                             effects=effects)
                 except Exception:
                     timing.step(run, t, el_meta, step_began, None, failed=True)
                     raise
@@ -850,6 +858,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                         last_api_calls = outcome.api_calls
                         last_api_calls_truncated = outcome.api_calls_truncated
                     last_outcome = outcome
+                    last_effects = effects
                     last_fill_summary = outcome.fill_summary
                     last_choice_state = outcome.choice_state
                     last_response_status = outcome.response_status
@@ -898,6 +907,13 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             validation_signals = _kept_redacted(validation_signals, last_outcome)
         validation_errors = "; ".join(validation_signals)
         captcha_detected = "; ".join(captcha_signals)
+        storage = download = selection = None
+        if last_effects is not None and last_effects.storage is not None:
+            storage = last_effects.storage
+            if storage:                  # a key every load rewrites is no evidence of the step
+                noise = noisy_keys(page, config, run.noisy_keys, run)
+                storage = sorted({key_name(k) for k in storage if k not in noise})
+            download, selection = last_effects.download or {}, last_effects.selection
         ended_well = True
         return PathResult(
             fp=fp, url_pattern=url_pattern, raw_url=raw_url, title=title, candidates=candidates,
@@ -912,7 +928,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             located=last_outcome.located if last_outcome is not None else None,
             focused_first=last_outcome.focused_first if last_outcome is not None else False,
             click_ms=last_outcome.click_ms if last_outcome is not None else None,
-            place=last_outcome.place if last_outcome is not None else None)
+            place=last_outcome.place if last_outcome is not None else None,
+            storage_changed=storage, download=download, selection=selection)
     finally:
         try:
             if open_page is not None and ended_well:

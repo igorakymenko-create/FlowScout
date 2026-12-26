@@ -637,7 +637,11 @@ after a step (configured values masked, typed values never) and your cases; a fr
 `--show-request` writes it to a file and sends nothing. Without a model or a key you get the plain list, ungrouped. When
 the model cannot answer, for example at its daily limit, no table is shown; answers already received are kept.
 
-Not listed yet: a file that is downloaded, and a change kept only in the browser.
+The crawl records on each step what it needs for this: the names of the cookie and storage keys the step changed (never
+a value; a key that any load of the page rewrites is left out, which takes two extra loads of an address where something
+was stored), a downloaded file's name pattern and type (the file is not kept), and whether a choice was already picked
+when the page loaded. A run made before that says on the page what it cannot list. Not listed: a change that leaves
+nothing in a request, in the browser's storage or in a file.
 
 ## Regions of a page that hold data
 

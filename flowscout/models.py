@@ -132,7 +132,8 @@ class StateNode:
     # test case describing "the checkout page" should never accidentally
     # match Stripe's own hosted UI text).
     external_domain: str = ""
-    # The visible fields of the state as first seen: tag, type, label, labelled_by, required, form. Never a value.
+    # The visible fields of the state as first seen: tag, type, label, labelled_by, required, required_by, prefilled
+    # (yes/no), form. Never a value.
     # Read by no identity. None: the run did not record fields, which is not "no fields".
     fields: Optional[list] = None
     fields_left_out: int = 0
@@ -159,6 +160,13 @@ class Transition:
     ms: Optional[int] = None
     # Where the element that was pressed sits (actions._PLACE_FN_JS). None: not recorded; {}: nothing names it.
     place: Optional[dict] = None
+    # What the step left behind besides requests (effects.py); None: not recorded. `storage_changed`: names of the
+    # cookie and storage keys, never a value. `download`: {"name" (pattern), "type"}, {} when there was none.
+    # `selection`, a choice only: {"preselected": bool or None, "among": [texts], and for a select or radio group
+    # "default": the text picked on load}. Read by no identity.
+    storage_changed: Optional[list] = None
+    download: Optional[dict] = None
+    selection: Optional[dict] = None
     # Field NAMES only (e.g. "user-name", "password") when this step filled
     # and submitted a form -- never values. action_label's own fill summary
     # masks password values for display and doesn't even store real ones for
@@ -402,6 +410,8 @@ class RunResult:
     # the normalized signatures clicked, of the persona being walked.
     cut_controls: dict = field(default_factory=dict)
     tried_signatures: set = field(default_factory=set)
+    # Runtime only: {address: keys a plain load of it changes} (effects.noisy_keys).
+    noisy_keys: dict = field(default_factory=dict)
     depth_controls: dict = field(default_factory=dict)      # state -> controls max_depth kept the walk from
     started_at: str = ""
     finished_at: str = ""

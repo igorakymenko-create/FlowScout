@@ -301,3 +301,80 @@ def test_the_web_uis_re_written_report_keeps_the_table(tmp_path, monkeypatch):
                                                   scenario_model.Settings("gemini", "m", "K")))
     web_runs.run_gap_analysis("r1", str(cases))
     assert "What has no test" in (out / "report.html").read_text(encoding="utf-8")
+
+
+# ---- what the step records (effects.py) ------------------------------------------------------------------------------
+
+def recorded_run(*steps):
+    run = make_run()
+    run.flows = [Flow(id=1, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=list(steps))]
+    run.skipped_candidates, run.states["home"].candidates, run.states["login"].candidates = [], [], []
+    return run
+
+
+def test_a_change_in_the_browser_or_a_file_counts_and_a_link_that_moves_does_not(tmp_path):
+    link = {"tag": "a", "text": "x", "href": "#"}
+    run = recorded_run(
+        step("Finish", "lamp", "news", storage_changed=["local:basket"]),
+        step("Reset", "lamp", "lamp", meta=link, storage_changed=["local:basket"]),
+        step("Read on", "home", "news", meta=link, storage_changed=["local:last-page"]),
+        step("Receipt", "lamp", "lamp", storage_changed=[], download={"name": "r-{n}.pdf", "type": "application/pdf"}),
+        step("Show more", "lamp", "lamp", risk=Risk.MUTATING, storage_changed=[], download={}),
+        step("Not recorded", "lamp", "lamp", risk=Risk.MUTATING))
+    actions = scenarios.actions_of(run, tmp_path)
+    assert labels(actions) == ["Finish", "Reset", "Receipt", "Not recorded"]
+    assert [a.get("file") for a in actions.values()][2] == {"name": "r-{n}.pdf", "type": "application/pdf"}
+
+
+def choice(label, preselected, among, **more):
+    return step(label, "lamp", "lamp", is_choice=True, storage_changed=[],
+                selection={"preselected": preselected, "among": among, **more})
+
+
+def sizes_run():
+    among = ["Small", "Large", "Huge"]
+    return recorded_run(choice('Click "Small"', True, among), choice('Click "Large"', False, among),
+                        choice('Click "Huge"', False, among),
+                        choice('Select "Red"', False, ["Grey", "Red"], default="Grey"),
+                        step("Receipt", "lamp", "lamp", download={"name": "r-{n}.pdf", "type": "application/pdf"}))
+
+
+def test_preselected_values_and_files_reach_the_model(tmp_path):
+    text = scenarios.group_request(sizes_run(), scenarios.actions_of(sizes_run(), tmp_path), [])
+    payload = json.loads(text[len(scenario_model.GROUP) + 1:])
+    assert payload["preselected_on_the_page"] == ["Grey", "Small"]
+    assert [k for k, a in payload["actions"].items() if a.get("produces_a_file")] == ["A5"]
+
+
+def test_what_could_also_be_tested_is_what_no_case_names_and_the_page_does_not_preselect(tmp_path):
+    actions = scenarios.actions_of(sizes_run(), tmp_path)
+    ids = list(actions)
+    row = {"name": "Choose", "actions": ids[:4], "named": [ids[1]]}
+    assert scenarios.could_also(row, actions) == "Huge; Red"
+    assert scenarios.could_also({"actions": ids[4:]}, actions) == ""
+    box = scenarios.actions_of(recorded_run(choice('Click "Agree"', False, ["Agree"])), tmp_path)
+    assert scenarios.could_also({"actions": list(box)}, box) == ""                # one box is no group of values
+
+
+def test_the_table_names_the_file_and_what_could_also_be_tested(tmp_path):
+    run = sizes_run()
+    actions = scenarios.actions_of(run, tmp_path)
+    ids = list(actions)
+    row = {"name": "Choose", "actions": ids, "named": [ids[1]], "doubt": [],
+           "cases": [{"id": "T-1", "role": "test"}]}
+    doc = {"state": "grouped", "actions": actions, "cases": [{"id": "T-1", "title": "x"}], "rows": [row],
+           "model": {"asked": "m", "answered": ["m"]}, "recorded": True}
+    page = scenarios.section(run, doc)
+    assert "Could also be tested: Huge; Red" in page
+    assert "a file is downloaded: r-{n}.pdf (application/pdf)" in page
+    assert scenarios.NOT_SEEN in page and scenarios.NOT_YET not in page
+    row["cases"] = []
+    assert "Could also be tested" not in scenarios.section(run, doc)
+
+
+def test_a_run_that_did_not_record_them_says_so(tmp_path):
+    run = make_run()
+    page = scenarios.section(run, scenarios.analyze(run, tmp_path, [], None))
+    assert scenarios.NOT_YET in page and scenarios.NOT_SEEN not in page
+    run = sizes_run()
+    assert scenarios.NOT_SEEN in scenarios.section(run, scenarios.analyze(run, tmp_path, [], None))

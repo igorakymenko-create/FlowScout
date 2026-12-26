@@ -1093,6 +1093,11 @@ _DISCOVER_JS = r"""
         if (isFixedPositioned(el) && !(r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw)) continue;
         if (dataSel.some(s => s && el.closest(s))) continue;          // a field inside a data region is data
         const out = {tag, type, ...fieldLabel(el), required: !!(el.required || el.getAttribute('aria-required') === 'true')};
+        const starred = Array.from(el.labels || []).some(l => /\*/.test(l.textContent || ''));
+        out.required_by = el.required ? 'attribute' : el.getAttribute('aria-required') === 'true' ? 'aria'
+            : starred ? 'label mark' : '';
+        // as the page gave it, not as it was typed into since
+        out.prefilled = tag === 'select' ? true : ['checkbox', 'radio'].includes(type) ? el.defaultChecked : !!el.defaultValue;
         const box = fieldForm(el);
         if (box) {
             if (!fieldForms.includes(box)) fieldForms.push(box);
@@ -2912,7 +2917,7 @@ def _place_of_pressed(loc, waits: "Waits | None", timeout_ms: int) -> dict | Non
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
                    api_recorder=None, trace_injector=None, api_wait_ms: int = DEFAULT_API_WAIT_MS,
                    stable_quiet_ms: int = 0, settle: dict | None = None,
-                   watch: SubmitWatch | None = None, waits: Waits | None = None) -> ActionOutcome:
+                   watch: SubmitWatch | None = None, waits: Waits | None = None, effects=None) -> ActionOutcome:
     """Returns an ActionOutcome(fill_summary, choice_state,
     response_status, dialog_message, opened_new_page, api_calls,
     api_calls_truncated). `api_recorder` (api_calls.ApiCallRecorder or
@@ -3015,6 +3020,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             trace_remove = _capture_trace_context(page, trace_injector)
             if watch is not None:
                 watch.listen(page)
+            if effects is not None:
+                effects.before(page, loc, el_meta)
             clicked_at = time.monotonic()
             _click_with_occlusion_retry(
                 lambda t: loc.select_option(value=el_meta["selectValue"], timeout=t), timeout_ms)
@@ -3027,7 +3034,11 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
                                 also_pending=getattr(trace_remove, "pending", None),
                                 stable_ms=stable_quiet_ms, settle=settle)
             click_ms = int((time.monotonic() - clicked_at) * 1000)
+            if effects is not None:
+                effects.after()
         finally:
+            if effects is not None:
+                effects.stop()
             if watch is not None:
                 watch.stop()
             api_remove()
@@ -3071,6 +3082,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             watch.start(page, loc)
         elif listener is not None:
             listener.listen(page)
+        if effects is not None:
+            effects.before(page, loc, el_meta)
         clicked_at = time.monotonic()
         _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
         try:
@@ -3089,7 +3102,11 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         if listener is not None:
             effect = listener.effect
         click_ms = int((time.monotonic() - clicked_at) * 1000)
+        if effects is not None:
+            effects.after()
     finally:
+        if effects is not None:
+            effects.stop()
         if watch is not None:
             watch.stop()
         if listener is not None:

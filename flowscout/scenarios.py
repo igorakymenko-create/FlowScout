@@ -24,14 +24,18 @@ def _stopped(t) -> bool:
 
 def changes_something(run: RunResult, t) -> bool:
     """Whether a performed step changes something. Opening a page, a menu, an accordion or a tab never does."""
-    if _stopped(t) or t.form_fields or t.is_choice:
+    if _stopped(t) or t.form_fields or t.is_choice or t.download:
         return True
     if any(c.get("method", "GET").upper() not in ("GET", "HEAD", "OPTIONS") for c in (t.api_calls or [])):
         return True
-    # nothing else records a change kept in the browser (a cart): the risk word, on a button that stays on the page
-    url = lambda fp: run.states[fp].url_pattern if fp in run.states else None
-    return (t.risk == Risk.MUTATING and draft_text.meta(t).get("tag") != "a" and bool(t.to_fp)
-            and url(t.from_fp) == url(t.to_fp))
+    url = lambda fp: run.states[fp].url_pattern.split("#")[0] if fp in run.states else None
+    link = draft_text.meta(t).get("tag") == "a"
+    stays = bool(t.to_fp) and url(t.from_fp) == url(t.to_fp)
+    # something kept in the browser changed; a link that opens another page may note that, and changes nothing by it
+    if t.storage_changed and (stays or not link):
+        return True
+    # a run that did not record the storage: the risk word, on a button that stays on the page
+    return t.storage_changed is None and t.risk == Risk.MUTATING and not link and stays
 
 
 def sign_in_links(run: RunResult) -> dict:
@@ -69,7 +73,8 @@ def seen_after(run: RunResult, run_dir) -> dict:
 
 
 def actions_of(run: RunResult, run_dir) -> dict:
-    """{id: {label, pages, pressed, blocked, needs_sign_in, seen}} in the order they are first met."""
+    """{id: {label, pages, pressed, blocked, needs_sign_in, seen}, and when recorded "file", "preselected",
+    "among", "default"} in the order they are first met."""
     seen, found = seen_after(run, run_dir), {}
 
     def add(label, where, **more):
@@ -85,6 +90,15 @@ def actions_of(run: RunResult, run_dir) -> dict:
                 a = add(t.action_label, _page(run, run.states[t.from_fp]), pressed=True)
                 a["blocked"] = a["blocked"] or _stopped(t)
                 a["seen"] = [] if a["blocked"] else seen.get(t.action_label, [])
+                if t.download:
+                    a["file"] = t.download
+                picked = t.selection or {}
+                if picked.get("preselected"):
+                    a["preselected"] = True
+                if picked.get("among"):
+                    a["among"] = picked["among"]
+                if picked.get("default"):
+                    a["default"] = picked["default"]
     for (where, _signature), (c, _states) in testcase_draft._withheld_submits(run).items():
         add(f'Click "{c.label}"', where)
     for s in run.skipped_candidates:
@@ -123,10 +137,35 @@ def way_to(run: RunResult, row: dict, actions: dict) -> list[str]:
 
 # ---- the model's reading ---------------------------------------------------------------------------------------------
 
+def value_of(action: dict) -> str | None:
+    """The value this choice picks: the longest of its group's texts that its label names."""
+    return max((v for v in action.get("among") or [] if v in action["label"]), key=len, default=None)
+
+
+def preselected_values(actions: list[dict]) -> set:
+    return ({value_of(a) for a in actions if a.get("preselected")} | {a.get("default") for a in actions}) - {None}
+
+
+def could_also(row: dict, actions: dict) -> str:
+    """One short item per group of values this row offers: those no case of it names and the page does not preselect."""
+    mine = [actions[a] for a in row["actions"]]
+    taken = preselected_values(list(actions.values()))
+    taken |= {value_of(actions[a]) for a in row.get("named") or [] if a in actions}
+    groups = dict.fromkeys(tuple(a["among"]) for a in mine if value_of(a))
+    items = []
+    for among in groups:
+        left = [v for v in among if v not in taken]
+        if left and len(among) > 1:
+            items.append(", ".join(left) if len(left) <= 3 else f"{', '.join(left[:2])} and {len(left) - 2} more")
+    return "; ".join(items)
+
+
 def group_request(run: RunResult, actions: dict, cases: list[dict]) -> str:
     payload = {"actions": {k: {"label": a["label"], "pages": a["pages"], "pressed": a["pressed"], "seen_after": a["seen"],
-                               **({"needs_sign_in": True} if a["needs_sign_in"] else {})} for k, a in actions.items()},
-               "preselected_on_the_page": [], "optional": "", "test_cases": cases}
+                               **({"needs_sign_in": True} if a["needs_sign_in"] else {}),
+                               **({"produces_a_file": True} if a.get("file") else {})} for k, a in actions.items()},
+               "preselected_on_the_page": sorted(preselected_values(list(actions.values()))), "optional": "",
+               "test_cases": cases}
     return scenario_model.GROUP + "\n" + json.dumps(run.masked(payload), ensure_ascii=False)
 
 
@@ -183,7 +222,8 @@ def analyze(run: RunResult, run_dir, cases: list[dict], settings, **transport) -
     plain list is shown, never a table with a part of its reading missing)."""
     actions = actions_of(run, run_dir)
     doc = {"run_structure_sha256": blast.structure_hash(run), "state": "no model", "message": "", "actions": actions,
-           "cases": [{"id": c["id"], "title": c["title"]} for c in cases], "model": None}
+           "cases": [{"id": c["id"], "title": c["title"]} for c in cases], "model": None,
+           "recorded": any(t.storage_changed is not None for f in run.flows for t in f.transitions)}
     if settings is None or not actions:
         return doc
     cache, by_id, answered = Path(run_dir) / CACHE, {c["id"]: c for c in cases}, []
@@ -251,6 +291,10 @@ def _how_far(acts: list[dict]) -> list[str]:
 
 
 def _what_to_check(row: dict, actions: dict) -> str:
+    files = list(dict.fromkeys(f"{f['name']} ({f['type']})" if f["type"] else f["name"]
+                               for f in (actions[a].get("file") for a in row["actions"]) if f))
+    if files:
+        return f"<i>FlowScout saw:</i><br>a file is downloaded: {_esc(', '.join(files))}"
     last = actions.get(row.get("last_action"))
     if last and last["pressed"] and last["seen"]:
         seen = last["seen"][0].replace("the badge", "the counter").replace("appeared:", "new on the page:")
@@ -287,6 +331,9 @@ def _row_html(run: RunResult, row: dict, actions: dict, with_cases: bool) -> str
         if bare:                                                                    # a quiet hint, never a fault
             lacks.append(f"<p class='sc-quiet'>{_esc(', '.join(bare))}: the case does not say what should happen at "
                          "the end.</p>")
+        also = could_also(row, actions) if tested else ""
+        if also:
+            lacks.append(f"<p class='sc-quiet'>Could also be tested: {_esc(also)}</p>")
         cells += [f"<td>{test}</td>", f"<td>{''.join(lacks)}</td>"]
     cells += [f"<td>{_what_to_check(row, actions)}</td>",
               f"<td>{'<br>'.join(map(_esc, _how_far(acts)))}</td>"]
@@ -298,8 +345,13 @@ STYLE = ("<style>.sc table{border-collapse:collapse;width:100%;font-size:13.5px}
          ".sc tr.sc-none td{background:var(--sem-mutating-bg)}.sc-quiet{color:var(--text-tertiary);font-size:12.5px}"
          ".sc-doubt{color:var(--sem-destructive);font-size:12.5px}.sc summary{cursor:pointer;font-size:12.5px;"
          "color:var(--text-secondary)}</style>")
-NOT_YET = ("Not recorded yet, so not listed: a file that is downloaded, and a change kept only in the browser (for "
-           "example, an order finished without sending a form).")
+NOT_YET = ("Not recorded in this run, so not listed: a file that is downloaded, and a change kept only in the browser "
+           "(for example, an order finished without sending a form).")
+NOT_SEEN = "Not listed: a change that leaves nothing in a request, in the browser's storage or in a file."
+
+
+def _limits(doc: dict) -> str:
+    return f"<p class='sc-quiet'>{NOT_SEEN if doc.get('recorded') else NOT_YET}</p>"
 
 
 def section(run: RunResult, doc: dict | None) -> str:
@@ -318,7 +370,7 @@ def section(run: RunResult, doc: dict | None) -> str:
         table = (f"<table><tr><th>What changes something</th><th>Page</th><th>How far FlowScout got</th></tr>{items}"
                  "</table>") if items else "<p>Nothing that changes something was found.</p>"
         return (f"{STYLE}<section class='sc'><h2>What a user can do</h2><p class='subhead'>{intro}</p>{why}{table}"
-                f"<p class='sc-quiet'>{NOT_YET}</p></section>")
+                f"{_limits(doc)}</section>")
 
     with_cases = bool(doc["cases"])
     tested = lambda r: any(c.get("role") == "test" for c in r["cases"])
@@ -345,4 +397,4 @@ def section(run: RunResult, doc: dict | None) -> str:
     if doc.get("rejected"):
         tail += f"<p class='sc-doubt'>Rows of the model that cited something not given, left out: {doc['rejected']}</p>"
     return (f"{STYLE}<section class='sc'><h2>{title}</h2><p class='subhead'>{intro} {who}</p>{table}{tail}"
-            f"<p class='sc-quiet'>{NOT_YET}</p></section>")
+            f"{_limits(doc)}</section>")
