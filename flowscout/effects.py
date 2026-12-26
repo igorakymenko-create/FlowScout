@@ -4,18 +4,29 @@ compared in memory and never leave it, a downloaded file is not kept. Read by no
 from __future__ import annotations
 
 import hashlib
+import json
 import mimetypes
 import re
+import time
 
 from playwright.sync_api import Error as PlaywrightError
 
 from .actions import load_and_wait
+from .models import RunResult
+from .network_guard import new_context as guarded_context, run_guard_for
 
 _STORAGE_JS = """() => {
     const read = s => { try { return Object.fromEntries(Object.keys(s).map(k => [k, s.getItem(k)])); }
                         catch (e) { return {}; } };
     return {origin: location.origin, local: read(window.localStorage), session: read(window.sessionStorage)};
 }"""
+
+# The walked tab's sessionStorage, put into the copy before its first load.
+_COPY_JS = """(() => { const s = %s;
+    if (location.origin === s.origin && window.name !== 'flowscout-copy') {
+        for (const [k, v] of Object.entries(s.items)) sessionStorage.setItem(k, v);
+        window.name = 'flowscout-copy';
+    } })()"""
 
 # Returns the element's choice group as the page shows it now: what is picked and what there is to pick.
 _CHOICE_JS = """el => {
@@ -148,20 +159,44 @@ class StepEffects:
                 pass
 
 
-def noisy_keys(page, config: dict, known: dict, run=None) -> set:
-    """The keys a plain load of the page's address changes, by loading it twice in a new tab of the same context.
-    `known`: {address: keys} of this run."""
+def noisy_keys(browser, context, page, config: dict, run) -> tuple[set, bool]:
+    """(keys a plain load of the page's address changes, whether it was loaded now). The loads happen in a SECOND
+    context holding a copy of the session, never in the walked one, send GET requests only, and count in nothing of the
+    run's. One look per address in a run (`run.noisy_keys`)."""
     url = page.url
-    if url not in known:
-        tab = page.context.new_page()
-        try:
-            load_and_wait(tab, url, config, run=run)
-            first = snapshot(tab)
-            tab.goto("about:blank")             # or an address with a fragment is not loaded again
-            load_and_wait(tab, url, config, run=run)
-            known[url] = set(changed(first, snapshot(tab)))
-        except PlaywrightError:
-            known[url] = set()
-        finally:
-            tab.close()
-    return known[url]
+    if url in run.noisy_keys:
+        return run.noisy_keys[url], False
+    began = time.monotonic()
+    apart, found, loads = None, set(), 0
+    try:
+        state = context.storage_state()                         # cookies and localStorage, copied
+        session = page.evaluate(_STORAGE_JS)
+        scratch = RunResult(project=run.project, start_url=run.start_url, config=run.config)
+        scratch.unwaited = list(run.unwaited)                   # the same wait rule; nothing learnt here goes back
+        apart = guarded_context(browser, config, run_guard_for(scratch, config), state)
+        tab = apart.new_page()
+        tab.add_init_script(_COPY_JS % json.dumps({"origin": session["origin"], "items": session["session"]}))
+        tab.route("**/*", _reading_only)
+        load_and_wait(tab, url, config, run=scratch)
+        loads += 1
+        first = snapshot(tab)
+        tab.goto("about:blank")                 # or an address with a fragment is not loaded again
+        load_and_wait(tab, url, config, run=scratch)
+        loads += 1
+        found = set(changed(first, snapshot(tab)))
+    except PlaywrightError:
+        pass                                    # nothing is dropped then: the step's own keys stay as read
+    finally:
+        if apart is not None:
+            apart.close()
+    run.noisy_keys[url] = found
+    for key, more in (("addresses", 1), ("loads", loads), ("ms", int((time.monotonic() - began) * 1000))):
+        run.plain_loads[key] = run.plain_loads.get(key, 0) + more
+    return found, True
+
+
+def _reading_only(route) -> None:
+    if route.request.method in ("GET", "HEAD", "OPTIONS"):
+        route.fallback()                        # on to the context's guard
+    else:
+        route.abort()

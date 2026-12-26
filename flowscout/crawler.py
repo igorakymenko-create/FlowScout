@@ -908,10 +908,11 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         validation_errors = "; ".join(validation_signals)
         captcha_detected = "; ".join(captcha_signals)
         storage = download = selection = None
+        looked_apart = False
         if last_effects is not None and last_effects.storage is not None:
             storage = last_effects.storage
             if storage:                  # a key every load rewrites is no evidence of the step
-                noise = noisy_keys(page, config, run.noisy_keys, run)
+                noise, looked_apart = noisy_keys(browser, context, page, config, run)
                 storage = sorted({key_name(k) for k in storage if k not in noise})
             download, selection = last_effects.download or {}, last_effects.selection
         ended_well = True
@@ -932,9 +933,13 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             storage_changed=storage, download=download, selection=selection)
     finally:
         try:
-            if open_page is not None and ended_well:
+            # after an extra look at this page the server has been asked for it again with the walk's own session:
+            # nothing is pressed on the page that is open, the next trial replays from a session of its own
+            if open_page is not None and ended_well and not looked_apart:
                 open_page.keep(context, page, path)
             else:
+                if open_page is not None and ended_well:
+                    run.plain_loads["pages_not_kept"] = run.plain_loads.get("pages_not_kept", 0) + 1
                 context.close()
         except Exception:
             # A context that cannot be closed because the BROWSER is gone must not replace what this call was doing

@@ -7,8 +7,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from flowscout import effects
+from flowscout import crawler, effects
 from flowscout.actions import discover_candidates
+from flowscout.models import RunResult
 
 PAGE = """<!doctype html><title>Shop</title><h1>Shop</h1>
 <button id="add">Add to basket</button><button id="clear">Empty basket</button><button id="nothing">Nothing</button>
@@ -78,6 +79,14 @@ def page(site):
     context.close()
 
 
+def _scratch(url):
+    return RunResult(project="it", start_url=url, config={"allowed_domains": ["127.0.0.1"]})
+
+
+def _look(page, run):
+    return effects.noisy_keys(page.context.browser, page.context, page, run.config, run)
+
+
 def _press(page, selector, choice=False, el_meta=None, act=None):
     seen = effects.StepEffects(choice=choice)
     locator = page.locator(selector)
@@ -94,12 +103,13 @@ def _press(page, selector, choice=False, el_meta=None, act=None):
 def test_the_keys_a_press_changes_are_named_and_keys_a_load_rewrites_are_dropped(page):
     seen = _press(page, "#add")
     assert seen.storage == ["cookie:items", "local:basket", "local:seen-at", "session:draft-3f9a1c2b7d4e"]
-    known = {}
-    noise = effects.noisy_keys(page, {}, known)
+    run = _scratch(page.url)
+    noise, loaded = _look(page, run)
     assert {"local:seen-at", "session:tab-stamp", "cookie:hit"} <= noise
     assert not {"local:basket", "cookie:items", "local:visitor", "session:draft-3f9a1c2b7d4e"} & noise
-    assert known == {page.url: noise} and len(page.context.pages) == 1          # once per address; the tab is closed
-    assert effects.noisy_keys(page, {}, {page.url: {"local:x"}}) == {"local:x"}  # a known address is not loaded
+    assert loaded and run.noisy_keys == {page.url: noise} and len(page.context.browser.contexts) == 1     # closed
+    assert (run.plain_loads["addresses"], run.plain_loads["loads"]) == (1, 2)
+    assert _look(page, run) == (noise, False) and run.plain_loads["loads"] == 2          # once per address in a run
     assert [effects.key_name(k) for k in seen.storage if k not in noise] == \
         ["cookie:items", "local:basket", "session:draft-{id}"]
 
@@ -117,7 +127,7 @@ def test_no_value_is_ever_part_of_what_is_recorded(page):
 
 def test_an_address_with_a_fragment_is_still_loaded_twice(page):
     page.goto(page.url + "#part")
-    assert "local:seen-at" in effects.noisy_keys(page, {}, {})
+    assert "local:seen-at" in _look(page, _scratch(page.url))[0]
 
 
 def test_across_two_origins_only_cookies_are_compared():
@@ -180,7 +190,6 @@ def test_fields_say_whether_they_were_prefilled_and_how_required_is_known(page):
 
 def test_a_crawl_records_it_on_the_step_and_identities_do_not_depend_on_it(site, tmp_path):
     from flowscout.crawler import crawl
-    from flowscout.models import RunResult
     _browser, url = site
     config = {"project": "it", "start_url": url, "allow_mutating": True, "allowed_domains": ["127.0.0.1"],
               "limits": {"max_depth": 1, "max_breadth_per_state": 12, "max_states": 12, "max_flows": 20},
@@ -198,3 +207,100 @@ def test_a_crawl_records_it_on_the_step_and_identities_do_not_depend_on_it(site,
     assert kept[add.action_label] == (add.storage_changed, add.download, add.selection)
     for t in (t for f in run.flows for t in f.transitions):
         assert "storage" not in t.action_norm_signature
+
+
+# ---- the extra load never touches the walk ---------------------------------------------------------------------------
+
+COUNTING = """<!doctype html><title>Counting</title><h1>Counting</h1>
+<button onclick="localStorage.setItem('basket', '1')">Put in basket</button><a href="/next">Next page</a>
+<a href="/">Home</a><button id="visit">Visit %d</button>
+<script>
+const n = Number((document.cookie.match(/loads=(\\d+)/) || [0, 0])[1]) + 1;
+document.cookie = 'loads=' + n + '; path=/';
+localStorage.setItem('counter', String(Number(localStorage.getItem('counter') || 0) + 1));
+document.getElementById('visit').insertAdjacentHTML('afterend', '<button>Load ' + n + '</button>');
+fetch('/seen', {method: 'POST', body: ''});
+</script>"""
+
+
+class _Counting(BaseHTTPRequestHandler):
+    """A page that counts its loads in a cookie, in localStorage and, for the session, on the server."""
+    visits: dict = {}
+    posts: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        sid = (self.headers.get("Cookie") or "").partition("sid=")[2].split(";")[0]
+        new = not sid
+        sid = sid or f"s{len(self.visits) + 1}"
+        self.visits[sid] = self.visits.get(sid, 0) + 1
+        body = (COUNTING % self.visits[sid]).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        if new:
+            self.send_header("Set-Cookie", f"sid={sid}; Path=/")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self.posts.append(self.path)
+        self.send_response(204)
+        self.end_headers()
+
+
+@pytest.fixture
+def counting():
+    _Counting.visits, _Counting.posts = {}, []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Counting)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/"
+    server.shutdown()
+
+
+def test_the_extra_load_leaves_the_walked_session_as_it_was_and_sends_only_gets(site, counting):
+    browser, _url = site
+    context = browser.new_context()
+    page = context.new_page()
+    page.goto(counting)
+    page.evaluate("sessionStorage.setItem('wizard', 'step-2')")
+    page.wait_for_timeout(300)
+    before = (context.cookies(), page.evaluate(effects._STORAGE_JS), len(context.pages), len(_Counting.posts))
+    seen_by_copy = []
+    real = effects.snapshot
+    effects.snapshot = lambda tab: seen_by_copy.append(tab.evaluate("sessionStorage.getItem('wizard')")) or real(tab)
+    try:
+        noise, loaded = _look(page, _scratch(counting))
+    finally:
+        effects.snapshot = real
+    assert loaded and {"cookie:loads", "local:counter"} <= noise and "cookie:sid" not in noise
+    page.wait_for_timeout(300)
+    assert (context.cookies(), page.evaluate(effects._STORAGE_JS), len(context.pages), len(_Counting.posts)) == before
+    assert seen_by_copy == ["step-2", "step-2"]                         # the copy had the wizard's place
+    context.close()
+
+
+def _walk(url):
+    config = {"project": "it", "start_url": url, "allow_mutating": True, "allowed_domains": ["127.0.0.1"],
+              "limits": {"max_depth": 2, "max_breadth_per_state": 6, "max_states": 20, "max_flows": 30},
+              "semantic_dedup": {"enabled": False}}
+    with ThreadPoolExecutor(1) as apart:
+        run = apart.submit(crawler.crawl, config).result()
+    steps = [[(t.action_label, t.outcome, t.storage_changed) for t in f.transitions] for f in run.flows]
+    return run, steps
+
+
+def test_the_walk_and_the_recorded_change_are_the_same_with_the_extra_load_and_without(counting, monkeypatch):
+    with_it, on = _walk(counting)
+    _Counting.visits, _Counting.posts = {}, []
+    monkeypatch.setattr(crawler, "noisy_keys", lambda *a: (set(), False))
+    without, off = _walk(counting)
+    assert with_it.plain_loads["loads"] >= 2 and not without.plain_loads
+    noise = {"cookie:loads", "local:counter"}
+    assert on == [[(label, outcome, None if keys is None else [k for k in keys if k not in noise])
+                   for label, outcome, keys in flow] for flow in off]
+    assert any(keys == ["local:basket"] for flow in on for _l, _o, keys in flow)
+    assert [sorted(c.label for c in s.candidates) for s in with_it.states.values()] == \
+        [sorted(c.label for c in s.candidates) for s in without.states.values()]

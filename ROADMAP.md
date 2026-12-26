@@ -12581,3 +12581,20 @@ the scenario, eight at a time, all had the attempt; nothing in the System log; n
 kept logs. That run took 388 s against about 300 s, so the machine was slower, and the test gives a step 2 s; that a
 step timed out is a guess, not shown. The fixture's shop keeps its basket in a cookie and this step adds two loads of a
 page after a storage change, so the new code is not ruled out. The assertion now prints the run's checkpoints.
+
+### The extra load had to leave the walked flow alone (2026-12-26, reviewer's question)
+
+It did not: it was a new tab of the walk's own context, with the same cookies and storage. Now it runs in a second
+context with a copy of the session (cookies, localStorage, sessionStorage), sends GET, HEAD and OPTIONS only, and keeps
+its own waits and guard counts. The server session is shared by cookie, so after such a look the open page is not
+reused: the next trial replays in a context of its own. `plain_loads` in flows.json counts addresses, loads, time and
+pages not kept. Limits: the server still sees two more GETs of the page with the walk's session; a key written only by
+the answer to a POST made on load is no longer seen as noise; IndexedDB is not copied.
+
+Tests: the walked context is unchanged by a look, and a walk over pages that count their loads (cookie, localStorage,
+on the server) is the same with the look on and off. 8 mutations caught, the old tab in the walk's context among them.
+
+The four runs started on 206c303 were stopped unfinished and are not a result.
+
+The unexplained `KeyError: 'shorter'` happened with the old, shared-context look. That it caused the failure could not
+be shown (64 repeats without one): **cause unknown**.

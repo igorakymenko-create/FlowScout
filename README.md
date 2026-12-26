@@ -638,8 +638,8 @@ after a step (configured values masked, typed values never) and your cases; a fr
 the model cannot answer, for example at its daily limit, no table is shown; answers already received are kept.
 
 The crawl records on each step what it needs for this: the names of the cookie and storage keys the step changed (never
-a value; a key that any load of the page rewrites is left out, which takes two extra loads of an address where something
-was stored), a downloaded file's name pattern and type (the file is not kept), and whether a choice was already picked
+a value; a key that any load of the page rewrites is left out. For that, an address where something was stored is loaded
+twice more in a separate browser context holding a copy of the session, with GET requests only), a downloaded file's name pattern and type (the file is not kept), and whether a choice was already picked
 when the page loaded. A run made before that says on the page what it cannot list. Not listed: a change that leaves
 nothing in a request, in the browser's storage or in a file.
 

@@ -412,6 +412,8 @@ class RunResult:
     tried_signatures: set = field(default_factory=set)
     # Runtime only: {address: keys a plain load of it changes} (effects.noisy_keys).
     noisy_keys: dict = field(default_factory=dict)
+    # What those extra loads cost: {"addresses", "loads", "ms", "pages_not_kept"}. {} = none were made.
+    plain_loads: dict = field(default_factory=dict)
     depth_controls: dict = field(default_factory=dict)      # state -> controls max_depth kept the walk from
     started_at: str = ""
     finished_at: str = ""
@@ -514,6 +516,7 @@ class RunResult:
             "skipped_candidates": self.skipped_candidates,
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
             **({"in_place": self.in_place} if self.in_place else {}),
+            **({"plain_loads": self.plain_loads} if self.plain_loads else {}),
             **({"failed_steps": self.failed_steps} if self.failed_steps else {}),
             **({"second_pass": self.second_pass} if self.second_pass else {}),
             **({"timing": self.timing} if self.timing else {}),
@@ -546,6 +549,7 @@ class RunResult:
         run.skipped_candidates = d.get("skipped_candidates", [])
         run.anchor_clicks = d.get("anchor_clicks", [])
         run.in_place = d.get("in_place") or {}
+        run.plain_loads = d.get("plain_loads") or {}
         run.failed_steps = d.get("failed_steps") or []
         run.second_pass = d.get("second_pass") or {}
         run.timing = d.get("timing") or {}
