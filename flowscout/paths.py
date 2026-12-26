@@ -511,7 +511,7 @@ def _settled(page, regions: list | None = None, wait_ms: int = 300, limit: int =
 def real_runner(run: RunResult, browser):
     """Replays a path with the crawl's own `_run_path` (same start, same guard, same locators) and reads the page
     before and after every step."""
-    from .actions import build_locator
+    from .actions import build_locator, step_meta
     from .crawler import _run_path
 
     def runner(path: list[Transition], credentials: dict) -> dict:
@@ -529,7 +529,7 @@ def real_runner(run: RunResult, browser):
                 read = _settled(page, config.get("data_regions"))
                 seen = {"before": read["lines"], "aside_before": read["aside"], "items_before": read["items"], "listed_before": read["listed"],
                         "url_before": _pattern(page.url), "item": "", "required": [], "picture": None}
-                meta = json.loads(t.replay_meta)
+                meta = step_meta(t.replay_meta, t.place, config)
                 try:
                     if t.form_fields:
                         seen["required"] = page.evaluate(_REQUIRED, list(t.form_fields))

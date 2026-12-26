@@ -42,7 +42,7 @@ from . import urlscrub
 from . import timing
 from .trace_propagation import TraceInjector, new_run_id, step_key
 from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
-                      _wait_for_render)
+                      _wait_for_render, step_meta)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
 from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for
@@ -414,6 +414,11 @@ class StepObservation:
     verdict: str = ""                      # blocked / rejected / no-effect (step_effect.py), "" otherwise
 
 
+def _only_place(candidate) -> dict | None:
+    """Where the candidate was discovered, when that is one place."""
+    return candidate.places[0] if candidate.places and len(candidate.places) == 1 else None
+
+
 def _record_observations(t: Transition, result: "PathResult") -> None:
     """Copy what _run_path observed on its FINAL step (API calls, trace
     ids) onto the Transition that step was. One place, so a new observed
@@ -767,7 +772,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         for i, t in enumerate(path):
             if in_place and i < len(path) - 1:
                 continue                               # already done: the page is where they led
-            el_meta = json.loads(t.replay_meta)
+            el_meta = step_meta(t.replay_meta, t.place, config)
             if arrive_at is not None and i == len(path) - 1:
                 try:
                     scratch = RunResult(project=run.project, start_url=run.start_url, config=run.config)
@@ -1370,7 +1375,7 @@ def _second_pass(browser, config: dict, run: RunResult, credentials: dict, perso
             leave("budget: max_states")
             return
         trial = Transition(from_fp=fp, to_fp=None, action_label=label, action_norm_signature=signature,
-                           risk=candidate.risk, risk_reason=candidate.risk_reason, replay_meta=candidate.selector,
+                           risk=candidate.risk, risk_reason=candidate.risk_reason, replay_meta=candidate.selector, place=_only_place(candidate),
                            is_choice=candidate.is_choice, anchor_target_missing=candidate.anchor_target_missing)
         result, elsewhere = None, 0
         for path in routes:
@@ -1697,7 +1702,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         trial = Transition(from_fp=frame.fp, to_fp=None, action_label=describe_action(el_meta, None),
                             action_norm_signature=candidate.norm_signature, risk=candidate.risk,
                             risk_reason=candidate.risk_reason, replay_meta=candidate.selector,
-                            is_choice=candidate.is_choice,
+                            place=_only_place(candidate), is_choice=candidate.is_choice,
                             anchor_target_missing=candidate.anchor_target_missing)
         result = _run_path(browser, config, frame.path + [trial], run, credentials, open_page=open_page)
         run.tried_signatures.add(candidate.norm_signature)
@@ -2448,7 +2453,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
         trial = Transition(from_fp=state_fp, to_fp=None, action_label=describe_action(el_meta, None),
                             action_norm_signature=candidate.norm_signature, risk=candidate.risk,
                             risk_reason=candidate.risk_reason, replay_meta=candidate.selector,
-                            is_choice=candidate.is_choice,
+                            place=_only_place(candidate), is_choice=candidate.is_choice,
                             anchor_target_missing=candidate.anchor_target_missing)
         combo_path.append(trial)
 
@@ -3218,7 +3223,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
                     try:
                         load_and_wait(page, config["start_url"], config, run=run)
                         for t in path:
-                            perform_action(page, json.loads(t.replay_meta), credentials,
+                            perform_action(page, step_meta(t.replay_meta, t.place, config), credentials,
                                             timeout_ms=config.get("limits", {}).get("action_timeout_ms", 8000),
                                             waits=Waits(config, run))
                         captured_sessions[session_name] = context.storage_state()

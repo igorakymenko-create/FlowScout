@@ -1837,6 +1837,54 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     return candidates, occluded, unclassified, disabled, validation_signals, captcha_signals
 
 
+# Which of several links with one address show the recorded text: a line of what it shows, its aria-label, title or
+# picture's name. A menu's link and the page's own can lead to the same place.
+_SHOWING_JS = r"""(els, want) => {
+    const plain = s => (s || '').replace(/\s+/g, ' ').trim();
+    const shows = e => [e.innerText, ...(e.innerText || '').split('\n'), e.getAttribute('aria-label'),
+                        e.getAttribute('title'), e.querySelector('img') && e.querySelector('img').alt]
+        .some(v => plain(v) === want || (want.length >= 60 && plain(v).startsWith(want)));
+    return els.map((e, i) => ({i, seen: e.getClientRects().length > 0, shows: !!want && shows(e)}));
+}"""
+
+
+def _showing(found, el_meta: dict):
+    """Which of the links `found` by their address is the recorded one: the only one there is; else the one showing the
+    recorded text (a visible one first); else the only visible one (a text does change: a cart's count); else the only
+    one at the recorded place. Otherwise the step fails: taking the first one pressed another element."""
+    try:
+        found.first.wait_for(state="attached", timeout=3000)     # count() alone does not wait for the page
+    except PlaywrightError:
+        return found.first                                       # nothing there: the press says so itself
+    if found.count() < 2:
+        return found.first
+    want = " ".join((el_meta.get("textSourceValue") or el_meta.get("text") or "").split())
+    links = found.evaluate_all(_SHOWING_JS, want)
+    visible = [x for x in links if x["seen"]]
+    hits = [x for x in visible if x["shows"]] or [x for x in links if x["shows"]]
+    if hits:
+        return found.nth(hits[0]["i"])
+    if len(visible) == 1:
+        return found.nth(visible[0]["i"])
+    place = el_meta.get("place")
+    if place:                                                    # None: not recorded; {}: nothing named it
+        regions = el_meta.get("placeRegions") or {"data": [], "noClick": []}
+        there = [x["i"] for x in visible or links if found.nth(x["i"]).evaluate(_PLACE_ONE_JS, regions) == place]
+        if len(there) == 1:
+            return found.nth(there[0])
+    raise RuntimeError(f"several links to {el_meta['href'].split('?')[0]}, none shows the recorded text")
+
+
+def step_meta(replay_meta: str, place: dict | None, config: dict) -> dict:
+    """A recorded step's element as the lookup needs it: with the place it was pressed at, when one was recorded."""
+    meta = json.loads(replay_meta)
+    if place:
+        meta["place"] = place
+        meta["placeRegions"] = {"data": config.get("data_regions") or [],
+                                "noClick": config.get("no_click_regions") or []}
+    return meta
+
+
 def build_locator(page, el_meta: dict, timeout_ms: int = 8000):
     return locate(page, el_meta, timeout_ms)[0]
 
@@ -1891,7 +1939,7 @@ def locate(page, el_meta: dict, timeout_ms: int = 8000):
     if el_meta.get("tag") == "select" and el_meta.get("selectOrdinal") is not None:
         return _locate_unnamed_select(scope, el_meta), None
     if el_meta.get("href"):
-        return scope.locator(urlscrub.href_selector(el_meta["tag"], el_meta["href"])).first, None
+        return _showing(scope.locator(urlscrub.href_selector(el_meta["tag"], el_meta["href"])), el_meta), None
     source = el_meta.get("textSource")
     value = el_meta.get("textSourceValue") or el_meta["text"]
     tag = el_meta.get("tag") or "*"
