@@ -1837,6 +1837,31 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     return candidates, occluded, unclassified, disabled, validation_signals, captcha_signals
 
 
+# Which of several links with one address show the recorded text: a line of what it shows, its aria-label, title or
+# picture's name. A menu's link and the page's own can lead to the same place.
+_SHOWING_JS = r"""(els, want) => {
+    const plain = s => (s || '').replace(/\s+/g, ' ').trim();
+    const shows = e => [e.innerText, ...(e.innerText || '').split('\n'), e.getAttribute('aria-label'),
+                        e.getAttribute('title'), e.querySelector('img') && e.querySelector('img').alt]
+        .some(v => plain(v) === want || (want.length >= 60 && plain(v).startsWith(want)));
+    return els.map((e, i) => shows(e) ? {i, seen: e.getClientRects().length > 0} : null).filter(x => x);
+}"""
+
+
+def _showing(found, el_meta: dict):
+    """Of the links `found` by their address, the one showing the recorded text (a visible one first); the first of them
+    when none shows it or nothing was recorded, as before. Taking the first one blindly pressed another element."""
+    want = " ".join((el_meta.get("textSourceValue") or el_meta.get("text") or "").split())
+    try:
+        if not want or found.count() < 2:
+            return found.first
+        hits = found.evaluate_all(_SHOWING_JS, want)
+    except PlaywrightError:
+        return found.first
+    hits = [h for h in hits if h["seen"]] or hits
+    return found.nth(hits[0]["i"]) if hits else found.first
+
+
 def build_locator(page, el_meta: dict, timeout_ms: int = 8000):
     return locate(page, el_meta, timeout_ms)[0]
 
@@ -1891,7 +1916,7 @@ def locate(page, el_meta: dict, timeout_ms: int = 8000):
     if el_meta.get("tag") == "select" and el_meta.get("selectOrdinal") is not None:
         return _locate_unnamed_select(scope, el_meta), None
     if el_meta.get("href"):
-        return scope.locator(urlscrub.href_selector(el_meta["tag"], el_meta["href"])).first, None
+        return _showing(scope.locator(urlscrub.href_selector(el_meta["tag"], el_meta["href"])), el_meta), None
     source = el_meta.get("textSource")
     value = el_meta.get("textSourceValue") or el_meta["text"]
     tag = el_meta.get("tag") or "*"

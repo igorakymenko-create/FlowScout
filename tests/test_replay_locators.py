@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from flowscout.actions import build_locator, discover_candidates, perform_action
+from flowscout.actions import build_locator, discover_candidates, locate, perform_action
 
 PAGE = """<!doctype html><title>Shop</title><body>
 <header>
@@ -210,3 +210,57 @@ def test_generated_test_code_looks_for_the_full_text_too():
     assert json.dumps(long) in expr and fragile
     old, _ = _locator_expr({"tag": "button", "text": "Short", "textSource": "text", "textSourceValue": ""})
     assert '"Short"' in old
+
+
+SAME_ADDRESS = """
+<nav><a href="/go">Start now</a><a href="/about">About the Trainer</a><a href="/"><img alt="Logo" src="x.png"></a></nav>
+<main>
+  <a href="/go" hidden>Open Generator</a>
+  <a href="/go" id="x1:2"><span style="display:block">Open Generator</span><span style="display:block">&rarr;</span></a>
+  <a href="/about">Read the full story</a>
+  <a href="/">Continue Shopping</a>
+  <a href="/about"><img alt="Team" src="x.png"></a>
+</main>
+"""
+
+
+def test_of_several_links_with_one_address_the_one_showing_the_recorded_text_is_pressed(page):
+    pg = page.new_context().new_page()
+    pg.set_content(SAME_ADDRESS)
+
+    def pressed(href, text, **more):
+        loc, _ = locate(pg, {"tag": "a", "href": href, "text": text, **more})
+        return " ".join(loc.evaluate("e => e.innerText || e.querySelector('img').alt").split())
+
+    assert pressed("/go", "Open Generator") == "Open Generator \u2192"      # the visible one, not the hidden one
+    assert pressed("/go", "Start now") == "Start now"
+    assert pressed("/about", "Read the full story") == "Read the full story"
+    assert pressed("/", "Continue Shopping") == "Continue Shopping"
+    assert pressed("/", "Logo") == "Logo"
+    assert pressed("/about", "Team") == "Team"             # named by its picture, and not the first
+    assert pressed("/about", "words no link shows") == "About the Trainer"   # as before: the first
+
+
+@pytest.mark.parametrize("meta, shows", [
+    ({"href": "/go", "text": "Open Generator", "textSource": "text"}, "Open Generator \u2192"),
+    ({"href": "/about", "text": "Read the full story"}, "Read the full story"),
+    ({"href": "/", "text": "Continue Shopping"}, "Continue Shopping"),
+    ({"href": "/", "text": "Logo", "textSource": "alt"}, "Logo"),
+    ({"href": "/about", "text": "Team", "textSource": "alt"}, "Team"),
+    ({"href": "/go", "text": "Begin here", "textSource": "aria-label"}, "Labelled"),
+    ({"href": "/about", "text": ""}, "About the Trainer"),
+])
+def test_the_generated_test_takes_the_link_that_showed_the_text(page, meta, shows):
+    pg = page.new_context().new_page()
+    pg.set_content(SAME_ADDRESS + '<a href="/go" aria-label="Begin here">Labelled</a>')
+    from flowscout.playwright_codegen import _locator_expr
+
+    expr, _ = _locator_expr({"tag": "a", **meta})
+    found = eval(expr, {"page": pg})                                  # the line as the generated file has it
+    assert " ".join(found.evaluate("e => e.innerText || e.querySelector('img').alt").split()) == shows
+
+
+
+def test_a_link_with_no_recorded_text_is_looked_for_as_before():
+    from flowscout.playwright_codegen import _locator_expr
+    assert _locator_expr({"tag": "a", "href": "/go", "text": ""})[0] == 'page.locator("a[href=\\"/go\\"]").first'

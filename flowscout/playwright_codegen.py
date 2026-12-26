@@ -62,6 +62,22 @@ def _by_text_expr(el_meta: dict, value: str, located: dict | None) -> str:
     return f"{found}.first"
 
 
+def _by_address_expr(el_meta: dict, selector: str) -> str:
+    """Several links may share an address (a menu's and the page's own), and the first may be a closed menu's: take the
+    one that showed the recorded text, a visible one, as actions._showing does on a replay."""
+    source = el_meta.get("textSource")
+    value = " ".join((el_meta.get("textSourceValue") or el_meta.get("text") or "").split())
+    if not value:
+        return f"page.locator({json.dumps(selector)}).first"
+    if source in ("aria-label", "title"):
+        found = f"page.locator({json.dumps(f'{selector}[{source}={json.dumps(value)}]')})"
+    elif source == "alt":
+        found = f"page.locator({json.dumps(selector)}).filter(has=page.get_by_alt_text({json.dumps(value)}, exact=True))"
+    else:
+        found = f"page.locator({json.dumps(selector)}).filter(has_text={json.dumps(value)})"
+    return f'{found}.locator("visible=true").first'
+
+
 def _locator_expr(el_meta: dict, located: dict | None = None) -> tuple[str, bool]:
     """(python expression, is_fragile). Mirrors actions.build_locator's
     priority; text fallback is the one strategy flagged fragile."""
@@ -81,7 +97,7 @@ def _locator_expr(el_meta: dict, located: dict | None = None) -> tuple[str, bool
         return f'page.locator("select").nth({int(el_meta["selectOrdinal"])})', True
     if el_meta.get("href"):
         selector = f'{el_meta.get("tag", "a")}[href="{el_meta["href"]}"]'
-        return f"page.locator({json.dumps(selector)}).first", False
+        return _by_address_expr(el_meta, selector), False
     source = el_meta.get("textSource")
     value = el_meta.get("textSourceValue") or el_meta.get("text", "")
     tag = el_meta.get("tag") or "*"
