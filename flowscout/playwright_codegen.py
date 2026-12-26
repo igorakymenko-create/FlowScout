@@ -29,7 +29,8 @@ from __future__ import annotations
 import json
 import re
 
-from .actions import id_selector, tag_step
+from . import urlscrub
+from .actions import _PLACE_ONE_JS, _SHOWING_JS, id_selector, step_meta, tag_step
 from .draft_text import step_text
 from .models import RunResult, Transition
 from .testcase_draft import HAND
@@ -62,20 +63,44 @@ def _by_text_expr(el_meta: dict, value: str, located: dict | None) -> str:
     return f"{found}.first"
 
 
+def _link_helper() -> str:
+    """actions._showing as the generated file carries it: the same rule, the same scripts."""
+    return ("\n\n# Several links may share an address: which one the step was recorded on.\n"
+            f"_SHOWING_JS = {_SHOWING_JS!r}\n"
+            f"_PLACE_JS = {_PLACE_ONE_JS!r}\n" + _LINK_SOURCE)
+
+
+_LINK_SOURCE = """
+
+def _link(page, selector, path, text, place=None, regions=None):
+    found = page.locator(selector)
+    found.first.wait_for(state="attached")
+    if found.count() < 2:
+        return found.first
+    links = found.evaluate_all(_SHOWING_JS, text)
+    visible = [x for x in links if x["seen"]]
+    hits = [x for x in visible if x["shows"]] or [x for x in links if x["shows"]]
+    if hits:
+        return found.nth(hits[0]["i"])
+    if len(visible) == 1:
+        return found.nth(visible[0]["i"])
+    if place:
+        there = [x["i"] for x in visible or links if found.nth(x["i"]).evaluate(_PLACE_JS, regions) == place]
+        if len(there) == 1:
+            return found.nth(there[0])
+    raise AssertionError(f"several links to {path}, none shows the recorded text")
+"""
+
+
 def _by_address_expr(el_meta: dict, selector: str) -> str:
-    """Several links may share an address (a menu's and the page's own), and the first may be a closed menu's: take the
-    one that showed the recorded text, a visible one, as actions._showing does on a replay."""
-    source = el_meta.get("textSource")
-    value = " ".join((el_meta.get("textSourceValue") or el_meta.get("text") or "").split())
-    if not value:
-        return f"page.locator({json.dumps(selector)}).first"
-    if source in ("aria-label", "title"):
-        found = f"page.locator({json.dumps(f'{selector}[{source}={json.dumps(value)}]')})"
-    elif source == "alt":
-        found = f"page.locator({json.dumps(selector)}).filter(has=page.get_by_alt_text({json.dumps(value)}, exact=True))"
-    else:
-        found = f"page.locator({json.dumps(selector)}).filter(has_text={json.dumps(value)})"
-    return f'{found}.locator("visible=true").first'
+    """A call of the generated file's own `_link`, which picks among links with one address as a replay does."""
+    text = " ".join((el_meta.get("textSourceValue") or el_meta.get("text") or "").split())
+    path = el_meta["href"].split("?")[0]
+    place = ""
+    if el_meta.get("place"):
+        regions = el_meta.get("placeRegions") or {"data": [], "noClick": []}
+        place = f", {el_meta['place']!r}, {regions!r}"
+    return f"_link(page, {json.dumps(selector)}, {json.dumps(path)}, {json.dumps(text)}{place})"
 
 
 def _locator_expr(el_meta: dict, located: dict | None = None) -> tuple[str, bool]:
@@ -96,7 +121,7 @@ def _locator_expr(el_meta: dict, located: dict | None = None) -> tuple[str, bool
         # no attribute to find it by: its position among the page's selects
         return f'page.locator("select").nth({int(el_meta["selectOrdinal"])})', True
     if el_meta.get("href"):
-        selector = f'{el_meta.get("tag", "a")}[href="{el_meta["href"]}"]'
+        selector = urlscrub.href_selector(el_meta.get("tag", "a"), el_meta["href"])
         return _by_address_expr(el_meta, selector), False
     source = el_meta.get("textSource")
     value = el_meta.get("textSourceValue") or el_meta.get("text", "")
@@ -117,11 +142,12 @@ def _url_pattern_to_regex(pattern: str) -> str:
     return re.escape(pattern).replace(re.escape("*"), ".*")
 
 
-def _step_code(t: Transition, step_num: int, option_param: str = "") -> tuple[list[str], bool]:
+def _step_code(t: Transition, step_num: int, option_param: str = "",
+               config: dict | None = None) -> tuple[list[str], bool]:
     """Returns un-indented lines -- render_pytest applies indentation
     once, uniformly, to every body line (steps, structural check, TODO
     block alike). Indenting here too would double it."""
-    el_meta = json.loads(t.replay_meta) if t.replay_meta else {}
+    el_meta = step_meta(t.replay_meta, t.place, config or {}) if t.replay_meta else {}
     lines = [f"# Step {step_num}: {step_text(t)}"]
 
     if t.form_fields:
@@ -177,7 +203,8 @@ def render_pytest(case, prefix: list[Transition], run: RunResult, func_name: str
     fragile_any = False
     steps = prefix + split.remainder
     for i, t in enumerate(steps, start=1):
-        lines, fragile = _step_code(t, i, option_param="option" if case.variants and i == len(steps) else "")
+        lines, fragile = _step_code(t, i, option_param="option" if case.variants and i == len(steps) else "",
+                                    config=run.config)
         own = i - 1 - len(prefix)
         if 0 <= own < len(case.observed) and not (case.variants and i == len(steps)):
             lines[0] = f"# Step {i}: {case.steps[own]}"          # as the draft names it (a replay may name it better)

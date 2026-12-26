@@ -238,9 +238,6 @@ def test_of_several_links_with_one_address_the_one_showing_the_recorded_text_is_
     assert pressed("/", "Continue Shopping") == "Continue Shopping"
     assert pressed("/", "Logo") == "Logo"
     assert pressed("/about", "Team") == "Team"             # named by its picture, and not the first
-    assert pressed("/about", "words no link shows") == "About the Trainer"   # as before: the first
-
-
 @pytest.mark.parametrize("meta, shows", [
     ({"href": "/go", "text": "Open Generator", "textSource": "text"}, "Open Generator \u2192"),
     ({"href": "/about", "text": "Read the full story"}, "Read the full story"),
@@ -248,19 +245,127 @@ def test_of_several_links_with_one_address_the_one_showing_the_recorded_text_is_
     ({"href": "/", "text": "Logo", "textSource": "alt"}, "Logo"),
     ({"href": "/about", "text": "Team", "textSource": "alt"}, "Team"),
     ({"href": "/go", "text": "Begin here", "textSource": "aria-label"}, "Labelled"),
-    ({"href": "/about", "text": ""}, "About the Trainer"),
 ])
 def test_the_generated_test_takes_the_link_that_showed_the_text(page, meta, shows):
     pg = page.new_context().new_page()
     pg.set_content(SAME_ADDRESS + '<a href="/go" aria-label="Begin here">Labelled</a>')
-    from flowscout.playwright_codegen import _locator_expr
+    from flowscout.playwright_codegen import _link_helper, _locator_expr
 
+    space: dict = {}
+    exec(_link_helper(), space)
     expr, _ = _locator_expr({"tag": "a", **meta})
-    found = eval(expr, {"page": pg})                                  # the line as the generated file has it
+    found = eval(expr, {**space, "page": pg})                                  # the line as the generated file has it
     assert " ".join(found.evaluate("e => e.innerText || e.querySelector('img').alt").split()) == shows
 
 
 
-def test_a_link_with_no_recorded_text_is_looked_for_as_before():
-    from flowscout.playwright_codegen import _locator_expr
-    assert _locator_expr({"tag": "a", "href": "/go", "text": ""})[0] == 'page.locator("a[href=\\"/go\\"]").first'
+# No link shows the recorded text: a cart's count changed, or the step recorded none.
+CHANGED = """
+<header><h2>Menu</h2><a href="/cart">Cart 3</a><a href="/cart" style="display:none">Cart in a closed menu</a></header>
+<main><h2>Your order</h2><a href="/pay">Pay now 1</a></main>
+<aside><h2>Offers</h2><a href="/pay">Pay now 2</a><a href="/pay" style="display:none">Pay later</a>
+<a href="/dup">one of two</a><a href="/dup">two of two</a></aside>
+<a href="/hid" style="display:none">the only, hidden</a>
+<div hidden><a href="/gone">first</a><a href="/gone">second</a></div>
+<a href="/one">only one</a>
+"""
+OFFERS = {"landmark": "aside", "heading": "Offers"}
+
+
+def _both(page, meta):
+    """What a replay and the generated test each press: the text of the element, or the failure's words."""
+    from flowscout.playwright_codegen import _link_helper, _locator_expr
+    pg = page.new_context().new_page()
+    pg.set_content(CHANGED)
+    meta = {"tag": "a", **meta}
+    space: dict = {}
+    exec(_link_helper(), space)
+    answers = []
+    for find in (lambda: locate(pg, meta)[0], lambda: eval(_locator_expr(meta)[0], {**space, "page": pg})):
+        try:
+            answers.append(find().evaluate("e => e.textContent"))
+        except (RuntimeError, AssertionError) as exc:
+            answers.append(str(exc))
+    assert answers[0] == answers[1], answers
+    return answers[0]
+
+
+@pytest.mark.parametrize("meta, pressed", [
+    ({"href": "/cart", "text": "Cart 2"}, "Cart 3"),                     # the only visible one
+    ({"href": "/cart", "text": ""}, "Cart 3"),
+    ({"href": "/one", "text": "other words"}, "only one"),               # the only one there is
+    ({"href": "/hid", "text": "other words"}, "the only, hidden"),
+    ({"href": "/pay", "text": "Pay now 9", "place": OFFERS}, "Pay now 2"),       # the recorded place decides
+    ({"href": "/pay", "text": "", "place": {"landmark": "main", "heading": "Your order"}}, "Pay now 1"),
+])
+def test_a_link_whose_text_changed_is_taken_when_it_can_only_be_one(page, meta, pressed):
+    assert _both(page, meta) == pressed
+
+
+@pytest.mark.parametrize("meta, path", [
+    ({"href": "/pay", "text": "Pay now 9"}, "/pay"),                     # no recorded place
+    ({"href": "/pay", "text": "Pay now 9", "place": {}}, "/pay"),
+    ({"href": "/pay", "text": "Pay now 9", "place": {"landmark": "footer"}}, "/pay"),    # no link is there
+    ({"href": "/gone", "text": "third"}, "/gone"),                       # none of the two is visible
+    ({"href": "/dup", "text": "x", "place": OFFERS}, "/dup"),            # two links at the recorded place
+])
+def test_a_step_that_cannot_tell_which_link_it_was_fails_and_presses_none(page, meta, path):
+    assert _both(page, meta) == f"several links to {path}, none shows the recorded text"
+
+
+def test_a_link_that_is_not_on_the_page_is_left_for_the_press_to_report(page):
+    pg = page.new_context().new_page()
+    pg.set_content(CHANGED)
+    loc, _ = locate(pg, {"tag": "a", "href": "/nowhere", "text": "x"})
+    assert loc.count() == 0
+
+
+def test_the_recorded_place_reaches_the_lookup_of_a_recorded_step():
+    from flowscout.actions import step_meta
+    meta = step_meta('{"tag": "a", "href": "/pay"}', OFFERS, {"data_regions": [".feed"]})
+    assert meta["place"] == OFFERS and meta["placeRegions"] == {"data": [".feed"], "noClick": []}
+    assert "place" not in step_meta('{"tag": "a"}', None, {})
+
+
+def test_a_first_press_takes_the_place_the_element_was_discovered_at_when_that_is_one():
+    from types import SimpleNamespace
+    from flowscout.crawler import _only_place
+    assert _only_place(SimpleNamespace(places=[OFFERS])) == OFFERS
+    assert _only_place(SimpleNamespace(places=[OFFERS, {}])) is None
+    assert _only_place(SimpleNamespace(places=None)) is None
+
+
+def test_the_crawls_replay_looks_a_recorded_step_up_with_its_place(page):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from flowscout.crawler import _run_path
+    from flowscout.models import Risk, RunResult, Transition
+
+    class Site(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = CHANGED if self.path == "/" else "<title>Paid</title><button>Done</button>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/"
+    try:
+        config = {"start_url": url, "allowed_domains": [f"127.0.0.1:{server.server_port}"],
+                  "limits": {"action_timeout_ms": 3000}}
+        run = RunResult(project="p", start_url=url, config=config)
+        step = Transition(from_fp="a", to_fp="b", action_label='Open "Pay"', action_norm_signature="pay",
+                          risk=Risk.SAFE, replay_meta=json.dumps({"tag": "a", "href": "/pay", "text": "Pay"}),
+                          place=OFFERS)
+        pressed = _run_path(page, config, [step], run, {})
+        step.place = None
+        refused = _run_path(page, config, [step], run, {})
+    finally:
+        server.shutdown()
+    assert pressed is not None and pressed.url_pattern.endswith("/pay")
+    assert refused is None and "several links to /pay" in run.checkpoints[-1].detail

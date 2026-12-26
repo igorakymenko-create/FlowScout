@@ -12487,3 +12487,24 @@ alt, aria-label, title) and by visibility, so a closed menu's link no longer mak
 
 Also recorded here: every step-mapping result naming `gemini-2.5-flash` was answered by `gemini-3.5-flash-lite` (a request
 for the old name returns `modelVersion: gemini-3.5-flash-lite`). The `step-mapping-2` branch is stopped, not merged.
+
+### Before the merge: no fallback to the first link (2026-12-26)
+
+"When none shows the text, take the first one" was the same defect as before. Now, among several links with one address
+and none showing the recorded text: the only visible one; else the only one at the recorded place; else the step fails
+with "several links to <path>, none shows the recorded text". A recorded step carries its place to the lookup (crawl
+replay, handoff session, rerun, paths); a first press uses the place the element was discovered at, when that is one.
+The exported pytest carries the same rule and the same scripts in a `_link` helper, and now uses the same selector for
+an address with a `*` query value (it wrote the literal before).
+
+**How many recorded steps depend on the old fallback: none.** Every recorded press of a link found by its address, from
+the 78208cd verification runs, was replayed live: amfit 50 (43 the only link, 7 by text), demo shop 10 (9, 1),
+the-internet 82 (82 only link), saucedemo has none. This counts today's pages, not the pages of the recording.
+
+The demo shop first reached 4 of its 10 steps: Docker had restarted and `tempo` and `jaeger` (no restart policy) had
+not; `product-catalog` and `checkout` stalled on telemetry export. `tempo` was started alone, `check_store.py` passed,
+then `jaeger`; the two services were restarted and were healthy.
+
+One new test failed on first run (a second `sync_playwright` inside the module fixture's loop); it now uses the module's
+browser. A mutation run made while it failed said "all caught" and meant nothing; it was repeated on the green file.
+
