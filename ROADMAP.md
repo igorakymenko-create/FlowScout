@@ -12546,3 +12546,11 @@ ephemeral port range (16,384 ports) had run out: the same machine limit that mos
 `ERR_NO_BUFFER_SPACE` cases recorded earlier as unknown. The link is by time, not by an error text. Outside that moment
 240 replays of the same flow, six at a time, had no failed request. Events 4231 are in the log on many earlier days too.
 Log: `.hook-logs/pytest-20261226-140732-629.log`. The code was not changed; the commit was made again.
+
+## Verification of the shared-address link merge (2026-12-26)
+
+**Baselines checked, no rebase, at merge commit 39b054b** (crawl hash 4810156bbbde). One `--state-readonly` run per
+project from a clean worktree: the-internet 76/92, saucedemo 21/115, amfit 28/86, demo shop 12/52, each 0 new / 0
+changed / 0 missing, no failed step, no "several links" failure, exit 0; `projects/` byte-identical; the shop's order
+accepted. Times 326, 787, 574, 270 s (predicted about 350, 800, 575, 280). amfit locale check: one `click_ms` per click
+(344, 329, 284, 275), no second press.
