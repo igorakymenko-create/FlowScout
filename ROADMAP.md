@@ -12467,3 +12467,28 @@ by its title.
 
 On the final commit (58e7e91) the demo shop was run once more: 0 / 0 / 0, no failed step, `projects/` unchanged,
 `flows.json` 1762 → 1920 KB (+9.0 %), 201 of 844 skipped entries carry `places`. The other three were measured on 1e48bed.
+
+## What has no test: step 1, the table (branch `scenario-table`, 2026-12-26)
+
+`flowscout scenarios --run DIR [--cases CSV]`: the list of what a user can do is made in code from the saved run; the
+model groups it and places the cases, with the two prompts of the approved page copied unchanged (one grouping request,
+one second-reading request). The result is `scenarios.json` and the first section of `report.html`. No key or no model:
+the plain list. A spent daily limit, or any other failure of either request: a message and the plain list, never a table
+with half of its reading; answered requests are cached in the run directory.
+
+**What the approved page had and this does not**, because the runs do not record it (step 3): the PDF download; finishing
+an order (saucedemo "Finish") and "Reset App State", marked by hand for that page; which values are preselected, so the
+"could also be tested" line is left out. On the saved runs: amfit lists the same 26 things as the page, saucedemo 10 of
+its 12.
+
+**Not measured:** no model request was made by this code; the three repeats are still to come. The rows shown in the
+check came from the saved answers.
+
+**Correction to the design:** it said step 1 leaves the crawl hash unchanged. `cli.py` and `web/runs.py` are part of
+that hash, so it changes; a verification round is needed, no rebase expected. `scenarios.py` and `scenario_model.py` are
+view modules.
+
+The first commit attempt was refused (1 failed, 2419 passed): `test_the_view_list_is_the_approved_one` pins the view
+list, and I had run `test_build_hash.py` but not `test_crawl_hash.py`. The two new modules were added to the pinned list:
+they only read a saved run, and no decision module imports them. Log: `.hook-logs/pytest-20261226-125334-446.log`.
+

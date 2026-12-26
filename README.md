@@ -621,6 +621,24 @@ pressed step, where it sits (`places` / `place`: landmark, nearest heading, conf
 and change no identity. A draft of a form that was never filled names its fields. In a run made before this they are
 `null`, which means "not recorded".
 
+## What has no test
+
+```
+flowscout scenarios --run runs/shop --cases cases.csv --config configs/shop.json
+```
+
+Lists what a user can do on the site that changes something, and which of it no test case covers, at the top of
+`report.html`. The site is not opened. Code decides what is listed; an AI model groups it into scenarios and places
+your cases, and nobody has checked that reading. Without `--cases` there is no test column.
+
+The model is off until the config says `"scenarios": {"enabled": true, "provider": "gemini"}` (optional: `model`,
+`api_key_env`; the key is `GEMINI_API_KEY`). It is sent the names of what changes something, page paths, what was seen
+after a step (configured values masked, typed values never) and your cases; a free tier may use what is sent.
+`--show-request` writes it to a file and sends nothing. Without a model or a key you get the plain list, ungrouped. When
+the model cannot answer, for example at its daily limit, no table is shown; answers already received are kept.
+
+Not listed yet: a file that is downloaded, and a change kept only in the browser.
+
 ## Regions of a page that hold data
 
 A feed, other visitors' records, a block the site picks at random: such controls
