@@ -24,6 +24,7 @@ FILE = "links.json"
 PER_SECOND = 2.0
 AT_MOST = 200
 TIMEOUT_MS = 15000
+FOLDED = 5                 # so many links of one folder with the same verdict are told as one line
 # A GET of such an address may end the session or act, whatever its link is called.
 _ACTING_PATHS = ("logout", "log-out", "signout", "sign-out", "log_out", "sign_out", "delete", "remove", "unsubscribe")
 
@@ -176,13 +177,32 @@ def write(run: RunResult, run_dir, doc: dict) -> Path:
     return path
 
 
+def by_folder(entries: list[dict]) -> tuple[list[tuple[str, list]], list[dict]]:
+    """(folders of FOLDED entries or more as ("/download/*", entries), the other entries): one folder of dead files
+    must not bury the few broken pages. The site's root is no folder."""
+    folders: dict = {}
+    for e in entries:
+        parts = urlsplit(e["url"])
+        folder = parts.path.rstrip("/").rsplit("/", 1)[0]
+        folders.setdefault((parts.netloc, folder), []).append(e)
+    many = {k: v for k, v in folders.items() if k[1] and len(v) >= FOLDED}
+    folded = [e for v in many.values() for e in v]
+    return [(f"{folder}/*", v) for (_host, folder), v in many.items()], [e for e in entries if e not in folded]
+
+
 def summary_lines(doc: dict) -> list[str]:
     lines = [f"session: {doc['session']}",
              f"{doc['asked']} link(s) asked for by GET, {doc['ok']} open; {len(doc['not_asked'])} not asked; "
              f"{doc['off_site']} lead off the site and are not checked"]
     for key, head in (("broken", "broken"), ("fails_when_opened_directly", "works by click, fails when opened directly"),
                       ("refused", "refused (sign-in or rights)"), ("no_answer", "no answer")):
-        for e in doc[key]:
+        folders, rest = by_folder(doc[key])
+        for folder, entries in folders:
+            statuses = ", ".join(sorted({str(e.get("status") or "no answer") for e in entries}))
+            first = urlscrub.scrub_text(redaction.shown(entries[0]["url"]))
+            lines.append(f"{head}: {statuses} {folder}: {len(entries)} links, for example {first} "
+                         f"(on {entries[0]['on'][0]}); all are in {FILE}")
+        for e in rest:
             what = e.get("status") or e.get("why")
             url = urlscrub.scrub_text(redaction.shown(e["url"]))
             lines.append(f"{head}: {what} {url} (\"{e['names'][0]}\" on {e['on'][0]})")

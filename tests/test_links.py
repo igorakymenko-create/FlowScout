@@ -242,3 +242,27 @@ def test_what_is_written_goes_out_masked_and_without_query_values(tmp_path):
     links.write(run, tmp_path, {"broken": [{"url": "http://h.test/u/ann?token=abc123", "names": ["ann"]}]})
     text = (tmp_path / links.FILE).read_text(encoding="utf-8")
     assert "ann" not in text and "abc123" not in text and "MASKED" in text
+
+
+def test_one_folder_of_dead_files_is_one_line_and_the_others_stay_named():
+    def dead(path, status=404):
+        return {"url": "http://h.test" + path, "names": [path], "on": ["http://h.test/"], "status": status}
+    broken = [dead(f"/download/f{i}.txt") for i in range(5)] + [dead("/download/x", 500), dead("/about/"), dead("/contact/"),
+              dead("/a"), dead("/b"), dead("/c"), *[dead(f"/few/{i}") for i in range(4)]]
+    folders, rest = links.by_folder(broken)
+    assert [(f, len(v)) for f, v in folders] == [("/download/*", 6)]
+    assert [e["url"][len("http://h.test"):] for e in rest] == ["/about/", "/contact/", "/a", "/b", "/c",
+                                                             "/few/0", "/few/1", "/few/2", "/few/3"]
+    doc = {"session": "s", "asked": 15, "ok": 0, "not_asked": [], "off_site": 0, "broken": broken,
+           "fails_when_opened_directly": [], "refused": [], "no_answer": []}
+    lines = links.summary_lines(doc)
+    assert len(lines) == 2 + 1 + 9
+    assert lines[2] == ("broken: 404, 500 /download/*: 6 links, for example http://h.test/download/f0.txt "
+                        "(on http://h.test/); all are in links.json")
+
+
+def test_two_hosts_are_two_folders():
+    one = [{"url": f"http://{h}.test/d/{i}", "names": ["n"], "on": ["x"]} for h in ("a", "b") for i in range(3)]
+    assert links.by_folder(one) == ([], one)
+    five = [{"url": f"http://h.test/d/{i}", "names": ["n"], "on": ["x"]} for i in range(5)]
+    assert links.by_folder(five) == ([("/d/*", five)], [])

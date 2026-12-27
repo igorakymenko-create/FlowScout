@@ -678,6 +678,8 @@ flowscout links --run runs/my-crawl
 Asks for every link of the site that the crawl recorded, by GET, and writes `links.json` into the run. It clicks
 nothing and changes no baseline. Reported apart: **broken**; **works by click, fails when opened directly** (the crawl
 did reach that address inside the app, but a bookmark or a shared link gets an error); refused (401/403); no answer.
+Five or more links of one folder with the same verdict are printed as one line (`/download/*: 38 links`);
+`links.json` keeps every one.
 
 It does not ask for: links leading off the site, addresses under an `exclude_patterns` entry, links the crawl itself
 would not follow, addresses that look like signing out or deleting, and addresses with a query value the run did not

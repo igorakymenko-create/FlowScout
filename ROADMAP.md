@@ -12529,3 +12529,9 @@ an older FlowScout cannot read a newer run. Not a matter of this step.
 - The first commit of the branch carries the same test fix as keyword-rules (`GIT_DIR` set by a hook in a worktree).
 - Tests on a local site; mutations: 21 of the new branches, all caught. One earlier mutation round was void: the test
   file was red by my own mistake (a status name that does not exist), so every mutant "failed".
+
+Reviewer: group broken links by folder, so one folder of visitors' uploads does not bury the rest. Five or more links of
+one folder with the same verdict are one printed line; `links.json` keeps all. On the-internet's saved result:
+"/download/*: 38 links", and the five others by name: `/about/`, `/contact-us/`, `/portfolio/` (all on
+`disappearing_elements`), `/status_codes/404`, `/status_codes/500`. The line goes into report.html after
+scenario-table is merged.
