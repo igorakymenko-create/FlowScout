@@ -1,5 +1,5 @@
 """What FlowScout does TODAY with a wizard on one URL (build step 5, preparation). These tests pin limits, not wishes:
-the step that walks wizards is expected to turn the first three of them over."""
+the step that walks wizards is expected to turn the first two of them over."""
 import functools
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -70,13 +70,14 @@ def test_so_the_crawl_never_gets_past_the_first_step(wizard):
     assert {t.outcome for f in run.flows for t in f.transitions} == {"revisit"}
 
 
-def test_a_step_that_requires_a_radio_and_a_checkbox_is_not_passed(wizard):
-    withheld = walked(wizard, "?start=3")
-    assert any(s["label"] == 'Click "Next"' and "button of a form" in s["reason"] for s in withheld.skipped_candidates)
-    pressed = walked(wizard, "?start=3", allow_mutating=True)
-    assert {t.outcome for f in pressed.flows for t in f.transitions if t.action_label == 'Click "Next"'} <= {"rejected", "no-effect"}
-    titles = [s for s in pressed.states.values() if any(c.label == "Create plan" for c in s.candidates)]
-    assert not titles                                    # nothing ticks both before the press: step 4 is never reached
+@pytest.mark.parametrize("allow_mutating", [False, True])
+def test_a_step_that_requires_a_radio_and_a_checkbox_is_passed(wizard, allow_mutating):
+    """Its "Next" sends nothing that can be seen from the page: the block only asks to choose, so it is pressed with
+    the guard on too; what is required is chosen first."""
+    run = walked(wizard, "?start=3", allow_mutating)
+    assert any(c.label == "Create plan" for st in run.states.values() for c in st.candidates), "step 4 not reached"
+    labels = [t.action_label for f in run.flows for t in f.transitions]
+    assert any("level ticked by FlowScout" in x and "terms ticked by FlowScout" in x for x in labels), labels
 
 
 def test_what_is_known_about_the_fields_and_the_locked_option(page, wizard):

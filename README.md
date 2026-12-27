@@ -683,7 +683,11 @@ A second layer, by structure (not words), does not click what may send data: a b
 the form says `method="get"`; with no method, `post`, `dialog` or anything else it is withheld, and so is a button of
 a form-like container the page built itself. An allow-list entry opens a `<form>` (for one with no method, name
 `POST` and its action or the page's path); it does not open a form-like container, whose endpoint cannot be told from
-the page. So search and filter forms without `method="get"` are not submitted either. WebSockets are not governed by the method: the connections that were
+the page. A block outside a `<form>` that asks only to choose (radios, checkboxes, selects: no field to write or
+attach, here or around it) is not taken for a sender: its button, a wizard's "Next", is pressed, with the network guard
+on. **The guard does not cover WebSockets**, so a page that sends over one is not stopped there. Before a press, a
+required checkbox is ticked and a required radio group gets its first option; the step's name says "ticked by
+FlowScout", a consent box among them. So search and filter forms without `method="get"` are not submitted either. WebSockets are not governed by the method: the connections that were
 opened (host and path) are listed in the summary, not blocked.
 
 A read-only `POST` (GraphQL, a flag evaluation, a search) is blocked too and loses its flows. Open one endpoint at a

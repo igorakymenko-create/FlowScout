@@ -12528,3 +12528,18 @@ today, step 5 is expected to turn those tests over).
 - **Optional step, premium option**: the card with `aria-disabled` is listed as disabled and not pressed. It appeared
   only once it had a click handler; one without is not seen at all. This is the standard attribute the reviewer asked
   about for a locked choice; amfit's "60 Minutes" uses classes only.
+
+## Wizards, first part: forward button, required fields, typed values (2026-12-26, build step 5, branch wizard-prep)
+
+- A formless block with choices only (no text, file or editable field in it or in any ancestor below the page's chrome,
+  200 elements) is no longer withheld as a sender (`formKind` "choices"). Keyword rules still apply ("Continue",
+  "Submit" stay withheld). The network guard stays on; it does not cover WebSockets.
+- Before a submit-like press: required checkboxes ticked, a required radio group without a choice gets its first; named
+  in the step ("... ticked by FlowScout"), kept out of `form_fields` (codegen types into those).
+- Number, date, time, month, week, datetime-local and url fields get a value of their type inside `min`/`max`; a
+  required file field a tiny dummy file (PNG when it asks for images); a value the field's `pattern` or `minlength`
+  refuses is replaced by the first plain one it takes.
+- The local copy of the-internet's `form_validation` is submitted, terms box ticked (`allow_mutating` true; a `<form
+  method=post>` is still withheld when it is false).
+- Identities can move where a required box was unticked before, or a formless choice block is now pressed. Not measured
+  on a live site (none tonight).

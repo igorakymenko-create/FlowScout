@@ -75,14 +75,25 @@ _CLOSEST_FORM_LIKE_FN_JS = r"""
     // What kind of form the control belongs to, for the structural guard (never a word of any language):
     // '' not in a form; 'get' a real <form> that SAYS method="get" (the only safe one); 'post' any other real <form>
     // (no method at all included: such a form is as often sent by a script); 'loose' a sender whose endpoint is not
-    // knowable here: a container the page built itself, or a type="button" in a real form with no submit control.
+    // knowable here: a container the page built itself, or a type="button" in a real form with no submit control;
+    // 'choices' such a container that asks only to choose (a wizard's step): not withheld, the guard stays on.
     function formMethodOf(el, form) {
         return (el.getAttribute('formmethod') || form.getAttribute('method') || '').toLowerCase();
+    }
+    // Whether the block around a formless sender asks for anything to be written or attached: the container and every
+    // ancestor below the page's chrome (at most 200 elements), since a contact form's button may stand beside its
+    // fields' wrapper, not inside it.
+    function takesWriting(f) {
+        for (let n = f; n && n !== document.body && !isPageChrome(n) && n.querySelectorAll('*').length <= 200;
+             n = n.parentElement) {
+            if (n.querySelector(TEXT_FIELDS + ', [contenteditable=""], [contenteditable=true]')) return true;
+        }
+        return false;
     }
     function formKindOf(el) {
         const f = closestFormLike(el);
         if (!f) return '';
-        if (f.tagName !== 'FORM') return 'loose';
+        if (f.tagName !== 'FORM') return takesWriting(f) ? 'loose' : 'choices';
         if (formMethodOf(el, f) === 'get') return 'get';
         const isButton = (el.getAttribute('type') || '').toLowerCase() === 'button';
         const hasSubmit = f.querySelector(
@@ -2199,7 +2210,97 @@ def _configured_value(match_key: str, credentials: dict) -> str | None:
     return next((val for key, val in credentials.items() if key.lower() in name), None)
 
 
-def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | None = None) -> dict | None:
+_REQUIRED_BOXES_JS = """f => {
+    const label = e => ((e.labels && e.labels[0] && e.labels[0].innerText) || '').trim();
+    const need = e => (e.required || e.getAttribute('aria-required') === 'true') && !e.checked
+        && e.getClientRects().length > 0;
+    const out = [], groups = new Set();
+    for (const e of f.querySelectorAll('input[type=checkbox], input[type=radio]')) {
+        const key = e.type === 'radio' ? e.name : '';
+        if (key && (groups.has(key) || f.querySelector(`input[type=radio][name="${CSS.escape(key)}"]:checked`))) continue;
+        if (!need(e)) continue;
+        if (key) groups.add(key);
+        e.click();
+        if (e.checked) out.push({name: e.name || e.id || '', label: label(e) || e.value || 'checked'});
+    }
+    return out;
+}"""
+
+
+def _tick_required(container, ticked: list | None) -> None:
+    """The required boxes and radio groups of the form that nothing has chosen yet: tick the box, pick the first
+    radio. A consent box is among them, which is why each is named in the step."""
+    try:
+        got = container.evaluate(_REQUIRED_BOXES_JS)
+    except Exception:
+        return
+    if ticked is not None:
+        ticked.extend(got)
+
+
+# One-pixel PNG, for a file field that takes images only.
+_PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000" "1f15c489"
+                     "0000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
+_OF_TYPE = {"date": "2026-01-15", "time": "12:00", "month": "2026-01", "week": "2026-W03",
+            "datetime-local": "2026-01-15T12:00", "url": "https://example.com", "number": "12345"}
+
+
+def typed_value(type_: str, low: str | None, high: str | None) -> str | None:
+    """A value of the field's type inside its `min` / `max`; None for a type that takes free text."""
+    value = _OF_TYPE.get(type_)
+    if value is None:
+        return None
+    if type_ == "number":
+        try:
+            n = float(value)
+            if low not in (None, ""):
+                n = max(n, float(low))
+            if high not in (None, ""):
+                n = min(n, float(high))
+            return str(int(n)) if n == int(n) else str(n)
+        except ValueError:
+            return value
+    if type_ == "url":
+        return value
+    if low and value < low:                      # these forms of date and time sort as text
+        value = low
+    if high and value > high:
+        value = high
+    return value
+
+
+_REFUSED_JS = "e => !!(e.validity && (e.validity.patternMismatch || e.validity.tooShort || e.validity.tooLong))"
+_OTHERS = ("flowscout1", "flowscout", "12345", "555-1234567", "5551234567", "AB12345")
+
+
+def _fit_own_rules(field) -> str | None:
+    """When the field's own `pattern` or length refuses the value just typed, the first plain value it takes."""
+    if not field.evaluate(_REFUSED_JS):
+        return None
+    low = field.get_attribute("minlength")           # (the browser itself cuts a value at `maxlength`)
+    for value in _OTHERS:
+        if low and low.isdigit() and len(value) < int(low):
+            value = (value * int(low))[:int(low)]
+        field.fill(value)
+        if not field.evaluate(_REFUSED_JS):
+            return value
+    return None                       # nothing plain fits: the page's own message says so
+
+
+def _attach_file(field) -> bool:
+    """A small dummy file, only where the form requires one."""
+    if field.get_attribute("required") is None and field.get_attribute("aria-required") != "true":
+        return False
+    accept = (field.get_attribute("accept") or "").lower()
+    image = "image" in accept or ".png" in accept
+    field.set_input_files({"name": "flowscout.png" if image else "flowscout.txt",
+                           "mimeType": "image/png" if image else "text/plain",
+                           "buffer": _PNG if image else b"flowscout"})
+    return True
+
+
+def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | None = None,
+                        ticked: list | None = None) -> dict | None:
     """Best-effort: fill the EMPTY visible fields of the form
     (or form-LIKE container -- see _closest_form_like_handle) that
     contains the target element, using config credentials where the
@@ -2249,6 +2350,7 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
             is_real_form = False
         if is_real_form:
             return None
+    _tick_required(container, ticked)
     try:
         fields = container.query_selector_all("input, select, textarea")
     except Exception:
@@ -2306,8 +2408,17 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
                         if kept is not None:
                             kept[display_name] = held
                         continue
-                value = _synth_value(match_key, type_, credentials)
+                if type_ == "file":
+                    if configured is None and _attach_file(field):
+                        summary[display_name] = "(file)"
+                    continue
+                value = None if configured is not None else typed_value(
+                    type_, field.get_attribute("min"), field.get_attribute("max"))
+                if value is None:
+                    value = _synth_value(match_key, type_, credentials)
                 field.fill(value)
+                if configured is None:
+                    value = _fit_own_rules(field) or value
                 summary[display_name] = "•" * min(len(value), 10) if type_ == "password" else value
         except Exception:
             continue  # non-fatal: leave field as-is, action may still succeed or will error visibly
@@ -3047,12 +3158,16 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         except Exception:
             validation_before = []
     kept: dict = {}
-    fill_summary = fill_enclosing_form(page, el_meta, credentials, kept)
+    ticked: list = []
+    fill_summary = fill_enclosing_form(page, el_meta, credentials, kept, ticked)
     listener = None
     if fill_summary is None:                             # not a submission: only a blocked request is judged
         watch, listener = None, watch
     effect = None
     choice_state = _read_choice_state(page, el_meta)
+    for box in ticked:                      # named apart: a consent FlowScout gave must be seen in the draft
+        choice_state.pop(box["name"], None)
+        choice_state[f"{box['name'] or box['label'][:40]} ticked by FlowScout"] = box["label"][:40]
     focused_first = _focus_if_out_of_reach(loc, timeout_ms)
     blocker = _wait_until_unoccluded(page, loc, max_wait_ms=occlusion_grace_ms)
     if blocker:
