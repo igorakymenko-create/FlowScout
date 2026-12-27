@@ -18,38 +18,22 @@ from pathlib import Path
 PROVIDERS = {"gemini": ("gemini-4-hydrogen", "GEMINI_API_KEY")}
 
 GROUP = """You get ACTIONS a user can take in a web application that change something or produce a file, found by exploring
-the site, and a team's test cases (any language). Write every text for a tester who knows the site but has never heard of
+the site, and a team's test cases (any language). Write every name for a tester who knows the site but has never heard of
 the tool that explored it: never use the words action, run, state, crawl or flow.
 
-1. Group the actions into SCENARIOS as a tester would name them: a user's purpose. The fields, choices and steps of one
-   wizard or one form are ONE scenario. Every action belongs to exactly one scenario. Name the purpose, not a button.
-   An action marked "needs_sign_in" is ALWAYS its own scenario, never part of another: name it by what the user would get.
+1. Group the actions into FUNCTIONS as a tester would name them: a user's purpose. The fields, choices and steps of one
+   wizard or one form are ONE function. Every action belongs to exactly one function. Name the purpose, not a button.
+   An action marked "needs_sign_in" is ALWAYS its own function, never part of another: name it by what the user would get.
 2. Put EVERY test case in exactly one place:
-   - on a scenario, with a role: "test" (performs the scenario or its first part), "check" (verifies the result of the
-     scenario), "way_in" (only brings the user to it by another route, without performing it);
+   - on a function, with a role: "test" (performs the function or its first part), "check" (verifies the result of the
+     function), "way_in" (only brings the user to it by another route, without performing it);
    - or in "content_only": it only opens pages and looks at what they show;
    - or in "unseen": it is about parts of the site that the actions and pages given do not contain.
    Opening a page is not a test of anything.
-For a "test" case that covers only the first part of the scenario give "up_to": a few words for the last thing it does
-("the shipping data"), else "".
-For each scenario give:
- "no_expected_result": ids of its "test" cases whose text never says what should be seen or verified at the end;
- "missing_step": a step that the scenario cannot be completed without and that no "test" case does, else "". A value the
-   case does not name, a preselected value, an optional step or field, and wrong input are NOT missing steps;
- "named": ids of the actions whose value one of its test cases names;
- "last_action": the action that completes it;
- "suggested_check": what a tester should verify after the last action, one sentence.
+For each function give "last_action": the action that completes it.
 Cite only given ids. Invent nothing. Answer JSON only:
-{"scenarios":[{"name":"","actions":["A1"],"last_action":"A1","cases":[{"id":"X-1","role":"test","up_to":""}],
-"no_expected_result":[],"missing_step":"","named":[],"suggested_check":""}],
-"content_only":[{"id":"","reason":""}],"unseen":[{"id":"","reason":""}]}
-"""
-SECOND = """You read again, for a tester, how test cases were matched to the things a user can do in a web application.
-You get ROWS (each: what a user can do, the recorded presses and forms of it) and CASES (test cases, any language).
-For EVERY row, list EVERY case that has anything to do with it, with its role: "test" (performs it or its first part),
-"check" (verifies its result), "way_in" (only brings the user to it). Give a quote copied exactly from that case.
-A row no case is about gets an empty list. Cite only given ids. Answer JSON only:
-{"rows":[{"row":"R1","cases":[{"id":"X-1","role":"test","quote":""}]}]}
+{"scenarios":[{"name":"","actions":["A1"],"last_action":"A1","cases":[{"id":"X-1","role":"test"}]}],
+"content_only":[{"id":""}],"unseen":[{"id":""}]}
 """
 
 

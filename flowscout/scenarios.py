@@ -1,6 +1,6 @@
-"""`flowscout scenarios`: what a user can do on the site, and which of it has no test. Code decides what a user can
-do (changes something, or a button that was not pressed, or a way in that needs sign-in); the model groups it, names it
-and places the test cases. The site is never opened. A view: nothing in the crawler reads it, and no state or baseline
+"""`flowscout scenarios`: which functions of the site have no test. Code decides what a user can do (changes
+something, or a button that was not pressed, or a way in that needs sign-in); the model groups it into functions, names
+them and places the test cases, in one request. The site is never opened. A view: nothing in the crawler reads it, and no state or baseline
 is touched."""
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from . import blast, draft_text, observed, paths, scenario_model, testcase_draft
 from .models import Risk, RunResult
 
 FILE, CACHE = "scenarios.json", "scenarios_cache"
-ROLES = {"test": "tests it", "check": "only checks its result", "way_in": "only leads to it"}
 
 
 # ---- what a user can do, decided from the run ------------------------------------------------------------------------
@@ -98,27 +97,11 @@ def confirmed_paths(run: RunResult, run_dir, found: dict, add) -> None:
                 continue
             a = found.get(t.action_label)
             if a is None:
-                a = add(t.action_label, _page(run, run.states[t.from_fp]), pressed=True, confirmed=kind,
-                        way=[draft_text.step_text(s).replace("**", "") for s in steps[:i + 1]])
+                a = add(t.action_label, _page(run, run.states[t.from_fp]), pressed=True, confirmed=kind)
                 if adder and adder in [s.action_label for s in steps[:i]]:
                     a["after_adding"] = adder
             if r.get("download"):
                 a["file"] = r["download"]
-
-
-def shown_picked(run: RunResult, found: dict) -> None:
-    """"preselected" from the first reading of the page that offered the control: a later one may show a press."""
-    first: dict = {}
-    for s in run.states.values():
-        for c in s.candidates:
-            if c.preselected is not None:
-                first.setdefault(c.label, c.preselected)
-    for label, a in found.items():
-        for name in (label, f'Click "{label}"'):
-            shown = first.get(name, first.get(label.split('"')[1] if label.count('"') >= 2 else label))
-            if shown is not None:
-                a["preselected"] = shown
-                break
 
 
 def empty_handed(run: RunResult, actions: dict) -> list[str]:
@@ -141,8 +124,8 @@ def empty_handed(run: RunResult, actions: dict) -> list[str]:
 
 
 def actions_of(run: RunResult, run_dir) -> dict:
-    """{id: {label, pages, pressed, blocked, needs_sign_in, seen}, and when recorded "file", "preselected",
-    "among", "default"} in the order they are first met."""
+    """{id: {label, pages, pressed, blocked, needs_sign_in, seen}, and when recorded "file"} in the order they are
+    first met."""
     seen, found = seen_after(run, run_dir), {}
 
     def add(label, where, **more):
@@ -160,13 +143,6 @@ def actions_of(run: RunResult, run_dir) -> dict:
                 a["seen"] = [] if a["blocked"] else seen.get(t.action_label, [])
                 if t.download:
                     a["file"] = t.download
-                picked = t.selection or {}
-                if picked.get("preselected"):
-                    a["preselected"] = True
-                if picked.get("among"):
-                    a["among"] = picked["among"]
-                if picked.get("default"):
-                    a["default"] = picked["default"]
     confirmed_paths(run, run_dir, found, add)
     for (where, _signature), (c, _states) in testcase_draft._withheld_submits(run).items():
         add(f'Click "{c.label}"', where)
@@ -180,72 +156,17 @@ def actions_of(run: RunResult, run_dir) -> dict:
             add(s["label"], _page(run, state))
     for label, where in sign_in_links(run).items():
         add(label, where, needs_sign_in=True)                       # one already listed stays as it is
-    shown_picked(run, found)
     return {f"A{i}": a for i, a in enumerate(found.values(), 1)}
 
 
-def way_to(run: RunResult, row: dict, actions: dict) -> list[str]:
-    """The steps to the last thing this row does; the way to its page when nothing of it was pressed."""
-    def shortest(reaches):
-        best = None
-        for f in run.flows:
-            for i, t in enumerate(f.transitions):
-                if reaches(t) and (best is None or i + 1 < len(best)):
-                    best = f.transitions[:i + 1]
-        return [draft_text.step_text(t).replace("**", "") for t in best] if best else []
-
-    if way := actions.get(row.get("last_action"), {}).get("way"):
-        return way
-    last = actions.get(row.get("last_action"), {}).get("label")
-    for label in [last] + [actions[a]["label"] for a in row["actions"]]:
-        if steps := shortest(lambda t: t.action_label == label):
-            return steps
-    for a in row["actions"]:
-        where = actions[a]["pages"][0]
-        if steps := shortest(lambda t: t.to_fp in run.states and _page(run, run.states[t.to_fp]) == where):
-            return steps
-    return []
-
-
 # ---- the model's reading ---------------------------------------------------------------------------------------------
-
-def value_of(action: dict) -> str | None:
-    """The value this choice picks: the longest of its group's texts that its label names."""
-    return max((v for v in action.get("among") or [] if v in action["label"]), key=len, default=None)
-
-
-def preselected_values(actions: list[dict]) -> set:
-    return ({value_of(a) or a["label"] for a in actions if a.get("preselected")}
-            | {a.get("default") for a in actions}) - {None}
-
-
-def could_also(row: dict, actions: dict) -> str:
-    """One short item per group of values this row offers: those no case of it names and the page does not preselect."""
-    mine = [actions[a] for a in row["actions"]]
-    taken = preselected_values(list(actions.values()))
-    taken |= {value_of(actions[a]) for a in row.get("named") or [] if a in actions}
-    groups = dict.fromkeys(tuple(a["among"]) for a in mine if value_of(a))
-    items = []
-    for among in groups:
-        left = [v for v in among if v not in taken]
-        if left and len(among) > 1:
-            items.append(", ".join(left) if len(left) <= 3 else f"{', '.join(left[:2])} and {len(left) - 2} more")
-    return "; ".join(items)
-
 
 def group_request(run: RunResult, actions: dict, cases: list[dict]) -> str:
     payload = {"actions": {k: {"label": a["label"], "pages": a["pages"], "pressed": a["pressed"], "seen_after": a["seen"],
                                **({"needs_sign_in": True} if a["needs_sign_in"] else {}),
                                **({"produces_a_file": True} if a.get("file") else {})} for k, a in actions.items()},
-               "preselected_on_the_page": sorted(preselected_values(list(actions.values()))), "optional": "",
                "test_cases": cases}
     return scenario_model.GROUP + "\n" + json.dumps(run.masked(payload), ensure_ascii=False)
-
-
-def second_request(run: RunResult, rows: list[dict], actions: dict, cases: list[dict]) -> str:
-    asked = [{"row": f"R{i}", "what": r["name"], "does": [actions[a]["label"] for a in r["actions"]]}
-             for i, r in enumerate(rows, 1)]
-    return scenario_model.SECOND + "\n" + json.dumps(run.masked({"ROWS": asked, "CASES": cases}), ensure_ascii=False)
 
 
 def rows_of(reply: dict, actions: dict, case_ids: set) -> tuple[list[dict], int]:
@@ -267,29 +188,6 @@ def rows_of(reply: dict, actions: dict, case_ids: set) -> tuple[list[dict], int]
     return rows, rejected
 
 
-def _quoted_in(quote, case: dict) -> bool:
-    squash = lambda x: " ".join(str(x).split()).lower()
-    return bool(quote) and squash(quote) in squash(case["title"] + " " + case["steps"])
-
-
-def doubts(rows: list[dict], reply: dict, cases: dict) -> None:
-    """The second reading marks a row and changes nothing. A claim without words of the case marks nothing."""
-    again = {x.get("row"): x.get("cases") or [] for x in reply.get("rows") or [] if isinstance(x, dict)}
-    for i, r in enumerate(rows, 1):
-        if f"R{i}" not in again:
-            r["doubt"] = ["the second reading skipped this row"]
-            continue
-        mine = {c["id"]: c.get("role") for c in r["cases"]}
-        theirs = {c["id"]: c["role"] for c in again[f"R{i}"]
-                  if isinstance(c, dict) and c.get("id") in cases and c.get("role") in ROLES
-                  and _quoted_in(c.get("quote"), cases[c["id"]])}
-        r["doubt"] = [f"a second reading says {k} {ROLES[theirs[k]]}" for k, role in mine.items()
-                      if k in theirs and theirs[k] != role]
-        if "test" not in mine.values():
-            r["doubt"] += [f"a second reading says {k} tests it" for k, role in theirs.items()
-                           if role == "test" and k not in mine]
-
-
 def analyze(run: RunResult, run_dir, cases: list[dict], settings, **transport) -> dict:
     """The scenarios.json document. `state`: "grouped"; "no model"; "not grouped" (the model could not answer: the
     plain list is shown, never a table with a part of its reading missing)."""
@@ -297,8 +195,7 @@ def analyze(run: RunResult, run_dir, cases: list[dict], settings, **transport) -
     doc = {"run_structure_sha256": blast.structure_hash(run), "state": "no model", "message": "", "actions": actions,
            "cases": [{"id": c["id"], "title": c["title"]} for c in cases], "model": None,
            "recorded": any(t.storage_changed is not None for f in run.flows for t in f.transitions),
-           "findings": empty_handed(run, actions),
-           "no_paths": None if paths.load(run, run_dir)[0] else str(run_dir)}
+           "findings": empty_handed(run, actions)}
     if settings is None or not actions:
         return doc
     cache, by_id, answered = Path(run_dir) / CACHE, {c["id"]: c for c in cases}, []
@@ -306,12 +203,6 @@ def analyze(run: RunResult, run_dir, cases: list[dict], settings, **transport) -
         reply, model = scenario_model.ask(settings, group_request(run, actions, cases), cache, **transport)
         answered.append(model)
         rows, rejected = rows_of(reply, actions, set(by_id))
-        for r in rows:
-            r["doubt"] = []
-        if cases and rows:
-            second, model = scenario_model.ask(settings, second_request(run, rows, actions, cases), cache, **transport)
-            answered.append(model)
-            doubts(rows, second, by_id)
     except scenario_model.Unavailable as exc:
         limit = isinstance(exc, scenario_model.DailyLimit)
         doc.update(state="not grouped", message=(
@@ -353,133 +244,72 @@ def _names(labels: list[str]) -> str:
     return shown + (f" and {len(names) - 3} more" if len(names) > 3 else "")
 
 
-def _how_far(acts: list[dict]) -> list[str]:
-    if all(a["needs_sign_in"] for a in acts):
-        return ["Needs sign-in. FlowScout did not look further."]
-    notes = []
-    left = [a["label"] for a in acts if not a["pressed"]]
-    if left:
-        notes.append(f"FlowScout did not press {_names(left)}. Check by hand.")
-    notes += [f"FlowScout pressed {_names([a['label']])} but did not let the site create anything. "
-              "Check the result by hand." for a in acts if a["blocked"]]
-    if notes:
-        return notes
-    again = [a["label"] for a in acts if a.get("confirmed")]
-    return [f"{_names(again)}: confirmed by a repeat run."] if again else ["FlowScout did all of it."]
-
-
-def _what_to_check(row: dict, actions: dict) -> str:
-    files = list(dict.fromkeys(f"{f['name']} ({f['type']})" if f["type"] else f["name"]
-                               for f in (actions[a].get("file") for a in row["actions"]) if f))
-    if files:
-        return f"<i>FlowScout saw:</i><br>a file is downloaded: {_esc(', '.join(files))}"
-    last = actions.get(row.get("last_action"))
-    if last and last["pressed"] and last["seen"]:
-        seen = last["seen"][0].replace("the badge", "the counter").replace("appeared:", "new on the page:")
-        return f"<i>FlowScout saw:</i><br>{_esc(seen.replace('went:', 'no longer on the page:'))}"
-    if row.get("suggested_check"):
-        return f"<i>A suggestion, FlowScout did not see this:</i><br>{_esc(row['suggested_check'])}"
-    return ""
-
-
-def _row_html(run: RunResult, row: dict, actions: dict, with_cases: bool) -> str:
-    acts = [actions[a] for a in row["actions"]]
-    cells = []
-    steps = "".join(f"<li>{_esc(s)}</li>" for s in way_to(run, row, actions))
-    did = f"<details><summary>What FlowScout did</summary><ol>{steps}</ol></details>" if steps else ""
-    cells.append(f"<td><b>{_esc(row['name'])}</b>{did}</td>")
-    tested = any(c.get("role") == "test" for c in row["cases"])
-    if with_cases:
-        named = []
-        for c in sorted(row["cases"], key=lambda c: (c.get("role") != "test", c["id"])):
-            if c.get("role") == "test":
-                named.append(_esc(c["id"]) + (f" (up to {_esc(c['up_to'])})" if c.get("up_to") else ""))
-            elif c.get("role") == "check":
-                named.append(f"{_esc(c['id'])} checks the result")
-            else:
-                named.append(f"{_esc(c['id'])} also leads here")
-        test = "<br>".join(named) if tested else "<b>NO TEST</b>" + "".join(f"<br><small>{x}</small>" for x in named)
-        if row.get("doubt"):
-            test += f"<br><span class='sc-doubt'>Check this one: {_esc('; '.join(row['doubt']))}.</span>"
-        lacks = []
-        if row.get("missing_step") and tested:
-            lacks.append(f"<p>Your test leaves out a required step: {_esc(row['missing_step'])}</p>")
-        bare = [c for c in row.get("no_expected_result") or []
-                if any(x["id"] == c and x.get("role") == "test" for x in row["cases"])]
-        if bare:                                                                    # a quiet hint, never a fault
-            lacks.append(f"<p class='sc-quiet'>{_esc(', '.join(bare))}: the case does not say what should happen at "
-                         "the end.</p>")
-        also = could_also(row, actions) if tested else ""
-        if also:
-            lacks.append(f"<p class='sc-quiet'>Could also be tested: {_esc(also)}</p>")
-        cells += [f"<td>{test}</td>", f"<td>{''.join(lacks)}</td>"]
-    cells += [f"<td>{_what_to_check(row, actions)}</td>",
-              f"<td>{'<br>'.join(map(_esc, _how_far(acts)))}</td>"]
-    return f"<tr class='{'sc-none' if with_cases and not tested else ''}'>{''.join(cells)}</tr>"
+def _link(run: RunResult, page: str) -> str:
+    """The page as a link to the first address it was seen at."""
+    url = next((s.raw_url for s in run.states.values() if _page(run, s) == page), "")
+    shown = _esc(page.split("?")[0])
+    return f'<a href="{_esc(url)}">{shown}</a>' if url.startswith(("http://", "https://")) else shown
 
 
 STYLE = ("<style>.sc table{border-collapse:collapse;width:100%;font-size:13.5px}.sc td,.sc th{border:1px solid "
-         "var(--border);padding:6px 9px;vertical-align:top;text-align:left}.sc td p{margin:0 0 6px}"
-         ".sc tr.sc-none td{background:var(--sem-mutating-bg)}.sc-quiet{color:var(--text-tertiary);font-size:12.5px}"
-         ".sc-doubt{color:var(--sem-destructive);font-size:12.5px}.sc summary{cursor:pointer;font-size:12.5px;"
-         "color:var(--text-secondary)}</style>")
+         "var(--border);padding:6px 9px;vertical-align:top;text-align:left}.sc tr.sc-none td{background:"
+         "var(--sem-mutating-bg)}.sc-quiet{color:var(--text-tertiary);font-size:12.5px}"
+         ".sc-warn{color:var(--sem-destructive);font-size:12.5px}</style>")
 NOT_YET = ("Not recorded in this run, so not listed: a file that is downloaded, and a change kept only in the browser "
            "(for example, an order finished without sending a form).")
-NOT_SEEN = "Not listed: a change that leaves nothing in a request, in the browser's storage or in a file."
-
-
-def _limits(doc: dict) -> str:
-    more = (f"<p class='sc-doubt'>Longer scenarios may be missing: run <code>flowscout paths --run "
-            f"{_esc(doc['no_paths'])}</code>, then this command again.</p>") if doc.get("no_paths") else ""
-    return f"{more}<p class='sc-quiet'>{NOT_SEEN if doc.get('recorded') else NOT_YET}</p>"
 
 
 def _findings(doc: dict) -> str:
-    return "".join(f"<p class='sc-doubt'><b>{_esc(x)}</b></p>" for x in doc.get("findings") or [])
+    return "".join(f"<p class='sc-warn'><b>{_esc(x)}</b></p>" for x in doc.get("findings") or [])
+
+
+def _table(heads: list[str], rows: list[tuple[bool, list[str]]]) -> str:
+    body = "".join(f"<tr class='{'sc-none' if marked else ''}'>{''.join(f'<td>{x}</td>' for x in cells)}</tr>"
+                   for marked, cells in rows)
+    return f"<table><tr>{''.join(f'<th>{h}</th>' for h in heads)}</tr>{body}</table>"
 
 
 def section(run: RunResult, doc: dict | None) -> str:
     """The part of report.html; "" when there is nothing stored."""
     if not doc:
         return ""
-    actions, titles = doc["actions"], {c["id"]: c["title"] for c in doc["cases"]}
-    intro = ("Only things that change something are listed. FlowScout explored the site by itself; it did not run your "
-             "tests. Links were not checked.")
+    actions = doc["actions"]
+    sign_in = lambda ids: "needs sign-in" if all(actions[a]["needs_sign_in"] for a in ids) else ""
+    limits = "" if doc.get("recorded") else f"<p class='sc-quiet'>{NOT_YET}</p>"
     if doc["state"] != "grouped":
-        why = (f"<p class='sc-doubt'>Not grouped and not compared with tests: {_esc(doc['message'])}</p>"
-               if doc["message"] else
-               "<p>No AI model is set up, so these are not grouped into scenarios and not compared with tests.</p>")
-        items = "".join(f"<tr><td>{_esc(a['label'])}</td><td>{_esc(', '.join(dict.fromkeys(x.split('?')[0] for x in a['pages'])))}</td>"
-                        f"<td>{'<br>'.join(map(_esc, _how_far([a])))}</td></tr>" for a in actions.values())
-        table = (f"<table><tr><th>What changes something</th><th>Page</th><th>How far FlowScout got</th></tr>{items}"
-                 "</table>") if items else "<p>Nothing that changes something was found.</p>"
-        return (f"{STYLE}<section class='sc'><h2>What a user can do</h2><p class='subhead'>{intro}</p>"
-                f"{_findings(doc)}{why}{table}"
-                f"{_limits(doc)}</section>")
+        why = (f"Not grouped and not compared with tests: {_esc(doc['message'])}" if doc["message"]
+               else "No AI model is set up: not grouped into functions and not compared with tests.")
+        items = [(False, [_esc(a["label"]), _link(run, a["pages"][0]), sign_in([k])]) for k, a in actions.items()]
+        table = _table(["What changes something", "Page", ""], items) if items else "<p>Nothing was found.</p>"
+        return (f"{STYLE}<section class='sc'><h2>Functions of the site</h2><p class='sc-warn'>{why}</p>"
+                f"{_findings(doc)}{table}{limits}</section>")
 
     with_cases = bool(doc["cases"])
-    tested = lambda r: any(c.get("role") == "test" for c in r["cases"])
-    rows = sorted(doc["rows"], key=lambda r: (with_cases and tested(r), r["name"].lower()))
-    heads = ["What a user can do"] + (["Your test", "What your test does not check"] if with_cases else [])
-    heads += ["What to check", "How far FlowScout got"]
-    table = (f"<table><tr>{''.join(f'<th>{h}</th>' for h in heads)}</tr>"
-             f"{''.join(_row_html(run, r, actions, with_cases) for r in rows)}</table>")
-    n_no = sum(not tested(r) for r in rows)
-    title = (f"What has no test: {n_no} of {len(rows)}" if with_cases else f"What a user can do: {len(rows)}")
+    tests = lambda r: sorted(c["id"] for c in r["cases"] if c.get("role") == "test")
+    items = []
+    for r in sorted(doc["rows"], key=lambda r: (with_cases and bool(tests(r)), r["name"].lower())):
+        last = r.get("last_action") if r.get("last_action") in r["actions"] else r["actions"][0]
+        cells = [_esc(r["name"]), _link(run, actions[last]["pages"][0])]
+        if with_cases:
+            cells.append(_esc(", ".join(tests(r))) or "<b>NO TEST</b>")
+        cells.append(sign_in(r["actions"]))
+        items.append((with_cases and not tests(r), cells))
+    title = (f"Functions with no test: {sum(marked for marked, _ in items)} of {len(items)}" if with_cases
+             else f"Functions of the site: {len(items)}")
     asked, answered = doc["model"]["asked"], ", ".join(doc["model"]["answered"])
     by = answered if answered == asked else f"asked {asked}, answered by {answered}"
-    who = f"The names{' and the matching' if with_cases else ''}: an AI model ({_esc(by)}); nobody has checked them."
+    who = (f"<p class='sc-quiet'>Only what changes something is listed. Names{' and test matching' if with_cases else ''}"
+           f" by an AI model ({_esc(by)}), not checked by a person.</p>")
     tail = ""
-    for key, head in (("content_only", "Test cases that only check what a page shows"),
-                      ("unseen", "Test cases about parts of the site FlowScout did not reach")):
-        if doc.get(key):
-            tail += f"<h3>{head}</h3><ul>" + "".join(
-                f"<li>{_esc(x['id'])} {_esc(titles.get(x['id'], ''))}</li>" for x in doc[key]) + "</ul>"
-    if doc.get("nowhere"):
-        tail += f"<p class='sc-doubt'>Not placed anywhere, please check: {_esc(', '.join(doc['nowhere']))}</p>"
+    left = [x["id"] for k in ("content_only", "unseen") for x in doc.get(k) or []] if with_cases else []
+    if left:
+        tail += f"<p class='sc-quiet'>Test cases matched to no function: {_esc(', '.join(sorted(left)))}</p>"
+    if with_cases and doc.get("nowhere"):
+        tail += f"<p class='sc-warn'>Not placed anywhere, please check: {_esc(', '.join(doc['nowhere']))}</p>"
     if doc.get("unused"):
-        tail += f"<p class='sc-doubt'>Found on the site but in no row: {_esc('; '.join(doc['unused']))}</p>"
+        tail += f"<p class='sc-warn'>Found on the site but in no row: {_esc(_names(doc['unused']))}</p>"
     if doc.get("rejected"):
-        tail += f"<p class='sc-doubt'>Rows of the model that cited something not given, left out: {doc['rejected']}</p>"
-    return (f"{STYLE}<section class='sc'><h2>{title}</h2><p class='subhead'>{intro} {who}</p>{_findings(doc)}{table}{tail}"
-            f"{_limits(doc)}</section>")
+        tail += f"<p class='sc-warn'>Rows of the model that cited something not given, left out: {doc['rejected']}</p>"
+    heads = ["Function", "Page"] + (["Test"] if with_cases else []) + [""]
+    return (f"{STYLE}<section class='sc'><h2>{title}</h2>{_findings(doc)}{_table(heads, items)}{tail}{who}{limits}"
+            f"</section>")

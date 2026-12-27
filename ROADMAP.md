@@ -12665,3 +12665,19 @@ it as preselected, so the table has it; a preselected card next to a locked one 
   can run in parallel, each in its own context, and when they must not (sites that share state between sessions).
 - A choice that is locked for this user (amfit "60 Minutes") is worth its own mark, if it can be seen from behaviour or
   a standard attribute. Never guessed from class names. The missed "30" stays "unknown": accepted.
+
+## The table cut to one question (2026-12-27)
+
+Verdict on the page: too much generated text, no value in it. A row is now function, page (link), test ids or NO TEST,
+"needs sign-in". Gone from the report and from the code: the steps, "does not check", "could also be tested", "what to
+check", "how far", the second reading and its doubts, and the hint to run `flowscout paths`. The request no longer asks
+for the texts that fed them; one request per site. Kept: the findings and everything the crawl records. The repeat
+measurements above were made with the longer prompt and do not carry over.
+
+**A red test on the way to that commit, cause not found:**
+`test_a_crawl_with_allow_mutating_false_sends_nothing_and_says_what_it_withheld_and_blocked`, log
+`.hook-logs/pytest-20261227-103057-2029.log`: `/api/read/{id}` was not among the blocked requests (the server received
+nothing; the other two were recorded). The change committed is a view and its docs, which no crawl reads. 12 crawls of
+the same site under 16 busy processes all counted it. Open: either the button was not pressed, or its request reached
+the guard after the context was closed, which would be a blocked request that is not reported. The assertion now prints
+the presses and checkpoints.

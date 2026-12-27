@@ -71,26 +71,24 @@ def test_only_what_changes_something_is_listed(tmp_path):
 class Model:
     """Stands in for scenario_model.ask: answers the two questions from what was asked."""
 
-    def __init__(self, fail_on: int = 0, error=None, second=None):
-        self.asked, self.fail_on, self.error, self.second = [], fail_on, error, second
+    def __init__(self, fail_on: int = 0, error=None):
+        self.asked, self.fail_on, self.error = [], fail_on, error
 
     def __call__(self, settings, text, cache, **kw):
         self.asked.append(text)
         if len(self.asked) == self.fail_on:
             raise self.error
-        if text.startswith(scenario_model.GROUP):
-            payload = json.loads(text[len(scenario_model.GROUP) + 1:])
-            ids = {a["label"]: k for k, a in payload["actions"].items()}
-            rest = [k for label, k in ids.items() if label not in ("Add to basket", "Fill form and submit")]
-            tested = [{"id": "T-1", "role": "test", "up_to": ""}] if payload["test_cases"] else []
-            return {"scenarios": [
-                {"name": "Order a lamp", "actions": [ids["Add to basket"], ids["Fill form and submit"]], "cases": tested,
-                 "last_action": ids["Fill form and submit"], "suggested_check": "an order number is shown",
-                 "no_expected_result": ["T-1"] if tested else []},
-                {"name": "Everything else", "actions": rest, "cases": [], "last_action": rest[0]},
-                {"name": "Invented", "actions": ["A999"], "cases": []},
-            ], "content_only": [{"id": "T-2"}] if payload["test_cases"] else [], "unseen": []}, "answering-model"
-        return self.second or {"rows": [{"row": "R1", "cases": []}]}, "answering-model"
+        assert text.startswith(scenario_model.GROUP)
+        payload = json.loads(text[len(scenario_model.GROUP) + 1:])
+        ids = {a["label"]: k for k, a in payload["actions"].items()}
+        rest = [k for label, k in ids.items() if label not in ("Add to basket", "Fill form and submit")]
+        tested = [{"id": "T-1", "role": "test"}] if payload["test_cases"] else []
+        return {"scenarios": [
+            {"name": "Order a lamp", "actions": [ids["Add to basket"], ids["Fill form and submit"]], "cases": tested,
+             "last_action": ids["Fill form and submit"]},
+            {"name": "Everything else", "actions": rest, "cases": [], "last_action": rest[0]},
+            {"name": "Invented", "actions": ["A999"], "cases": []},
+        ], "content_only": [{"id": "T-2"}] if payload["test_cases"] else [], "unseen": []}, "answering-model"
 
 
 def analyzed(tmp_path, monkeypatch, model, cases=CASES, settings=scenario_model.Settings("gemini", "asked-model", "K")):
@@ -103,24 +101,32 @@ def analyzed(tmp_path, monkeypatch, model, cases=CASES, settings=scenario_model.
 def test_the_table_says_what_has_no_test_and_who_answered(tmp_path, monkeypatch):
     model = Model()
     run, doc, page = analyzed(tmp_path, monkeypatch, model)
-    assert len(model.asked) == 2 and doc["state"] == "grouped" and doc["rejected"] == 1
+    assert len(model.asked) == 1 and doc["state"] == "grouped" and doc["rejected"] == 1          # one request
     assert [r["name"] for r in doc["rows"]] == ["Order a lamp", "Log in to buy", "Everything else"]
     assert doc["rows"][1]["actions"] and len(doc["rows"][1]["actions"]) == 1      # never mixed with another purpose
-    assert "What has no test: 2 of 3" in page and "<b>NO TEST</b>" in page
+    assert "Functions with no test: 2 of 3" in page and "<b>NO TEST</b>" in page
     assert page.index("Everything else") < page.index("Order a lamp")             # no test comes first
+    assert "<tr><th>Function</th><th>Page</th><th>Test</th><th></th></tr>" in page
+    assert f'<td>Order a lamp</td><td><a href="{SHOP}/lamp?id=*">shop.test/lamp</a></td><td>T-1</td><td></td>' in page
+    assert f'<a href="{SHOP}/">shop.test/</a></td><td><b>NO TEST</b></td><td>needs sign-in</td>' in page
     assert "asked asked-model, answered by answering-model" in page
-    assert "T-1: the case does not say what should happen at the end." in page
-    assert "Needs sign-in. FlowScout did not look further." in page
-    assert "did not let the site create anything" in page and "did not press" in page
-    assert "A suggestion, FlowScout did not see this:</i><br>an order number is shown" in page
-    assert "Read the news" in page and "Rows of the model that cited something not given, left out: 1" in page
+    assert "Test cases matched to no function: T-2" in page and "cited something not given, left out: 1" in page
+    for gone in ("<ol>", "What to check", "does not check", "Could also", "second reading", "flowscout paths", "did not press"):
+        assert gone not in page, gone
+
+
+def test_a_case_that_only_checks_or_leads_there_is_no_test(tmp_path, monkeypatch):
+    run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
+    doc["rows"][0]["cases"] = [{"id": "T-1", "role": "check"}, {"id": "T-2", "role": "way_in"}]
+    page = scenarios.section(run, doc)
+    assert "Functions with no test: 3 of 3" in page and "<td>T-1</td>" not in page
 
 
 def test_without_cases_the_table_has_no_test_column_and_asks_once(tmp_path, monkeypatch):
     model = Model()
     _run, doc, page = analyzed(tmp_path, monkeypatch, model, cases=[])
-    assert len(model.asked) == 1 and "What a user can do: 3" in page
-    assert "Your test" not in page and "NO TEST" not in page and "sc-none'" not in page
+    assert len(model.asked) == 1 and "Functions of the site: 3" in page
+    assert "<th>Test</th>" not in page and "NO TEST" not in page and "sc-none'" not in page
 
 
 def test_without_a_model_the_plain_list_is_shown_and_said(tmp_path):
@@ -129,7 +135,7 @@ def test_without_a_model_the_plain_list_is_shown_and_said(tmp_path):
     page = scenarios.section(run, doc)
     assert doc["state"] == "no model" and "No AI model is set up" in page
     assert "Add to basket" in page and "Delete account" in page and "NO TEST" not in page
-    assert "/lamp<" in page and "id=" not in page
+    assert ">shop.test/lamp<" in page
 
 
 def test_a_missing_key_is_said_by_name(tmp_path, monkeypatch):
@@ -139,37 +145,10 @@ def test_a_missing_key_is_said_by_name(tmp_path, monkeypatch):
     assert doc["state"] == "not grouped" and "NO_SUCH_KEY is not set" in scenarios.section(run, doc)
 
 
-@pytest.mark.parametrize("fail_on", [1, 2])
-def test_a_spent_daily_limit_shows_no_table_that_looks_complete(tmp_path, monkeypatch, fail_on):
-    _run, doc, page = analyzed(tmp_path, monkeypatch, Model(fail_on, scenario_model.DailyLimit("spent")))
+def test_a_spent_daily_limit_shows_no_table_that_looks_complete(tmp_path, monkeypatch):
+    _run, doc, page = analyzed(tmp_path, monkeypatch, Model(1, scenario_model.DailyLimit("spent")))
     assert doc["state"] == "not grouped" and "rows" not in doc
-    assert "daily limit is reached" in page and "NO TEST" not in page and "Your test" not in page
-
-
-@pytest.mark.parametrize("answer, said", [
-    ({"rows": [{"row": "R1", "cases": [{"id": "T-1", "role": "way_in", "quote": "Send the order"}]}]},
-     "a second reading says T-1 only leads to it"),
-    ({"rows": [{"row": "R1", "cases": []}, {"row": "R2", "cases": [{"id": "T-2", "role": "test", "quote": "news page"}]}]},
-     "a second reading says T-2 tests it"),
-    ({"rows": []}, "the second reading skipped this row"),
-])
-def test_a_second_reading_marks_a_row_and_changes_nothing(tmp_path, monkeypatch, answer, said):
-    _run, doc, page = analyzed(tmp_path, monkeypatch, Model(second=answer))
-    assert said in page and doc["rows"][0]["cases"][0]["role"] == "test"
-
-
-def test_a_second_reading_that_agrees_marks_nothing(tmp_path, monkeypatch):
-    answer = {"rows": [{"row": "R1", "cases": [{"id": "T-1", "role": "test", "quote": "Send the order"}]},
-                       {"row": "R2", "cases": []}, {"row": "R3", "cases": []}]}
-    _run, _doc, page = analyzed(tmp_path, monkeypatch, Model(second=answer))
-    assert "Check this one" not in page
-
-
-def test_a_second_reading_without_words_of_the_case_marks_nothing(tmp_path, monkeypatch):
-    answer = {"rows": [{"row": f"R{i}", "cases": [{"id": "T-1", "role": "way_in", "quote": "not in the case"}]}
-                       for i in (1, 2, 3)]}
-    _run, _doc, page = analyzed(tmp_path, monkeypatch, Model(second=answer))
-    assert "Check this one" not in page
+    assert "daily limit is reached" in page and "NO TEST" not in page and "<th>Test</th>" not in page
 
 
 def test_stored_scenarios_are_shown_only_for_the_run_they_were_made_from(tmp_path, monkeypatch):
@@ -185,8 +164,8 @@ def test_the_report_puts_the_table_before_the_rest(tmp_path, monkeypatch):
     from flowscout.report import render_html
     run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
     page = render_html(run, scenarios=doc)
-    assert page.index("What has no test") < page.index("states discovered")
-    assert "What has no test" not in render_html(run)
+    assert page.index("Functions with no test") < page.index("states discovered")
+    assert "Functions with no test" not in render_html(run)
 
 
 # ---- the provider -----------------------------------------------------------------------------------------------------
@@ -279,7 +258,7 @@ def test_the_command_writes_the_table_into_the_report_and_sends_nothing_when_ask
     args = cli.build_parser().parse_args(["scenarios", "--run", str(tmp_path), "--cases", str(cases),
                                           "--config", str(config)])
     args.func(args)
-    assert "What has no test" in (tmp_path / "report.html").read_text(encoding="utf-8")
+    assert "Functions with no test" in (tmp_path / "report.html").read_text(encoding="utf-8")
     assert json.loads((tmp_path / "scenarios.json").read_text(encoding="utf-8"))["state"] == "grouped"
 
 
@@ -300,7 +279,7 @@ def test_the_web_uis_re_written_report_keeps_the_table(tmp_path, monkeypatch):
     scenarios.save(loaded, out, scenarios.analyze(loaded, out, CASES,
                                                   scenario_model.Settings("gemini", "m", "K")))
     web_runs.run_gap_analysis("r1", str(cases))
-    assert "What has no test" in (out / "report.html").read_text(encoding="utf-8")
+    assert "Functions with no test" in (out / "report.html").read_text(encoding="utf-8")
 
 
 # ---- what the step records (effects.py) ------------------------------------------------------------------------------
@@ -339,45 +318,21 @@ def sizes_run():
                         step("Receipt", "lamp", "lamp", download={"name": "r-{n}.pdf", "type": "application/pdf"}))
 
 
-def test_preselected_values_and_files_reach_the_model(tmp_path):
+def test_files_reach_the_model_and_no_generated_text_is_asked_for(tmp_path):
     text = scenarios.group_request(sizes_run(), scenarios.actions_of(sizes_run(), tmp_path), [])
     payload = json.loads(text[len(scenario_model.GROUP) + 1:])
-    assert payload["preselected_on_the_page"] == ["Grey", "Small"]
+    assert sorted(payload) == ["actions", "test_cases"]
     assert [k for k, a in payload["actions"].items() if a.get("produces_a_file")] == ["A5"]
-
-
-def test_what_could_also_be_tested_is_what_no_case_names_and_the_page_does_not_preselect(tmp_path):
-    actions = scenarios.actions_of(sizes_run(), tmp_path)
-    ids = list(actions)
-    row = {"name": "Choose", "actions": ids[:4], "named": [ids[1]]}
-    assert scenarios.could_also(row, actions) == "Huge; Red"
-    assert scenarios.could_also({"actions": ids[4:]}, actions) == ""
-    box = scenarios.actions_of(recorded_run(choice('Click "Agree"', False, ["Agree"])), tmp_path)
-    assert scenarios.could_also({"actions": list(box)}, box) == ""                # one box is no group of values
-
-
-def test_the_table_names_the_file_and_what_could_also_be_tested(tmp_path):
-    run = sizes_run()
-    actions = scenarios.actions_of(run, tmp_path)
-    ids = list(actions)
-    row = {"name": "Choose", "actions": ids, "named": [ids[1]], "doubt": [],
-           "cases": [{"id": "T-1", "role": "test"}]}
-    doc = {"state": "grouped", "actions": actions, "cases": [{"id": "T-1", "title": "x"}], "rows": [row],
-           "model": {"asked": "m", "answered": ["m"]}, "recorded": True}
-    page = scenarios.section(run, doc)
-    assert "Could also be tested: Huge; Red" in page
-    assert "a file is downloaded: r-{n}.pdf (application/pdf)" in page
-    assert scenarios.NOT_SEEN in page and scenarios.NOT_YET not in page
-    row["cases"] = []
-    assert "Could also be tested" not in scenarios.section(run, doc)
+    for asked_for in ("suggested_check", "missing_step", "no_expected_result", "up_to", "reason"):
+        assert asked_for not in scenario_model.GROUP
 
 
 def test_a_run_that_did_not_record_them_says_so(tmp_path):
     run = make_run()
     page = scenarios.section(run, scenarios.analyze(run, tmp_path, [], None))
-    assert scenarios.NOT_YET in page and scenarios.NOT_SEEN not in page
+    assert scenarios.NOT_YET in page
     run = sizes_run()
-    assert scenarios.NOT_SEEN in scenarios.section(run, scenarios.analyze(run, tmp_path, [], None))
+    assert scenarios.NOT_YET not in scenarios.section(run, scenarios.analyze(run, tmp_path, [], None))
 
 
 # ---- what a confirmed path saw (paths.json) ---------------------------------------------------------------------------
@@ -420,15 +375,13 @@ def test_a_confirmed_path_adds_what_only_it_saw_change(tmp_path):
     actions = scenarios.actions_of(run, tmp_path)
     assert labels(actions) == ["Add to basket", 'Click "Finish"']
     finish = actions["A2"]
-    assert finish["confirmed"] == "stitched" and finish["after_adding"] == "Add to basket" and len(finish["way"]) == 3
-    assert scenarios.way_to(run, {"actions": ["A2"], "last_action": "A2"}, actions) == finish["way"]
-    assert scenarios._how_far([finish]) == ['"Finish": confirmed by a repeat run.']
+    assert finish["pressed"] and finish["after_adding"] == "Add to basket"
     assert scenarios.empty_handed(run, actions) == [
         'An order can be placed with an empty cart: "Finish" also goes through when "Add to basket" was not pressed '
         "first. Check that this is intended."]
     doc = scenarios.analyze(run, tmp_path, [], None)
     page = scenarios.section(run, doc)
-    assert "empty cart" in page and "Longer scenarios may be missing" not in page
+    assert "empty cart" in page
 
 
 def test_no_finding_when_the_empty_one_does_not_go_through_or_the_path_was_not_confirmed(tmp_path):
@@ -440,31 +393,11 @@ def test_no_finding_when_the_empty_one_does_not_go_through_or_the_path_was_not_c
     assert labels(scenarios.actions_of(run, tmp_path)) == ["Add to basket"]
 
 
-def test_without_paths_the_report_names_the_command(tmp_path):
-    run = bought_run()
-    page = scenarios.section(run, scenarios.analyze(run, tmp_path, [], None))
-    assert "Longer scenarios may be missing" in page and "flowscout paths --run" in page
-
-
 def test_a_key_later_found_noisy_is_no_evidence_of_an_earlier_step(tmp_path):
     run = recorded_run(step("Finish", "lamp", "news", storage_changed=["local:seen-at"]))
     assert labels(scenarios.actions_of(run, tmp_path)) == ["Finish"]
     run.noise_keys = {"local:seen-at"}
     assert labels(scenarios.actions_of(run, tmp_path)) == []
-
-
-def test_preselected_is_taken_from_the_first_reading_also_of_what_was_never_pressed(tmp_path):
-    run = make_run()
-    five = lambda picked: ElementCandidate(signature="5$", norm_signature="5$", label="5$", risk=Risk.MUTATING,
-                                           selector=json.dumps({"tag": "button", "text": "5$"}), preselected=picked,
-                                           is_choice=True)
-    run.states["home"].candidates.append(five(True))
-    run.states["lamp"].candidates.append(five(False))
-    run.skipped_candidates.append({"state_fp": "home", "label": 'Click "5$"', "reason": "mutating", "risk": "mutating"})
-    actions = scenarios.actions_of(run, tmp_path)
-    (a,) = [a for a in actions.values() if a["label"] == 'Click "5$"']
-    assert a["preselected"] is True and not a["pressed"]
-    assert 'Click "5$"' in scenarios.preselected_values(list(actions.values()))
 
 
 def stitched_entry(run, run_dir, path, readings, status="confirmed"):

@@ -627,24 +627,26 @@ and change no identity. A draft of a form that was never filled names its fields
 flowscout scenarios --run runs/shop --cases cases.csv --config configs/shop.json
 ```
 
-Lists what a user can do on the site that changes something, and which of it no test case covers, at the top of
-`report.html`. The site is not opened. Code decides what is listed; an AI model groups it into scenarios and places
-your cases, and nobody has checked that reading. Without `--cases` there is no test column.
+Says which functions of the site have no test, at the top of `report.html`: one row per function, with its page (a
+link), the ids of the test cases that test it or **NO TEST**, and "needs sign-in" where that is so. A function is what
+changes something: code decides what is listed, an AI model groups it, names it and places your cases in one request,
+and nobody has checked that reading. A case that only checks a result or only leads there does not count as a test.
+Without `--cases` there is no test column. The site is not opened.
 
 The model is off until the config says `"scenarios": {"enabled": true, "provider": "gemini"}` (optional: `model`,
 `api_key_env`; the key is `GEMINI_API_KEY`). It is sent the names of what changes something, page paths, what was seen
 after a step (configured values masked, typed values never) and your cases; a free tier may use what is sent.
 `--show-request` writes it to a file and sends nothing. Without a model or a key you get the plain list, ungrouped. When
-the model cannot answer, for example at its daily limit, no table is shown; answers already received are kept.
+the model cannot answer, for example at its daily limit, no table is shown. An answer received is kept and not asked
+again.
 
 The crawl records on each step what it needs for this: the names of the cookie and storage keys the step changed (never
 a value; a key that any load of the page rewrites is left out. For that, an address where something was stored is loaded
-twice more in a separate browser context holding a copy of the session, with GET requests only), a downloaded file's name pattern and type (the file is not kept), and whether a choice was already picked
-when the page loaded (for every control, read with the page; a key once seen changing on a plain load counts for no
-step of the run). With a `paths.json` in the run folder (`flowscout paths --run …` first) what its replays saw change is
-read too, so a purchase with something in the cart appears, and one that also goes through with nothing added is named
-as a finding; without it the report says longer scenarios may be missing. A run made before that says on the page what it cannot list. Not listed: a change that leaves
-nothing in a request, in the browser's storage or in a file.
+twice more in a separate browser context holding a copy of the session, with GET requests only), a downloaded file's
+name pattern and type (the file is not kept), and whether a choice was already picked when the page loaded. With a
+`paths.json` in the run folder, what its replays saw change is read too, so an order that also goes through with an
+empty cart is named as a finding; without one that finding cannot appear. A run made before the recording existed says
+so on the page. Not listed: a change that leaves nothing in a request, in the browser's storage or in a file.
 
 ## Regions of a page that hold data
 
