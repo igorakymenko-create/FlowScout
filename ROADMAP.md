@@ -12642,3 +12642,19 @@ item was not looked for in the first step of a path, so a site without sign-in w
 "no finding" tests passed for that reason alone. One check in the preselected reading was redundant and is removed. The
 rest got tests; all caught.
 
+
+### The runs at fd45a84 (2026-12-26)
+
+`--state-readonly`, clean worktree, expectations written before. 0 new / 0 changed / 0 missing on all four, 76/92,
+21/115, 28/86, 12/52, `projects/` byte-identical, the shop's `/api/checkout` answered 200. amfit locale check: 4
+switcher clicks, one `click_ms` each (286, 326, 331, 245), 0 second presses. Run times 347, 823, 577, 299 s.
+
+- the-internet: 3 addresses looked at instead of 84, 6 loads, 10 s, 2 pages not kept; 347 s (was 619; 326 before step 3).
+- amfit, depth 6, `--no-state`: 34 states, 138 flows, 946 s. `paths` on a copy: 14 flows replayed, 0 failed, no
+  stitched path, the same 26 actions with and without it.
+- saucedemo after `paths` (39 flows replayed, 0 failed, 2 stitched confirmed, 1341 s): 13 actions, "Finish" from a
+  stitched path, the empty-cart finding. As predicted.
+
+**Expectation missed:** amfit "30" is not marked as preselected when the page is read. Its group has three looks, not
+two: the selected card, a plain one and the locked "60 Minutes". The rule says "unknown". The press of "30" does record
+it as preselected, so the table has it; a preselected card next to a locked one that is never pressed would not.
