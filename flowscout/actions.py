@@ -1397,7 +1397,8 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         # reusing the one already proven safe rather than trusting a new
         # one without the same live check.
         norm_signature = normalize_signature(f"choice-{base}-{el['radioValue']}")
-        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                                one_of_group=True)      # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1479,7 +1480,8 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         seen.add(signature)
         label = name or el["dataTest"] or el["id"] or "option"
         norm_signature = normalize_signature(f"choice-{base}-{value_key}")
-        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                                one_of_group=True)      # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1514,7 +1516,8 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         seen.add(signature)
         label = name or el["dataTest"] or el["id"] or "tab"
         norm_signature = normalize_signature(f"choice-{group}-{value_key}")
-        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                                one_of_group=True)      # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,

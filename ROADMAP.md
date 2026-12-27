@@ -12518,8 +12518,12 @@ browser. A mutation run made while it failed said "all caught" and meant nothing
   as "Fill form and submit". Now a plain element (no button, input, link, label, custom element or `role=button`) in a
   form with a visible send button of its own is pressed as a choice. Outside a real `<form>` a plain element was never
   a sender.
-- Not changed: "Payment Issue", a tile of the same group, is still withheld by the word "pay". A choice is read for
-  words like any other control (select options too). Open question to the reviewer.
+- Reviewer: a word does not withhold a tile that behaves as a choice; behaviour or role decides, not the look. Done:
+  radios, `role=radio` and tabs by role; a plain tile by pressing two neighbours on a copy of the page
+  (`choice_proof.py`): the second takes the first's mark, the rest keep theirs, nothing is sent, the address stays.
+  Select options and checkboxes keep the word rule (a `<select>` often submits on change). Limits: a group of two is
+  not shown; an accordion that closes the others passes; a row of actions that highlights the last pressed would pass
+  and then one of them with a word could be pressed: the guard still stops every non-GET.
 - Recorded labels and risks change on amfit ("Log in to buy" followed, tiles "Click ..."): the rebase comes with step 5.
   Not measured on a live site yet.
 - Tests on local pages, the guard on; 16 mutations of the new branches, all caught.

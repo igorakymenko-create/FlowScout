@@ -84,7 +84,7 @@ def _domain_matches_excursion(domain: str, patterns: list[str]) -> bool:
 
 def classify(label: str, href: str | None, current_domain: str,
              allowed_domains: list[str], exclude_patterns: list[str] | None = None,
-             excursion_domains: list[str] | None = None, plain_link: bool = False) -> tuple[Risk, str]:
+             excursion_domains: list[str] | None = None, plain_link: bool = False, one_of_group: bool = False) -> tuple[Risk, str]:
     """`excursion_domains` (Sep 2026): an explicit, operator-named
     allowlist for third-party integrations worth actually walking
     through -- a payment processor, an OAuth/SSO provider -- as
@@ -156,7 +156,7 @@ def classify(label: str, href: str | None, current_domain: str,
             return Risk.DESTRUCTIVE, f"matches destructive keyword '{kw}'"
 
     for kw in _MUTATING_KEYWORDS:
-        if kw in text and not (plain_link and kw in _OPENS_A_PAGE):
+        if kw in text and not (plain_link and kw in _OPENS_A_PAGE) and not one_of_group:
             reason = f"matches mutating keyword '{kw}'"
             if excursion_match:
                 reason += f" (approved external excursion to {excursion_match})"

@@ -441,6 +441,8 @@ class RunResult:
     # `network_guard` below is what is written. {} = the run had no guard (a run saved before it existed).
     guard: object = field(default=None, repr=False, compare=False)
     network_guard: dict = field(default_factory=dict)
+    # (state, tile) -> whether pressing its neighbours showed it to be a choice (choice_proof.py). Runtime only.
+    choice_proofs: dict = field(default_factory=dict, repr=False, compare=False)
     # What each selector of `data_regions` / `no_click_regions` did (regions.Regions.summary()): {} = none named.
     regions: dict = field(default_factory=dict)
     region_watch: object = field(default=None, repr=False, compare=False)       # runtime only

@@ -51,6 +51,7 @@ from .models import (
     Risk, RunResult, StateNode, Transition,
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
+from . import choice_proof
 from .step_effect import SubmitWatch, classify, redact
 from .semantic_dedup import DEFAULT_THRESHOLD, apply_semantic_dedup
 
@@ -1660,6 +1661,9 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         frame.pos += 1
         candidate = node.candidates[cand_idx]
 
+        if (not allow_mutating and choice_proof.may_be_tile(candidate)
+                and choice_proof.behaves_as_choice(browser, config, run, frame.path, frame.fp, candidate, credentials)):
+            candidate.risk, candidate.risk_reason = Risk.SAFE, ""     # a value of a group: its word acts on nothing
         withheld = _withheld_by_safety(candidate, allow_mutating)
         if withheld:
             frame.any_risk_skipped = True

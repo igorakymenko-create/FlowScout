@@ -691,6 +691,10 @@ On a plain link of the site the words for getting something ("buy", "pay", "purc
 "upgrade", "checkout") name the page it opens, so the link is followed ("Log in to buy"); the words of acting on data
 withhold a link too. A card or a tile inside a `<form>` that shows its own send button is pressed as a choice: the
 form is not filled in for it and it is not recorded as a submit.
+A word does not withhold a value of a group. A radio button or a tab is one by its role. A plain tile has to show it:
+before the walk skips it for a word, a copy of the page presses two of its neighbours that no word withholds, and the
+second press must take the mark off the first, leave the others as they were, send nothing and stay on the page. A
+group of two cannot be shown so and stays withheld. "Log out" and "unsubscribe" stay withheld whatever they are.
 
 A read-only `POST` (GraphQL, a flag evaluation, a search) is blocked too and loses its flows. Open one endpoint at a
 time in the config; every entry names ONE method, ONE host and ONE path template (as the run record shows it, ids
