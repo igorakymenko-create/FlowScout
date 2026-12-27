@@ -669,6 +669,26 @@ submitted, the run stayed on the sign-in page, or a page was not reached), 2 no
 result (the start page was never read). Keep `--no-state`: this project's state
 is not a baseline.
 
+## Checking links (`flowscout links`)
+
+```bash
+flowscout links --run runs/my-crawl
+```
+
+Asks for every link of the site that the crawl recorded, by GET, and writes `links.json` into the run. It clicks
+nothing and changes no baseline. Reported apart: **broken**; **works by click, fails when opened directly** (the crawl
+did reach that address inside the app, but a bookmark or a shared link gets an error); refused (401/403); no answer.
+
+It does not ask for: links leading off the site, addresses under an `exclude_patterns` entry, links the crawl itself
+would not follow, addresses that look like signing out or deleting, and addresses with a query value the run did not
+record. A GET can still act on a badly built site: the same is true of the crawl.
+
+Defaults: 2 requests per second (`--rate`), at most 200 links (`--max`), 15 s per request; a 429 answer stops the
+check and the rest is listed as not asked. Redirects are followed and are further requests. The session is the config's
+`storage_state`, else the run's own sign-in step is repeated (first persona); the output says which, or that it was not
+signed in. The links are those the crawl saw: on a site whose content changes, a link may be gone by the time of the
+check.
+
 ## `allow_mutating: false` and the network guard
 
 With `"allow_mutating": false` nothing that can change data leaves the browser. This is enforced at the network, not
