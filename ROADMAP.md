@@ -12508,3 +12508,23 @@ then `jaeger`; the two services were restarted and were healthy.
 One new test failed on first run (a second `sync_playwright` inside the module fixture's loop); it now uses the module's
 browser. A mutation run made while it failed said "all caught" and meant nothing; it was repeated on the green file.
 
+## Wizards, preparation (2026-12-26, build step 5, branch wizard-prep): no product change
+
+Local page `tests/fixtures/wizard_one_url.html` (four steps on one URL; `tests/test_wizard_today.py` pins what happens
+today, step 5 is expected to turn those tests over).
+
+- **Two steps built alike share a fingerprint**, with buttons, with cards and with radios. The fingerprint is the URL
+  and the signatures of the controls; the question is text and is not in it. The crawl reads step 2 as a revisit and
+  never gets past step 1.
+- **The design's rule 2 would not see such a step either**: "choices and fields are replaced (some gone, new ones
+  there)" compares what is there, and by signature nothing changed. Proposed for step 5: inside a chain only, the state
+  is the fingerprint plus a hash of the visible text of the replaced block. Identities outside chains do not move.
+- **A second obstacle, not in the design**: a "Next" that stands in a block with radios or a checkbox and outside a
+  `<form>` is withheld when `allow_mutating` is false (a sender of a form the page built itself). Such a wizard cannot
+  be walked at all on a safe run. A wizard whose choices are plain cards or buttons is not affected. To decide: press it
+  when the guard is on (a non-GET is stopped at the network), only as a step of a chain; or leave it and say so.
+- **Required radio and checkbox** are read as required (attribute), but each is tried alone and nothing ticks both before
+  "Next": the step is never passed, with `allow_mutating` either way.
+- **Optional step, premium option**: the card with `aria-disabled` is listed as disabled and not pressed. It appeared
+  only once it had a click handler; one without is not seen at all. This is the standard attribute the reviewer asked
+  about for a locked choice; amfit's "60 Minutes" uses classes only.

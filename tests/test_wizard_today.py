@@ -1,0 +1,90 @@
+"""What FlowScout does TODAY with a wizard on one URL (build step 5, preparation). These tests pin limits, not wishes:
+the step that walks wizards is expected to turn the first three of them over."""
+import functools
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("playwright.sync_api")
+
+from flowscout.crawler import _discover_state, crawl  # noqa: E402
+from flowscout.models import RunResult  # noqa: E402
+
+
+class _Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+@pytest.fixture(scope="module")
+def wizard():
+    folder = str(Path(__file__).parent / "fixtures")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=folder))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/wizard_one_url.html"
+    server.shutdown()
+
+
+@pytest.fixture()
+def page():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    pw = sync_api.sync_playwright().start()
+    try:
+        browser = pw.chromium.launch()
+    except Exception as exc:
+        pw.stop()
+        pytest.skip(f"Chromium unavailable: {exc}")
+    yield browser.new_page()
+    browser.close()
+    pw.stop()
+
+
+def state(page):
+    run = RunResult(project="w", start_url=page.url, config={"allowed_domains": ["127.0.0.1"]})
+    found = _discover_state(page, ["127.0.0.1"], run)
+    return found[0], run.seen_fields[found[0]], found
+
+
+def walked(base, query, allow_mutating=False):
+    return crawl({"project": "w", "start_url": base + query, "allow_mutating": allow_mutating,
+                  "allowed_domains": ["127.0.0.1"], "semantic_dedup": {"enabled": False},
+                  "limits": {"max_depth": 8, "max_breadth_per_state": 8, "max_states": 12, "max_flows": 30}})
+
+
+@pytest.mark.parametrize("kind", ["buttons", "cards", "radios"])
+def test_two_steps_built_alike_have_one_fingerprint(page, wizard, kind):
+    page.goto(f"{wizard}?answers={kind}")
+    first = state(page)[0]
+    page.click("#next")
+    assert page.locator("p").inner_text() == "Do you have an injury?"
+    assert state(page)[0] == first                       # the question is text, and text is not in the fingerprint
+    page.click("#next")
+    assert state(page)[0] != first
+
+
+def test_so_the_crawl_never_gets_past_the_first_step(wizard):
+    run = walked(wizard, "?answers=buttons")
+    assert len(run.states) == 1
+    assert {t.outcome for f in run.flows for t in f.transitions} == {"revisit"}
+
+
+def test_a_step_that_requires_a_radio_and_a_checkbox_is_not_passed(wizard):
+    withheld = walked(wizard, "?start=3")
+    assert any(s["label"] == 'Click "Next"' and "button of a form" in s["reason"] for s in withheld.skipped_candidates)
+    pressed = walked(wizard, "?start=3", allow_mutating=True)
+    assert {t.outcome for f in pressed.flows for t in f.transitions if t.action_label == 'Click "Next"'} <= {"rejected", "no-effect"}
+    titles = [s for s in pressed.states.values() if any(c.label == "Create plan" for c in s.candidates)]
+    assert not titles                                    # nothing ticks both before the press: step 4 is never reached
+
+
+def test_what_is_known_about_the_fields_and_the_locked_option(page, wizard):
+    page.goto(wizard + "?start=3")
+    fields = state(page)[1]
+    assert [(f["type"], f["label"], f["required"]) for f in fields] == [
+        ("radio", "Easy", True), ("radio", "Hard", True), ("checkbox", "I accept the terms", True)]
+    page.goto(wizard + "?start=4")
+    _fp, _fields, found = state(page)
+    assert [c.label for c in found[4]] == ["Stretching", "Create plan"]
+    assert [d["text"] for d in found[6]] == ["Coach calls (Premium)"]      # aria-disabled: listed, never pressed
