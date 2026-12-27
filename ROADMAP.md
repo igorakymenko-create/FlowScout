@@ -12658,3 +12658,10 @@ switcher clicks, one `click_ms` each (286, 326, 331, 245), 0 second presses. Run
 **Expectation missed:** amfit "30" is not marked as preselected when the page is read. Its group has three looks, not
 two: the selected card, a plain one and the locked "60 Minutes". The rule says "unknown". The press of "30" does record
 it as preselected, so the table has it; a preselected card next to a locked one that is never pressed would not.
+
+### Noted for later (2026-12-26, reviewer)
+
+- `paths` took 1341 s on saucedemo, longer than the crawl itself (823 s). Say where the time goes, and whether replays
+  can run in parallel, each in its own context, and when they must not (sites that share state between sessions).
+- A choice that is locked for this user (amfit "60 Minutes") is worth its own mark, if it can be seen from behaviour or
+  a standard attribute. Never guessed from class names. The missed "30" stays "unknown": accepted.
