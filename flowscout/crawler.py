@@ -221,6 +221,8 @@ class _Frame:
     # budget: a real integration excursion (payment, OAuth/SSO) is
     # typically 2-5 screens, not worth the same budget as the app itself.
     excursion_depth: int = 0
+    # (choice, button) indices still to press one after the other, once `order` is done: see _pairs_after.
+    pairs: list = field(default_factory=list)
 
 
 def _is_same_page_anchor(href: str, page_url: str) -> bool:
@@ -941,8 +943,24 @@ def _steps(path: list) -> list:
 
 
 def _depth(path: list) -> int:
-    """A wizard's steps count as one step of max_depth."""
-    return len(path) - max(0, len(_steps(path)) - 1)
+    """A wizard's steps count as one step of max_depth, and a value chosen on the way to one of them as none."""
+    return (len(path) - max(0, len(_steps(path)) - 1)
+            - sum(1 for t in path if getattr(t, "before_forward", False)))
+
+
+def _pairs_after(node: StateNode, order: list[int], button: int, led_on: bool, nothing: bool,
+                 risk: Risk) -> list[tuple[int, int]]:
+    """A wizard's two passes, for the button that follows the choices (`afterChoices`). The walk has pressed it with
+    nothing chosen. If that led to a new step (`led_on`), each choice is now tried followed by the same button. If it
+    did `nothing`, the first choice is tried before it: the page asks for one. A button that changes data is not
+    pressed again for doing nothing."""
+    choices = [i for i in order if node.candidates[i].is_choice
+               and json.loads(node.candidates[i].selector).get("type") != "select-option"]
+    if led_on:
+        return [(i, button) for i in choices]
+    if nothing and risk == Risk.SAFE:
+        return [(i, button) for i in choices[:1]]
+    return []
 
 
 def _wizard_fp(run: RunResult, path: list, fp: str, block: str) -> str:
@@ -1634,7 +1652,8 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
 
         too_deep = (_depth(frame.path) >= max_depth
                     or len(_steps(frame.path)) >= config.get("limits", {}).get("max_wizard_steps", wizard.MAX_STEPS))
-        if frame.pos >= len(frame.order) or too_deep or frame.excursion_depth >= excursion_max_depth:
+        finished = frame.pos >= len(frame.order) and not frame.pairs
+        if finished or too_deep or frame.excursion_depth >= excursion_max_depth:
             # Two genuinely different situations used to collapse into
             # one -- "ran out of things to try" (frame.pos exhausted,
             # a real dead end) and "there were more candidates, but
@@ -1710,8 +1729,12 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             stack.pop()
             continue
 
-        cand_idx = frame.order[frame.pos]
-        frame.pos += 1
+        choice_idx = None
+        if frame.pos < len(frame.order):
+            cand_idx = frame.order[frame.pos]
+            frame.pos += 1
+        else:
+            choice_idx, cand_idx = frame.pairs.pop(0)
         candidate = node.candidates[cand_idx]
 
         withheld = _withheld_by_safety(candidate, allow_mutating)
@@ -1762,7 +1785,17 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                             risk_reason=candidate.risk_reason, replay_meta=candidate.selector,
                             place=_only_place(candidate), is_choice=candidate.is_choice,
                             anchor_target_missing=candidate.anchor_target_missing)
-        result = _run_path(browser, config, frame.path + [trial], run, credentials, open_page=open_page)
+        lead = []                                   # the value chosen first, when this is one of a wizard's passes
+        if choice_idx is not None:
+            chosen = node.candidates[choice_idx]
+            if _withheld_by_safety(chosen, allow_mutating):
+                continue
+            meta = json.loads(chosen.selector)
+            lead = [Transition(from_fp=frame.fp, to_fp=frame.fp, action_label=describe_action(meta, None),
+                               action_norm_signature=chosen.norm_signature, risk=chosen.risk,
+                               risk_reason=chosen.risk_reason, replay_meta=chosen.selector, outcome="revisit",
+                               place=_only_place(chosen), is_choice=True, before_forward=True)]
+        result = _run_path(browser, config, frame.path + lead + [trial], run, credentials, open_page=open_page)
         run.tried_signatures.add(candidate.norm_signature)
         if result is not None and _anchor_changed_nothing(trial, result, node.raw_url):
             # No flow: it would only repeat the page's own. The click was made, and is listed in the report.
@@ -1785,7 +1818,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             # matching detail, not a guess.
             trial.outcome = "error"
             trial.detail = run.checkpoints[-1].detail if run.checkpoints else ""
-            emit_flow(frame.path + [trial], end_fp=frame.fp, forced_status=FlowStatus.BLOCKED,
+            emit_flow(frame.path + lead + [trial], end_fp=frame.fp, forced_status=FlowStatus.BLOCKED,
                       extra_reason=f"Terminated: action '{trial.action_label}' raised an error")
             continue
 
@@ -1793,7 +1826,10 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         new_candidates, new_unclassified, new_disabled = result.candidates, result.unclassified, result.disabled
         captcha_detected, external_domain = result.captcha_detected, result.external_domain
         _apply_result(trial, el_meta, result, run)
-        new_path = frame.path + [trial]
+        new_path = frame.path + lead + [trial]
+        if choice_idx is None and el_meta.get("afterChoices"):
+            frame.pairs += _pairs_after(node, frame.order, cand_idx, trial.wizard and new_fp not in run.states,
+                                        new_fp == frame.fp, candidate.risk)
 
         watch_locales = run.locale_watch
         if watch_locales is not None and watch_locales.primary:
@@ -1818,7 +1854,8 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             # likely to again -- confirmed on real data before this
             # existed (add-to-cart/checkout/remove/cancel all showed
             # up as revisit-producers, not just UI-chrome toggles).
-            revisit_history.add(candidate.norm_signature)
+            if choice_idx is None:          # another value that leads where the first did says nothing of the button
+                revisit_history.add(candidate.norm_signature)
             if captcha_detected:
                 # Found live, not assumed: a DIFFERENT action path can
                 # reach the SAME captcha state that some earlier branch

@@ -12596,3 +12596,22 @@ reproduce the recorded cuts and was dropped.
 
 Found on the way, older and not fixed: an unnamed `<select>` whose options have no `value` attribute is "not found" on
 every replay (`_locate_unnamed_select` looks for `option[value=...]`), so the crawl cannot choose them.
+
+## Wizards, fourth part: the two passes (2026-12-27)
+
+`crawler._pairs_after`, from the design. Native radios and tiles on local pages: a branching wizard shows 3 states
+instead of 2; one that needs a choice without saying `required` is passed instead of stopping at step 1. A disabled
+"Next" needed nothing new: choosing enables it, which is already a new state.
+
+- **Cost:** flows grow (the branching page: 6 to 13), each value of each step being one more. On amfit this is new
+  identities on top of the chain's; not measured yet.
+- Narrower than the design: each choice is tried alone, not each value per group with the others fixed; "required" is
+  not recorded anywhere for the report; fields are filled as before (no separate minimal fill); the suggested negative
+  tests are **not written**.
+- Affects any page with a choice group and a button below it, wizard or not: if the button did nothing there, it is
+  pressed once more after the first choice.
+
+Mistake, the same as the day before: a mutation run under an outer `timeout`. It had not stopped when I "restored" the
+file, wrote its next mutation and was then killed, so `crawler.py` held a mutated line, which a second run then saved
+as the original. Found by the second run's failed anchor, restored, checked against the whole diff, and all mutations
+rerun in the background with nothing else touching the file. Five survived in all on the way and led to new tests.

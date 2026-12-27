@@ -159,6 +159,8 @@ class Transition:
     # keeps them; `_written` leaves them out of run.json.
     wizard: bool = field(default=False, repr=False, compare=False)
     block_before: str = field(default="", repr=False, compare=False)
+    # A value chosen only so that the press after it could be tried (a wizard's passes): no step of max_depth.
+    before_forward: bool = field(default=False, repr=False, compare=False)
     # Click to stable of the execution that was observed (actions.ActionOutcome.click_ms); None: not clicked.
     ms: Optional[int] = None
     # Where the element that was pressed sits (actions._PLACE_FN_JS). None: not recorded; {}: nothing names it.
@@ -378,7 +380,7 @@ class Checkpoint:
 def _written(flow: dict) -> dict:
     """A flow as run.json holds it: without the marks a wizard's steps carry during the walk."""
     for transition in flow["transitions"]:
-        del transition["wizard"], transition["block_before"]
+        del transition["wizard"], transition["block_before"], transition["before_forward"]
     return flow
 
 

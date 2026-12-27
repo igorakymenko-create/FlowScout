@@ -684,6 +684,11 @@ checkboxes, tabs or choice tiles; not a dropdown), a button that follows the gro
 `max_breadth_per_state` the way a form's submit is (it takes the last kept place, at most two per page). Links and menu
 buttons never are, and nothing safety withholds is.
 
+A step is walked twice. First as the page is: the button is pressed with nothing chosen. If that led to a new step,
+each choice is then tried followed by the same button; if it did nothing, the first choice is chosen and the button
+pressed again (never for a button that changes data). A value chosen on the way is no step of `max_depth`, but every
+such pair is one more flow.
+
 Limits: steps that differ only in plain text are still one state; a required choice the
 page does not mark as `required` is not chosen before the press.
 
