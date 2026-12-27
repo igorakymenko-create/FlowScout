@@ -12508,3 +12508,23 @@ then `jaeger`; the two services were restarted and were healthy.
 One new test failed on first run (a second `sync_playwright` inside the module fixture's loop); it now uses the module's
 browser. A mutation run made while it failed said "all caught" and meant nothing; it was repeated on the green file.
 
+## Keyword rules and the contact category tile (2026-12-26, build step 4, branch keyword-rules)
+
+- A word for getting something (checkout, pay, purchase, buy, subscribe, donate, upgrade) no longer withholds a plain
+  same-site link (`<a>` with an address: not "#...", not a script, not `role=button`). Words of acting on data still
+  withhold a link: a site may act on a GET. Exclude patterns, external domains, excursions and "unsubscribe" as before.
+  Known risk: a GET link named "Buy" that puts a thing in a cart is now followed; the network guard does not stop a GET.
+- amfit's contact "category tiles" are plain `<div>`s in a `<form>`: pressing one filled the whole form and was recorded
+  as "Fill form and submit". Now a plain element (no button, input, link, label, custom element or `role=button`) in a
+  form with a visible send button of its own is pressed as a choice. Outside a real `<form>` a plain element was never
+  a sender.
+- Not changed: "Payment Issue", a tile of the same group, is still withheld by the word "pay". A choice is read for
+  words like any other control (select options too). Open question to the reviewer.
+- Recorded labels and risks change on amfit ("Log in to buy" followed, tiles "Click ..."): the rebase comes with step 5.
+  Not measured on a live site yet.
+- Tests on local pages, the guard on; 16 mutations of the new branches, all caught.
+- The first commit of this branch was refused: `test_a_copy_without_git_records_the_hash_and_an_unknown_commit`
+  (log `pytest-20261226-190720-1763.log`). Cause: a hook run from a linked worktree gets `GIT_DIR`, so the test's copy
+  "without git" read this repository. Reproduced with `GIT_DIR` set; the test now clears `GIT_*` like its neighbour.
+  The same holds for the product when it is run from inside a git hook (it would name that repository's commit): not
+  changed here.
