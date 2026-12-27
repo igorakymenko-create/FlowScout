@@ -679,8 +679,12 @@ something to choose or write; a menu that opens or a button that renames itself 
 fingerprint (the question is text), so where that happens the later step's also takes its headings and control labels,
 masked; text that changes by itself is read twice and left out. No other fingerprint changes.
 
-Limits: on the first step nothing says yet which control leads on, so a page with more controls than
-`max_breadth_per_state` may cut it; steps that differ only in plain text are still one state; a required choice the
+Before any press, place says which button may lead on: on a page with a choice group (two or more radios,
+checkboxes, tabs or choice tiles; not a dropdown), a button that follows the group in its block is kept under
+`max_breadth_per_state` the way a form's submit is (it takes the last kept place, at most two per page). Links and menu
+buttons never are, and nothing safety withholds is.
+
+Limits: steps that differ only in plain text are still one state; a required choice the
 page does not mark as `required` is not chosen before the press.
 
 ## `allow_mutating: false` and the network guard

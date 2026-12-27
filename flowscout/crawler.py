@@ -1096,13 +1096,20 @@ def _sample_choice_groups(node: StateNode, idxs: list[int], run: RunResult) -> l
 MAX_PROMOTED_SUBMITS = 2
 
 
-def _submits_first_in(node: StateNode, idxs: list[int], breadth: int, revisit_history: set[str]) -> list[int]:
-    """A page's state-changing submit button that the breadth limit would cut takes the place of the last other
-    control kept, at most MAX_PROMOTED_SUBMITS per page. Nothing else moves. One per normalized action, none that
-    is already kept, is in a data region or is known to lead nowhere new."""
+def _promoted_first(node: StateNode, idxs: list[int], breadth: int, revisit_history: set[str],
+                    submits: bool, allow_mutating: bool) -> list[int]:
+    """A button the breadth limit would cut takes the place of the last other control kept, at most
+    MAX_PROMOTED_SUBMITS per page: a state-changing submit of a <form> (`submits`: the run may press those), or the
+    button that follows a choice group in its block, where safety lets it be pressed. Nothing else moves. One per
+    normalized action, none that is already kept, is in a data region or is known to lead nowhere new."""
     def submit(i: int) -> bool:
         c = node.candidates[i]
-        return c.risk == Risk.MUTATING and not c.is_choice and bool(json.loads(c.selector).get("submits"))
+        if c.is_choice:
+            return False
+        meta = json.loads(c.selector)
+        if submits and c.risk == Risk.MUTATING and meta.get("submits"):
+            return True
+        return bool(meta.get("afterChoices")) and _withheld_by_safety(c, allow_mutating) is None
 
     kept, over = idxs[:breadth], idxs[breadth:]
     have = {node.candidates[i].norm_signature for i in kept if submit(i)}
@@ -1224,8 +1231,9 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
         node.candidates[i].norm_signature in nav_signatures,
     ))
     if len(idxs) > effective_breadth:
-        if run.config.get("allow_mutating") and not node.external_domain:
-            idxs = _submits_first_in(node, idxs, effective_breadth, revisit_history)
+        if not node.external_domain:
+            idxs = _promoted_first(node, idxs, effective_breadth, revisit_history,
+                                   bool(run.config.get("allow_mutating")), allow_mutating)
         overflow = idxs[effective_breadth:]
         run.cut_controls[node.fingerprint] = [i for i in overflow if i not in tail]
         for i in overflow:

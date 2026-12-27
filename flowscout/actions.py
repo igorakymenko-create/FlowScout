@@ -1648,6 +1648,57 @@ _ALERTS_APPEARED_JS = r"""
 ALERT_APPEAR_MS = 1500
 
 
+# Which of the buttons follow the page's choices inside the block that holds them (the closest ancestor of the choices
+# with a heading, else the page). Chrome (header, navigation, footer) is on neither side. Nothing is read but place.
+_AFTER_CHOICES_JS = """([choices, buttons]) => {
+    const chrome = e => !!e.closest('header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]');
+    const group = choices.filter(c => !chrome(c));
+    if (group.length < 2) return buttons.map(() => false);
+    let block = group[0];
+    while (block && !group.every(c => block.contains(c))) block = block.parentElement;
+    const heading = 'h1, h2, h3, h4, h5, h6, legend, [role=heading]';
+    while (block && block !== document.body && !block.querySelector(heading)) block = block.parentElement;
+    block = block || document.body;
+    return buttons.map(b => block.contains(b) && !chrome(b) && group.every(c => c !== b && !c.contains(b)
+        && !!(c.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)));
+}"""
+
+
+def _is_plain_button(el: dict) -> bool:
+    """A button that is no link and opens no menu."""
+    if el.get("ariaHasPopup") or el.get("ariaExpandedSet") or el.get("frameUrl") or el.get("href"):
+        return False
+    tag = el.get("tag")
+    return (tag == "button" or el.get("role") == "button"
+            or (tag == "input" and el.get("type") in ("button", "submit", "image")))
+
+
+def _mark_after_choices(page, candidates: list[ElementCandidate]) -> None:
+    """Sets `afterChoices` in the description of each button that follows a choice group in its block: the walk keeps
+    it under the breadth limit (crawler._promoted_first). A dropdown is no group: its choices are inside it."""
+    metas = [(c, json.loads(c.selector)) for c in candidates]
+    choices = [m for c, m in metas if c.is_choice and m.get("type") != "select-option" and not m.get("frameUrl")]
+    buttons = [(c, m) for c, m in metas if not c.is_choice and _is_plain_button(m)]
+    if len(choices) < 2 or not buttons:
+        return
+
+    def handle(meta):
+        try:
+            return build_locator(page, meta, timeout_ms=500).element_handle(timeout=500)
+        except Exception:
+            return None                                   # not found again: the control keeps its ordinary place
+
+    group = [h for h in map(handle, choices) if h is not None]
+    found = [(c, m, h) for c, m in buttons for h in [handle(m)] if h is not None]
+    try:
+        follows = page.evaluate(_AFTER_CHOICES_JS, [group, [h for _c, _m, h in found]])
+    except Exception:
+        return
+    for (c, m, _h), yes in zip(found, follows):
+        if yes:
+            c.selector = json.dumps({**m, "afterChoices": True})
+
+
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                          exclude_patterns: list[str] | None = None,
                          excursion_domains: list[str] | None = None, block_forms: bool = False, form_allowed=None,
@@ -1845,6 +1896,7 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     via_order = {"handler": 0, "markup": 1}
     candidates.sort(key=lambda c: (order[c.risk], via_order.get(c.discovered_via, 1)))
     disabled = _aggregate_unclassified(disabled_raw)
+    _mark_after_choices(page, candidates)
     return candidates, occluded, unclassified, disabled, validation_signals, captcha_signals
 
 

@@ -12577,3 +12577,22 @@ The first commit attempt was refused by two red tests (`test_only_the_path_just_
 marks had been hung on `Transition` as undeclared attributes, so copying a step by its `__dict__` failed. They are
 declared fields now, left out of `run.json`; a test covers both. That new test was itself red on the second attempt (it named the wrong serialiser; log of the
 same night in `.hook-logs`), and I had started that commit without waiting for the targeted run.
+
+## Wizards, third part: the button after the choices (2026-12-27, branch wizard-prep)
+
+The reviewer's rule, by place and not by words. `actions._mark_after_choices` marks `afterChoices` on a button that
+follows a choice group inside the block holding it; `crawler._promoted_first` (was `_submits_first_in`) gives it a
+submit's claim to a kept place, with `allow_mutating` false too where safety lets it be pressed. A dropdown is not a
+group (saucedemo's sort select would have promoted an "Add to cart"). This closes the first-step limit written above,
+on local pages; amfit is not yet crawled with it.
+
+**The four projects, from the saved fd45a84 runs, no crawl.** Order can change only where a control was cut and the
+page has a group. saucedemo and the demo shop have no choices but dropdowns; the-internet's one page with a cut
+control has none. amfit: the generator steps. Step 1 gets "Next" in the last kept place; the later steps that cut
+"Back" get it, on the muscle step in the place of an external link, not of a tile. Saved runs hold no positions, so
+that "Back" and "Next" follow the tiles in one block is assumed, not read. So only amfit's baseline is expected to
+move, in the one rebase planned for keyword-rules and wizards. An attempt to replay the ordering on saved runs did not
+reproduce the recorded cuts and was dropped.
+
+Found on the way, older and not fixed: an unnamed `<select>` whose options have no `value` attribute is "not found" on
+every replay (`_locate_unnamed_select` looks for `option[value=...]`), so the crawl cannot choose them.
