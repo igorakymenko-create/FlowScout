@@ -135,7 +135,7 @@ def test_without_a_model_the_plain_list_is_shown_and_said(tmp_path):
     page = scenarios.section(run, doc)
     assert doc["state"] == "no model" and "No AI model is set up" in page
     assert "Add to basket" in page and "Delete account" in page and "NO TEST" not in page
-    assert ">shop.test/lamp<" in page
+    assert ">shop.test/lamp<" in page and f'<a href="{SHOP}/login">shop.test/login</a>' in page
 
 
 def test_a_missing_key_is_said_by_name(tmp_path, monkeypatch):

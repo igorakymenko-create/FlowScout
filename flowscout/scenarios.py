@@ -144,8 +144,8 @@ def actions_of(run: RunResult, run_dir) -> dict:
                 if t.download:
                     a["file"] = t.download
     confirmed_paths(run, run_dir, found, add)
-    for (where, _signature), (c, _states) in testcase_draft._withheld_submits(run).items():
-        add(f'Click "{c.label}"', where)
+    for c, states in testcase_draft._withheld_submits(run).values():
+        add(f'Click "{c.label}"', _page(run, run.states[states[0]]))        # the page as every other entry names it
     for s in run.skipped_candidates:
         state = run.states.get(s.get("state_fp"))
         if state is None:
