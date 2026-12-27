@@ -1,5 +1,4 @@
-"""What FlowScout does TODAY with a wizard on one URL (build step 5, preparation). These tests pin limits, not wishes:
-the step that walks wizards is expected to turn the first two of them over."""
+"""A wizard of four steps on one URL (tests/fixtures/wizard_one_url.html): what is read of one page, and the walk."""
 import functools
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -47,10 +46,10 @@ def state(page):
     return found[0], run.seen_fields[found[0]], found
 
 
-def walked(base, query, allow_mutating=False):
+def walked(base, query, allow_mutating=False, max_depth=8):
     return crawl({"project": "w", "start_url": base + query, "allow_mutating": allow_mutating,
                   "allowed_domains": ["127.0.0.1"], "semantic_dedup": {"enabled": False},
-                  "limits": {"max_depth": 8, "max_breadth_per_state": 8, "max_states": 12, "max_flows": 30}})
+                  "limits": {"max_depth": max_depth, "max_breadth_per_state": 8, "max_states": 12, "max_flows": 30}})
 
 
 @pytest.mark.parametrize("kind", ["buttons", "cards", "radios"])
@@ -64,10 +63,13 @@ def test_two_steps_built_alike_have_one_fingerprint(page, wizard, kind):
     assert state(page)[0] != first
 
 
-def test_so_the_crawl_never_gets_past_the_first_step(wizard):
-    run = walked(wizard, "?answers=buttons")
-    assert len(run.states) == 1
-    assert {t.outcome for f in run.flows for t in f.transitions} == {"revisit"}
+@pytest.mark.parametrize("kind", ["buttons", "cards", "radios"])
+def test_the_crawl_walks_all_four_steps_and_they_count_as_one_of_max_depth(wizard, kind):
+    run = walked(wizard, f"?answers={kind}", max_depth=2)
+    shown = sorted(sorted(c.label for c in s.candidates) for s in run.states.values())
+    assert shown == [["Create plan", "Stretching"], ["Easy", "Hard", "I accept the terms", "Next"],
+                     ["Next", "No", "Yes"], ["Next", "No", "Yes"]], shown      # steps 1 and 2 are two states
+    assert max(len(f.transitions) for f in run.flows) >= 3 and not [c for c in run.checkpoints if c.kind == "error"]
 
 
 @pytest.mark.parametrize("allow_mutating", [False, True])

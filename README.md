@@ -669,6 +669,20 @@ submitted, the run stayed on the sign-in page, or a page was not reached), 2 no
 result (the start page was never read). Keep `--no-state`: this project's state
 is not a baseline.
 
+## Wizards on one address
+
+A wizard that changes its content and keeps its URL is walked by what happens, not by words. A press is a step when the
+address stays, the control is no link, and the heading or the choices of its block are replaced while there is still
+something to choose or write; a menu that opens or a button that renames itself is not. All steps count as one step of
+`max_depth`; the control that led on may be pressed again at each step and is not cut by `max_breadth_per_state`;
+`limits.max_wizard_steps` (12) bounds them, and a step seen before ends the chain. Two steps built alike have one
+fingerprint (the question is text), so where that happens the later step's also takes its headings and control labels,
+masked; text that changes by itself is read twice and left out. No other fingerprint changes.
+
+Limits: on the first step nothing says yet which control leads on, so a page with more controls than
+`max_breadth_per_state` may cut it; steps that differ only in plain text are still one state; a required choice the
+page does not mark as `required` is not chosen before the press.
+
 ## `allow_mutating: false` and the network guard
 
 With `"allow_mutating": false` nothing that can change data leaves the browser. This is enforced at the network, not

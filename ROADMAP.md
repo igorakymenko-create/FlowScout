@@ -12543,3 +12543,37 @@ today, step 5 is expected to turn those tests over).
   method=post>` is still withheld when it is false).
 - Identities can move where a required box was unticked before, or a formless choice block is now pressed. Not measured
   on a live site (none tonight).
+
+## Wizards, second part: the chain (2026-12-26, build step 5, branch wizard-prep)
+
+`flowscout/wizard.py`. The local four-step wizard is walked to the end with `max_depth` 2, buttons, cards and radios.
+
+- A step: same address, not a link, headings or choices replaced, something left to choose or write. One step of
+  `max_depth` for the whole chain; `max_wizard_steps` 12; the way forward exempt from the repeat cap and from the
+  breadth cut.
+- Fingerprint, narrower than approved: the block's headings and labels are added **only** when a later step of a path
+  has the fingerprint of an earlier one and shows another block. So outside such a collision nothing moves by
+  construction; a test crawls a page with a menu, a renaming button, a growing list and a counter with the rule on and
+  off and gets the same states and transitions.
+- Read twice (1.1 s apart) only where it decides: a press that looks like a step, or any press inside a chain. A block
+  with a ticking timer looks like a step on every press and so pays the wait there.
+- A wizard stopped at a step with text fields outside a `<form>` is a checkpoint the report shows.
+- **Not done** (design-wizards): the two passes (minimal without choosing, then full with each other value), "press
+  forward without choosing, choose only if no new step", negative tests as suggestions, "required" learnt from a
+  disabled button or a message. A choice is made before "Next" only when the page marks it required.
+- **Open:** the first step's forward button can be cut by breadth (amfit: "Next" on step 1 with `max_breadth` 8). No
+  rule without words or a press tells it from the other controls.
+- Runtime only: `Transition.wizard` / `block_before` and `run.wizard_plain` are not written; a resumed run starts a
+  chain afresh, and `flowscout paths` / the open-page reuse replay a chain state instead of recognising it.
+- Not measured on a live site (none tonight): amfit's identities, time and whether its steps are seen at all.
+
+Mistakes of the night: one mutation run was cut by my `timeout` between a mutation and its restore, leaving a mutated
+line in `crawler.py`; found by checking every anchor against the source before anything else, restored, the remaining
+mutations rerun without the outer timeout. Three mutations of the walk survived at first (weak tests for the breadth
+exemption, for "inside a chain" and for a chained earlier step); tests strengthened, all caught.
+
+The first commit attempt was refused by two red tests (`test_only_the_path_just_walked_counts`,
+`test_a_step_that_raises_is_logged_and_the_replay_stops_there`; log `.hook-logs/pytest-20261226-213255-2603.log`): the
+marks had been hung on `Transition` as undeclared attributes, so copying a step by its `__dict__` failed. They are
+declared fields now, left out of `run.json`; a test covers both. That new test was itself red on the second attempt (it named the wrong serialiser; log of the
+same night in `.hook-logs`), and I had started that commit without waiting for the targeted run.

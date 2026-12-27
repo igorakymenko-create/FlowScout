@@ -155,6 +155,10 @@ class Transition:
     located: Optional[dict] = None
     # The element could not be scrolled to (a skip link parked off-screen) and got focus before the click.
     focused_first: bool = False
+    # This press led on in a wizard, and what its block showed before it (wizard.py). Declared so a copy of a step
+    # keeps them; `_written` leaves them out of run.json.
+    wizard: bool = field(default=False, repr=False, compare=False)
+    block_before: str = field(default="", repr=False, compare=False)
     # Click to stable of the execution that was observed (actions.ActionOutcome.click_ms); None: not clicked.
     ms: Optional[int] = None
     # Where the element that was pressed sits (actions._PLACE_FN_JS). None: not recorded; {}: nothing names it.
@@ -371,6 +375,13 @@ class Checkpoint:
     detail: str = ""
 
 
+def _written(flow: dict) -> dict:
+    """A flow as run.json holds it: without the marks a wizard's steps carry during the walk."""
+    for transition in flow["transitions"]:
+        del transition["wizard"], transition["block_before"]
+    return flow
+
+
 @dataclass
 class RunResult:
     project: str
@@ -441,6 +452,8 @@ class RunResult:
     # `network_guard` below is what is written. {} = the run had no guard (a run saved before it existed).
     guard: object = field(default=None, repr=False, compare=False)
     network_guard: dict = field(default_factory=dict)
+    # fingerprint of a wizard step that needed its block's text -> the plain one (wizard.py). Runtime only.
+    wizard_plain: dict = field(default_factory=dict, repr=False, compare=False)
     # What each selector of `data_regions` / `no_click_regions` did (regions.Regions.summary()): {} = none named.
     regions: dict = field(default_factory=dict)
     region_watch: object = field(default=None, repr=False, compare=False)       # runtime only
@@ -499,7 +512,7 @@ class RunResult:
             **({"network_guard": self.guard.summary()} if self.guard is not None else
                ({"network_guard": self.network_guard} if self.network_guard else {})),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
-            "flows": [asdict(f) for f in self.flows],
+            "flows": [_written(asdict(f)) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
             "skipped_candidates": self.skipped_candidates,
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
