@@ -159,6 +159,17 @@ class StepEffects:
                 pass
 
 
+def evidence(browser, context, page, config: dict, run, keys: list) -> tuple[list, bool]:
+    """(the names of `keys` that are evidence of the step, whether a page was loaded to tell). A key that changes on a
+    plain load is no evidence anywhere: when every one was already seen so in this run, nothing is loaded."""
+    names = {key_name(k) for k in keys}
+    looked = False
+    if names - run.noise_keys:
+        noise, looked = noisy_keys(browser, context, page, config, run)
+        run.noise_keys |= {key_name(k) for k in noise}
+    return sorted(names - run.noise_keys), looked
+
+
 def noisy_keys(browser, context, page, config: dict, run) -> tuple[set, bool]:
     """(keys a plain load of the page's address changes, whether it was loaded now). The loads happen in a SECOND
     context holding a copy of the session, never in the walked one, send GET requests only, and count in nothing of the

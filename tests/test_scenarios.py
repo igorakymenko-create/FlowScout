@@ -6,7 +6,7 @@ import urllib.error
 
 import pytest
 
-from flowscout import scenario_model, scenarios
+from flowscout import blast, paths, scenario_model, scenarios
 from flowscout.models import ElementCandidate, Flow, FlowStatus, Risk, RunResult, StateNode, Transition
 
 SHOP = "http://shop.test"
@@ -378,3 +378,133 @@ def test_a_run_that_did_not_record_them_says_so(tmp_path):
     assert scenarios.NOT_YET in page and scenarios.NOT_SEEN not in page
     run = sizes_run()
     assert scenarios.NOT_SEEN in scenarios.section(run, scenarios.analyze(run, tmp_path, [], None))
+
+
+# ---- what a confirmed path saw (paths.json) ---------------------------------------------------------------------------
+
+def bought_run(empty_goes_through=True):
+    run = make_run()
+    run.states["cart"] = StateNode(fingerprint="cart", url_pattern=SHOP + "/cart", raw_url=SHOP + "/cart", title="cart")
+    run.states["done"] = StateNode(fingerprint="done", url_pattern=SHOP + "/done", raw_url=SHOP + "/done", title="done")
+    add = step("Add to basket", "lamp", "lamp", risk=Risk.MUTATING, storage_changed=["local:basket"])
+    empty = [step("Open cart", "home", "cart", meta={"tag": "a", "text": "Open cart"}, storage_changed=[]),
+             step('Click "Finish"', "cart", "done", risk=Risk.MUTATING,
+                  storage_changed=[] if empty_goes_through else ["local:seen-at"])]
+    full = [add, step('Click "Finish"', "cart", "done", risk=Risk.MUTATING, storage_changed=[])]
+    run.flows = [Flow(id=1, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=empty),
+                 Flow(id=2, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[add]),
+                 Flow(id=3, status=FlowStatus.DUPLICATE, duplicate_of=1, dedup_reason="", transitions=full)]
+    run.skipped_candidates, run.states["home"].candidates, run.states["login"].candidates = [], [], []
+    run.noise_keys = {"local:seen-at"}
+    return run
+
+
+def confirmed(run, run_dir, status="confirmed"):
+    reading = lambda frm, to, **more: {"url_before": frm, "url_after": to, "item": "", **more}
+    paths.write(run, run_dir, {"format": paths.FORMAT, "run_structure_sha256": blast.structure_hash(run), "flows": {},
+                               "stitched": [{"status": status, "item": "Lamp", "path": [[2, 0], [3, 0], [3, 1]][1:],
+                                             "observed": [reading("/lamp", "/lamp", item="Lamp",
+                                                                  storage=["local:basket", "local:seen-at"]),
+                                                          reading("/cart", "/done", storage=["local:basket"])]}]})
+
+
+def test_a_confirmed_path_adds_what_only_it_saw_change(tmp_path):
+    run = bought_run()
+    run.flows[2].transitions.insert(0, step("Open news", "home", "news", meta={"tag": "a", "text": "News"}))
+    reading = lambda frm, to, **more: {"url_before": frm, "url_after": to, "item": "", **more}
+    paths.write(run, tmp_path, {"format": paths.FORMAT, "run_structure_sha256": blast.structure_hash(run), "flows": {},
+                                "stitched": [{"status": "confirmed", "item": "Lamp", "path": [[3, 0], [3, 1], [3, 2]],
+                                              "observed": [reading("/", "/news"),
+                                                           reading("/lamp", "/lamp", item="Lamp", storage=["local:basket"]),
+                                                           reading("/cart", "/done", storage=["local:basket"])]}]})
+    actions = scenarios.actions_of(run, tmp_path)
+    assert labels(actions) == ["Add to basket", 'Click "Finish"']
+    finish = actions["A2"]
+    assert finish["confirmed"] == "stitched" and finish["after_adding"] == "Add to basket" and len(finish["way"]) == 3
+    assert scenarios.way_to(run, {"actions": ["A2"], "last_action": "A2"}, actions) == finish["way"]
+    assert scenarios._how_far([finish]) == ['"Finish": confirmed by a repeat run.']
+    assert scenarios.empty_handed(run, actions) == [
+        'An order can be placed with an empty cart: "Finish" also goes through when "Add to basket" was not pressed '
+        "first. Check that this is intended."]
+    doc = scenarios.analyze(run, tmp_path, [], None)
+    page = scenarios.section(run, doc)
+    assert "empty cart" in page and "Longer scenarios may be missing" not in page
+
+
+def test_no_finding_when_the_empty_one_does_not_go_through_or_the_path_was_not_confirmed(tmp_path):
+    run = bought_run(empty_goes_through=False)
+    confirmed(run, tmp_path)
+    assert scenarios.empty_handed(run, scenarios.actions_of(run, tmp_path)) == []
+    run = bought_run()
+    confirmed(run, tmp_path, status="rejected")
+    assert labels(scenarios.actions_of(run, tmp_path)) == ["Add to basket"]
+
+
+def test_without_paths_the_report_names_the_command(tmp_path):
+    run = bought_run()
+    page = scenarios.section(run, scenarios.analyze(run, tmp_path, [], None))
+    assert "Longer scenarios may be missing" in page and "flowscout paths --run" in page
+
+
+def test_a_key_later_found_noisy_is_no_evidence_of_an_earlier_step(tmp_path):
+    run = recorded_run(step("Finish", "lamp", "news", storage_changed=["local:seen-at"]))
+    assert labels(scenarios.actions_of(run, tmp_path)) == ["Finish"]
+    run.noise_keys = {"local:seen-at"}
+    assert labels(scenarios.actions_of(run, tmp_path)) == []
+
+
+def test_preselected_is_taken_from_the_first_reading_also_of_what_was_never_pressed(tmp_path):
+    run = make_run()
+    five = lambda picked: ElementCandidate(signature="5$", norm_signature="5$", label="5$", risk=Risk.MUTATING,
+                                           selector=json.dumps({"tag": "button", "text": "5$"}), preselected=picked,
+                                           is_choice=True)
+    run.states["home"].candidates.append(five(True))
+    run.states["lamp"].candidates.append(five(False))
+    run.skipped_candidates.append({"state_fp": "home", "label": 'Click "5$"', "reason": "mutating", "risk": "mutating"})
+    actions = scenarios.actions_of(run, tmp_path)
+    (a,) = [a for a in actions.values() if a["label"] == 'Click "5$"']
+    assert a["preselected"] is True and not a["pressed"]
+    assert 'Click "5$"' in scenarios.preselected_values(list(actions.values()))
+
+
+def stitched_entry(run, run_dir, path, readings, status="confirmed"):
+    reading = lambda url_before="/a", url_after="/a", **more: {"url_before": url_before, "url_after": url_after,
+                                                                "item": "", **more}
+    paths.write(run, run_dir, {"format": paths.FORMAT, "run_structure_sha256": blast.structure_hash(run), "flows": {},
+                               "stitched": [{"status": status, "item": "Lamp", "path": path,
+                                             "observed": [reading(**r) for r in readings]}]})
+
+
+def test_what_a_path_saw_counts_by_the_same_rule_as_a_step_of_the_crawl(tmp_path):
+    run = bought_run()
+    run.flows[0].transitions[0].replay_meta = json.dumps({"tag": "a", "text": "Open cart"})
+    add, finish, open_cart = [3, 0], [3, 1], [1, 0]
+    stitched_entry(run, tmp_path, [open_cart, finish], [
+        {"url_after": "/cart", "storage": ["local:last-page"]},          # a link that moves
+        {"url_after": "/done", "storage": ["local:seen-at"]}])           # only a key known as noise
+    assert labels(scenarios.actions_of(run, tmp_path)) == ["Add to basket"]
+    stitched_entry(run, tmp_path, [finish, add], [
+        {"url_after": "/done", "download": {"name": "r-{n}.pdf", "type": "application/pdf"}},
+        {"item": "Lamp", "storage": ["local:basket"]}])
+    (finished,) = [a for a in scenarios.actions_of(run, tmp_path).values() if a["label"] == 'Click "Finish"']
+    assert finished["file"]["name"] == "r-{n}.pdf" and "after_adding" not in finished      # the item came after it
+
+
+def test_the_finding_needs_a_step_that_goes_through_with_nothing_added(tmp_path):
+    bought = [[3, 0], [3, 1]], [{"item": "Lamp", "storage": ["local:basket"]},
+                                {"url_before": "/cart", "url_after": "/done", "storage": ["local:basket"]}]
+
+    def found(change):
+        run = bought_run()
+        change(run)
+        stitched_entry(run, tmp_path, *bought)
+        actions = scenarios.actions_of(run, tmp_path)
+        assert actions["A2"]["after_adding"] == "Add to basket"
+        return scenarios.empty_handed(run, actions)
+
+    empty = lambda run: run.flows[0].transitions
+    assert len(found(lambda run: None)) == 1
+    assert found(lambda run: setattr(empty(run)[1], "to_fp", "cart")) == []               # it stays: not through
+    assert found(lambda run: setattr(empty(run)[1], "outcome", "rejected")) == []
+    assert found(lambda run: setattr(empty(run)[1], "storage_changed", None)) == []        # not recorded: unknown
+    assert found(lambda run: empty(run).__setitem__(0, run.flows[1].transitions[0])) == []  # something was added first

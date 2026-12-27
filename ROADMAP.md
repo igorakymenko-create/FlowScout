@@ -12598,3 +12598,47 @@ The four runs started on 206c303 were stopped unfinished and are not a result.
 
 The unexplained `KeyError: 'shorter'` happened with the old, shared-context look. That it caused the failure could not
 be shown (64 repeats without one): **cause unknown**.
+
+### The four runs of step 3 at 5be9936 (2026-12-26)
+
+`--state-readonly`, clean worktree. 0 new / 0 changed / 0 missing on all four, the same action sequences as the runs of
+39b054b, 76/92, 21/115, 28/86, 12/52, no failed step, `projects/` byte-identical, the shop's order accepted, amfit locale
+check one `click_ms` per click (338, 285, 331, 264). State fingerprints equal on three; 2 of the-internet's 76 differ.
+
+| | run time, s (before) | addresses looked at | extra loads | time in them | pages not kept |
+|---|---|---|---|---|---|
+| the-internet | 619 (326) | 84 | 168 | 263 s | 18 |
+| saucedemo | 821 (787) | 3 | 6 | 9 s | 3 |
+| amfit | 577 (574) | 0 | 0 | 0 | 0 |
+| demo shop | 292 (270) | 3 | 6 | 8 s | 3 |
+
+**Expectations missed.** Time: "up to a fifth more" was wrong for the-internet (+90 %): analytics keys change on nearly
+every page there, so nearly every address is looked at. amfit: of the preselected values only "Strength" and "General
+Inquiry" are recorded; "30" is below the depth of this config (the approved page used a depth-6 run), "5$" is never
+pressed (`allow_mutating` false), and a value that is not pressed has no record. saucedemo: **"Finish" carries no
+change** and is not listed: the crawl finishes an order with an empty cart, so nothing is left to remove. 12 of the 13
+things of the approved page (its 12 and the PDF). A rule "a risk word and the page changes" would also list "Checkout"
+and "Continue Shopping", so it was not added.
+
+On the-internet some analytics keys survive the look (`optimizelyPendingLogEvents`): they add no row to the table (29
+actions before and after), because a link that opens another page does not count.
+
+## What has no test: the gap at "Finish", the noise rule, preselected values (2026-12-26, reviewer's answer)
+
+- "Finish" is closed with what exists, no risk-word rule: `paths` records storage and downloads on every step of its
+  replays, and the table reads the confirmed paths. An action only they saw change is marked in the data (`confirmed`:
+  stitched / replayed); the page says "confirmed by a repeat run". A purchase that also goes through without the step
+  that added the item is a finding, not a scenario. Without `paths.json` the report names the command.
+- The extra load is skipped when every changed key was already seen as noise in the run (`noise_keys`, kept in
+  flows.json and applied to earlier steps in the table).
+- `preselected` is recorded on every candidate when the page is read: ARIA marks of its group, else the one of three or
+  more marked apart by class. Unknown for groups of two and for groups with no mark. A "featured" card styled apart
+  would read as preselected.
+- The deeper amfit crawl started on 5be9936 was stopped unfinished (it would not have had these values).
+
+Checked on the saved saucedemo run with the new `paths` (written before: 13 actions, "Finish" from a stitched path,
+one finding): as predicted. Mutations of the new branches: 10 missed at first. One showed a bug: the step that adds the
+item was not looked for in the first step of a path, so a site without sign-in would never get the finding, and two
+"no finding" tests passed for that reason alone. One check in the preselected reading was redundant and is removed. The
+rest got tests; all caught.
+

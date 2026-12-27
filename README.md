@@ -640,7 +640,10 @@ the model cannot answer, for example at its daily limit, no table is shown; answ
 The crawl records on each step what it needs for this: the names of the cookie and storage keys the step changed (never
 a value; a key that any load of the page rewrites is left out. For that, an address where something was stored is loaded
 twice more in a separate browser context holding a copy of the session, with GET requests only), a downloaded file's name pattern and type (the file is not kept), and whether a choice was already picked
-when the page loaded. A run made before that says on the page what it cannot list. Not listed: a change that leaves
+when the page loaded (for every control, read with the page; a key once seen changing on a plain load counts for no
+step of the run). With a `paths.json` in the run folder (`flowscout paths --run …` first) what its replays saw change is
+read too, so a purchase with something in the cart appears, and one that also goes through with nothing added is named
+as a finding; without it the report says longer scenarios may be missing. A run made before that says on the page what it cannot list. Not listed: a change that leaves
 nothing in a request, in the browser's storage or in a file.
 
 ## Regions of a page that hold data

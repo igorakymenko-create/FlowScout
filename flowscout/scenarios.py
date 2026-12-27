@@ -24,6 +24,7 @@ def _stopped(t) -> bool:
 
 def changes_something(run: RunResult, t) -> bool:
     """Whether a performed step changes something. Opening a page, a menu, an accordion or a tab never does."""
+    kept = None if t.storage_changed is None else [k for k in t.storage_changed if k not in run.noise_keys]
     if _stopped(t) or t.form_fields or t.is_choice or t.download:
         return True
     if any(c.get("method", "GET").upper() not in ("GET", "HEAD", "OPTIONS") for c in (t.api_calls or [])):
@@ -32,10 +33,10 @@ def changes_something(run: RunResult, t) -> bool:
     link = draft_text.meta(t).get("tag") == "a"
     stays = bool(t.to_fp) and url(t.from_fp) == url(t.to_fp)
     # something kept in the browser changed; a link that opens another page may note that, and changes nothing by it
-    if t.storage_changed and (stays or not link):
+    if kept and (stays or not link):
         return True
     # a run that did not record the storage: the risk word, on a button that stays on the page
-    return t.storage_changed is None and t.risk == Risk.MUTATING and not link and stays
+    return kept is None and t.risk == Risk.MUTATING and not link and stays
 
 
 def sign_in_links(run: RunResult) -> dict:
@@ -72,6 +73,73 @@ def seen_after(run: RunResult, run_dir) -> dict:
     return {label: sorted(lines, key=lambda x: (-lines[x], x))[:1] for label, lines in found.items()}
 
 
+def confirmed_paths(run: RunResult, run_dir, found: dict, add) -> None:
+    """What the replays of `paths.json` saw change at a step and the crawl did not: an order finished with something
+    in the cart. Such an action keeps the way it was seen on, and is marked."""
+    doc, _problem = paths.load(run, run_dir)
+    if not doc:
+        return
+    entries = [(e, "stitched") for e in doc.get("stitched", []) if e.get("status") == "confirmed"]
+    entries += [(e, "replayed") for e in doc.get("flows", {}).values()]
+    for entry, kind in entries:
+        steps = paths.resolve(run, entry.get("path")) if entry.get("path") else None
+        readings = entry.get("observed")
+        if not steps or not readings or len(steps) != len(readings):
+            continue
+        adder = next((s.action_label for s, r in zip(steps, readings)
+                      if entry.get("item") and r.get("item") == entry["item"] and paths.changing(s)), None)
+        for i, (t, r) in enumerate(zip(steps, readings)):
+            if t.from_fp not in run.states:
+                continue
+            link = draft_text.meta(t).get("tag") == "a"
+            stays = r.get("url_before") == r.get("url_after")
+            changed = [k for k in r.get("storage") or [] if k not in run.noise_keys]
+            if not (r.get("download") or (changed and (stays or not link))):
+                continue
+            a = found.get(t.action_label)
+            if a is None:
+                a = add(t.action_label, _page(run, run.states[t.from_fp]), pressed=True, confirmed=kind,
+                        way=[draft_text.step_text(s).replace("**", "") for s in steps[:i + 1]])
+                if adder and adder in [s.action_label for s in steps[:i]]:
+                    a["after_adding"] = adder
+            if r.get("download"):
+                a["file"] = r["download"]
+
+
+def shown_picked(run: RunResult, found: dict) -> None:
+    """"preselected" from the first reading of the page that offered the control: a later one may show a press."""
+    first: dict = {}
+    for s in run.states.values():
+        for c in s.candidates:
+            if c.preselected is not None:
+                first.setdefault(c.label, c.preselected)
+    for label, a in found.items():
+        for name in (label, f'Click "{label}"'):
+            shown = first.get(name, first.get(label.split('"')[1] if label.count('"') >= 2 else label))
+            if shown is not None:
+                a["preselected"] = shown
+                break
+
+
+def empty_handed(run: RunResult, actions: dict) -> list[str]:
+    """A purchase that also goes through with nothing added: no scenario of its own, a finding."""
+    found = []
+    url = lambda fp: run.states[fp].url_pattern if fp in run.states else None
+    for a in actions.values():
+        adder = a.get("after_adding")
+        if not adder:
+            continue
+        for f in run.flows:
+            labels = [t.action_label for t in f.transitions]
+            if any(t.action_label == a["label"] and t.outcome in ("ok", "revisit") and t.storage_changed == []
+                   and url(t.from_fp) != url(t.to_fp) and adder not in labels[:i]
+                   for i, t in enumerate(f.transitions)):
+                found.append(f"An order can be placed with an empty cart: {_names([a['label']])} also goes through "
+                             f"when {_names([adder])} was not pressed first. Check that this is intended.")
+                break
+    return found
+
+
 def actions_of(run: RunResult, run_dir) -> dict:
     """{id: {label, pages, pressed, blocked, needs_sign_in, seen}, and when recorded "file", "preselected",
     "among", "default"} in the order they are first met."""
@@ -99,6 +167,7 @@ def actions_of(run: RunResult, run_dir) -> dict:
                     a["among"] = picked["among"]
                 if picked.get("default"):
                     a["default"] = picked["default"]
+    confirmed_paths(run, run_dir, found, add)
     for (where, _signature), (c, _states) in testcase_draft._withheld_submits(run).items():
         add(f'Click "{c.label}"', where)
     for s in run.skipped_candidates:
@@ -111,6 +180,7 @@ def actions_of(run: RunResult, run_dir) -> dict:
             add(s["label"], _page(run, state))
     for label, where in sign_in_links(run).items():
         add(label, where, needs_sign_in=True)                       # one already listed stays as it is
+    shown_picked(run, found)
     return {f"A{i}": a for i, a in enumerate(found.values(), 1)}
 
 
@@ -124,6 +194,8 @@ def way_to(run: RunResult, row: dict, actions: dict) -> list[str]:
                     best = f.transitions[:i + 1]
         return [draft_text.step_text(t).replace("**", "") for t in best] if best else []
 
+    if way := actions.get(row.get("last_action"), {}).get("way"):
+        return way
     last = actions.get(row.get("last_action"), {}).get("label")
     for label in [last] + [actions[a]["label"] for a in row["actions"]]:
         if steps := shortest(lambda t: t.action_label == label):
@@ -143,7 +215,8 @@ def value_of(action: dict) -> str | None:
 
 
 def preselected_values(actions: list[dict]) -> set:
-    return ({value_of(a) for a in actions if a.get("preselected")} | {a.get("default") for a in actions}) - {None}
+    return ({value_of(a) or a["label"] for a in actions if a.get("preselected")}
+            | {a.get("default") for a in actions}) - {None}
 
 
 def could_also(row: dict, actions: dict) -> str:
@@ -223,7 +296,9 @@ def analyze(run: RunResult, run_dir, cases: list[dict], settings, **transport) -
     actions = actions_of(run, run_dir)
     doc = {"run_structure_sha256": blast.structure_hash(run), "state": "no model", "message": "", "actions": actions,
            "cases": [{"id": c["id"], "title": c["title"]} for c in cases], "model": None,
-           "recorded": any(t.storage_changed is not None for f in run.flows for t in f.transitions)}
+           "recorded": any(t.storage_changed is not None for f in run.flows for t in f.transitions),
+           "findings": empty_handed(run, actions),
+           "no_paths": None if paths.load(run, run_dir)[0] else str(run_dir)}
     if settings is None or not actions:
         return doc
     cache, by_id, answered = Path(run_dir) / CACHE, {c["id"]: c for c in cases}, []
@@ -287,7 +362,10 @@ def _how_far(acts: list[dict]) -> list[str]:
         notes.append(f"FlowScout did not press {_names(left)}. Check by hand.")
     notes += [f"FlowScout pressed {_names([a['label']])} but did not let the site create anything. "
               "Check the result by hand." for a in acts if a["blocked"]]
-    return notes or ["FlowScout did all of it."]
+    if notes:
+        return notes
+    again = [a["label"] for a in acts if a.get("confirmed")]
+    return [f"{_names(again)}: confirmed by a repeat run."] if again else ["FlowScout did all of it."]
 
 
 def _what_to_check(row: dict, actions: dict) -> str:
@@ -351,7 +429,13 @@ NOT_SEEN = "Not listed: a change that leaves nothing in a request, in the browse
 
 
 def _limits(doc: dict) -> str:
-    return f"<p class='sc-quiet'>{NOT_SEEN if doc.get('recorded') else NOT_YET}</p>"
+    more = (f"<p class='sc-doubt'>Longer scenarios may be missing: run <code>flowscout paths --run "
+            f"{_esc(doc['no_paths'])}</code>, then this command again.</p>") if doc.get("no_paths") else ""
+    return f"{more}<p class='sc-quiet'>{NOT_SEEN if doc.get('recorded') else NOT_YET}</p>"
+
+
+def _findings(doc: dict) -> str:
+    return "".join(f"<p class='sc-doubt'><b>{_esc(x)}</b></p>" for x in doc.get("findings") or [])
 
 
 def section(run: RunResult, doc: dict | None) -> str:
@@ -369,7 +453,8 @@ def section(run: RunResult, doc: dict | None) -> str:
                         f"<td>{'<br>'.join(map(_esc, _how_far([a])))}</td></tr>" for a in actions.values())
         table = (f"<table><tr><th>What changes something</th><th>Page</th><th>How far FlowScout got</th></tr>{items}"
                  "</table>") if items else "<p>Nothing that changes something was found.</p>"
-        return (f"{STYLE}<section class='sc'><h2>What a user can do</h2><p class='subhead'>{intro}</p>{why}{table}"
+        return (f"{STYLE}<section class='sc'><h2>What a user can do</h2><p class='subhead'>{intro}</p>"
+                f"{_findings(doc)}{why}{table}"
                 f"{_limits(doc)}</section>")
 
     with_cases = bool(doc["cases"])
@@ -396,5 +481,5 @@ def section(run: RunResult, doc: dict | None) -> str:
         tail += f"<p class='sc-doubt'>Found on the site but in no row: {_esc('; '.join(doc['unused']))}</p>"
     if doc.get("rejected"):
         tail += f"<p class='sc-doubt'>Rows of the model that cited something not given, left out: {doc['rejected']}</p>"
-    return (f"{STYLE}<section class='sc'><h2>{title}</h2><p class='subhead'>{intro} {who}</p>{table}{tail}"
+    return (f"{STYLE}<section class='sc'><h2>{title}</h2><p class='subhead'>{intro} {who}</p>{_findings(doc)}{table}{tail}"
             f"{_limits(doc)}</section>")

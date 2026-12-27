@@ -69,6 +69,8 @@ class ElementCandidate:
     # anecdote (a bank FAQ page whose topic link had no matching anchor
     # and silently "led to itself").
     anchor_target_missing: bool = False
+    # Whether the page showed this control already picked when it was read; None: it cannot be told. Data only.
+    preselected: Optional[bool] = None
     # Where the elements of this signature sit on the page (actions._PLACE_FN_JS), the first one first; a description,
     # read by no identity. None: the run did not record places. [{}]: recorded, nothing names the place.
     places: Optional[list] = None
@@ -414,6 +416,8 @@ class RunResult:
     noisy_keys: dict = field(default_factory=dict)
     # What those extra loads cost: {"addresses", "loads", "ms", "pages_not_kept"}. {} = none were made.
     plain_loads: dict = field(default_factory=dict)
+    # The names of the keys a plain load changed, anywhere in the run: no evidence of any step.
+    noise_keys: set = field(default_factory=set)
     depth_controls: dict = field(default_factory=dict)      # state -> controls max_depth kept the walk from
     started_at: str = ""
     finished_at: str = ""
@@ -517,6 +521,7 @@ class RunResult:
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
             **({"in_place": self.in_place} if self.in_place else {}),
             **({"plain_loads": self.plain_loads} if self.plain_loads else {}),
+            **({"noise_keys": sorted(self.noise_keys)} if self.noise_keys else {}),
             **({"failed_steps": self.failed_steps} if self.failed_steps else {}),
             **({"second_pass": self.second_pass} if self.second_pass else {}),
             **({"timing": self.timing} if self.timing else {}),
@@ -550,6 +555,7 @@ class RunResult:
         run.anchor_clicks = d.get("anchor_clicks", [])
         run.in_place = d.get("in_place") or {}
         run.plain_loads = d.get("plain_loads") or {}
+        run.noise_keys = set(d.get("noise_keys") or [])
         run.failed_steps = d.get("failed_steps") or []
         run.second_pass = d.get("second_pass") or {}
         run.timing = d.get("timing") or {}

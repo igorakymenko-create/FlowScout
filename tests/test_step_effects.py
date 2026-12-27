@@ -295,7 +295,7 @@ def _walk(url):
 def test_the_walk_and_the_recorded_change_are_the_same_with_the_extra_load_and_without(counting, monkeypatch):
     with_it, on = _walk(counting)
     _Counting.visits, _Counting.posts = {}, []
-    monkeypatch.setattr(crawler, "noisy_keys", lambda *a: (set(), False))
+    monkeypatch.setattr(effects, "noisy_keys", lambda *a: (set(), False))
     without, off = _walk(counting)
     assert with_it.plain_loads["loads"] >= 2 and not without.plain_loads
     noise = {"cookie:loads", "local:counter"}
@@ -304,3 +304,87 @@ def test_the_walk_and_the_recorded_change_are_the_same_with_the_extra_load_and_w
     assert any(keys == ["local:basket"] for flow in on for _l, _o, keys in flow)
     assert [sorted(c.label for c in s.candidates) for s in with_it.states.values()] == \
         [sorted(c.label for c in s.candidates) for s in without.states.values()]
+
+
+# ---- a key noisy once is noisy everywhere; preselected as read; what a replay of `paths` records ----------------------
+
+def test_no_page_is_loaded_when_every_changed_key_was_already_noise_in_this_run(page):
+    run = _scratch(page.url)
+    ask = lambda keys: effects.evidence(page.context.browser, page.context, page, run.config, run, keys)
+    assert ask([]) == ([], False) and not run.plain_loads
+    assert ask(["local:seen-at", "local:basket"]) == (["local:basket"], True)
+    assert "local:seen-at" in run.noise_keys
+    page.goto(page.url + "?other")
+    assert ask(["local:seen-at", "cookie:hit"]) == ([], False) and run.plain_loads["loads"] == 2      # not looked at
+    assert ask(["local:seen-at", "local:basket"]) == (["local:basket"], True)                    # a new one: looked
+    assert ask(["session:draft-3f9a1c2b7d4e"])[0] == ["session:draft-{id}"]
+    again = RunResult.from_json(json.loads(json.dumps(run.to_json())))
+    assert again.noise_keys == run.noise_keys and again.plain_loads == run.plain_loads
+
+
+PICKS = """<title>Picks</title>
+<div><button class="card">3$</button><button class="card on">5$</button><button class="card">10$</button></div>
+<div><button class="card on">Stretch</button><button class="card">Strength</button></div>
+<div><button class="card">15</button><button class="card">30</button><button class="card">45</button></div>
+<div><button aria-pressed="false">Day</button><button aria-pressed="true">Night</button></div>
+<div><button class="a">One</button><button class="b">Two</button><button class="c">Three</button></div>
+<div><button class="p">L1</button><button class="p">L2</button><button class="q">M1</button><button class="q">M2</button>
+<button class="r">N1</button></div>
+<select><option>Grey</option><option selected>Red</option></select><select><option>First</option><option>Second</option></select>
+<label><input type="radio" name="p" value="c" checked> Card</label><label><input type="radio" name="p" value="d"> Cash</label>
+<label><input type="checkbox" name="n" checked> News</label>"""
+
+
+def test_whether_a_control_was_picked_is_read_with_the_page(site):
+    browser, _url = site
+    page = browser.new_page()
+    page.set_content(PICKS)
+    page.click("text=15")                   # a press after the load: the marks of the first reading are what counts
+    candidates = discover_candidates(page, "", [])[0]
+    page.close()
+    got = {c.label: c.preselected for c in candidates}
+    assert [got[x] for x in ("3$", "5$", "10$")] == [False, True, False]
+    assert got["Stretch"] is None and got["Strength"] is None                # two: which one is apart cannot be told
+    assert [got[x] for x in ("15", "30", "45")] == [None, None, None]        # nothing marked
+    assert got["Day"] is False and got["Night"] is True
+    assert got["N1"] is None and got["L1"] is None              # more than two kinds: the single one is not "picked"
+    assert [got[x] for x in ("One", "Two", "Three")] == [None, None, None]
+    assert (got["Grey"], got["Red"], got["First"], got["Second"]) == (False, True, True, False)
+    assert (got["Card"], got["Cash"], got["News"]) == (True, False, True)
+    assert all("preselected" not in c.selector for c in candidates)
+
+
+def test_the_replay_of_paths_records_each_step(site, tmp_path):
+    from flowscout import paths
+    browser, url = site
+    config = {"project": "it", "start_url": url, "allow_mutating": True, "allowed_domains": ["127.0.0.1"],
+              "limits": {"max_depth": 2, "max_breadth_per_state": 12, "max_states": 12, "max_flows": 40},
+              "semantic_dedup": {"enabled": False}}
+
+    def both():
+        from playwright.sync_api import sync_playwright
+        run = crawler.crawl(config)
+        steps = {t.action_label: t for f in run.flows for t in f.transitions}       # one page: any order replays
+        path = [next(t for label, t in steps.items() if name in label) for name in ("Add to basket", "Empty basket")]
+        with sync_playwright() as pw:
+            chromium = pw.chromium.launch()
+            run.noise_keys.add("cookie:items")                  # what the run knows as noise is dropped on a replay too
+            seen = paths.real_runner(run, chromium)(path, {})
+            known, run.noise_keys = run.noise_keys, run.noise_keys | {"local:basket", "session:draft-{id}"}
+            real, looks = effects.noisy_keys, []
+            effects.noisy_keys = lambda *a: looks.append(a) or real(*a)
+            try:                                    # nothing is left to tell apart: the replay loads no page for it
+                paths.real_runner(run, chromium)(path, {})
+            finally:
+                effects.noisy_keys, run.noise_keys = real, known
+            assert looks == []
+            chromium.close()
+        return run, seen
+
+    with ThreadPoolExecutor(1) as apart:
+        run, seen = apart.submit(both).result()
+    assert seen["error"] == ""
+    assert run.noise_keys >= {"local:seen-at"}
+    first, second = seen["steps"]
+    assert first["storage"] == ["local:basket", "session:draft-{id}"]
+    assert second["storage"] == ["local:basket"] and second["download"] == {}

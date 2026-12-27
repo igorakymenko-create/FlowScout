@@ -41,7 +41,7 @@ from . import locales as locales_module
 from . import urlscrub
 from . import timing
 from .trace_propagation import TraceInjector, new_run_id, step_key
-from .effects import StepEffects, key_name, noisy_keys
+from .effects import StepEffects, evidence
 from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
                       _wait_for_render, step_meta)
 from .combinatorics import generate_pairwise_combinations
@@ -816,7 +816,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 if watch_step is not None:
                     watch_step("before", page, i, t)
                 step_began = time.monotonic()
-                effects = StepEffects(choice=bool(t.is_choice)) if is_final else None
+                effects = StepEffects(choice=bool(t.is_choice)) if is_final or watch_step is not None else None
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
                                              api_recorder=recorder, trace_injector=injector,
@@ -831,7 +831,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                         _report_propagation_issues(run, injector)
                 timing.step(run, t, el_meta, step_began, outcome.click_ms)
                 if watch_step is not None:
-                    watch_step("after", page, i, t, outcome)
+                    watch_step("after", page, i, t, outcome._replace(left=effects))
                 if step_log is not None:
                     seen = StepObservation(
                         label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
@@ -910,10 +910,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         storage = download = selection = None
         looked_apart = False
         if last_effects is not None and last_effects.storage is not None:
-            storage = last_effects.storage
-            if storage:                  # a key every load rewrites is no evidence of the step
-                noise, looked_apart = noisy_keys(browser, context, page, config, run)
-                storage = sorted({key_name(k) for k in storage if k not in noise})
+            storage, looked_apart = evidence(browser, context, page, config, run, last_effects.storage)
             download, selection = last_effects.download or {}, last_effects.selection
         ended_well = True
         return PathResult(

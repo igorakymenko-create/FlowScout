@@ -529,6 +529,7 @@ _DISCOVER_JS = r"""
         ].find(([, v]) => v) || ['text', ''];
         return {
             ...regionFlags(n),
+            preselected: pickedOnRead(n),
             tag: n.tagName.toLowerCase(),
             dataTest: n.getAttribute('data-test') || n.getAttribute('data-testid') || '',
             id: n.id || '',
@@ -585,6 +586,18 @@ _DISCOVER_JS = r"""
     // This pass only GATHERS the pool and stashes live references for the
     // CDP follow-up (see actions.py's _verify_pool) -- nothing here decides
     // what's real.
+    // Whether the page shows this control as already picked: what ARIA says of its group, else the one member of
+    // three or more that is marked apart from all the others. null: it cannot be told.
+    function pickedOnRead(el) {
+        const group = el.parentElement ? [...el.parentElement.children].filter(x => x.tagName === el.tagName) : [el];
+        const on = x => ['aria-checked', 'aria-pressed', 'aria-selected'].some(a => x.getAttribute(a) === 'true');
+        if (group.some(on)) return on(el);
+        const marks = group.map(x => x.getAttribute('class') || '');
+        const kinds = [...new Set(marks)];
+        if (kinds.length !== 2) return null;
+        const alone = kinds.filter(k => marks.filter(m => m === k).length === 1);
+        return alone.length === 1 ? (el.getAttribute('class') || '') === alone[0] : null;
+    }
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const SKIP_TAGS = new Set(['SCRIPT','STYLE','HEAD','META','LINK','TITLE','NOSCRIPT']);
     const poolEls = [];
@@ -636,6 +649,7 @@ _DISCOVER_JS = r"""
             || DISABLED_RE.test(cls) || style.pointerEvents === 'none';
         return {
             ...regionFlags(el),
+            preselected: pickedOnRead(el),
             role: replayRole(el),
             textIndex: textIndex(el, fullFirstBlockText(el.innerText || '') || firstBlockText(el.innerText || '')),
             tag: el.tagName.toLowerCase(),
@@ -725,6 +739,7 @@ _DISCOVER_JS = r"""
                 inForm: !!closestFormLike(s), formKind: formKindOf(s), formTarget: formTargetOf(s),
                 occluded: false, occludedBy: '',
                 ...regionFlags(s),
+                preselected: opt.defaultSelected || (opt.index === 0 && ![...s.options].some(o => o.defaultSelected)),
                 className: (s.className || '').toString().slice(0, 120),
                 ariaLabel: s.getAttribute('aria-label') || '',
                 ariaHasPopup: '', ariaExpandedSet: false,
@@ -816,6 +831,7 @@ _DISCOVER_JS = r"""
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
+            preselected: el.defaultChecked,
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -846,6 +862,7 @@ _DISCOVER_JS = r"""
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
+            preselected: el.defaultChecked,
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -903,6 +920,7 @@ _DISCOVER_JS = r"""
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
+            preselected: checked,
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -949,6 +967,7 @@ _DISCOVER_JS = r"""
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
+            preselected: selected,
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -1784,6 +1803,7 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     places: dict = {}                 # signature -> every place an element of that signature was found at
     for el, via, is_choice in formal + promoted:
         place = el.pop("place", None)             # out of the element's description: it goes into its selector
+        picked = el.pop("preselected", None)      # as the page was read; data only
         seen.asked = None
         cand, occ = _build_candidate(el, via, current_domain, allowed_domains, exclude_patterns, seen,
                                       is_choice=is_choice, excursion_domains=excursion_domains)
@@ -1793,6 +1813,8 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                 at.append(place)
             if cand is not None:
                 cand.places = at
+        if cand is not None:
+            cand.preselected = picked
         if regions is not None and (cand is not None or occ is not None):
             regions.note_control(el)
         # A control that is listed but not clicked has its place too: "the one in that block" must be tellable.
@@ -2580,6 +2602,7 @@ class ActionOutcome(NamedTuple):
     focused_first: bool = False     # it was out of reach of scrolling and got focus before the click
     click_ms: int | None = None     # click (or selection, or direct navigation) until the page stopped changing
     place: dict | None = None           # where the pressed element sits (_PLACE_FN_JS); None: not read
+    left: object = None                 # a watched replay only: what the step left behind (effects.StepEffects)
 
 
 def _noop():

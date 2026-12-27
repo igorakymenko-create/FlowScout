@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from . import blast as blast_mod
 from . import urlscrub
 from .actions import SEEN_FN_JS
+from .effects import key_name
 from .models import Flow, Risk, RunResult, Transition
 from .rerun import _credentials, is_handoff_flow
 from .network_guard import SAFE_METHODS
@@ -517,6 +518,8 @@ def real_runner(run: RunResult, browser):
     def runner(path: list[Transition], credentials: dict) -> dict:
         config = {**run.config, "record_api_calls": False, "otel_propagation": False}
         scratch = RunResult(project=run.project, start_url=run.start_url, config=config)
+        # what the crawl learnt about keys a plain load changes holds for its replays too
+        scratch.noise_keys, scratch.noisy_keys = set(run.noise_keys), run.noisy_keys
         steps: list[dict] = []
         sent: list[str] = []
 
@@ -547,6 +550,10 @@ def real_runner(run: RunResult, browser):
             else:
                 read = _settled(page, config.get("data_regions"))
                 page.remove_listener("request", note_sent)
+                left = outcome.left
+                if left is not None and left.storage is not None:      # the names only; no extra load in a replay
+                    steps[i].update(storage=sorted({key_name(k) for k in left.storage} - run.noise_keys),
+                                    download=left.download or {})
                 steps[i].update(after=read["lines"], aside_after=read["aside"], items_after=read["items"], listed_after=read["listed"],
                                 sent=list(sent), url_after=_pattern(page.url),
                                 dialog=outcome.dialog_message or "", new_page=outcome.opened_new_page or "")
