@@ -12784,3 +12784,8 @@ One `--state-readonly` run per project from a clean worktree; predictions writte
   `product-catalog` spun at 700% and 235% CPU with 20 MB limits and `/api/products` answered 504. Probably they
   started while the collector had nowhere to send (tempo and jaeger were down): not proven. Both were restarted and
   the run made again; the first is kept in the review folder.
+
+**Where the code differs from the AI rules** (found while reviewing, nothing changed): a config with embeddings on
+(amfit) refuses to start without a key; and the embeddings model reaches the baseline, because a flow it marks as a
+duplicate is not recorded: on the 6c6afc9 amfit run it merged 5 flows, and for one of them ("Blog" then "At Home") no
+other flow keeps that identity. `scenarios --show-request` also still speaks of a second request that is not made.
