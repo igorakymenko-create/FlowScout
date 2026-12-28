@@ -12725,3 +12725,12 @@ with no credentials. Each got a declared guest or credentials; the rule was not 
 on the way: `links` built the first persona itself, and a test helper's `credentials or {}` turned an empty guest
 into nobody. The first commit of the rule was refused by a red test (`test_links`, the run's own sign-in step:\nlog `../guest-commit-red-links.log`): my edit of `links.py` removed a variable still read two lines below, and I had\nrun only two other tests after it. `configs/amfit.json` (not in git) now says `"guest": true`. Not yet measured against any baseline:
 predictions and a dry run of the rebase come next, and no rebase without Igor's confirmation.
+
+## Recorded, not built (2026-12-28)
+
+- **Completeness check.** Find `robots.txt` and `sitemap.xml` by itself; list "in the sitemap, not reached", primary
+  locale only, filtered before the `max_seed_urls` cap; such addresses are not entry points by default. Sections named
+  in `robots.txt` are a hint and are never opened because of it. Optionally an OpenAPI file from the user: operations
+  never seen called are functions not reached.
+- **A time choice for users** (quick / normal / overnight) instead of depth and breadth. The crawler spends it on new
+  sections first and says what it did not reach. Exact limits stay in the advanced settings.
