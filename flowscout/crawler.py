@@ -45,7 +45,7 @@ from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_fr
                       _wait_for_render, step_meta)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
-from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for
+from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for, key_of as _blocked_key
 from .models import (
     MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, SHORTER_ROUTE_NOTE, Checkpoint, ElementCandidate, Flow, FlowStatus,
     Risk, RunResult, StateNode, Transition,
@@ -246,6 +246,10 @@ def _anchor_changed_nothing(t: Transition, result: "PathResult", page_url: str) 
             and not result.dialog_message and not result.opened_new_page and not result.captcha_detected)
 
 
+COVERED = "obstructed by another element"
+COVER_WAIT_S = 5
+
+
 def _discover_state(page, allowed_domains, run: RunResult
                      ) -> tuple[str, str, str, str, list[ElementCandidate], list[dict], list[dict], list[str], list[str], str]:
     raw_url = page.url
@@ -270,6 +274,15 @@ def _discover_state(page, allowed_domains, run: RunResult
     if watch is not None:
         watch.begin()
     fields: list = []
+
+    def read():
+        if watch is not None:
+            watch.begin()
+        fields.clear()
+        return discover_candidates(page, domain, allowed_domains, exclude_patterns, excursion_domains,
+                                   block_forms=block_forms, form_allowed=form_allowed, regions=watch,
+                                   locales=run.locale_watch, fields=fields)
+
     candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
         page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
         regions=watch, locales=run.locale_watch, fields=fields)
@@ -299,12 +312,25 @@ def _discover_state(page, allowed_domains, run: RunResult
         # existed, and only a genuinely blank-so-far page pays this
         # cost, once.
         _wait_for_render(page)
-        if watch is not None:
-            watch.begin()
-        fields.clear()
-        candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
-            page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
-            regions=watch, locales=run.locale_watch, fields=fields)
+        candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = read()
+    # A control under another element (a loading overlay, a toast) may be free a moment later: wait, read once more.
+    # A cover that stays (an open menu, a fixed banner) is remembered for its page and not waited for again.
+    covers = lambda entries: {o["reason"] for o in entries if o["reason"].startswith(COVERED)}
+    waiting = {r for r in covers(occluded) if (url_pattern, r) not in run.cover_stays}
+    if waiting:
+        began, awaited = time.monotonic(), set(waiting)
+        while waiting and time.monotonic() - began < COVER_WAIT_S:
+            page.wait_for_timeout(500)
+            candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = read()
+            waiting &= covers(occluded)
+        run.cover_stays.update((url_pattern, r) for r in waiting)
+        if run.timing_on:
+            spent = int((time.monotonic() - began) * 1000 / len(awaited))
+            for reason in awaited:
+                row = run.timing.setdefault("covers", {}).setdefault(reason, {"waits": 0, "stayed": 0, "ms": 0})
+                row["waits"] += 1
+                row["stayed"] += int(reason in waiting)
+                row["ms"] += spent
     # validation_signals folded into the fingerprint itself (not just
     # reported afterward, like dialog_message/response_status are) --
     # see actions.py's discover_candidates docstring and Transition.
@@ -565,6 +591,36 @@ def _note_load(run: RunResult, loaded: dict) -> None:
         run.settle["loads_unsettled"] = run.settle.get("loads_unsettled", 0) + 1
 
 
+BACKGROUND_WAIT_MS = 3000       # after the load's own wait: a background request can start late
+
+
+def _load_without_a_press(browser, context, guard_run, url: str, config: dict, run: RunResult, blocked: list) -> None:
+    """The first time a request is blocked after a press: load the page the press led to by its address, in the same
+    session, press nothing, and see whether the page sends the request anyway. One load per distinct request."""
+    new = [k for k in map(_blocked_key, blocked)
+           if k not in guard_run.judged and k not in guard_run.background and guard_run.nameable(k)]
+    if not new:
+        return
+    guard_run.judged.update(new)
+    other = None
+    try:
+        other = guarded_context(browser, config, guard_run, context.storage_state())
+        guard = guard_of(other)
+        guard.step = "(load without a press)"
+        page = other.new_page()
+        load_and_wait(page, url, config, run=run)
+        page.wait_for_timeout(BACKGROUND_WAIT_MS)
+        guard_run.seen_without_a_press(guard.take_blocked())
+    except Exception:
+        pass                                   # not seen: the request stays the click's effect
+    finally:
+        if other is not None:
+            try:
+                other.close()
+            except Exception:
+                pass
+
+
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict,
               step_log: "list[StepObservation] | None" = None,
               open_page: "_OpenPage | None" = None, watch_step=None,
@@ -815,7 +871,10 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                                           telemetry_paths=config.get("telemetry_paths"))
                             if otel_propagation and observe else None)
                 if guard is not None:
-                    guard.step, _ = t.action_label, guard.take_blocked()     # what an earlier step blocked is not this one's
+                    earlier = guard.take_blocked()                           # not this step's
+                    if i == 0:
+                        guard.run.seen_without_a_press(earlier)              # sent by the page load: nothing was pressed
+                    guard.step = t.action_label
                 if watch_step is not None:
                     watch_step("before", page, i, t)
                 looking = wizard.Watch(page, el_meta) if is_final else None
@@ -824,7 +883,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
                                              api_recorder=recorder, trace_injector=injector,
                                              stable_quiet_ms=stable_quiet_ms, settle=run.settle if stable_quiet_ms else None,
-                                             watch=SubmitWatch(config) if observe else None, waits=Waits(config, run))
+                                             watch=SubmitWatch(config, guard.run.is_background) if observe else None,
+                                             waits=Waits(config, run))
                 except Exception:
                     timing.step(run, t, el_meta, step_began, None, failed=True)
                     raise
@@ -910,6 +970,12 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             ))
             return None
         fp = _wizard_fp(run, path, fp, block_now)
+        if last_blocked:
+            _load_without_a_press(browser, context, guard.run, raw_url, config, run, last_blocked)
+            last_blocked = [e for e in last_blocked if _blocked_key(e) not in guard.run.background]
+            if last_outcome is not None and last_outcome.effect is not None:
+                effect = last_outcome.effect
+                effect.blocked = [b for b in effect.blocked if b.get("key") not in guard.run.background]
         verdict, verdict_detail = "", ""
         if last_outcome is not None:
             verdict, verdict_detail = _judge(last_outcome, validation_signals, fp, path[-1])
@@ -1548,6 +1614,20 @@ def _note_stopped_wizard(run: RunResult, fp: str, label: str, steps: int) -> Non
         ))
 
 
+def _page_of(url_pattern: str) -> str:
+    """The page an address is, without what its query says."""
+    return url_pattern.split("?")[0]
+
+
+STEP_FAILURES = 3        # replays that failed on one control, or failed presses among look-alike controls of a page
+
+
+def _alike(fp: str, el_meta: dict) -> "tuple | None":
+    """Controls of one page that look the same (tag, type, class): the rows' checkboxes, the items of one list."""
+    name = el_meta.get("className") or ""
+    return (fp, el_meta.get("tag"), el_meta.get("type"), name) if name else None
+
+
 def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, persona_name: str,
              stack: list[_Frame], next_flow_id: list[int],
              max_depth: int, max_breadth: int, max_states: int, max_flows: int,
@@ -1816,9 +1896,52 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                                action_norm_signature=chosen.norm_signature, risk=chosen.risk,
                                risk_reason=chosen.risk_reason, replay_meta=chosen.selector, outcome="revisit",
                                place=_only_place(chosen), is_choice=True, before_forward=True)]
+        def not_pressed(why: str) -> None:
+            entry = {"state_fp": frame.fp, "label": trial.action_label, "reason": why, "risk": candidate.risk.value}
+            if entry not in run.skipped_candidates:
+                run.skipped_candidates.append(entry)
+
+        def broken(steps):
+            return next((s for s in steps
+                         if run.step_failures.get((s.from_fp, s.action_norm_signature), 0) >= STEP_FAILURES), None)
+
+        alike = _alike(frame.fp, el_meta)
+        if alike and run.alike_failures.get(alike, 0) >= STEP_FAILURES:
+            not_pressed(f"{STEP_FAILURES} controls like this one failed on this page")
+            continue
+        if el_meta.get("opensForm") and any(s.form_fields and s.from_fp in run.states
+                                            and _page_of(run.states[s.from_fp].url_pattern) == _page_of(node.url_pattern)
+                                            for s in frame.path):
+            not_pressed("mutating action withheld (allow_mutating=false): a field of its form was filled on the way")
+            continue
+        arrive_at, way = None, frame.path
+        if broken(frame.path):
+            # another recorded way to this page, if one arrives at the same state
+            others = [r for r in _shorter_routes(run, persona_name, frame.fp, max_depth + 1, limit=10) if not broken(r)]
+            if not others:
+                not_pressed(f"the way to this page failed {STEP_FAILURES} times at {broken(frame.path).action_label}")
+                continue
+            arrive_at, way = frame.fp, others[0]
         gaps: list = []
-        result = _run_path(browser, config, frame.path + lead + [trial], run, credentials, open_page=open_page,
-                           no_credentials=gaps)
+        failed_before = len(run.failed_steps)
+        result = _run_path(browser, config, way + lead + [trial], run, credentials, open_page=open_page,
+                           no_credentials=gaps, arrive_at=arrive_at)
+        if isinstance(result, _Elsewhere):
+            not_pressed("another way to this page arrived at a different page state")
+            continue
+        if arrive_at is not None:
+            frame.path = way
+        if result is None and len(run.failed_steps) > failed_before:
+            failed = run.failed_steps[-1]
+            full = way + lead + [trial]
+            if len(failed["path"]) < len(full):               # an earlier step: this control was never pressed
+                step = full[len(failed["path"]) - 1]
+                key = (step.from_fp, step.action_norm_signature)
+                run.step_failures[key] = run.step_failures.get(key, 0) + 1
+                not_pressed(f"the way to this page failed at {failed['label']}")
+                continue
+            if alike:
+                run.alike_failures[alike] = run.alike_failures.get(alike, 0) + 1
         if gaps:
             frame.any_no_credentials = True
             entry = {"state_fp": frame.fp, "label": trial.action_label, "reason": personas_module.NO_CREDENTIALS,

@@ -459,6 +459,10 @@ class RunResult:
     choice_proofs: dict = field(default_factory=dict, repr=False, compare=False)
     # fingerprint of a wizard step that needed its block's text -> the plain one (wizard.py). Runtime only.
     wizard_plain: dict = field(default_factory=dict, repr=False, compare=False)
+    # Runtime only: covers that stayed on a page, and what kept failing (crawler._walk_stack).
+    cover_stays: set = field(default_factory=set, repr=False, compare=False)
+    step_failures: dict = field(default_factory=dict, repr=False, compare=False)
+    alike_failures: dict = field(default_factory=dict, repr=False, compare=False)
     # What each selector of `data_regions` / `no_click_regions` did (regions.Regions.summary()): {} = none named.
     regions: dict = field(default_factory=dict)
     region_watch: object = field(default=None, repr=False, compare=False)       # runtime only
@@ -482,6 +486,8 @@ class RunResult:
     def masked(self, doc):
         """`doc` as it may be written."""
         doc = urlscrub.scrub_doc(doc)            # query values never reach a file (urlscrub.py)
+        if self.masker is not None:
+            self.masker.names.update(c.label for s in self.states.values() for c in s.candidates)
         return self.masker.mask(doc) if self.masker is not None else doc
 
     def attach_fields(self, limit: int = 50) -> None:

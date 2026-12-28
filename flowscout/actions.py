@@ -22,7 +22,7 @@ from .models import ElementCandidate, Risk
 from .network_guard import guard_of
 from .personas import NoCredentials
 from .step_effect import Effect, SubmitWatch
-from .risk import classify
+from .risk import _MUTATING_KEYWORDS, classify
 from .trace_propagation import HopWatcher
 
 # ONE source for "which container is this element's form", used by element discovery (the `inForm` flag)
@@ -518,6 +518,11 @@ _DISCOVER_JS = r"""
         // Behind a full-page overlay nothing is reachable at any position
         // -- see findBlockingOverlay's own comment.
         const occluded = behindOverlay || !!(cover && cover.covered);
+        // One of several links (or tabs) side by side: a menu or a tab bar.
+        let box = n.parentElement;
+        if (box && box.tagName === 'LI') box = box.parentElement;
+        const linkGroup = (n.tagName === 'A' || n.getAttribute('role') === 'tab') && !!box
+            && box.querySelectorAll(':scope > a, :scope > li > a, :scope > [role=tab]').length >= 2;
         // Extra signals for classifying *what kind* of menu a toggle opens
         // (hamburger / sidebar / dropdown / ...), since a lot of UI
         // libraries encode that in the id/class rather than ARIA. Where a
@@ -564,6 +569,7 @@ _DISCOVER_JS = r"""
             type: (n.getAttribute('type') || '').toLowerCase(),
             ...submitFlag(n),
             inForm: !!closestFormLike(n), formKind: formKindOf(n), formTarget: formTargetOf(n),
+            ...(linkGroup ? {linkGroup: true} : {}),
             occluded: occluded,
             behindOverlay: behindOverlay,
             occludedBy: occluded
@@ -1630,6 +1636,28 @@ def structural_form_risk(el: dict, allowed=None) -> str:
     return f"a button of a form that may send data (it does not say method=get), not named by the allow-list{named}"
 
 
+# The languages of the keyword rules (risk.py): English.
+_OPENS_A_FORM = re.compile(r"\b(add|new|create)\b", re.I)
+_NEVER_AN_OPENER = re.compile(r"\b(delete|pay|send|confirm|remove)", re.I)
+
+
+def opens_a_form(el: dict) -> bool:
+    """A button of a page-built form that is not its submit and whose name says it opens a form ("Add", "+ New")."""
+    tag, type_ = el.get("tag"), (el.get("type") or "").lower()
+    if el.get("formKind") != "loose" or not (tag == "button" or el.get("role") == "button") or type_ == "submit":
+        return False
+    name = " ".join(filter(None, [el.get("text"), el.get("ariaLabel")])).strip()
+    return bool(_OPENS_A_FORM.search(name) or name == "+") and not _NEVER_AN_OPENER.search(name)
+
+
+def only_navigates(el: dict) -> bool:
+    """A tab, or a link among sibling links and outside any form, named with "submit" and no other word that acts:
+    the word names the page it opens ("Submit Claim")."""
+    text = " ".join(filter(None, [el.get("text"), el.get("ariaLabel")])).lower()
+    return (bool(el.get("linkGroup")) and not el.get("inForm") and "submit" in text
+            and not any(kw in text for kw in _MUTATING_KEYWORDS if kw != "submit"))
+
+
 # The stable wait watches the URL, the title and the number of controls: an alert animating in changes none of them,
 # and measured half way it has no size yet. Only the finite animations of alerts that hold a text are waited for.
 _ALERTS_APPEARED_JS = r"""
@@ -1888,9 +1916,14 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                                  **({} if el.get("dataRegion") else {"counted": cand})})
                 continue
         if cand is not None:
+            if block_forms and cand.risk == Risk.MUTATING and only_navigates(el) \
+                    and cand.risk_reason == "matches mutating keyword 'submit'":
+                cand.risk, cand.risk_reason = Risk.SAFE, ""
             if block_forms and cand.risk == Risk.SAFE:
                 why = structural_form_risk(el, form_allowed)
-                if why:
+                if why and opens_a_form(el):                 # pressed, and nothing is filled; the guard stays on
+                    cand.selector = json.dumps({**el, "opensForm": True})
+                elif why:
                     cand.risk, cand.risk_reason = Risk.MUTATING, f"{why} (structure, allow_mutating is false)"
             candidates.append(cand)
         elif occ is not None:
@@ -2436,7 +2469,7 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
     the persona is a declared guest; `made_up` then collects the names of the fields a guest's made-up values went in.
     A plain link inside such a form sends nothing: None.
     """
-    if not el_meta.get("inForm") or el_meta.get("type") in (
+    if not el_meta.get("inForm") or el_meta.get("opensForm") or el_meta.get("type") in (
             "select-option", "radio-choice", "checkbox-toggle",
             "role-radio-choice", "role-checkbox-toggle", "role-tab-choice"):
         return None

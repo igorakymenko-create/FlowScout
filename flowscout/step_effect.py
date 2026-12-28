@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from .api_calls import normalize_api_path
-from .network_guard import SAFE_METHODS
+from .network_guard import SAFE_METHODS, operation_of
 from .risk import domain_allowed
 from .telemetry_paths import is_telemetry_export
 
@@ -84,7 +84,8 @@ class SubmitWatch:
     """Listens to one page around one click. `start` before the click, `pending` in the wait after it,
     `finish` once the wait is over, `stop` always."""
 
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, background=None):
+        self.background = background                         # (method, url, operation) -> sent without a press too
         self.allowed = list(config.get("allowed_domains") or [])
         self.telemetry = config.get("telemetry_paths")
         self.effect = Effect()
@@ -128,9 +129,12 @@ class SubmitWatch:
             entry = self._open.pop(request, None)
             if _BLOCKED_BY_GUARD in str(request.failure or ""):
                 if method not in SAFE_METHODS and request.resource_type in _SENT_TYPES \
-                        and not is_telemetry_export(method, url, self.telemetry):
-                    self.effect.blocked.append({"method": method, "path": normalize_api_path(url),
-                                                "own": self._own(method, url)})
+                        and not is_telemetry_export(method, url, self.telemetry) \
+                        and not (self.background and self.background(method, url, operation_of(request))):
+                    path = normalize_api_path(url)
+                    self.effect.blocked.append({"method": method, "path": path, "own": self._own(method, url),
+                                                "key": (method, urlsplit(url).netloc.lower(), path,
+                                                        operation_of(request))})
                 if entry is not None:
                     self.effect.sent.remove(entry)          # it was not sent
             elif entry is not None:

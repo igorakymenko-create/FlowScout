@@ -12734,3 +12734,31 @@ predictions and a dry run of the rebase come next, and no rebase without Igor's 
   never seen called are functions not reached.
 - **A time choice for users** (quick / normal / overnight) instead of depth and breadth. The crawler spends it on new
   sections first and says what it did not reach. Exact limits stay in the advanced settings.
+
+## What the OrangeHRM run showed: five crawler fixes (2026-12-28, branch crawl-rules)
+
+Designed, reviewed and built. None is measured against a baseline yet.
+
+- **A request the page sends with nothing pressed** is still blocked but is no click's effect: seen at a page load, or
+  on one load of the destination without a press. An address many actions share (GraphQL, RPC, `graphql_paths`) needs
+  the operation name to match; a shared address with no name is never called background.
+- **A control under a cover** is read again for up to 5 s; a cover that stays is remembered for its page. Timings:
+  `timing.covers`.
+- **A quoted control name in the crawl's own sentences** is no longer masked because a short user name equals it.
+- **A button that opens a form** ("Add", "New", "Create", "+", English as the keyword rules) is pressed with
+  `allow_mutating` false, with nothing filled, the guard still on; "remove" is never an opener. A tab or a link among
+  sibling links named "Submit ..." is followed.
+- **A replay that fails before the control** is no flow: it is listed against the step that failed; after three
+  failures that step is not replayed, another recorded way is taken if one reaches the same state; after three failed
+  look-alike controls of a page the rest are listed.
+
+Own mistakes, both found by tests added for the mutations, after the first 31 tests had passed at once: the filter
+applied after a click compared method and path only, so a background operation on a GraphQL address also removed the
+click's own different operation; and "+ Add" was still pressed after a field of its page had been filled, because
+the address pattern keeps the query. Both fixed. A mutation run was also first started with a 10 minute limit, stopped
+before any mutation was left in a file and started again without one.
+
+**Returning to a fork by its address** (throwaway measurement on OrangeHRM, main code, 31 of 111 states that are
+forks, one sign-in, nothing pressed after it): none of the 31 showed the recorded page state. Most differ by one
+control added and one gone, some by 12 to 44. The address loads in 4.0 s against 26.1 s for the route, and with no
+match the estimated saving is none (-124 s of 6848). Why they differ is not analysed.
