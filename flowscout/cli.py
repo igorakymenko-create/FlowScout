@@ -10,6 +10,7 @@ from pathlib import Path
 from . import locales as locales_module
 from . import urlscrub
 from . import blast, build_info, codegen, embeddings, heat, project_state, redaction, rerun, state_rebase
+from . import links as links_module
 from . import paths as paths_module
 from .run_loading import load_run
 from .unreached import never_pressed
@@ -752,6 +753,33 @@ def cmd_paths(args) -> None:
     print(f"[flowscout] wrote {written}", file=sys.stderr)
 
 
+def cmd_links(args) -> None:
+    """Ask for each recorded link of the site by GET and write `links.json` into the run. Clicks nothing."""
+    try:
+        run = load_run(args.run, config_path=args.config, require="links")
+    except redaction.MissingValues as exc:
+        print(f"[flowscout] {exc}", file=sys.stderr)
+        sys.exit(2)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"[flowscout] links: cannot read {args.run}/flows.json: {exc!r}", file=sys.stderr)
+        sys.exit(2)
+    if args.rate <= 0 or args.max < 1:
+        print("[flowscout] links: --rate must be above 0 and --max at least 1", file=sys.stderr)
+        sys.exit(2)
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            doc = links_module.check(run, browser, per_second=args.rate, at_most=args.max)
+        finally:
+            browser.close()
+    written = links_module.write(run, args.run, doc)
+    for line in links_module.summary_lines(doc):
+        print(f"[flowscout] links: {line}", file=sys.stderr)
+    print(f"[flowscout] wrote {written}", file=sys.stderr)
+
+
 def cmd_serve(args) -> None:
     import uvicorn
     print(f"[flowscout] operator UI at http://{args.host}:{args.port}", file=sys.stderr)
@@ -1009,6 +1037,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_paths.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
     p_paths.add_argument("--config", default="", help="the run's config, when flows.json does not say where it is")
     p_paths.set_defaults(func=cmd_paths)
+
+    p_links = sub.add_parser("links", help="check a run's recorded links of the site by GET (broken, or 404 only when opened directly)")
+    p_links.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
+    p_links.add_argument("--config", default="", help="the run's config, when flows.json does not say where it is")
+    p_links.add_argument("--rate", type=float, default=links_module.PER_SECOND, help="requests per second (default %(default)s)")
+    p_links.add_argument("--max", type=int, default=links_module.AT_MOST, help="most links to ask for (default %(default)s)")
+    p_links.set_defaults(func=cmd_links)
 
     p_serve = sub.add_parser("serve", help="start the local operator UI")
     p_serve.add_argument("--host", default="127.0.0.1")

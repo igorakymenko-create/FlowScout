@@ -110,7 +110,9 @@ def _git(path, *args):
                           capture_output=True, text=True, check=True)
 
 
-def test_a_copy_without_git_records_the_hash_and_an_unknown_commit(tmp_path):
+def test_a_copy_without_git_records_the_hash_and_an_unknown_commit(tmp_path, monkeypatch):
+    for name in [n for n in os.environ if n.startswith("GIT_")]:     # a hook run from a linked worktree sets GIT_DIR
+        monkeypatch.delenv(name)
     pkg = make_package(tmp_path / "copy" / "flowscout", BASE)
     assert build_info.git_commit(tmp_path / "copy") == {"commit": "", "dirty": None}
     assert len(build_info.hash_code(pkg)) == 64

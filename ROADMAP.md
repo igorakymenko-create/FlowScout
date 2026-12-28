@@ -12508,3 +12508,30 @@ then `jaeger`; the two services were restarted and were healthy.
 One new test failed on first run (a second `sync_playwright` inside the module fixture's loop); it now uses the module's
 browser. A mutation run made while it failed said "all caught" and meant nothing; it was repeated on the green file.
 
+## Link check: `flowscout links` (2026-12-26, build step 6, branch link-check)
+
+A stage of its own over a finished run (`flowscout/links.py`): GET only, 2 requests per second, at most 200, stops on
+429. Asks only for same-site links that the crawl was free to follow; skips sign-out and delete addresses and query
+values the run did not record. "Broken" is apart from "works by click, fails when opened directly". Not in report.html
+yet. It is part of the crawler-side hash (not a view module), so the merge needs a verification round.
+
+Measured on the runs of 39b054b, some five hours after them:
+- the-internet: 152 asked, 106 open, 43 broken (3 menu pages of `disappearing_elements`, `/status_codes/404` and
+  `/500`, 38 others under `/download/`, a public upload folder whose content had changed since the crawl), 3 refused
+  with 401 (basic and digest auth pages), 11 not asked; 89 s.
+- amfit: 26 asked, 26 open, 3 not asked (terms and privacy by the config, "Log in to buy" by the word "buy"); 23 s.
+  Not signed in: this config has no credentials.
+- saucedemo: signed in by the run's step, no same-site link with an address: 0 asked.
+
+Runs written by the branch scenario-table cannot be read by this branch or by `main` (the new field `preselected`):
+an older FlowScout cannot read a newer run. Not a matter of this step.
+
+- The first commit of the branch carries the same test fix as keyword-rules (`GIT_DIR` set by a hook in a worktree).
+- Tests on a local site; mutations: 21 of the new branches, all caught. One earlier mutation round was void: the test
+  file was red by my own mistake (a status name that does not exist), so every mutant "failed".
+
+Reviewer: group broken links by folder, so one folder of visitors' uploads does not bury the rest. Five or more links of
+one folder with the same verdict are one printed line; `links.json` keeps all. On the-internet's saved result:
+"/download/*: 38 links", and the five others by name: `/about/`, `/contact-us/`, `/portfolio/` (all on
+`disappearing_elements`), `/status_codes/404`, `/status_codes/500`. The line goes into report.html after
+scenario-table is merged.
