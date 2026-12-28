@@ -1,0 +1,44 @@
+<!doctype html><meta charset="utf-8"><title>Plan wizard</title>
+<!-- A wizard of four steps on one URL, for build step 5. ?answers=buttons|cards|radios picks how steps 1 and 2 ask their
+     yes/no question; both steps are built alike. ?start=N opens step N. Step 3 has a required radio and a required terms checkbox. Step 4 is
+     optional and has an option only a premium user may pick. -->
+<style>.card{display:inline-block;padding:12px;border:1px solid #999;cursor:pointer}.on{border-color:green;color:green}
+.locked{opacity:.5;cursor:not-allowed}</style>
+<main id="w"></main>
+<script>
+const kind = new URLSearchParams(location.search).get('answers') || 'buttons';
+const ask = (n, question) => {
+  const answers = kind === 'radios'
+    ? `<label><input type="radio" name="q" value="yes">Yes</label><label><input type="radio" name="q" value="no">No</label>`
+    : kind === 'cards' ? `<div class="card">Yes</div><div class="card">No</div>` : `<button>Yes</button><button>No</button>`;
+  return `<h2>Step ${n} of 4</h2><p>${question}</p><div id="answers">${answers}</div><button id="next">Next</button>`;
+};
+const steps = [
+  () => ask(1, 'Do you train now?'),
+  () => ask(2, 'Do you have an injury?'),
+  () => `<h2>Step 3 of 4</h2><fieldset><legend>Level (required)</legend>
+    <label><input type="radio" name="level" value="easy" required>Easy</label>
+    <label><input type="radio" name="level" value="hard" required>Hard</label></fieldset>
+    <label><input type="checkbox" id="terms" required>I accept the terms</label><button id="next">Next</button>`,
+  () => `<h2>Step 4 of 4</h2><p>Extras (optional)</p><div class="card">Stretching</div>
+    <div class="card locked" aria-disabled="true">Coach calls (Premium)</div><button id="finish">Create plan</button>`,
+];
+let at = Number(new URLSearchParams(location.search).get('start') || 1) - 1;
+function draw() {
+  w.innerHTML = steps[at]();
+  w.querySelectorAll('.card').forEach(c => c.onclick = () => {
+    if (c.classList.contains('locked')) return;
+    c.parentElement.querySelectorAll('.card').forEach(o => o.classList.remove('on')); c.classList.add('on'); });
+  const next = document.getElementById('next');
+  if (next) next.onclick = () => {
+    if (at === 2 && !(w.querySelector('input[name=level]:checked') && terms.checked)) {
+      if (!w.querySelector('.error')) next.insertAdjacentHTML('afterend', '<p class="error" role="alert">Choose a level and accept the terms</p>');
+      return;
+    }
+    at += 1; draw();
+  };
+  const finish = document.getElementById('finish');
+  if (finish) finish.onclick = () => { w.innerHTML = '<h2>Your plan is ready</h2><a href="?again=1">Start again</a>'; };
+}
+draw();
+</script>

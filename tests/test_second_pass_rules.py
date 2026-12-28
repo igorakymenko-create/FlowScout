@@ -170,7 +170,7 @@ def test_a_persona_does_not_take_over_what_was_cut_for_another():
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}/"
         run = crawl({"project": "two", "start_url": url, "allowed_domains": ["127.0.0.1"],
-                     "personas": [{"name": "one"}, {"name": "two"}],
+                     "personas": [{"name": "one", "guest": True}, {"name": "two", "guest": True}],
                      "limits": {"max_depth": 3, "max_breadth_per_state": 1, "max_states": 20, "max_flows": 20,
                                 "second_pass": True}})
     finally:

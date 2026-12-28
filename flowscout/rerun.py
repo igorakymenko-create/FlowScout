@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from . import blast as blast_mod
 from . import build_info
 from . import otel
+from . import personas as personas_module
 from . import run_notes
 from .models import Risk, RunResult
 from .network_guard import new_context as guarded_context, run_guard_for
@@ -171,8 +172,7 @@ def _prefix(steps: list):
 # --------------------------------------------------------------------------------- the replay
 
 def _credentials(config: dict) -> dict[str, dict]:
-    personas = config.get("personas") or [{"name": "default", "credentials": config.get("credentials", {})}]
-    return {p.get("name", "default"): p.get("credentials", {}) for p in personas}
+    return {p["name"]: p["credentials"] for p in personas_module.of(config)}
 
 
 def _replay_config(run: RunResult, wait_ms: int, include_mutating: bool = False) -> dict:

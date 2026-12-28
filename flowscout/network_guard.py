@@ -23,8 +23,10 @@ the decisions are testable with fake requests.
 """
 from __future__ import annotations
 
+import json
+import re
 from collections import Counter
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from .api_calls import normalize_api_path
 
@@ -78,6 +80,27 @@ def parse_allow(config: dict) -> list[dict]:
     return out
 
 
+# An address many different actions go to (GraphQL, RPC). There the method and path say nothing of what was asked.
+_SHARED = re.compile(r"(^|/)(\$?rpc|graphql|gql|jsonrpc|json-rpc|trpc)(/|$)", re.I)
+_OPERATION_KEYS = ("operationName", "action", "operation", "op")
+
+
+def operation_of(request) -> str:
+    """The name a request's body gives its operation, or "" (none, or a body that cannot be read)."""
+    try:
+        body = request.post_data or ""
+    except Exception:
+        return ""
+    try:
+        data = json.loads(body) if body.lstrip().startswith(("{", "[")) else dict(parse_qsl(body))
+    except (ValueError, RecursionError):
+        return ""
+    if not isinstance(data, dict):                     # a batch: several operations, no one name
+        return ""
+    keys = _OPERATION_KEYS + (("method",) if "jsonrpc" in data else ())
+    return next((data[k] for k in keys if isinstance(data.get(k), str) and data[k]), "")
+
+
 def blocking(config: dict) -> bool:
     """True when the run must not send anything that changes data: `allow_mutating` is false. Unset means true,
     as everywhere else in the crawler."""
@@ -94,6 +117,22 @@ class RunGuard:
         self.blocked: Counter = Counter()                 # (method, host, path template) -> requests aborted
         self.first_step: dict = {}                        # the same key -> the step it was first blocked in
         self.websockets: set = set()                      # (host, path)
+        # A request the page sends whether or not anything is pressed (still blocked): never a click's effect.
+        self.background: set = set()                      # (method, host, path template, operation)
+        self.judged: set = set()                          # the keys a load without a press was already made for
+        self.shared_paths: list = list(config.get("graphql_paths") or [])
+
+    def nameable(self, key: tuple) -> bool:
+        """Whether a key says which action a request is: a shared address needs an operation name for that."""
+        method, host, path, operation = key
+        return bool(operation) or not (_SHARED.search(path) or any(path.endswith(p) for p in self.shared_paths))
+
+    def seen_without_a_press(self, entries: list) -> None:
+        self.background.update(k for k in (key_of(e) for e in entries) if self.nameable(k))
+
+    def is_background(self, method: str, url: str, operation: str = "") -> bool:
+        key = (method.upper(), urlsplit(url).netloc.lower(), normalize_api_path(url), operation)
+        return key in self.background
 
     def decide(self, blocking_: bool, method: str, url: str) -> tuple[bool, str, str, str, int | None]:
         """(block, method, host, path template, allow-list index used) for one request."""
@@ -114,7 +153,8 @@ class RunGuard:
             "allow": [{**e, "let_through": self.let_through.get(i, 0)} for i, e in enumerate(self.allow)],
             "blocked_total": sum(self.blocked.values()),
             "blocked": [{"method": m, "host": h, "path": p, "count": n,
-                         "first_step": self.first_step.get((m, h, p), "")}
+                         "first_step": self.first_step.get((m, h, p), ""),
+                         **({"without_a_press": True} if any(k[:3] == (m, h, p) for k in self.background) else {})}
                         for (m, h, p), n in blocked[:MAX_BLOCKED_KEPT]],
             "websockets": [{"host": h, "path": p} for h, p in sorted(self.websockets)],
         }
@@ -134,6 +174,10 @@ class RunGuard:
         return (f"network guard: {s['blocked_total']} request(s) that could change data were blocked"
                 f" ({len(s['blocked'])} distinct), {used} let through by {len(s['allow'])} allow-list entr"
                 f"{'y' if len(s['allow']) == 1 else 'ies'}, {len(s['websockets'])} WebSocket connection(s) opened")
+
+
+def key_of(entry: dict) -> tuple:
+    return entry["method"], entry["host"], entry["path"], entry.get("operation", "")
 
 
 class ContextGuard:
@@ -156,12 +200,14 @@ class ContextGuard:
             key = (method, host, path)
             self.run.blocked[key] += 1
             self.run.first_step.setdefault(key, self.step)
+            operation = operation_of(request)
             for e in self.step_blocked:
-                if (e["method"], e["host"], e["path"]) == key:
+                if key_of(e) == (*key, operation):
                     e["count"] += 1
                     break
             else:
-                self.step_blocked.append({"method": method, "host": host, "path": path, "count": 1})
+                self.step_blocked.append({"method": method, "host": host, "path": path, "count": 1,
+                                          **({"operation": operation} if operation else {})})
             try:
                 route.abort("blockedbyclient")
             except Exception:              # the page is gone: nothing was sent either way

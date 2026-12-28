@@ -483,6 +483,23 @@ example against the public saucedemo.com practice site):
 }
 ```
 
+### Who signs in, and who is a guest
+
+A persona (an entry of `personas`) needs a value for each of its credentials, or has to say it is a guest:
+
+```json
+"personas": [ { "name": "admin", "credentials": { "password": "${ADMIN_PASSWORD}" } },
+              { "name": "visitor", "guest": true } ]
+```
+
+A named persona with no credentials or with an empty value stops the run before a browser starts. A guest with
+credentials is an error too. A config without `personas` is one unnamed persona and runs as before; `"guest": true`
+at the top of the config declares it.
+
+A form with a password field is a sign-in form. Nobody sends it with made-up values unless the persona is a declared
+guest: where a value is missing, the control is listed as not pressed, "no credentials for this persona". A guest's
+step says which fields got made-up values. Other forms (search, contact, checkout) are filled as before.
+
 ### Credentials are not written down
 
 A value under `credentials` (also `personas[].credentials`, `payment_sandbox.fields`) is typed into the page and
@@ -691,6 +708,29 @@ check and the rest is listed as not asked. Redirects are followed and are furthe
 signed in. The links are those the crawl saw: on a site whose content changes, a link may be gone by the time of the
 check.
 
+## Wizards on one address
+
+A wizard that changes its content and keeps its URL is walked by what happens, not by words. A press is a step when the
+address stays, the control is no link, and the heading or the choices of its block are replaced while there is still
+something to choose or write; a menu that opens or a button that renames itself is not. All steps count as one step of
+`max_depth`; the control that led on may be pressed again at each step and is not cut by `max_breadth_per_state`;
+`limits.max_wizard_steps` (12) bounds them, and a step seen before ends the chain. Two steps built alike have one
+fingerprint (the question is text), so where that happens the later step's also takes its headings and control labels,
+masked; text that changes by itself is read twice and left out. No other fingerprint changes.
+
+Before any press, place says which button may lead on: on a page with a choice group (two or more radios,
+checkboxes, tabs or choice tiles; not a dropdown), a button that follows the group in its block is kept under
+`max_breadth_per_state` the way a form's submit is (it takes the last kept place, at most two per page). Links and menu
+buttons never are, and nothing safety withholds is.
+
+A step is walked twice. First as the page is: the button is pressed with nothing chosen. If that led to a new step,
+each choice is then tried followed by the same button; if it did nothing, the first choice is chosen and the button
+pressed again (never for a button that changes data). A value chosen on the way is no step of `max_depth`, but every
+such pair is one more flow.
+
+Limits: steps that differ only in plain text are still one state; a required choice the
+page does not mark as `required` is not chosen before the press.
+
 ## `allow_mutating: false` and the network guard
 
 With `"allow_mutating": false` nothing that can change data leaves the browser. This is enforced at the network, not
@@ -705,8 +745,22 @@ A second layer, by structure (not words), does not click what may send data: a b
 the form says `method="get"`; with no method, `post`, `dialog` or anything else it is withheld, and so is a button of
 a form-like container the page built itself. An allow-list entry opens a `<form>` (for one with no method, name
 `POST` and its action or the page's path); it does not open a form-like container, whose endpoint cannot be told from
-the page. So search and filter forms without `method="get"` are not submitted either. WebSockets are not governed by the method: the connections that were
+the page. A block outside a `<form>` that asks only to choose (radios, checkboxes, selects: no field to write or
+attach, here or around it) is not taken for a sender: its button, a wizard's "Next", is pressed, with the network guard
+on. **The guard does not cover WebSockets**, so a page that sends over one is not stopped there. Before a press, a
+required checkbox is ticked and a required radio group gets its first option; the step's name says "ticked by
+FlowScout", a consent box among them. So search and filter forms without `method="get"` are not submitted either. WebSockets are not governed by the method: the connections that were
 opened (host and path) are listed in the summary, not blocked.
+
+Words are still read as a third check: a control named "pay", "delete", "add to cart" and the like is not pressed.
+On a plain link of the site the words for getting something ("buy", "pay", "purchase", "subscribe", "donate",
+"upgrade", "checkout") name the page it opens, so the link is followed ("Log in to buy"); the words of acting on data
+withhold a link too. A card or a tile inside a `<form>` that shows its own send button is pressed as a choice: the
+form is not filled in for it and it is not recorded as a submit.
+A word does not withhold a value of a group. A radio button or a tab is one by its role. A plain tile has to show it:
+before the walk skips it for a word, a copy of the page presses two of its neighbours that no word withholds, and the
+second press must take the mark off the first, leave the others as they were, send nothing and stay on the page. A
+group of two cannot be shown so and stays withheld. "Log out" and "unsubscribe" stay withheld whatever they are.
 
 A read-only `POST` (GraphQL, a flag evaluation, a search) is blocked too and loses its flows. Open one endpoint at a
 time in the config; every entry names ONE method, ONE host and ONE path template (as the run record shows it, ids

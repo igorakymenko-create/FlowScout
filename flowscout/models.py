@@ -155,6 +155,12 @@ class Transition:
     located: Optional[dict] = None
     # The element could not be scrolled to (a skip link parked off-screen) and got focus before the click.
     focused_first: bool = False
+    # This press led on in a wizard, and what its block showed before it (wizard.py). Declared so a copy of a step
+    # keeps them; `_written` leaves them out of run.json.
+    wizard: bool = field(default=False, repr=False, compare=False)
+    block_before: str = field(default="", repr=False, compare=False)
+    # A value chosen only so that the press after it could be tried (a wizard's passes): no step of max_depth.
+    before_forward: bool = field(default=False, repr=False, compare=False)
     # Click to stable of the execution that was observed (actions.ActionOutcome.click_ms); None: not clicked.
     ms: Optional[int] = None
     # Where the element that was pressed sits (actions._PLACE_FN_JS). None: not recorded; {}: nothing names it.
@@ -167,6 +173,7 @@ class Transition:
     # env-var convention rather than ever inlining a value into generated
     # code (see ROADMAP.md M4).
     form_fields: list[str] = field(default_factory=list)
+    made_up_fields: list[str] = field(default_factory=list)  # a guest's sign-in form (personas.py)
     # Copied from the ElementCandidate this transition was built from --
     # see ElementCandidate.is_choice.
     is_choice: bool = False
@@ -371,6 +378,13 @@ class Checkpoint:
     detail: str = ""
 
 
+def _written(flow: dict) -> dict:
+    """A flow as run.json holds it: without the marks a wizard's steps carry during the walk."""
+    for transition in flow["transitions"]:
+        del transition["wizard"], transition["block_before"], transition["before_forward"]
+    return flow
+
+
 @dataclass
 class RunResult:
     project: str
@@ -441,6 +455,14 @@ class RunResult:
     # `network_guard` below is what is written. {} = the run had no guard (a run saved before it existed).
     guard: object = field(default=None, repr=False, compare=False)
     network_guard: dict = field(default_factory=dict)
+    # (state, tile) -> whether pressing its neighbours showed it to be a choice (choice_proof.py). Runtime only.
+    choice_proofs: dict = field(default_factory=dict, repr=False, compare=False)
+    # fingerprint of a wizard step that needed its block's text -> the plain one (wizard.py). Runtime only.
+    wizard_plain: dict = field(default_factory=dict, repr=False, compare=False)
+    # Runtime only: covers that stayed on a page, and what kept failing (crawler._walk_stack).
+    cover_stays: set = field(default_factory=set, repr=False, compare=False)
+    step_failures: dict = field(default_factory=dict, repr=False, compare=False)
+    alike_failures: dict = field(default_factory=dict, repr=False, compare=False)
     # What each selector of `data_regions` / `no_click_regions` did (regions.Regions.summary()): {} = none named.
     regions: dict = field(default_factory=dict)
     region_watch: object = field(default=None, repr=False, compare=False)       # runtime only
@@ -464,6 +486,8 @@ class RunResult:
     def masked(self, doc):
         """`doc` as it may be written."""
         doc = urlscrub.scrub_doc(doc)            # query values never reach a file (urlscrub.py)
+        if self.masker is not None:
+            self.masker.names.update(c.label for s in self.states.values() for c in s.candidates)
         return self.masker.mask(doc) if self.masker is not None else doc
 
     def attach_fields(self, limit: int = 50) -> None:
@@ -499,7 +523,7 @@ class RunResult:
             **({"network_guard": self.guard.summary()} if self.guard is not None else
                ({"network_guard": self.network_guard} if self.network_guard else {})),
             "states": {fp: asdict(s) for fp, s in self.states.items()},
-            "flows": [asdict(f) for f in self.flows],
+            "flows": [_written(asdict(f)) for f in self.flows],
             "checkpoints": [asdict(c) for c in self.checkpoints],
             "skipped_candidates": self.skipped_candidates,
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),

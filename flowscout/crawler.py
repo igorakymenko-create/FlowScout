@@ -45,12 +45,15 @@ from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_fr
                       _wait_for_render, step_meta)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
-from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for
+from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for, key_of as _blocked_key
 from .models import (
     MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, SHORTER_ROUTE_NOTE, Checkpoint, ElementCandidate, Flow, FlowStatus,
     Risk, RunResult, StateNode, Transition,
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
+from . import choice_proof
+from . import wizard
+from . import personas as personas_module
 from .step_effect import SubmitWatch, classify, redact
 from .semantic_dedup import DEFAULT_THRESHOLD, apply_semantic_dedup
 
@@ -212,6 +215,7 @@ class _Frame:
     any_risk_skipped: bool = False
     any_repeat_skipped: bool = False
     any_excursion_capped: bool = False
+    any_no_credentials: bool = False
     # How many CONSECUTIVE steps this path has just taken outside
     # allowed_domains (see StateNode.external_domain) -- 0 for an
     # ordinary in-app frame, reset to 0 the moment a step lands back in
@@ -220,6 +224,8 @@ class _Frame:
     # budget: a real integration excursion (payment, OAuth/SSO) is
     # typically 2-5 screens, not worth the same budget as the app itself.
     excursion_depth: int = 0
+    # (choice, button) indices still to press one after the other, once `order` is done: see _pairs_after.
+    pairs: list = field(default_factory=list)
 
 
 def _is_same_page_anchor(href: str, page_url: str) -> bool:
@@ -238,6 +244,10 @@ def _anchor_changed_nothing(t: Transition, result: "PathResult", page_url: str) 
             and _is_same_page_anchor(json.loads(t.replay_meta).get("href", ""), page_url)
             and result.response_status is None and not result.api_calls and not result.blocked_requests
             and not result.dialog_message and not result.opened_new_page and not result.captcha_detected)
+
+
+COVERED = "obstructed by another element"
+COVER_WAIT_S = 5
 
 
 def _discover_state(page, allowed_domains, run: RunResult
@@ -264,6 +274,15 @@ def _discover_state(page, allowed_domains, run: RunResult
     if watch is not None:
         watch.begin()
     fields: list = []
+
+    def read():
+        if watch is not None:
+            watch.begin()
+        fields.clear()
+        return discover_candidates(page, domain, allowed_domains, exclude_patterns, excursion_domains,
+                                   block_forms=block_forms, form_allowed=form_allowed, regions=watch,
+                                   locales=run.locale_watch, fields=fields)
+
     candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
         page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
         regions=watch, locales=run.locale_watch, fields=fields)
@@ -293,12 +312,25 @@ def _discover_state(page, allowed_domains, run: RunResult
         # existed, and only a genuinely blank-so-far page pays this
         # cost, once.
         _wait_for_render(page)
-        if watch is not None:
-            watch.begin()
-        fields.clear()
-        candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
-            page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
-            regions=watch, locales=run.locale_watch, fields=fields)
+        candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = read()
+    # A control under another element (a loading overlay, a toast) may be free a moment later: wait, read once more.
+    # A cover that stays (an open menu, a fixed banner) is remembered for its page and not waited for again.
+    covers = lambda entries: {o["reason"] for o in entries if o["reason"].startswith(COVERED)}
+    waiting = {r for r in covers(occluded) if (url_pattern, r) not in run.cover_stays}
+    if waiting:
+        began, awaited = time.monotonic(), set(waiting)
+        while waiting and time.monotonic() - began < COVER_WAIT_S:
+            page.wait_for_timeout(500)
+            candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = read()
+            waiting &= covers(occluded)
+        run.cover_stays.update((url_pattern, r) for r in waiting)
+        if run.timing_on:
+            spent = int((time.monotonic() - began) * 1000 / len(awaited))
+            for reason in awaited:
+                row = run.timing.setdefault("covers", {}).setdefault(reason, {"waits": 0, "stayed": 0, "ms": 0})
+                row["waits"] += 1
+                row["stayed"] += int(reason in waiting)
+                row["ms"] += spent
     # validation_signals folded into the fingerprint itself (not just
     # reported afterward, like dialog_message/response_status are) --
     # see actions.py's discover_candidates docstring and Transition.
@@ -386,6 +418,7 @@ class PathResult(NamedTuple):
     focused_first: bool = False
     click_ms: int | None = None
     place: dict | None = None          # of the final step's pressed element (actions._PLACE_FN_JS)
+    made_up: list | None = None        # of the final step (ActionOutcome.made_up)
 
 
 @dataclass
@@ -558,10 +591,41 @@ def _note_load(run: RunResult, loaded: dict) -> None:
         run.settle["loads_unsettled"] = run.settle.get("loads_unsettled", 0) + 1
 
 
+BACKGROUND_WAIT_MS = 3000       # after the load's own wait: a background request can start late
+
+
+def _load_without_a_press(browser, context, guard_run, url: str, config: dict, run: RunResult, blocked: list) -> None:
+    """The first time a request is blocked after a press: load the page the press led to by its address, in the same
+    session, press nothing, and see whether the page sends the request anyway. One load per distinct request."""
+    new = [k for k in map(_blocked_key, blocked)
+           if k not in guard_run.judged and k not in guard_run.background and guard_run.nameable(k)]
+    if not new:
+        return
+    guard_run.judged.update(new)
+    other = None
+    try:
+        other = guarded_context(browser, config, guard_run, context.storage_state())
+        guard = guard_of(other)
+        guard.step = "(load without a press)"
+        page = other.new_page()
+        load_and_wait(page, url, config, run=run)
+        page.wait_for_timeout(BACKGROUND_WAIT_MS)
+        guard_run.seen_without_a_press(guard.take_blocked())
+    except Exception:
+        pass                                   # not seen: the request stays the click's effect
+    finally:
+        if other is not None:
+            try:
+                other.close()
+            except Exception:
+                pass
+
+
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict,
               step_log: "list[StepObservation] | None" = None,
               open_page: "_OpenPage | None" = None, watch_step=None,
-              arrive_at: str | None = None) -> "PathResult | _Elsewhere | None":
+              arrive_at: str | None = None,
+              no_credentials: list | None = None) -> "PathResult | _Elsewhere | None":
     """Execute `path` from a fresh, isolated browser context (fresh
     cookies/localStorage -- no leakage between DFS branches). Returns
     (fp, url_pattern, title, candidates, last_fill_summary, unclassified,
@@ -701,6 +765,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             ))
             return None
     last_fill_summary = None
+    block_now = ""                             # what the block of the last pressed control shows (wizard.py)
     last_fields_kept = 0
     last_outcome = None                        # perform_action's answer for the final step
     last_choice_state: dict = {}
@@ -780,7 +845,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 except Exception as exc:
                     _raise_if_browser_gone(browser, path, run, f"reading the page before {t.action_label!r}")
                     here = ""                              # a page that cannot be read is not the one asked for
-                if here != arrive_at:
+                if here != run.wizard_plain.get(arrive_at, arrive_at):
                     return _Elsewhere(here)
             try:
                 is_final = i == len(path) - 1
@@ -806,15 +871,20 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                                           telemetry_paths=config.get("telemetry_paths"))
                             if otel_propagation and observe else None)
                 if guard is not None:
-                    guard.step, _ = t.action_label, guard.take_blocked()     # what an earlier step blocked is not this one's
+                    earlier = guard.take_blocked()                           # not this step's
+                    if i == 0:
+                        guard.run.seen_without_a_press(earlier)              # sent by the page load: nothing was pressed
+                    guard.step = t.action_label
                 if watch_step is not None:
                     watch_step("before", page, i, t)
+                looking = wizard.Watch(page, el_meta) if is_final else None
                 step_began = time.monotonic()
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
                                              api_recorder=recorder, trace_injector=injector,
                                              stable_quiet_ms=stable_quiet_ms, settle=run.settle if stable_quiet_ms else None,
-                                             watch=SubmitWatch(config) if observe else None, waits=Waits(config, run))
+                                             watch=SubmitWatch(config, guard.run.is_background) if observe else None,
+                                             waits=Waits(config, run))
                 except Exception:
                     timing.step(run, t, el_meta, step_began, None, failed=True)
                     raise
@@ -822,6 +892,11 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     if injector is not None:
                         _report_propagation_issues(run, injector)
                 timing.step(run, t, el_meta, step_began, outcome.click_ms)
+                if looking is not None:
+                    shown = looking.result(bool(_steps(path[:i])))
+                    t.wizard = bool(shown and shown[0])                 # runtime only: not written to run.json
+                    t.block_before = wizard.signature(shown[1], run.masker) if shown else ""
+                    block_now = wizard.signature(shown[2], run.masker) if shown else ""
                 if watch_step is not None:
                     watch_step("after", page, i, t, outcome)
                 if step_log is not None:
@@ -858,6 +933,9 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             except Exception as exc:
                 where = "final step" if i == len(path) - 1 else f"replay step {i + 1}/{len(path)}"
                 _raise_if_browser_gone(browser, path, run, f"replaying {t.action_label!r}")
+                if no_credentials is not None and isinstance(exc, personas_module.NoCredentials) and i == len(path) - 1:
+                    no_credentials.extend(exc.fields)     # not a failed step: the control was not pressed
+                    return None
                 if step_log is not None:
                     step_log.append(StepObservation(
                         label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
@@ -891,6 +969,13 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 detail=str(exc)[:1200],
             ))
             return None
+        fp = _wizard_fp(run, path, fp, block_now)
+        if last_blocked:
+            _load_without_a_press(browser, context, guard.run, raw_url, config, run, last_blocked)
+            last_blocked = [e for e in last_blocked if _blocked_key(e) not in guard.run.background]
+            if last_outcome is not None and last_outcome.effect is not None:
+                effect = last_outcome.effect
+                effect.blocked = [b for b in effect.blocked if b.get("key") not in guard.run.background]
         verdict, verdict_detail = "", ""
         if last_outcome is not None:
             verdict, verdict_detail = _judge(last_outcome, validation_signals, fp, path[-1])
@@ -912,7 +997,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             located=last_outcome.located if last_outcome is not None else None,
             focused_first=last_outcome.focused_first if last_outcome is not None else False,
             click_ms=last_outcome.click_ms if last_outcome is not None else None,
-            place=last_outcome.place if last_outcome is not None else None)
+            place=last_outcome.place if last_outcome is not None else None,
+            made_up=last_outcome.made_up if last_outcome is not None else None)
     finally:
         try:
             if open_page is not None and ended_well:
@@ -924,6 +1010,47 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             # (it would turn an interrupted run into a plain exception, or into a normal-looking return); with the
             # browser alive a failed close is no finding and is dropped.
             _raise_if_browser_gone(browser, path, run, "closing the page's context")
+
+
+def _steps(path: list) -> list:
+    """The steps of a wizard among the path's presses."""
+    return [t for t in path if getattr(t, "wizard", False)]
+
+
+def _depth(path: list) -> int:
+    """A wizard's steps count as one step of max_depth, and a value chosen on the way to one of them as none."""
+    return (len(path) - max(0, len(_steps(path)) - 1)
+            - sum(1 for t in path if getattr(t, "before_forward", False)))
+
+
+def _pairs_after(node: StateNode, order: list[int], button: int, led_on: bool, nothing: bool,
+                 risk: Risk) -> list[tuple[int, int]]:
+    """A wizard's two passes, for the button that follows the choices (`afterChoices`). The walk has pressed it with
+    nothing chosen. If that led to a new step (`led_on`), each choice is now tried followed by the same button. If it
+    did `nothing`, the first choice is tried before it: the page asks for one. A button that changes data is not
+    pressed again for doing nothing."""
+    choices = [i for i in order if node.candidates[i].is_choice
+               and json.loads(node.candidates[i].selector).get("type") != "select-option"]
+    if led_on:
+        return [(i, button) for i in choices]
+    if nothing and risk == Risk.SAFE:
+        return [(i, button) for i in choices[:1]]
+    return []
+
+
+def _wizard_fp(run: RunResult, path: list, fp: str, block: str) -> str:
+    """The fingerprint the walk uses for the page reached: the plain one, unless an earlier step of the path had the
+    same and showed another block."""
+    if not block:
+        return fp
+    for t in _steps(path):                     # the first block seen under a fingerprint keeps the plain one
+        if run.wizard_plain.get(t.from_fp, t.from_fp) == fp:
+            if t.block_before == block:
+                return fp
+            chained = wizard.chain_fingerprint(fp, block)
+            run.wizard_plain[chained] = fp
+            return chained
+    return fp
 
 
 def _not_found_on_replay_note(exc: Exception) -> str:
@@ -1062,13 +1189,20 @@ def _sample_choice_groups(node: StateNode, idxs: list[int], run: RunResult) -> l
 MAX_PROMOTED_SUBMITS = 2
 
 
-def _submits_first_in(node: StateNode, idxs: list[int], breadth: int, revisit_history: set[str]) -> list[int]:
-    """A page's state-changing submit button that the breadth limit would cut takes the place of the last other
-    control kept, at most MAX_PROMOTED_SUBMITS per page. Nothing else moves. One per normalized action, none that
-    is already kept, is in a data region or is known to lead nowhere new."""
+def _promoted_first(node: StateNode, idxs: list[int], breadth: int, revisit_history: set[str],
+                    submits: bool, allow_mutating: bool) -> list[int]:
+    """A button the breadth limit would cut takes the place of the last other control kept, at most
+    MAX_PROMOTED_SUBMITS per page: a state-changing submit of a <form> (`submits`: the run may press those), or the
+    button that follows a choice group in its block, where safety lets it be pressed. Nothing else moves. One per
+    normalized action, none that is already kept, is in a data region or is known to lead nowhere new."""
     def submit(i: int) -> bool:
         c = node.candidates[i]
-        return c.risk == Risk.MUTATING and not c.is_choice and bool(json.loads(c.selector).get("submits"))
+        if c.is_choice:
+            return False
+        meta = json.loads(c.selector)
+        if submits and c.risk == Risk.MUTATING and meta.get("submits"):
+            return True
+        return bool(meta.get("afterChoices")) and _withheld_by_safety(c, allow_mutating) is None
 
     kept, over = idxs[:breadth], idxs[breadth:]
     have = {node.candidates[i].norm_signature for i in kept if submit(i)}
@@ -1190,8 +1324,9 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
         node.candidates[i].norm_signature in nav_signatures,
     ))
     if len(idxs) > effective_breadth:
-        if run.config.get("allow_mutating") and not node.external_domain:
-            idxs = _submits_first_in(node, idxs, effective_breadth, revisit_history)
+        if not node.external_domain:
+            idxs = _promoted_first(node, idxs, effective_breadth, revisit_history,
+                                   bool(run.config.get("allow_mutating")), allow_mutating)
         overflow = idxs[effective_breadth:]
         run.cut_controls[node.fingerprint] = [i for i in overflow if i not in tail]
         for i in overflow:
@@ -1212,6 +1347,7 @@ def _apply_result(trial: Transition, el_meta: dict, result: "PathResult", run: R
                                          result.fields_kept)
     if result.fill_summary:
         trial.form_fields = list(result.fill_summary.keys())
+    trial.made_up_fields = list(result.made_up or [])
     trial.to_fp = result.fp
     trial.outcome = "revisit" if result.fp in run.states else "ok"
     _apply_verdict(trial, result)
@@ -1377,10 +1513,12 @@ def _second_pass(browser, config: dict, run: RunResult, credentials: dict, perso
         trial = Transition(from_fp=fp, to_fp=None, action_label=label, action_norm_signature=signature,
                            risk=candidate.risk, risk_reason=candidate.risk_reason, replay_meta=candidate.selector, place=_only_place(candidate),
                            is_choice=candidate.is_choice, anchor_target_missing=candidate.anchor_target_missing)
-        result, elsewhere = None, 0
+        result, elsewhere, gaps = None, 0, []
         for path in routes:
             result = _run_path(browser, config, path + [trial], run, credentials,
-                               arrive_at=fp if shorter else None)
+                               arrive_at=fp if shorter else None, no_credentials=gaps)
+            if gaps:
+                break                              # a sign-in form this persona cannot fill: no other route helps
             if isinstance(result, _Elsewhere):
                 elsewhere += 1
                 continue
@@ -1389,6 +1527,9 @@ def _second_pass(browser, config: dict, run: RunResult, credentials: dict, perso
                 if failed is None or "(final step)" not in failed.message:
                     continue                       # this route no longer works: the next one
             break
+        if gaps:
+            leave(personas_module.NO_CREDENTIALS)
+            return
         if isinstance(result, _Elsewhere) or (result is None and elsewhere and "(final step)" not in
                                               (run.checkpoints[-1].message if run.checkpoints else "")):
             miss(f"depth: the page is at max_depth, and {elsewhere} shorter route(s) arrived at a different page "
@@ -1461,6 +1602,30 @@ def _run_dfs(*args, **kwargs) -> "str | None":
         return _walk_stack(*args, open_page=open_page, **kwargs)
     finally:
         open_page.close()
+
+
+def _note_stopped_wizard(run: RunResult, fp: str, label: str, steps: int) -> None:
+    message = f"A wizard stopped after {steps} step(s): {label} was not pressed"
+    if not any(c.state_fp == fp and c.message == message for c in run.checkpoints):
+        run.checkpoints.append(Checkpoint(
+            kind="blocked", flow_id=None, state_fp=fp, message=message,
+            detail="The step asks for text or a file outside a <form>, so it cannot be told from a contact form: with "
+                   "allow_mutating false it is not sent. The later steps were not seen.",
+        ))
+
+
+def _page_of(url_pattern: str) -> str:
+    """The page an address is, without what its query says."""
+    return url_pattern.split("?")[0]
+
+
+STEP_FAILURES = 3        # replays that failed on one control, or failed presses among look-alike controls of a page
+
+
+def _alike(fp: str, el_meta: dict) -> "tuple | None":
+    """Controls of one page that look the same (tag, type, class): the rows' checkboxes, the items of one list."""
+    name = el_meta.get("className") or ""
+    return (fp, el_meta.get("tag"), el_meta.get("type"), name) if name else None
 
 
 def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, persona_name: str,
@@ -1580,7 +1745,10 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         frame = stack[-1]
         node = run.states[frame.fp]
 
-        if frame.pos >= len(frame.order) or len(frame.path) >= max_depth or frame.excursion_depth >= excursion_max_depth:
+        too_deep = (_depth(frame.path) >= max_depth
+                    or len(_steps(frame.path)) >= config.get("limits", {}).get("max_wizard_steps", wizard.MAX_STEPS))
+        finished = frame.pos >= len(frame.order) and not frame.pairs
+        if finished or too_deep or frame.excursion_depth >= excursion_max_depth:
             # Two genuinely different situations used to collapse into
             # one -- "ran out of things to try" (frame.pos exhausted,
             # a real dead end) and "there were more candidates, but
@@ -1598,7 +1766,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             # skipped_candidates so the report's Safety register shows
             # precisely what was never even attempted, not just that
             # something was.
-            depth_truncated = len(frame.path) >= max_depth and frame.pos < len(frame.order)
+            depth_truncated = too_deep and frame.pos < len(frame.order)
             # Same distinction, for the SEPARATE excursion-depth budget
             # (see StateNode.external_domain/_order_for's own docstring)
             # -- checked only once depth_truncated already didn't fire,
@@ -1632,7 +1800,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                                            f"available from here, never tried",
                               resumable=True)
                 elif not frame.any_followed and (frame.any_risk_skipped or frame.any_repeat_skipped
-                                                  or frame.any_excursion_capped):
+                                                  or frame.any_excursion_capped or frame.any_no_credentials):
                     # Same "name what actually happened" discipline as
                     # depth/max_flows truncation above -- a dead end
                     # reached only because policy withheld every
@@ -1643,6 +1811,9 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                     withheld_by = []
                     if frame.any_risk_skipped:
                         withheld_by.append("risk policy (destructive, or mutating with allow_mutating=false)")
+                    if frame.any_no_credentials:
+                        withheld_by.append(f"{personas_module.NO_CREDENTIALS} (a sign-in form is not filled with "
+                                           f"made-up values)")
                     if frame.any_repeat_skipped:
                         withheld_by.append(f"the action-repeat cap (max_action_repeat={max_action_repeat})")
                     if frame.any_excursion_capped:
@@ -1656,11 +1827,21 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             stack.pop()
             continue
 
-        cand_idx = frame.order[frame.pos]
-        frame.pos += 1
+        choice_idx = None
+        if frame.pos < len(frame.order):
+            cand_idx = frame.order[frame.pos]
+            frame.pos += 1
+        else:
+            choice_idx, cand_idx = frame.pairs.pop(0)
         candidate = node.candidates[cand_idx]
 
+        if (not allow_mutating and choice_proof.may_be_tile(candidate)
+                and choice_proof.behaves_as_choice(browser, config, run, frame.path, frame.fp, candidate, credentials)):
+            candidate.risk, candidate.risk_reason = Risk.SAFE, ""     # a value of a group: its word acts on nothing
         withheld = _withheld_by_safety(candidate, allow_mutating)
+        if withheld and _steps(frame.path) and "that a script sends" in candidate.risk_reason:
+            _note_stopped_wizard(run, frame.fp, describe_action(json.loads(candidate.selector), None),
+                                 len(_steps(frame.path)))
         if withheld:
             frame.any_risk_skipped = True
             run.skipped_candidates.append({
@@ -1687,7 +1868,8 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         # so the same one only ever repeats if a path genuinely
         # revisits the identical option, which this cap correctly
         # still allows twice before withholding.
-        repeat_count = sum(1 for t in frame.path if t.action_norm_signature == candidate.norm_signature)
+        repeat_count = sum(1 for t in frame.path                # "Next" that leads to a new step each time repeats nothing
+                           if t.action_norm_signature == candidate.norm_signature and not getattr(t, "wizard", False))
         if repeat_count >= max_action_repeat:
             frame.any_repeat_skipped = True
             run.skipped_candidates.append({
@@ -1704,7 +1886,69 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                             risk_reason=candidate.risk_reason, replay_meta=candidate.selector,
                             place=_only_place(candidate), is_choice=candidate.is_choice,
                             anchor_target_missing=candidate.anchor_target_missing)
-        result = _run_path(browser, config, frame.path + [trial], run, credentials, open_page=open_page)
+        lead = []                                   # the value chosen first, when this is one of a wizard's passes
+        if choice_idx is not None:
+            chosen = node.candidates[choice_idx]
+            if _withheld_by_safety(chosen, allow_mutating):
+                continue
+            meta = json.loads(chosen.selector)
+            lead = [Transition(from_fp=frame.fp, to_fp=frame.fp, action_label=describe_action(meta, None),
+                               action_norm_signature=chosen.norm_signature, risk=chosen.risk,
+                               risk_reason=chosen.risk_reason, replay_meta=chosen.selector, outcome="revisit",
+                               place=_only_place(chosen), is_choice=True, before_forward=True)]
+        def not_pressed(why: str) -> None:
+            entry = {"state_fp": frame.fp, "label": trial.action_label, "reason": why, "risk": candidate.risk.value}
+            if entry not in run.skipped_candidates:
+                run.skipped_candidates.append(entry)
+
+        def broken(steps):
+            return next((s for s in steps
+                         if run.step_failures.get((s.from_fp, s.action_norm_signature), 0) >= STEP_FAILURES), None)
+
+        alike = _alike(frame.fp, el_meta)
+        if alike and run.alike_failures.get(alike, 0) >= STEP_FAILURES:
+            not_pressed(f"{STEP_FAILURES} controls like this one failed on this page")
+            continue
+        if el_meta.get("opensForm") and any(s.form_fields and s.from_fp in run.states
+                                            and _page_of(run.states[s.from_fp].url_pattern) == _page_of(node.url_pattern)
+                                            for s in frame.path):
+            not_pressed("mutating action withheld (allow_mutating=false): a field of its form was filled on the way")
+            continue
+        arrive_at, way = None, frame.path
+        if broken(frame.path):
+            # another recorded way to this page, if one arrives at the same state
+            others = [r for r in _shorter_routes(run, persona_name, frame.fp, max_depth + 1, limit=10) if not broken(r)]
+            if not others:
+                not_pressed(f"the way to this page failed {STEP_FAILURES} times at {broken(frame.path).action_label}")
+                continue
+            arrive_at, way = frame.fp, others[0]
+        gaps: list = []
+        failed_before = len(run.failed_steps)
+        result = _run_path(browser, config, way + lead + [trial], run, credentials, open_page=open_page,
+                           no_credentials=gaps, arrive_at=arrive_at)
+        if isinstance(result, _Elsewhere):
+            not_pressed("another way to this page arrived at a different page state")
+            continue
+        if arrive_at is not None:
+            frame.path = way
+        if result is None and len(run.failed_steps) > failed_before:
+            failed = run.failed_steps[-1]
+            full = way + lead + [trial]
+            if len(failed["path"]) < len(full):               # an earlier step: this control was never pressed
+                step = full[len(failed["path"]) - 1]
+                key = (step.from_fp, step.action_norm_signature)
+                run.step_failures[key] = run.step_failures.get(key, 0) + 1
+                not_pressed(f"the way to this page failed at {failed['label']}")
+                continue
+            if alike:
+                run.alike_failures[alike] = run.alike_failures.get(alike, 0) + 1
+        if gaps:
+            frame.any_no_credentials = True
+            entry = {"state_fp": frame.fp, "label": trial.action_label, "reason": personas_module.NO_CREDENTIALS,
+                     "risk": candidate.risk.value}
+            if entry not in run.skipped_candidates:
+                run.skipped_candidates.append(entry)
+            continue
         run.tried_signatures.add(candidate.norm_signature)
         if result is not None and _anchor_changed_nothing(trial, result, node.raw_url):
             # No flow: it would only repeat the page's own. The click was made, and is listed in the report.
@@ -1727,7 +1971,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             # matching detail, not a guess.
             trial.outcome = "error"
             trial.detail = run.checkpoints[-1].detail if run.checkpoints else ""
-            emit_flow(frame.path + [trial], end_fp=frame.fp, forced_status=FlowStatus.BLOCKED,
+            emit_flow(frame.path + lead + [trial], end_fp=frame.fp, forced_status=FlowStatus.BLOCKED,
                       extra_reason=f"Terminated: action '{trial.action_label}' raised an error")
             continue
 
@@ -1735,7 +1979,10 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         new_candidates, new_unclassified, new_disabled = result.candidates, result.unclassified, result.disabled
         captcha_detected, external_domain = result.captcha_detected, result.external_domain
         _apply_result(trial, el_meta, result, run)
-        new_path = frame.path + [trial]
+        new_path = frame.path + lead + [trial]
+        if choice_idx is None and el_meta.get("afterChoices"):
+            frame.pairs += _pairs_after(node, frame.order, cand_idx, trial.wizard and new_fp not in run.states,
+                                        new_fp == frame.fp, candidate.risk)
 
         watch_locales = run.locale_watch
         if watch_locales is not None and watch_locales.primary:
@@ -1760,7 +2007,8 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             # likely to again -- confirmed on real data before this
             # existed (add-to-cart/checkout/remove/cancel all showed
             # up as revisit-producers, not just UI-chrome toggles).
-            revisit_history.add(candidate.norm_signature)
+            if choice_idx is None:          # another value that leads where the first did says nothing of the button
+                revisit_history.add(candidate.norm_signature)
             if captcha_detected:
                 # Found live, not assumed: a DIFFERENT action path can
                 # reach the SAME captcha state that some earlier branch
@@ -1830,6 +2078,9 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         # budget, exactly as if the excursion never happened.
         child.excursion_depth = frame.excursion_depth + 1 if external_domain else 0
         child.order = _order_for(new_node, max_breadth, run, revisit_history, excursion_max_breadth, allow_mutating)
+        if getattr(trial, "wizard", False):            # the wizard's way forward is not cut by breadth
+            child.order += [i for i, c in enumerate(new_node.candidates)
+                            if c.norm_signature == trial.action_norm_signature and i not in child.order][:1]
         # _order_for already recorded WHY each ineligible candidate was
         # withheld in skipped_candidates; this only flags it on the
         # frame itself so the dead-end message below (if every
@@ -1963,6 +2214,7 @@ def crawl(config: dict) -> RunResult:
     locale_watch = locales_module.Locales.from_config(config)        # a bad "locales" stops the run before any browser
     embeddings.require(config)             # on without a key: said now, not after the crawl
     config, env_refs = redaction.resolve_env(config)
+    personas_module.check(config)                          # before the sandbox's card fields are added to anyone
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -2013,9 +2265,7 @@ def crawl(config: dict) -> RunResult:
     # reaches that an earlier one already discovered (the state graph is
     # shared and reused across personas -- see below) don't count against
     # its budget at all, only genuinely new ones do.
-    personas = config.get("personas")
-    if not personas:
-        personas = [{"name": "default", "credentials": config.get("credentials", {})}]
+    personas = personas_module.of(config)
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
     began = time.monotonic()
@@ -2474,6 +2724,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
                                         label_fields if label_fields or result.fields_kept else None, result.fields_kept)
     if fill_summary:
         last.form_fields = list(fill_summary.keys())
+    last.made_up_fields = list(result.made_up or [])
     last.to_fp = new_fp
     last.response_status = response_status
     _record_observations(last, result)
@@ -2971,6 +3222,7 @@ def _record_handoff_step(t: Transition, result: "PathResult") -> None:
     if result.fill_summary is not None:
         t.action_label = describe_action(meta, result.fill_summary, result.fields_kept)
         t.form_fields = list(result.fill_summary)
+    t.made_up_fields = list(result.made_up or [])
     _apply_verdict(t, result)
     t.response_status = result.response_status
     t.validation_errors = result.validation_errors
@@ -3059,6 +3311,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     cluster_options(config)
     embeddings.require(config)
     config, env_refs = redaction.resolve_env(config)
+    personas_module.check(config)                          # before the sandbox's card fields are added to anyone
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -3066,8 +3319,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     if not steps:
         raise ValueError("handoff.steps must have at least one step")
 
-    personas_cfg = config.get("personas") or [{"name": "default", "credentials": config.get("credentials", {})}]
-    creds_by_persona = {p.get("name", "default"): p.get("credentials", {}) for p in personas_cfg}
+    creds_by_persona = {p["name"]: p["credentials"] for p in personas_module.of(config)}
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
     run.masker = redaction.from_config(config, env_refs)

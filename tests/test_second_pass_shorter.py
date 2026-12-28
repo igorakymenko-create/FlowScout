@@ -209,7 +209,7 @@ def test_a_control_of_a_deep_page_is_tried_by_the_shorter_route(monkeypatch):
 def test_the_replay_is_asked_to_arrive_at_the_page(monkeypatch):
     run, asked = _deep([_candidate("more")]), []
 
-    def replay(browser, config, path, run_, credentials, arrive_at=None):
+    def replay(browser, config, path, run_, credentials, arrive_at=None, no_credentials=None):
         asked.append(arrive_at)
         return _result("new")
 
@@ -378,7 +378,7 @@ def test_a_graph_full_of_loops_does_not_blow_up_the_route_search():
 
 def test_a_second_persona_is_not_handed_the_pages_the_first_stopped_at(shop):
     _Shop.home = '<a href="/shop">Shop</a>'
-    config = {**_config(shop), "personas": [{"name": "one"}, {"name": "two"}]}
+    config = {**_config(shop), "personas": [{"name": "one", "guest": True}, {"name": "two", "guest": True}]}
     config["limits"] = {**config["limits"], "max_depth": 1}
     run = crawl(config)
     assert [s["label"] for s in run.second_pass["left"]] == ['Open "Add item"']

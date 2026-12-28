@@ -20,8 +20,9 @@ from . import urlscrub
 from .fingerprint import normalize_signature
 from .models import ElementCandidate, Risk
 from .network_guard import guard_of
+from .personas import NoCredentials
 from .step_effect import Effect, SubmitWatch
-from .risk import classify
+from .risk import _MUTATING_KEYWORDS, classify
 from .trace_propagation import HopWatcher
 
 # ONE source for "which container is this element's form", used by element discovery (the `inForm` flag)
@@ -75,14 +76,25 @@ _CLOSEST_FORM_LIKE_FN_JS = r"""
     // What kind of form the control belongs to, for the structural guard (never a word of any language):
     // '' not in a form; 'get' a real <form> that SAYS method="get" (the only safe one); 'post' any other real <form>
     // (no method at all included: such a form is as often sent by a script); 'loose' a sender whose endpoint is not
-    // knowable here: a container the page built itself, or a type="button" in a real form with no submit control.
+    // knowable here: a container the page built itself, or a type="button" in a real form with no submit control;
+    // 'choices' such a container that asks only to choose (a wizard's step): not withheld, the guard stays on.
     function formMethodOf(el, form) {
         return (el.getAttribute('formmethod') || form.getAttribute('method') || '').toLowerCase();
+    }
+    // Whether the block around a formless sender asks for anything to be written or attached: the container and every
+    // ancestor below the page's chrome (at most 200 elements), since a contact form's button may stand beside its
+    // fields' wrapper, not inside it.
+    function takesWriting(f) {
+        for (let n = f; n && n !== document.body && !isPageChrome(n) && n.querySelectorAll('*').length <= 200;
+             n = n.parentElement) {
+            if (n.querySelector(TEXT_FIELDS + ', [contenteditable=""], [contenteditable=true]')) return true;
+        }
+        return false;
     }
     function formKindOf(el) {
         const f = closestFormLike(el);
         if (!f) return '';
-        if (f.tagName !== 'FORM') return 'loose';
+        if (f.tagName !== 'FORM') return takesWriting(f) ? 'loose' : 'choices';
         if (formMethodOf(el, f) === 'get') return 'get';
         const isButton = (el.getAttribute('type') || '').toLowerCase() === 'button';
         const hasSubmit = f.querySelector(
@@ -506,6 +518,11 @@ _DISCOVER_JS = r"""
         // Behind a full-page overlay nothing is reachable at any position
         // -- see findBlockingOverlay's own comment.
         const occluded = behindOverlay || !!(cover && cover.covered);
+        // One of several links (or tabs) side by side: a menu or a tab bar.
+        let box = n.parentElement;
+        if (box && box.tagName === 'LI') box = box.parentElement;
+        const linkGroup = (n.tagName === 'A' || n.getAttribute('role') === 'tab') && !!box
+            && box.querySelectorAll(':scope > a, :scope > li > a, :scope > [role=tab]').length >= 2;
         // Extra signals for classifying *what kind* of menu a toggle opens
         // (hamburger / sidebar / dropdown / ...), since a lot of UI
         // libraries encode that in the id/class rather than ARIA. Where a
@@ -552,6 +569,7 @@ _DISCOVER_JS = r"""
             type: (n.getAttribute('type') || '').toLowerCase(),
             ...submitFlag(n),
             inForm: !!closestFormLike(n), formKind: formKindOf(n), formTarget: formTargetOf(n),
+            ...(linkGroup ? {linkGroup: true} : {}),
             occluded: occluded,
             behindOverlay: behindOverlay,
             occludedBy: occluded
@@ -1397,7 +1415,8 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         # reusing the one already proven safe rather than trusting a new
         # one without the same live check.
         norm_signature = normalize_signature(f"choice-{base}-{el['radioValue']}")
-        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                                one_of_group=True)      # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1479,7 +1498,8 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         seen.add(signature)
         label = name or el["dataTest"] or el["id"] or "option"
         norm_signature = normalize_signature(f"choice-{base}-{value_key}")
-        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                                one_of_group=True)      # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1514,7 +1534,8 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         seen.add(signature)
         label = name or el["dataTest"] or el["id"] or "tab"
         norm_signature = normalize_signature(f"choice-{group}-{value_key}")
-        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                                one_of_group=True)      # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1566,12 +1587,20 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
                       + " -- skipped rather than risk clicking the wrong element",
         }
     norm_signature = normalize_signature(el["dataTest"] or stable_id or el["text"] or el["tag"])
-    risk, reason = classify(label, el["href"] or None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+    risk, reason = classify(label, el["href"] or None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                            plain_link=_is_plain_link(el))
     return ElementCandidate(
         signature=signature, norm_signature=norm_signature, label=label,
         selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
         is_choice=is_choice, anchor_target_missing=bool(el.get("anchorTargetMissing", False)),
     ), None
+
+
+def _is_plain_link(el: dict) -> bool:
+    """A link that goes to an address: an <a> not dressed as a button, whose href is no "#..." and no script."""
+    href = (el.get("href") or "").strip()
+    return (el.get("tag") == "a" and el.get("role") != "button" and bool(href) and not href.startswith("#")
+            and urlsplit(href).scheme.lower() in ("", "http", "https"))
 
 
 def structural_form_risk(el: dict, allowed=None) -> str:
@@ -1607,6 +1636,28 @@ def structural_form_risk(el: dict, allowed=None) -> str:
     return f"a button of a form that may send data (it does not say method=get), not named by the allow-list{named}"
 
 
+# The languages of the keyword rules (risk.py): English.
+_OPENS_A_FORM = re.compile(r"\b(add|new|create)\b", re.I)
+_NEVER_AN_OPENER = re.compile(r"\b(delete|pay|send|confirm|remove)", re.I)
+
+
+def opens_a_form(el: dict) -> bool:
+    """A button of a page-built form that is not its submit and whose name says it opens a form ("Add", "+ New")."""
+    tag, type_ = el.get("tag"), (el.get("type") or "").lower()
+    if el.get("formKind") != "loose" or not (tag == "button" or el.get("role") == "button") or type_ == "submit":
+        return False
+    name = " ".join(filter(None, [el.get("text"), el.get("ariaLabel")])).strip()
+    return bool(_OPENS_A_FORM.search(name) or name == "+") and not _NEVER_AN_OPENER.search(name)
+
+
+def only_navigates(el: dict) -> bool:
+    """A tab, or a link among sibling links and outside any form, named with "submit" and no other word that acts:
+    the word names the page it opens ("Submit Claim")."""
+    text = " ".join(filter(None, [el.get("text"), el.get("ariaLabel")])).lower()
+    return (bool(el.get("linkGroup")) and not el.get("inForm") and "submit" in text
+            and not any(kw in text for kw in _MUTATING_KEYWORDS if kw != "submit"))
+
+
 # The stable wait watches the URL, the title and the number of controls: an alert animating in changes none of them,
 # and measured half way it has no size yet. Only the finite animations of alerts that hold a text are waited for.
 _ALERTS_APPEARED_JS = r"""
@@ -1635,6 +1686,57 @@ _ALERTS_APPEARED_JS = r"""
 }
 """
 ALERT_APPEAR_MS = 1500
+
+
+# Which of the buttons follow the page's choices inside the block that holds them (the closest ancestor of the choices
+# with a heading, else the page). Chrome (header, navigation, footer) is on neither side. Nothing is read but place.
+_AFTER_CHOICES_JS = """([choices, buttons]) => {
+    const chrome = e => !!e.closest('header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]');
+    const group = choices.filter(c => !chrome(c));
+    if (group.length < 2) return buttons.map(() => false);
+    let block = group[0];
+    while (block && !group.every(c => block.contains(c))) block = block.parentElement;
+    const heading = 'h1, h2, h3, h4, h5, h6, legend, [role=heading]';
+    while (block && block !== document.body && !block.querySelector(heading)) block = block.parentElement;
+    block = block || document.body;
+    return buttons.map(b => block.contains(b) && !chrome(b) && group.every(c => c !== b && !c.contains(b)
+        && !!(c.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)));
+}"""
+
+
+def _is_plain_button(el: dict) -> bool:
+    """A button that is no link and opens no menu."""
+    if el.get("ariaHasPopup") or el.get("ariaExpandedSet") or el.get("frameUrl") or el.get("href"):
+        return False
+    tag = el.get("tag")
+    return (tag == "button" or el.get("role") == "button"
+            or (tag == "input" and el.get("type") in ("button", "submit", "image")))
+
+
+def _mark_after_choices(page, candidates: list[ElementCandidate]) -> None:
+    """Sets `afterChoices` in the description of each button that follows a choice group in its block: the walk keeps
+    it under the breadth limit (crawler._promoted_first). A dropdown is no group: its choices are inside it."""
+    metas = [(c, json.loads(c.selector)) for c in candidates]
+    choices = [m for c, m in metas if c.is_choice and m.get("type") != "select-option" and not m.get("frameUrl")]
+    buttons = [(c, m) for c, m in metas if not c.is_choice and _is_plain_button(m)]
+    if len(choices) < 2 or not buttons:
+        return
+
+    def handle(meta):
+        try:
+            return build_locator(page, meta, timeout_ms=500).element_handle(timeout=500)
+        except Exception:
+            return None                                   # not found again: the control keeps its ordinary place
+
+    group = [h for h in map(handle, choices) if h is not None]
+    found = [(c, m, h) for c, m in buttons for h in [handle(m)] if h is not None]
+    try:
+        follows = page.evaluate(_AFTER_CHOICES_JS, [group, [h for _c, _m, h in found]])
+    except Exception:
+        return
+    for (c, m, _h), yes in zip(found, follows):
+        if yes:
+            c.selector = json.dumps({**m, "afterChoices": True})
 
 
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
@@ -1814,9 +1916,14 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                                  **({} if el.get("dataRegion") else {"counted": cand})})
                 continue
         if cand is not None:
+            if block_forms and cand.risk == Risk.MUTATING and only_navigates(el) \
+                    and cand.risk_reason == "matches mutating keyword 'submit'":
+                cand.risk, cand.risk_reason = Risk.SAFE, ""
             if block_forms and cand.risk == Risk.SAFE:
                 why = structural_form_risk(el, form_allowed)
-                if why:
+                if why and opens_a_form(el):                 # pressed, and nothing is filled; the guard stays on
+                    cand.selector = json.dumps({**el, "opensForm": True})
+                elif why:
                     cand.risk, cand.risk_reason = Risk.MUTATING, f"{why} (structure, allow_mutating is false)"
             candidates.append(cand)
         elif occ is not None:
@@ -1834,6 +1941,7 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     via_order = {"handler": 0, "markup": 1}
     candidates.sort(key=lambda c: (order[c.risk], via_order.get(c.discovered_via, 1)))
     disabled = _aggregate_unclassified(disabled_raw)
+    _mark_after_choices(page, candidates)
     return candidates, occluded, unclassified, disabled, validation_signals, captcha_signals
 
 
@@ -2151,6 +2259,21 @@ def _is_non_submit_control_in_loose_container(container, el_meta: dict) -> bool:
         return False
 
 
+def _is_beside_the_send_control(container, el_meta: dict) -> bool:
+    """A plain element (a card, a tile, a row) in a form that shows a send button of its own is not the sender:
+    pressing it chooses something. Without such a button the plain element may well be what sends, and stays so.
+    A custom element is left alone: it may stand for a send button the page hides."""
+    tag = (el_meta.get("tag") or "").lower()
+    if tag in ("button", "input", "a", "select", "textarea", "label") or "-" in tag or el_meta.get("role") == "button":
+        return False
+    try:
+        return container.evaluate("""f => [...f.querySelectorAll(
+            'button:not([type]), button[type="submit" i], input[type="submit" i], input[type="image" i]')]
+            .some(b => b.getClientRects().length > 0 && getComputedStyle(b).visibility !== 'hidden')""")
+    except Exception:
+        return False
+
+
 _ID_INTERLEAVED_DIGIT_RE = re.compile(r"[A-Za-z][0-9][A-Za-z]")
 _ID_LOWER_WORD_RE = re.compile(r"[a-z]{4,}")
 _ID_CAMEL_WORD_RE = re.compile(r"[A-Z]?[a-z]{2,}")
@@ -2199,7 +2322,130 @@ def _configured_value(match_key: str, credentials: dict) -> str | None:
     return next((val for key, val in credentials.items() if key.lower() in name), None)
 
 
-def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | None = None) -> dict | None:
+_REQUIRED_BOXES_JS = """f => {
+    const label = e => ((e.labels && e.labels[0] && e.labels[0].innerText) || '').trim();
+    const need = e => (e.required || e.getAttribute('aria-required') === 'true') && !e.checked
+        && e.getClientRects().length > 0;
+    const out = [], groups = new Set();
+    for (const e of f.querySelectorAll('input[type=checkbox], input[type=radio]')) {
+        const key = e.type === 'radio' ? e.name : '';
+        if (key && (groups.has(key) || f.querySelector(`input[type=radio][name="${CSS.escape(key)}"]:checked`))) continue;
+        if (!need(e)) continue;
+        if (key) groups.add(key);
+        e.click();
+        if (e.checked) out.push({name: e.name || e.id || '', label: label(e) || e.value || 'checked'});
+    }
+    return out;
+}"""
+
+
+def _tick_required(container, ticked: list | None) -> None:
+    """The required boxes and radio groups of the form that nothing has chosen yet: tick the box, pick the first
+    radio. A consent box is among them, which is why each is named in the step."""
+    try:
+        got = container.evaluate(_REQUIRED_BOXES_JS)
+    except Exception:
+        return
+    if ticked is not None:
+        ticked.extend(got)
+
+
+# One-pixel PNG, for a file field that takes images only.
+_PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000" "1f15c489"
+                     "0000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
+_OF_TYPE = {"date": "2026-01-15", "time": "12:00", "month": "2026-01", "week": "2026-W03",
+            "datetime-local": "2026-01-15T12:00", "url": "https://example.com", "number": "12345"}
+
+
+def typed_value(type_: str, low: str | None, high: str | None) -> str | None:
+    """A value of the field's type inside its `min` / `max`; None for a type that takes free text."""
+    value = _OF_TYPE.get(type_)
+    if value is None:
+        return None
+    if type_ == "number":
+        try:
+            n = float(value)
+            if low not in (None, ""):
+                n = max(n, float(low))
+            if high not in (None, ""):
+                n = min(n, float(high))
+            return str(int(n)) if n == int(n) else str(n)
+        except ValueError:
+            return value
+    if type_ == "url":
+        return value
+    if low and value < low:                      # these forms of date and time sort as text
+        value = low
+    if high and value > high:
+        value = high
+    return value
+
+
+_REFUSED_JS = "e => !!(e.validity && (e.validity.patternMismatch || e.validity.tooShort || e.validity.tooLong))"
+_OTHERS = ("flowscout1", "flowscout", "12345", "555-1234567", "5551234567", "AB12345")
+
+
+def _fit_own_rules(field) -> str | None:
+    """When the field's own `pattern` or length refuses the value just typed, the first plain value it takes."""
+    if not field.evaluate(_REFUSED_JS):
+        return None
+    low = field.get_attribute("minlength")           # (the browser itself cuts a value at `maxlength`)
+    for value in _OTHERS:
+        if low and low.isdigit() and len(value) < int(low):
+            value = (value * int(low))[:int(low)]
+        field.fill(value)
+        if not field.evaluate(_REFUSED_JS):
+            return value
+    return None                       # nothing plain fits: the page's own message says so
+
+
+def _attach_file(field) -> bool:
+    """A small dummy file, only where the form requires one."""
+    if field.get_attribute("required") is None and field.get_attribute("aria-required") != "true":
+        return False
+    accept = (field.get_attribute("accept") or "").lower()
+    image = "image" in accept or ".png" in accept
+    field.set_input_files({"name": "flowscout.png" if image else "flowscout.txt",
+                           "mimeType": "image/png" if image else "text/plain",
+                           "buffer": _PNG if image else b"flowscout"})
+    return True
+
+
+def _field_match_key(field) -> str:
+    """Every attribute a credential's name is matched against."""
+    return " ".join(filter(None, [
+        field.get_attribute("name"), field.get_attribute("id"), field.get_attribute("placeholder"),
+        field.get_attribute("data-test") or field.get_attribute("data-testid")]))
+
+
+def _sign_in_gaps(container, credentials: dict) -> list[str]:
+    """The fields of a sign-in form (one with a password field) that would get a made-up or an empty value; [] for any
+    other form. A field the page filled itself is not one: it is left as it is."""
+    try:
+        if not any(f.is_visible() for f in container.query_selector_all("input[type=password]")):
+            return []
+        fields = container.query_selector_all("input, textarea")
+    except Exception:
+        return []
+    gaps = []
+    for field in fields:
+        try:
+            if ((field.get_attribute("type") or "text").lower()
+                    in ("submit", "button", "checkbox", "radio", "hidden", "file", "image", "reset")
+                    or not field.is_visible()):
+                continue
+            key = _field_match_key(field)
+            configured = _configured_value(key, credentials)
+            if str(configured) == "" if configured is not None else not field.input_value().strip():
+                gaps.append(field.get_attribute("name") or field.get_attribute("id")
+                            or field.get_attribute("placeholder") or "input")
+        except Exception:
+            continue
+    return gaps
+
+
+def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | None = None,
+                        ticked: list | None = None, made_up: list | None = None) -> dict | None:
     """Best-effort: fill the EMPTY visible fields of the form
     (or form-LIKE container -- see _closest_form_like_handle) that
     contains the target element, using config credentials where the
@@ -2218,15 +2464,19 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
     mislabeled as submitting it), otherwise a {field_name: value_used}
     summary (values masked for password fields) so the report can say
     what was filled, which matters most for login steps.
+
+    A sign-in form with a field the persona has no value for is not filled and raises personas.NoCredentials, unless
+    the persona is a declared guest; `made_up` then collects the names of the fields a guest's made-up values went in.
+    A plain link inside such a form sends nothing: None.
     """
-    if not el_meta.get("inForm") or el_meta.get("type") in (
+    if not el_meta.get("inForm") or el_meta.get("opensForm") or el_meta.get("type") in (
             "select-option", "radio-choice", "checkbox-toggle",
             "role-radio-choice", "role-checkbox-toggle", "role-tab-choice"):
         return None
     container = _closest_form_like_handle(page, el_meta)
     if container is None:
         return {}
-    if _is_non_submit_control_in_loose_container(container, el_meta):
+    if _is_non_submit_control_in_loose_container(container, el_meta) or _is_beside_the_send_control(container, el_meta):
         return None
     if el_meta.get("type") == "button":
         # type="button" is ambiguous on its own -- inside a REAL <form>
@@ -2249,6 +2499,15 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
             is_real_form = False
         if is_real_form:
             return None
+    gaps = _sign_in_gaps(container, credentials)
+    if gaps:
+        if _is_plain_link(el_meta):
+            return None
+        if not getattr(credentials, "guest", False):
+            raise NoCredentials(gaps)
+        if made_up is not None:
+            made_up.extend(gaps)
+    _tick_required(container, ticked)
     try:
         fields = container.query_selector_all("input, select, textarea")
     except Exception:
@@ -2278,10 +2537,7 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
             # name/id/placeholder, for the label shown in the report),
             # but matching now considers all of them together, not just
             # whichever one happened to win that preference order.
-            match_key = " ".join(filter(None, [
-                field.get_attribute("name"), field.get_attribute("id"),
-                field.get_attribute("placeholder"), data_test,
-            ]))
+            match_key = _field_match_key(field)
             configured = _configured_value(match_key, credentials)
             if tag == "select":
                 state = field.evaluate(_SELECT_STATE_JS)
@@ -2306,8 +2562,17 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
                         if kept is not None:
                             kept[display_name] = held
                         continue
-                value = _synth_value(match_key, type_, credentials)
+                if type_ == "file":
+                    if configured is None and _attach_file(field):
+                        summary[display_name] = "(file)"
+                    continue
+                value = None if configured is not None else typed_value(
+                    type_, field.get_attribute("min"), field.get_attribute("max"))
+                if value is None:
+                    value = _synth_value(match_key, type_, credentials)
                 field.fill(value)
+                if configured is None:
+                    value = _fit_own_rules(field) or value
                 summary[display_name] = "•" * min(len(value), 10) if type_ == "password" else value
         except Exception:
             continue  # non-fatal: leave field as-is, action may still succeed or will error visibly
@@ -2575,6 +2840,7 @@ class ActionOutcome(NamedTuple):
     focused_first: bool = False     # it was out of reach of scrolling and got focus before the click
     click_ms: int | None = None     # click (or selection, or direct navigation) until the page stopped changing
     place: dict | None = None           # where the pressed element sits (_PLACE_FN_JS); None: not read
+    made_up: list | None = None         # a guest's sign-in form: the fields that got made-up values
 
 
 def _noop():
@@ -3047,12 +3313,17 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         except Exception:
             validation_before = []
     kept: dict = {}
-    fill_summary = fill_enclosing_form(page, el_meta, credentials, kept)
+    ticked: list = []
+    made_up: list = []
+    fill_summary = fill_enclosing_form(page, el_meta, credentials, kept, ticked, made_up)
     listener = None
     if fill_summary is None:                             # not a submission: only a blocked request is judged
         watch, listener = None, watch
     effect = None
     choice_state = _read_choice_state(page, el_meta)
+    for box in ticked:                      # named apart: a consent FlowScout gave must be seen in the draft
+        choice_state.pop(box["name"], None)
+        choice_state[f"{box['name'] or box['label'][:40]} ticked by FlowScout"] = box["label"][:40]
     focused_first = _focus_if_out_of_reach(loc, timeout_ms)
     blocker = _wait_until_unoccluded(page, loc, max_wait_ms=occlusion_grace_ms)
     if blocker:
@@ -3104,7 +3375,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     return ActionOutcome(fill_summary, choice_state, holder["status"],
                          "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note,
                          own_trace_id, kept or None, effect, validation_before, located,
-                         focused_first, click_ms, place)
+                         focused_first, click_ms, place, made_up or None)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

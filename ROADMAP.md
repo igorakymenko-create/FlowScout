@@ -12535,3 +12535,269 @@ one folder with the same verdict are one printed line; `links.json` keeps all. O
 "/download/*: 38 links", and the five others by name: `/about/`, `/contact-us/`, `/portfolio/` (all on
 `disappearing_elements`), `/status_codes/404`, `/status_codes/500`. The line goes into report.html after
 scenario-table is merged.
+
+baselines checked, no rebase, at merge commit db78a08 (crawler 8825574fe930). link-check (PR #64). the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86), demo shop 0/0/0 (12, 52), as predicted. 347, 803, 579, 301 s.
+
+## Decisions of 2026-12-27 and what the next branch starts from
+
+**Breadth-first: closed, not merged** (branch `breadth-first`, `"crawl_order": "breadth"`, off by default). No new
+function found.
+
+| | states depth / breadth | identities depth / breadth | route avg depth / breadth | time, s depth / breadth |
+|---|---|---|---|---|
+| saucedemo | 21 / 61 | 38 / 63 | 5.67 / 5.11 | 792 / 3190 |
+| the-internet | 76 / 76 | 78 / 78 | 1.0 / 1.0 | 327 / 353 |
+| otel-demo-shop | 12 / 17 | 31 / 44 | 2.50 / 2.47 | 293 / 467 |
+| amfit | 33 / 42 | 31 / 33 | 3.64 / 2.62 | 625 / 1246 |
+
+- **Limit of these numbers:** the saucedemo and the-internet breadth runs were taken before the recorded-route fix and
+  not repeated; amfit and the shop were.
+- Only breadth-first: 31 identities on saucedemo and 14 on the shop with no state-changing action that depth-first did
+  not perform (net of the ones it lost: 25 and 13); amfit 2, one navigation only and one "Payment Issue".
+- **Known false hold, no work now:** amfit's "Payment Issue" is a topic of the contact form and sends nothing, but
+  depth-first withholds it for the word "pay". The proof that it is a choice (`choice_proof.py`, branch keyword-rules)
+  did not succeed on the 4-press route and did on the 2-press one. Why is not found out.
+
+**The shortest route to a page: not built.** The table shows the page link only. Design kept outside the repository.
+
+**Before the rule "no made-up values in a sign-in form"** (every persona; `"guest": true` declares a guest):
+- Configs: of saucedemo, the-internet, demo shop and amfit no baseline flow sends a sign-in form with a value the config
+  did not give (saved runs at 39b054b). orangehrm-demo and saucedemo_wide give a user name and a password under the
+  names of the fields (read from the config and the site's form names, not from a run). amfit has `credentials: {}`.
+- Test fixtures, measured with a logging line in a temporary copy of `breadth-first` (a field of a form with a password
+  field, empty and with no configured value): 7 tests in 4 files fill such a form today: `test_fields_and_place.py`
+  (3), `test_form_detection.py` (1), `test_step_effect.py` (2), `test_wizard_fields.py` (1).
+- keyword-rules and wizard-prep conflict in `ROADMAP.md`, `crawler.py` and `models.py`; fe72871 (in breadth-first) has
+  them resolved.
+- **A test failed in that probe run** (2550 passed, 1 failed, 455 s):
+  `test_paths.py::test_real_pages_a_silent_add_is_rejected_though_the_end_is_reached[localStorage.lamp=1-]`,
+  `net::ERR_NO_BUFFER_SPACE` on the load of the test's own local server: Windows refused the socket, before anything
+  under test ran. The machine was also running a mutation check and two model requests. What had used up the buffers is
+  not found out (an hour later: 434 connections, 16384 dynamic ports). Log kept in
+  `FlowScout-review/made-up/probe-suite-failed-test.log`.
+
+## Keyword rules and the contact category tile (2026-12-26, build step 4, branch keyword-rules)
+
+- A word for getting something (checkout, pay, purchase, buy, subscribe, donate, upgrade) no longer withholds a plain
+  same-site link (`<a>` with an address: not "#...", not a script, not `role=button`). Words of acting on data still
+  withhold a link: a site may act on a GET. Exclude patterns, external domains, excursions and "unsubscribe" as before.
+  Known risk: a GET link named "Buy" that puts a thing in a cart is now followed; the network guard does not stop a GET.
+- amfit's contact "category tiles" are plain `<div>`s in a `<form>`: pressing one filled the whole form and was recorded
+  as "Fill form and submit". Now a plain element (no button, input, link, label, custom element or `role=button`) in a
+  form with a visible send button of its own is pressed as a choice. Outside a real `<form>` a plain element was never
+  a sender.
+- Reviewer: a word does not withhold a tile that behaves as a choice; behaviour or role decides, not the look. Done:
+  radios, `role=radio` and tabs by role; a plain tile by pressing two neighbours on a copy of the page
+  (`choice_proof.py`): the second takes the first's mark, the rest keep theirs, nothing is sent, the address stays.
+  Select options and checkboxes keep the word rule (a `<select>` often submits on change). Limits: a group of two is
+  not shown; an accordion that closes the others passes; a row of actions that highlights the last pressed would pass
+  and then one of them with a word could be pressed: the guard still stops every non-GET.
+- Recorded labels and risks change on amfit ("Log in to buy" followed, tiles "Click ..."): the rebase comes with step 5.
+  Not measured on a live site yet.
+- Tests on local pages, the guard on; 16 mutations of the new branches, all caught.
+- The first commit of this branch was refused: `test_a_copy_without_git_records_the_hash_and_an_unknown_commit`
+  (log `pytest-20261226-190720-1763.log`). Cause: a hook run from a linked worktree gets `GIT_DIR`, so the test's copy
+  "without git" read this repository. Reproduced with `GIT_DIR` set; the test now clears `GIT_*` like its neighbour.
+  The same holds for the product when it is run from inside a git hook (it would name that repository's commit): not
+  changed here.
+
+## Wizards, preparation (2026-12-26, build step 5, branch wizard-prep): no product change
+
+Local page `tests/fixtures/wizard_one_url.html` (four steps on one URL; `tests/test_wizard_today.py` pins what happens
+today, step 5 is expected to turn those tests over).
+
+- **Two steps built alike share a fingerprint**, with buttons, with cards and with radios. The fingerprint is the URL
+  and the signatures of the controls; the question is text and is not in it. The crawl reads step 2 as a revisit and
+  never gets past step 1.
+- **The design's rule 2 would not see such a step either**: "choices and fields are replaced (some gone, new ones
+  there)" compares what is there, and by signature nothing changed. Proposed for step 5: inside a chain only, the state
+  is the fingerprint plus a hash of the visible text of the replaced block. Identities outside chains do not move.
+- **A second obstacle, not in the design**: a "Next" that stands in a block with radios or a checkbox and outside a
+  `<form>` is withheld when `allow_mutating` is false (a sender of a form the page built itself). Such a wizard cannot
+  be walked at all on a safe run. A wizard whose choices are plain cards or buttons is not affected. To decide: press it
+  when the guard is on (a non-GET is stopped at the network), only as a step of a chain; or leave it and say so.
+- **Required radio and checkbox** are read as required (attribute), but each is tried alone and nothing ticks both before
+  "Next": the step is never passed, with `allow_mutating` either way.
+- **Optional step, premium option**: the card with `aria-disabled` is listed as disabled and not pressed. It appeared
+  only once it had a click handler; one without is not seen at all. This is the standard attribute the reviewer asked
+  about for a locked choice; amfit's "60 Minutes" uses classes only.
+
+## Wizards, first part: forward button, required fields, typed values (2026-12-26, build step 5, branch wizard-prep)
+
+- A formless block with choices only (no text, file or editable field in it or in any ancestor below the page's chrome,
+  200 elements) is no longer withheld as a sender (`formKind` "choices"). Keyword rules still apply ("Continue",
+  "Submit" stay withheld). The network guard stays on; it does not cover WebSockets.
+- Before a submit-like press: required checkboxes ticked, a required radio group without a choice gets its first; named
+  in the step ("... ticked by FlowScout"), kept out of `form_fields` (codegen types into those).
+- Number, date, time, month, week, datetime-local and url fields get a value of their type inside `min`/`max`; a
+  required file field a tiny dummy file (PNG when it asks for images); a value the field's `pattern` or `minlength`
+  refuses is replaced by the first plain one it takes.
+- The local copy of the-internet's `form_validation` is submitted, terms box ticked (`allow_mutating` true; a `<form
+  method=post>` is still withheld when it is false).
+- Identities can move where a required box was unticked before, or a formless choice block is now pressed. Not measured
+  on a live site (none tonight).
+
+## Wizards, second part: the chain (2026-12-26, build step 5, branch wizard-prep)
+
+`flowscout/wizard.py`. The local four-step wizard is walked to the end with `max_depth` 2, buttons, cards and radios.
+
+- A step: same address, not a link, headings or choices replaced, something left to choose or write. One step of
+  `max_depth` for the whole chain; `max_wizard_steps` 12; the way forward exempt from the repeat cap and from the
+  breadth cut.
+- Fingerprint, narrower than approved: the block's headings and labels are added **only** when a later step of a path
+  has the fingerprint of an earlier one and shows another block. So outside such a collision nothing moves by
+  construction; a test crawls a page with a menu, a renaming button, a growing list and a counter with the rule on and
+  off and gets the same states and transitions.
+- Read twice (1.1 s apart) only where it decides: a press that looks like a step, or any press inside a chain. A block
+  with a ticking timer looks like a step on every press and so pays the wait there.
+- A wizard stopped at a step with text fields outside a `<form>` is a checkpoint the report shows.
+- **Not done** (design-wizards): the two passes (minimal without choosing, then full with each other value), "press
+  forward without choosing, choose only if no new step", negative tests as suggestions, "required" learnt from a
+  disabled button or a message. A choice is made before "Next" only when the page marks it required.
+- **Open:** the first step's forward button can be cut by breadth (amfit: "Next" on step 1 with `max_breadth` 8). No
+  rule without words or a press tells it from the other controls.
+- Runtime only: `Transition.wizard` / `block_before` and `run.wizard_plain` are not written; a resumed run starts a
+  chain afresh, and `flowscout paths` / the open-page reuse replay a chain state instead of recognising it.
+- Not measured on a live site (none tonight): amfit's identities, time and whether its steps are seen at all.
+
+Mistakes of the night: one mutation run was cut by my `timeout` between a mutation and its restore, leaving a mutated
+line in `crawler.py`; found by checking every anchor against the source before anything else, restored, the remaining
+mutations rerun without the outer timeout. Three mutations of the walk survived at first (weak tests for the breadth
+exemption, for "inside a chain" and for a chained earlier step); tests strengthened, all caught.
+
+The first commit attempt was refused by two red tests (`test_only_the_path_just_walked_counts`,
+`test_a_step_that_raises_is_logged_and_the_replay_stops_there`; log `.hook-logs/pytest-20261226-213255-2603.log`): the
+marks had been hung on `Transition` as undeclared attributes, so copying a step by its `__dict__` failed. They are
+declared fields now, left out of `run.json`; a test covers both. That new test was itself red on the second attempt (it named the wrong serialiser; log of the
+same night in `.hook-logs`), and I had started that commit without waiting for the targeted run.
+
+## Wizards, third part: the button after the choices (2026-12-27, branch wizard-prep)
+
+The reviewer's rule, by place and not by words. `actions._mark_after_choices` marks `afterChoices` on a button that
+follows a choice group inside the block holding it; `crawler._promoted_first` (was `_submits_first_in`) gives it a
+submit's claim to a kept place, with `allow_mutating` false too where safety lets it be pressed. A dropdown is not a
+group (saucedemo's sort select would have promoted an "Add to cart"). This closes the first-step limit written above,
+on local pages; amfit is not yet crawled with it.
+
+**The four projects, from the saved fd45a84 runs, no crawl.** Order can change only where a control was cut and the
+page has a group. saucedemo and the demo shop have no choices but dropdowns; the-internet's one page with a cut
+control has none. amfit: the generator steps. Step 1 gets "Next" in the last kept place; the later steps that cut
+"Back" get it, on the muscle step in the place of an external link, not of a tile. Saved runs hold no positions, so
+that "Back" and "Next" follow the tiles in one block is assumed, not read. So only amfit's baseline is expected to
+move, in the one rebase planned for keyword-rules and wizards. An attempt to replay the ordering on saved runs did not
+reproduce the recorded cuts and was dropped.
+
+Found on the way, older and not fixed: an unnamed `<select>` whose options have no `value` attribute is "not found" on
+every replay (`_locate_unnamed_select` looks for `option[value=...]`), so the crawl cannot choose them.
+
+## Wizards, fourth part: the two passes (2026-12-27)
+
+`crawler._pairs_after`, from the design. Native radios and tiles on local pages: a branching wizard shows 3 states
+instead of 2; one that needs a choice without saying `required` is passed instead of stopping at step 1. A disabled
+"Next" needed nothing new: choosing enables it, which is already a new state.
+
+- **Cost:** flows grow (the branching page: 6 to 13), each value of each step being one more. On amfit this is new
+  identities on top of the chain's; not measured yet.
+- Narrower than the design: each choice is tried alone, not each value per group with the others fixed; "required" is
+  not recorded anywhere for the report; fields are filled as before (no separate minimal fill); the suggested negative
+  tests are **not written**.
+- Affects any page with a choice group and a button below it, wizard or not: if the button did nothing there, it is
+  pressed once more after the first choice.
+
+Mistake, the same as the day before: a mutation run under an outer `timeout`. It had not stopped when I "restored" the
+file, wrote its next mutation and was then killed, so `crawler.py` held a mutated line, which a second run then saved
+as the original. Found by the second run's failed anchor, restored, checked against the whole diff, and all mutations
+rerun in the background with nothing else touching the file. Five survived in all on the way and led to new tests.
+
+## Declared guests; no made-up values in a sign-in form (2026-12-27, branch crawl-rules)
+
+Built as agreed: a named persona with no or an empty value stops the run before a browser; `"guest": true` declares
+a guest (with credentials it is an error); a form with a password field is not sent with a made-up or empty value
+unless the persona is a declared guest ("no credentials for this persona", listed as not pressed; a dead end says so);
+a guest's step names the fields that got made-up values; the web form has a "Guest" box. A plain link inside such a
+form is still followed: it sends nothing. keyword-rules and wizard-prep are merged into this branch (crawler and
+model conflicts were two independent additions each; the code differs from the trial merge ea30374 only by the
+dropped `crawl_order` switch and what link-check brought).
+
+Seven tests went red with the rule, all expected: they sent a sign-in form with made-up values or named personas
+with no credentials. Each got a declared guest or credentials; the rule was not weakened for them. The three
+`test_fields_and_place` tests named in the earlier measurement pass unchanged. Two losses of the guest flag found
+on the way: `links` built the first persona itself, and a test helper's `credentials or {}` turned an empty guest
+into nobody. The first commit of the rule was refused by a red test (`test_links`, the run's own sign-in step:\nlog `../guest-commit-red-links.log`): my edit of `links.py` removed a variable still read two lines below, and I had\nrun only two other tests after it. `configs/amfit.json` (not in git) now says `"guest": true`. Not yet measured against any baseline:
+predictions and a dry run of the rebase come next, and no rebase without Igor's confirmation.
+
+## Recorded, not built (2026-12-28)
+
+- **Completeness check.** Find `robots.txt` and `sitemap.xml` by itself; list "in the sitemap, not reached", primary
+  locale only, filtered before the `max_seed_urls` cap; such addresses are not entry points by default. Sections named
+  in `robots.txt` are a hint and are never opened because of it. Optionally an OpenAPI file from the user: operations
+  never seen called are functions not reached.
+- **A time choice for users** (quick / normal / overnight) instead of depth and breadth. The crawler spends it on new
+  sections first and says what it did not reach. Exact limits stay in the advanced settings.
+
+## What the OrangeHRM run showed: five crawler fixes (2026-12-28, branch crawl-rules)
+
+Designed, reviewed and built. None is measured against a baseline yet.
+
+- **A request the page sends with nothing pressed** is still blocked but is no click's effect: seen at a page load, or
+  on one load of the destination without a press. An address many actions share (GraphQL, RPC, `graphql_paths`) needs
+  the operation name to match; a shared address with no name is never called background.
+- **A control under a cover** is read again for up to 5 s; a cover that stays is remembered for its page. Timings:
+  `timing.covers`.
+- **A quoted control name in the crawl's own sentences** is no longer masked because a short user name equals it.
+- **A button that opens a form** ("Add", "New", "Create", "+", English as the keyword rules) is pressed with
+  `allow_mutating` false, with nothing filled, the guard still on; "remove" is never an opener. A tab or a link among
+  sibling links named "Submit ..." is followed.
+- **A replay that fails before the control** is no flow: it is listed against the step that failed; after three
+  failures that step is not replayed, another recorded way is taken if one reaches the same state; after three failed
+  look-alike controls of a page the rest are listed.
+
+Own mistakes, both found by tests added for the mutations, after the first 31 tests had passed at once: the filter
+applied after a click compared method and path only, so a background operation on a GraphQL address also removed the
+click's own different operation; and "+ Add" was still pressed after a field of its page had been filled, because
+the address pattern keeps the query. Both fixed. A mutation run was also first started with a 10 minute limit, stopped
+before any mutation was left in a file and started again without one.
+
+**Returning to a fork by its address** (throwaway measurement on OrangeHRM, main code, 31 of 111 states that are
+forks, one sign-in, nothing pressed after it): none of the 31 showed the recorded page state. Most differ by one
+control added and one gone, some by 12 to 44. The address loads in 4.0 s against 26.1 s for the route, and with no
+match the estimated saving is none (-124 s of 6848). Why they differ is not analysed.
+
+### Verification runs on 6c6afc9 and the rebase plan (2026-12-28, nothing applied)
+
+One `--state-readonly` run per project from a clean worktree; predictions written first. Sites healthy except as said.
+
+| project | states / flows | new / changed / missing | time, s (db78a08) |
+|---|---|---|---|
+| the-internet | 76 / 92 | 0 / 0 / 0 | 338 (347) |
+| saucedemo | 21 / 115 | 0 / 0 / 0 | 862 (803) |
+| amfit | 33 / 101 | 7 / 1 / 0 | 635 (579) |
+| demo shop | 12 / 52 | 0 / 0 / 0 | 310 (301), "Place Order" accepted |
+
+- `state rebase`, plan only: nothing dropped or orphaned; amfit would gain 7 identities (24 kept), the other three
+  are unchanged. No baseline moved.
+- amfit's one "changed" identity is shown by its other path now that the first became a duplicate; the trial run
+  without these five fixes shows the same. The 7 new ones are "Log in to buy" and the generator's last steps.
+- saucedemo is 59 s slower (+7%). Covers account for about 16 s (the open menu, `bm-menu` and `bm-item-list`, on
+  three pages each). The other 40 s or so are outside the timed loads, steps and reads: **cause not known**.
+- **The first demo shop run is not a result** (3 states, 25 missing). The machine had restarted; `checkout` and
+  `product-catalog` spun at 700% and 235% CPU with 20 MB limits and `/api/products` answered 504. Probably they
+  started while the collector had nowhere to send (tempo and jaeger were down): not proven. Both were restarted and
+  the run made again; the first is kept in the review folder.
+
+**Where the code differs from the AI rules** (found while reviewing, nothing changed): a config with embeddings on
+(amfit) refuses to start without a key; and the embeddings model reaches the baseline, because a flow it marks as a
+duplicate is not recorded: on the 6c6afc9 amfit run it merged 5 flows, and for one of them ("Blog" then "At Home") no
+other flow keeps that identity. `scenarios --show-request` also still speaks of a second request that is not made.
+
+### amfit without the merge by meaning (2026-12-28, Igor's decision; nothing applied)
+
+The amfit baseline must not depend on an embeddings model: its local config now says `"embeddings": {"enabled":
+false}` (merging by exact state stays). `--state-readonly` run on 6c6afc9, prediction first: 33 states, 101 flows
+(39 unique / 48 duplicate / 14 blocked), 8 new / 1 changed / 0 missing, 642 s.
+- As predicted: the 7 new ones and "Blog" then "At Home", which the merge used to hide.
+- Not as predicted: one "changed" ("How It Works", not "FAQ"): its flow is no longer a duplicate, so the identity is
+  shown by a shorter path. I had looked at one of the merged flows only.
+- **642 s is 10.9% over the db78a08 run (579 s), past the 10% line.** Per flow it is faster (6.4 s against 6.7 s):
+  101 flows against 86. To be watched in the next run.
+- The 40 s on saucedemo without a cause: noted, no work now.

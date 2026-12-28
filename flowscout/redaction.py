@@ -22,6 +22,9 @@ _MARKER = re.compile(r"\$\{[^{}]*\}")
 _PLACED = re.compile(r"\$\{(?:credentials|personas|payment_sandbox)\.[^{}]*\}")       # a marker inside a run's text
 _SECRET_KEY = re.compile(r"pass|pwd|card|cvv|cvc|secret|token|(^|[_-])pin($|[_-])", re.I)
 
+# Where a control's quoted name stays although it reads like a short value: the crawl's own sentences.
+_SAYS = frozenset({"message", "reason", "why"})
+
 # Where a short value is still replaced: the fields that hold a URL or what was said back.
 _FIELDS = frozenset({
     "start_url", "raw_url", "url_pattern", "end_url_pattern", "url", "href", "path", "opened_new_page",
@@ -98,6 +101,7 @@ class Masker:
         self.markers: dict[str, str] = {}            # location -> marker
         self.spelled: dict[str, tuple[str, str]] = {}          # spelled value -> (marker, scope)
         self.restore: dict[str, str] = {}            # marker -> spelled value
+        self.names: set = set()                      # names of controls the run has seen
         for location, holder, key in _locations(config):
             value = str(holder[key])
             if not value or _MARKER.fullmatch(value):
@@ -122,17 +126,27 @@ class Masker:
         # a marker already there is matched first and left alone; values only as whole words
         return re.compile(r"(\$\{[^{}]*\})|(?<![A-Za-z0-9_])(" + "|".join(map(re.escape, values)) + r")(?![A-Za-z0-9_])")
 
-    def text(self, text: str, in_field: bool = False) -> str:
+    def text(self, text: str, in_field: bool = False, says: bool = False) -> str:
+        """`says`: a sentence that quotes controls by name ('Action \'Open "Admin"\' raised an error')."""
         pattern = self._patterns[in_field]
         if pattern is None:
             return text
-        return pattern.sub(lambda m: m.group(1) or self.spelled[m.group(2)][0], text)
+
+        def put(m):
+            if m.group(1):
+                return m.group(1)
+            value = m.group(2)
+            marker, scope = self.spelled[value]
+            quoted = m.string[max(m.start() - 1, 0):m.start()] == '"' and m.string[m.end():m.end() + 1] == '"'
+            return value if says and quoted and scope == "fields" and value in self.names else marker
+
+        return pattern.sub(put, text)
 
     def mask(self, obj, field: str = ""):
         """A copy of a JSON-able document with every value replaced by its marker. A `config` block inside it has
         its credential values replaced by their place, whatever their length."""
         if isinstance(obj, str):
-            return self.text(obj, field in _FIELDS)
+            return self.text(obj, field in _FIELDS, field in _SAYS)
         if isinstance(obj, dict):
             return {k: (self.config(v) if k == "config" and isinstance(v, dict) else
                         self.mask(v, field if field in _FIELDS else str(k))) for k, v in obj.items()}

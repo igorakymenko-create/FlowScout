@@ -15,6 +15,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from urllib.parse import parse_qsl, urldefrag, urljoin, urlsplit
 
+from . import personas as personas_module
 from . import redaction, urlscrub
 from .models import Risk, RunResult
 from .network_guard import new_context, run_guard_for
@@ -104,8 +105,8 @@ def session(run: RunResult, browser) -> tuple[object, str]:
     config = run.config
     if config.get("storage_state"):
         return config["storage_state"], "the storage_state of the config"
-    personas = config.get("personas") or [{"name": "default", "credentials": config.get("credentials", {})}]
-    credentials = personas[0].get("credentials") or {}
+    first = personas_module.of(config)[0]
+    credentials = first["credentials"]
     path = login_path(run, credentials)
     if not path:
         return None, "not signed in: the run has no sign-in step"
@@ -121,7 +122,7 @@ def session(run: RunResult, browser) -> tuple[object, str]:
     _run_path(browser, scratch.config, path, scratch, credentials, watch_step=watch)
     if "state" not in got:
         return None, "not signed in: the recorded sign-in step could not be repeated"
-    who = personas[0].get("name", "default")
+    who = first["name"]
     return got["state"], "signed in by repeating the run's sign-in step" + ("" if who == "default" else f" ({who})")
 
 
