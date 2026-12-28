@@ -306,8 +306,9 @@ def _cases_under(doc: dict) -> str:
             why.setdefault(x["id"], "only opens pages")
     for x in doc.get("unseen") or []:
         if x["id"] not in tested:
-            why.setdefault(x["id"], "behind sign-in" if x.get("needs_sign_in") is True
-                           else "about something not found here")
+            # a case that needs sign-in says so of any run; it is why the case is missing only when the run had none
+            hidden = x.get("needs_sign_in") is True and doc.get("signed_in", True) is not True
+            why.setdefault(x["id"], "behind sign-in" if hidden else "about something not found here")
     html_out = ""
     if why:
         parts = [f"{', '.join(sorted(i for i in why if why[i] == w))}: {w}"

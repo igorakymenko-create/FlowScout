@@ -151,6 +151,14 @@ def test_every_case_outside_the_test_column_is_named_once_with_why(tmp_path, mon
     assert '"needs_sign_in": true when' in scenario_model.GROUP
 
 
+@pytest.mark.parametrize("signed, said", [(False, "behind sign-in"), (None, "behind sign-in"),
+                                          (True, "about something not found here")])
+def test_sign_in_is_not_the_reason_once_the_run_was_signed_in(tmp_path, monkeypatch, signed, said):
+    page = under(tmp_path, monkeypatch, [{"id": "T-1", "role": "test"}], ["T-1", "T-3"], signed_in=signed,
+                 unseen=[{"id": "T-3", "needs_sign_in": True}])
+    assert f"test no function here. T-3: {said}.</p>" in page
+
+
 def test_a_case_the_page_does_not_show_is_named(tmp_path, monkeypatch):
     page = under(tmp_path, monkeypatch, [{"id": "T-1", "role": "test"}], ["T-1", "T-2", "T-3"],
                  content_only=[{"id": "T-2"}])

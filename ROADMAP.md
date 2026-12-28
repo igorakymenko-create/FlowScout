@@ -12707,3 +12707,20 @@ the presses and checkpoints.
 - "Signed in" is decided by what the crawl did: a password form was sent and the page that followed has none. No form
   sent and no saved session: "Not signed in". Anything else: "Sign-in not confirmed". The address no longer counts.
 - 18 mutations of the new branches, all caught. No new model request: the two pages were rebuilt from kept answers.
+
+## The table on a larger app: the OrangeHRM demo (2026-12-27, throwaway run of the cases; the cases are not in the repository)
+
+- One run on scenario-table at cb76bc5: depth 6, 150 states, 250 flows, breadth 12, second pass; the guard lets only the
+  sign-in POST through. 114 minutes (predicted 60-90), 111 states, stopped at `max_flows`: incomplete.
+- The table by text has 29 rows, 6 with a test; running 12 cases through the site gives 5: one case the text placed on a
+  function never got past a tab that the word "submit" withholds. 69 model requests, $0.44.
+- **Why the table is not good on this site:**
+  - At least 7 of the 29 rows are navigation, not functions. The site sends `POST /web/index.php/events/push` on every
+    page; the guard blocks it, and a click with a blocked POST counts as "changes something".
+  - Functions are missing altogether: a page read while its loading spinner covered "Save" lists no action, and "Add"
+    buttons inside a form that a script sends are withheld, so most creation forms are never opened.
+  - A configured user name that is also a menu name is masked in row names (`${credentials.username}`).
+- Fixed here: under the table "behind sign-in" was given as the reason also when the run was signed in.
+- Faults of the throwaway runner, found in its first run and fixed before the figures above: the blocked background POST
+  stopped 10 of 12 cases at their first press; a route offered as help began at the sign-in page; a made-up full name
+  was typed into a pick-from-list field.
