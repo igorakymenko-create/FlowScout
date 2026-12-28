@@ -630,7 +630,9 @@ flowscout scenarios --run runs/shop --cases cases.csv --config configs/shop.json
 Says which functions of the site have no test, at the top of `report.html`: one row per function, with its page (a
 link), the ids of the test cases that test it or **NO TEST**, and "needs sign-in" where that is so. A function is what
 changes something: code decides what is listed, an AI model groups it, names it and places your cases in one request,
-and nobody has checked that reading. A case that only checks a result or only leads there does not count as a test.
+and nobody has checked that reading. A case that only checks a result, only leads there or stops before the last step
+does not count as a test. Under the table: the cases that belong to no function, each with why, and, when the crawl was
+not signed in, that functions behind sign-in are not listed.
 Without `--cases` there is no test column. The site is not opened.
 
 The model is off until the config says `"scenarios": {"enabled": true, "provider": "gemini"}` (optional: `model`,

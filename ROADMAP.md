@@ -12681,3 +12681,19 @@ nothing; the other two were recorded). The change committed is a view and its do
 the same site under 16 busy processes all counted it. Open: either the button was not pressed, or its request reached
 the guard after the context was closed, which would be a blocked request that is not reported. The assertion now prints
 the presses and checkpoints.
+
+## The table: two lines under it, and "part" (2026-12-27)
+
+- Reviewer: the table's base stays placement by text, one request per site. Running the cases changed no verdict on 19
+  cases (amfit and saucedemo), so it stays a throwaway script until OrangeHRM shows whether it does on a larger app.
+  The route to a page is not shown (designed, not built): the page link only.
+- **A case that stops before the completing step is no longer a test.** TC-05 (fills the shipping form, never presses
+  "Finish") counted for "Complete an order": the request said "performs the function or its first part". Now there is a
+  role "part", which does not count.
+- Under the table: "Not signed in: functions behind sign-in are not listed" when the run was not signed in (no saved
+  session, and no configured password that a step sent and the page moved on; a sign-in that stays at its address is
+  not seen), and one line with the cases of no function and why (only opens pages / behind sign-in / about something
+  not found here; the model marks the second, code words all three).
+- Predicted before the two live requests, and all of it held: amfit 4 of 7 without a test, saucedemo 2 of 8, TC-05
+  "part", AM-03 "behind sign-in", the line on amfit only. 17 mutations of the new branches; one passed the first time
+  (a config with a user name and no password) and got a test.

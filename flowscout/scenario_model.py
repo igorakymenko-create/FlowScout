@@ -25,15 +25,17 @@ the tool that explored it: never use the words action, run, state, crawl or flow
    wizard or one form are ONE function. Every action belongs to exactly one function. Name the purpose, not a button.
    An action marked "needs_sign_in" is ALWAYS its own function, never part of another: name it by what the user would get.
 2. Put EVERY test case in exactly one place:
-   - on a function, with a role: "test" (performs the function or its first part), "check" (verifies the result of the
-     function), "way_in" (only brings the user to it by another route, without performing it);
+   - on a function, with a role: "test" (performs the function to its end: the step that completes it is included),
+     "part" (performs only first steps of it and stops before the one that completes it), "check" (verifies the result
+     of the function), "way_in" (only brings the user to it by another route, without performing it);
    - or in "content_only": it only opens pages and looks at what they show;
-   - or in "unseen": it is about parts of the site that the actions and pages given do not contain.
+   - or in "unseen": it is about parts of the site that the actions and pages given do not contain. Add
+     "needs_sign_in": true when the case cannot be done without signing in first.
    Opening a page is not a test of anything.
 For each function give "last_action": the action that completes it.
 Cite only given ids. Invent nothing. Answer JSON only:
 {"scenarios":[{"name":"","actions":["A1"],"last_action":"A1","cases":[{"id":"X-1","role":"test"}]}],
-"content_only":[{"id":""}],"unseen":[{"id":""}]}
+"content_only":[{"id":""}],"unseen":[{"id":"","needs_sign_in":false}]}
 """
 
 

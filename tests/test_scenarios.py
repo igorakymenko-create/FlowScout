@@ -110,7 +110,7 @@ def test_the_table_says_what_has_no_test_and_who_answered(tmp_path, monkeypatch)
     assert f'<td>Order a lamp</td><td><a href="{SHOP}/lamp?id=*">shop.test/lamp</a></td><td>T-1</td><td></td>' in page
     assert f'<a href="{SHOP}/">shop.test/</a></td><td><b>NO TEST</b></td><td>needs sign-in</td>' in page
     assert "asked asked-model, answered by answering-model" in page
-    assert "Test cases matched to no function: T-2" in page and "cited something not given, left out: 1" in page
+    assert "Test cases of no function. T-2: only opens pages.</p>" in page and "cited something not given, left out: 1" in page
     for gone in ("<ol>", "What to check", "does not check", "Could also", "second reading", "flowscout paths", "did not press"):
         assert gone not in page, gone
 
@@ -120,6 +120,59 @@ def test_a_case_that_only_checks_or_leads_there_is_no_test(tmp_path, monkeypatch
     doc["rows"][0]["cases"] = [{"id": "T-1", "role": "check"}, {"id": "T-2", "role": "way_in"}]
     page = scenarios.section(run, doc)
     assert "Functions with no test: 3 of 3" in page and "<td>T-1</td>" not in page
+
+
+def test_a_case_that_stops_before_the_last_step_is_no_test(tmp_path, monkeypatch):
+    run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
+    doc["rows"][0]["cases"] = [{"id": "T-1", "role": "part"}]
+    assert "Functions with no test: 3 of 3" in scenarios.section(run, doc)
+    assert '"part" (performs only first steps' in scenario_model.GROUP
+
+
+def test_cases_of_no_function_are_one_line_that_says_why(tmp_path, monkeypatch):
+    run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
+    doc.update(content_only=[{"id": "T-4"}, {"id": "T-2"}],
+               unseen=[{"id": "T-3", "needs_sign_in": True}, {"id": "T-5", "needs_sign_in": False}, {"id": "T-6"}])
+    page = scenarios.section(run, doc)
+    assert ("<p class='sc-quiet'>Test cases of no function. T-2, T-4: only opens pages; T-3: behind sign-in; "
+            "T-5, T-6: about something not found here.</p>") in page
+    doc.update(content_only=[], unseen=[])
+    assert "of no function" not in scenarios.section(run, doc)
+    assert '"needs_sign_in": true when' in scenario_model.GROUP
+
+
+NOT_SIGNED = "Not signed in: functions behind sign-in are not listed."
+
+
+def login_run(config, outcome="ok", to="lamp", fields=("user", "password")):
+    run = make_run()
+    run.config = config
+    run.flows = [Flow(id=1, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[
+        step("Sign in", "login", to, form_fields=list(fields), outcome=outcome)])]
+    return run
+
+
+@pytest.mark.parametrize("config, how, expected", [
+    ({"credentials": {"password": "x"}}, {}, True),
+    ({"personas": [{"name": "a", "credentials": {"Password": "x"}}]}, {}, True),
+    ({"storage_state": "session.json"}, {"fields": ()}, True),
+    ({"personas": [{"name": "a", "storage_state": "session.json"}]}, {"fields": ()}, True),
+    ({}, {}, False),                                                     # a password field filled with a made-up value
+    ({"credentials": {"password": ""}}, {}, False),
+    ({"credentials": {"username": "x"}}, {}, False),                    # no password given
+    ({"credentials": {"password": "x"}}, {"to": "login"}, False),        # refused: the page stayed
+    ({"credentials": {"password": "x"}}, {"outcome": "blocked"}, False),
+    ({"credentials": {"password": "x"}}, {"fields": ("name",)}, False),
+])
+def test_signed_in_needs_a_session_or_a_password_that_got_through(config, how, expected):
+    assert scenarios.signed_in(login_run(config, **how)) is expected
+
+
+@pytest.mark.parametrize("settings", [None, scenario_model.Settings("gemini", "asked-model", "K")])
+def test_a_run_that_was_not_signed_in_says_what_that_hides(tmp_path, monkeypatch, settings):
+    run, doc, page = analyzed(tmp_path, monkeypatch, Model(), settings=settings)
+    assert doc["signed_in"] is False and page.count(NOT_SIGNED) == 1
+    assert NOT_SIGNED not in scenarios.section(run, {**doc, "signed_in": True})
 
 
 def test_without_cases_the_table_has_no_test_column_and_asks_once(tmp_path, monkeypatch):
