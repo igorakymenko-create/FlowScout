@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from flowscout import blast, verify
+from flowscout.personas import Credentials  # noqa: E402
 from flowscout.models import Flow, FlowStatus, Risk, RunResult, StateNode, Transition
 from flowscout.report import render_html
 from flowscout.semantic_dedup import _KEPT_NOTE, _flow_text
@@ -145,7 +146,7 @@ def submit(browser, url, path, credentials=None, **config):
     assert before is not None, [(c.message, c.detail) for c in run.checkpoints]     # seen twice under the full suite
     click = _click()
     click.from_fp = before.fp
-    result = _run_path(browser, cfg, [_nav(url, path), click], run, credentials or {})
+    result = _run_path(browser, cfg, [_nav(url, path), click], run, {} if credentials is None else credentials)
     assert result is not None, [c.detail for c in run.checkpoints]
     return result, run
 
@@ -264,10 +265,11 @@ def test_nothing_else_is_judged_for_a_click_outside_a_form(browser, url, path, c
 # --------------------------------------------------------------------------- what the filler types
 
 def test_a_filled_field_is_left_alone_an_empty_one_is_filled_and_credentials_win(browser, url):
-    result, _ = submit(browser, url, "/prefilled")
+    result, _ = submit(browser, url, "/prefilled", credentials=Credentials(guest=True))     # it has a password field
     assert result.fill_summary == {"empty": "flowscout_test", "spaces": "flowscout_test", "country": "(selected)"}
     assert result.fields_kept == 4 and result.verdict == ""
-    result, _ = submit(browser, url, "/prefilled", credentials={"card": "9999", "month": "1", "year": "2030", "pin": "7"})
+    result, _ = submit(browser, url, "/prefilled",
+                       credentials=Credentials({"card": "9999", "month": "1", "year": "2030", "pin": "7"}, guest=True))
     assert result.fill_summary["card"] == "9999" and result.fill_summary["pin"] == "•"
     assert {"month", "year"} <= set(result.fill_summary) and result.fields_kept == 0
 
@@ -278,12 +280,12 @@ def test_what_the_selects_and_fields_hold_after_filling(browser, url):
     page.goto(url + "/prefilled")
     meta = json.loads(_click().replay_meta)
     kept = {}
-    fill_enclosing_form(page, meta, {}, kept)
+    fill_enclosing_form(page, meta, Credentials(guest=True), kept)
     held = page.evaluate("() => Object.fromEntries(new FormData(document.forms[0]))")
     assert held == {"card": "4444-1111", "empty": "flowscout_test", "spaces": "flowscout_test", "pin": "1234",
                     "month": "2", "country": "ua", "year": "2027"}
     assert kept == {"card": "4444-1111", "pin": "1234", "month": "2", "year": "2027"}
-    fill_enclosing_form(page, meta, {"month": "1", "year": "2030"})
+    fill_enclosing_form(page, meta, Credentials({"month": "1", "year": "2030"}, guest=True))
     assert page.evaluate("() => [document.forms[0].month.value, document.forms[0].year.value]") == ["1", "2030"]
     page.close()
 

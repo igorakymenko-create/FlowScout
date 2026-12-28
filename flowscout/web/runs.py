@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from .. import personas as personas_module
 from .. import project_state as project_state_module
 from ..change_detection import detect_changes
 from ..crawler import crawl, explore_combination, explore_combinations_pairwise, resume_flow, run_handoff_scenario
@@ -309,12 +310,11 @@ def run_gap_analysis(run_id: str, tcms_path: str, threshold: float = DEFAULT_THR
 
 
 def _credentials_for_persona(config: dict, persona_name: str) -> dict:
-    personas = config.get("personas")
-    if personas:
-        for p in personas:
-            if p.get("name", "default") == persona_name:
-                return p.get("credentials", {})
-    return config.get("credentials", {})
+    everyone = personas_module.of(config)
+    for p in everyone:
+        if p["name"] == persona_name:
+            return p["credentials"]
+    return personas_module.of({k: v for k, v in config.items() if k != "personas"})[0]["credentials"]
 
 
 def _flow_delta(before: dict, after: dict) -> dict:

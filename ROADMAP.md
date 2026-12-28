@@ -12708,3 +12708,20 @@ Mistake, the same as the day before: a mutation run under an outer `timeout`. It
 file, wrote its next mutation and was then killed, so `crawler.py` held a mutated line, which a second run then saved
 as the original. Found by the second run's failed anchor, restored, checked against the whole diff, and all mutations
 rerun in the background with nothing else touching the file. Five survived in all on the way and led to new tests.
+
+## Declared guests; no made-up values in a sign-in form (2026-12-27, branch crawl-rules)
+
+Built as agreed: a named persona with no or an empty value stops the run before a browser; `"guest": true` declares
+a guest (with credentials it is an error); a form with a password field is not sent with a made-up or empty value
+unless the persona is a declared guest ("no credentials for this persona", listed as not pressed; a dead end says so);
+a guest's step names the fields that got made-up values; the web form has a "Guest" box. A plain link inside such a
+form is still followed: it sends nothing. keyword-rules and wizard-prep are merged into this branch (crawler and
+model conflicts were two independent additions each; the code differs from the trial merge ea30374 only by the
+dropped `crawl_order` switch and what link-check brought).
+
+Seven tests went red with the rule, all expected: they sent a sign-in form with made-up values or named personas
+with no credentials. Each got a declared guest or credentials; the rule was not weakened for them. The three
+`test_fields_and_place` tests named in the earlier measurement pass unchanged. Two losses of the guest flag found
+on the way: `links` built the first persona itself, and a test helper's `credentials or {}` turned an empty guest
+into nobody. The first commit of the rule was refused by a red test (`test_links`, the run's own sign-in step:\nlog `../guest-commit-red-links.log`): my edit of `links.py` removed a variable still read two lines below, and I had\nrun only two other tests after it. `configs/amfit.json` (not in git) now says `"guest": true`. Not yet measured against any baseline:
+predictions and a dry run of the rebase come next, and no rebase without Igor's confirmation.

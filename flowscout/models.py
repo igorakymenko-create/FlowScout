@@ -173,6 +173,7 @@ class Transition:
     # env-var convention rather than ever inlining a value into generated
     # code (see ROADMAP.md M4).
     form_fields: list[str] = field(default_factory=list)
+    made_up_fields: list[str] = field(default_factory=list)  # a guest's sign-in form (personas.py)
     # Copied from the ElementCandidate this transition was built from --
     # see ElementCandidate.is_choice.
     is_choice: bool = False

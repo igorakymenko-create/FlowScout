@@ -483,6 +483,23 @@ example against the public saucedemo.com practice site):
 }
 ```
 
+### Who signs in, and who is a guest
+
+A persona (an entry of `personas`) needs a value for each of its credentials, or has to say it is a guest:
+
+```json
+"personas": [ { "name": "admin", "credentials": { "password": "${ADMIN_PASSWORD}" } },
+              { "name": "visitor", "guest": true } ]
+```
+
+A named persona with no credentials or with an empty value stops the run before a browser starts. A guest with
+credentials is an error too. A config without `personas` is one unnamed persona and runs as before; `"guest": true`
+at the top of the config declares it.
+
+A form with a password field is a sign-in form. Nobody sends it with made-up values unless the persona is a declared
+guest: where a value is missing, the control is listed as not pressed, "no credentials for this persona". A guest's
+step says which fields got made-up values. Other forms (search, contact, checkout) are filled as before.
+
 ### Credentials are not written down
 
 A value under `credentials` (also `personas[].credentials`, `payment_sandbox.fields`) is typed into the page and

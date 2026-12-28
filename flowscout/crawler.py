@@ -53,6 +53,7 @@ from .models import (
 from .risk import _MUTATING_KEYWORDS, domain_allowed
 from . import choice_proof
 from . import wizard
+from . import personas as personas_module
 from .step_effect import SubmitWatch, classify, redact
 from .semantic_dedup import DEFAULT_THRESHOLD, apply_semantic_dedup
 
@@ -214,6 +215,7 @@ class _Frame:
     any_risk_skipped: bool = False
     any_repeat_skipped: bool = False
     any_excursion_capped: bool = False
+    any_no_credentials: bool = False
     # How many CONSECUTIVE steps this path has just taken outside
     # allowed_domains (see StateNode.external_domain) -- 0 for an
     # ordinary in-app frame, reset to 0 the moment a step lands back in
@@ -390,6 +392,7 @@ class PathResult(NamedTuple):
     focused_first: bool = False
     click_ms: int | None = None
     place: dict | None = None          # of the final step's pressed element (actions._PLACE_FN_JS)
+    made_up: list | None = None        # of the final step (ActionOutcome.made_up)
 
 
 @dataclass
@@ -565,7 +568,8 @@ def _note_load(run: RunResult, loaded: dict) -> None:
 def _run_path(browser, config, path: list[Transition], run: RunResult, credentials: dict,
               step_log: "list[StepObservation] | None" = None,
               open_page: "_OpenPage | None" = None, watch_step=None,
-              arrive_at: str | None = None) -> "PathResult | _Elsewhere | None":
+              arrive_at: str | None = None,
+              no_credentials: list | None = None) -> "PathResult | _Elsewhere | None":
     """Execute `path` from a fresh, isolated browser context (fresh
     cookies/localStorage -- no leakage between DFS branches). Returns
     (fp, url_pattern, title, candidates, last_fill_summary, unclassified,
@@ -869,6 +873,9 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             except Exception as exc:
                 where = "final step" if i == len(path) - 1 else f"replay step {i + 1}/{len(path)}"
                 _raise_if_browser_gone(browser, path, run, f"replaying {t.action_label!r}")
+                if no_credentials is not None and isinstance(exc, personas_module.NoCredentials) and i == len(path) - 1:
+                    no_credentials.extend(exc.fields)     # not a failed step: the control was not pressed
+                    return None
                 if step_log is not None:
                     step_log.append(StepObservation(
                         label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
@@ -924,7 +931,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             located=last_outcome.located if last_outcome is not None else None,
             focused_first=last_outcome.focused_first if last_outcome is not None else False,
             click_ms=last_outcome.click_ms if last_outcome is not None else None,
-            place=last_outcome.place if last_outcome is not None else None)
+            place=last_outcome.place if last_outcome is not None else None,
+            made_up=last_outcome.made_up if last_outcome is not None else None)
     finally:
         try:
             if open_page is not None and ended_well:
@@ -1273,6 +1281,7 @@ def _apply_result(trial: Transition, el_meta: dict, result: "PathResult", run: R
                                          result.fields_kept)
     if result.fill_summary:
         trial.form_fields = list(result.fill_summary.keys())
+    trial.made_up_fields = list(result.made_up or [])
     trial.to_fp = result.fp
     trial.outcome = "revisit" if result.fp in run.states else "ok"
     _apply_verdict(trial, result)
@@ -1438,10 +1447,12 @@ def _second_pass(browser, config: dict, run: RunResult, credentials: dict, perso
         trial = Transition(from_fp=fp, to_fp=None, action_label=label, action_norm_signature=signature,
                            risk=candidate.risk, risk_reason=candidate.risk_reason, replay_meta=candidate.selector, place=_only_place(candidate),
                            is_choice=candidate.is_choice, anchor_target_missing=candidate.anchor_target_missing)
-        result, elsewhere = None, 0
+        result, elsewhere, gaps = None, 0, []
         for path in routes:
             result = _run_path(browser, config, path + [trial], run, credentials,
-                               arrive_at=fp if shorter else None)
+                               arrive_at=fp if shorter else None, no_credentials=gaps)
+            if gaps:
+                break                              # a sign-in form this persona cannot fill: no other route helps
             if isinstance(result, _Elsewhere):
                 elsewhere += 1
                 continue
@@ -1450,6 +1461,9 @@ def _second_pass(browser, config: dict, run: RunResult, credentials: dict, perso
                 if failed is None or "(final step)" not in failed.message:
                     continue                       # this route no longer works: the next one
             break
+        if gaps:
+            leave(personas_module.NO_CREDENTIALS)
+            return
         if isinstance(result, _Elsewhere) or (result is None and elsewhere and "(final step)" not in
                                               (run.checkpoints[-1].message if run.checkpoints else "")):
             miss(f"depth: the page is at max_depth, and {elsewhere} shorter route(s) arrived at a different page "
@@ -1706,7 +1720,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                                            f"available from here, never tried",
                               resumable=True)
                 elif not frame.any_followed and (frame.any_risk_skipped or frame.any_repeat_skipped
-                                                  or frame.any_excursion_capped):
+                                                  or frame.any_excursion_capped or frame.any_no_credentials):
                     # Same "name what actually happened" discipline as
                     # depth/max_flows truncation above -- a dead end
                     # reached only because policy withheld every
@@ -1717,6 +1731,9 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                     withheld_by = []
                     if frame.any_risk_skipped:
                         withheld_by.append("risk policy (destructive, or mutating with allow_mutating=false)")
+                    if frame.any_no_credentials:
+                        withheld_by.append(f"{personas_module.NO_CREDENTIALS} (a sign-in form is not filled with "
+                                           f"made-up values)")
                     if frame.any_repeat_skipped:
                         withheld_by.append(f"the action-repeat cap (max_action_repeat={max_action_repeat})")
                     if frame.any_excursion_capped:
@@ -1799,7 +1816,16 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                                action_norm_signature=chosen.norm_signature, risk=chosen.risk,
                                risk_reason=chosen.risk_reason, replay_meta=chosen.selector, outcome="revisit",
                                place=_only_place(chosen), is_choice=True, before_forward=True)]
-        result = _run_path(browser, config, frame.path + lead + [trial], run, credentials, open_page=open_page)
+        gaps: list = []
+        result = _run_path(browser, config, frame.path + lead + [trial], run, credentials, open_page=open_page,
+                           no_credentials=gaps)
+        if gaps:
+            frame.any_no_credentials = True
+            entry = {"state_fp": frame.fp, "label": trial.action_label, "reason": personas_module.NO_CREDENTIALS,
+                     "risk": candidate.risk.value}
+            if entry not in run.skipped_candidates:
+                run.skipped_candidates.append(entry)
+            continue
         run.tried_signatures.add(candidate.norm_signature)
         if result is not None and _anchor_changed_nothing(trial, result, node.raw_url):
             # No flow: it would only repeat the page's own. The click was made, and is listed in the report.
@@ -2065,6 +2091,7 @@ def crawl(config: dict) -> RunResult:
     locale_watch = locales_module.Locales.from_config(config)        # a bad "locales" stops the run before any browser
     embeddings.require(config)             # on without a key: said now, not after the crawl
     config, env_refs = redaction.resolve_env(config)
+    personas_module.check(config)                          # before the sandbox's card fields are added to anyone
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -2115,9 +2142,7 @@ def crawl(config: dict) -> RunResult:
     # reaches that an earlier one already discovered (the state graph is
     # shared and reused across personas -- see below) don't count against
     # its budget at all, only genuinely new ones do.
-    personas = config.get("personas")
-    if not personas:
-        personas = [{"name": "default", "credentials": config.get("credentials", {})}]
+    personas = personas_module.of(config)
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
     began = time.monotonic()
@@ -2576,6 +2601,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
                                         label_fields if label_fields or result.fields_kept else None, result.fields_kept)
     if fill_summary:
         last.form_fields = list(fill_summary.keys())
+    last.made_up_fields = list(result.made_up or [])
     last.to_fp = new_fp
     last.response_status = response_status
     _record_observations(last, result)
@@ -3073,6 +3099,7 @@ def _record_handoff_step(t: Transition, result: "PathResult") -> None:
     if result.fill_summary is not None:
         t.action_label = describe_action(meta, result.fill_summary, result.fields_kept)
         t.form_fields = list(result.fill_summary)
+    t.made_up_fields = list(result.made_up or [])
     _apply_verdict(t, result)
     t.response_status = result.response_status
     t.validation_errors = result.validation_errors
@@ -3161,6 +3188,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     cluster_options(config)
     embeddings.require(config)
     config, env_refs = redaction.resolve_env(config)
+    personas_module.check(config)                          # before the sandbox's card fields are added to anyone
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
 
@@ -3168,8 +3196,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     if not steps:
         raise ValueError("handoff.steps must have at least one step")
 
-    personas_cfg = config.get("personas") or [{"name": "default", "credentials": config.get("credentials", {})}]
-    creds_by_persona = {p.get("name", "default"): p.get("credentials", {}) for p in personas_cfg}
+    creds_by_persona = {p["name"]: p["credentials"] for p in personas_module.of(config)}
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
     run.masker = redaction.from_config(config, env_refs)

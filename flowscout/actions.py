@@ -20,6 +20,7 @@ from . import urlscrub
 from .fingerprint import normalize_signature
 from .models import ElementCandidate, Risk
 from .network_guard import guard_of
+from .personas import NoCredentials
 from .step_effect import Effect, SubmitWatch
 from .risk import classify
 from .trace_propagation import HopWatcher
@@ -2377,8 +2378,41 @@ def _attach_file(field) -> bool:
     return True
 
 
+def _field_match_key(field) -> str:
+    """Every attribute a credential's name is matched against."""
+    return " ".join(filter(None, [
+        field.get_attribute("name"), field.get_attribute("id"), field.get_attribute("placeholder"),
+        field.get_attribute("data-test") or field.get_attribute("data-testid")]))
+
+
+def _sign_in_gaps(container, credentials: dict) -> list[str]:
+    """The fields of a sign-in form (one with a password field) that would get a made-up or an empty value; [] for any
+    other form. A field the page filled itself is not one: it is left as it is."""
+    try:
+        if not any(f.is_visible() for f in container.query_selector_all("input[type=password]")):
+            return []
+        fields = container.query_selector_all("input, textarea")
+    except Exception:
+        return []
+    gaps = []
+    for field in fields:
+        try:
+            if ((field.get_attribute("type") or "text").lower()
+                    in ("submit", "button", "checkbox", "radio", "hidden", "file", "image", "reset")
+                    or not field.is_visible()):
+                continue
+            key = _field_match_key(field)
+            configured = _configured_value(key, credentials)
+            if str(configured) == "" if configured is not None else not field.input_value().strip():
+                gaps.append(field.get_attribute("name") or field.get_attribute("id")
+                            or field.get_attribute("placeholder") or "input")
+        except Exception:
+            continue
+    return gaps
+
+
 def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | None = None,
-                        ticked: list | None = None) -> dict | None:
+                        ticked: list | None = None, made_up: list | None = None) -> dict | None:
     """Best-effort: fill the EMPTY visible fields of the form
     (or form-LIKE container -- see _closest_form_like_handle) that
     contains the target element, using config credentials where the
@@ -2397,6 +2431,10 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
     mislabeled as submitting it), otherwise a {field_name: value_used}
     summary (values masked for password fields) so the report can say
     what was filled, which matters most for login steps.
+
+    A sign-in form with a field the persona has no value for is not filled and raises personas.NoCredentials, unless
+    the persona is a declared guest; `made_up` then collects the names of the fields a guest's made-up values went in.
+    A plain link inside such a form sends nothing: None.
     """
     if not el_meta.get("inForm") or el_meta.get("type") in (
             "select-option", "radio-choice", "checkbox-toggle",
@@ -2428,6 +2466,14 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
             is_real_form = False
         if is_real_form:
             return None
+    gaps = _sign_in_gaps(container, credentials)
+    if gaps:
+        if _is_plain_link(el_meta):
+            return None
+        if not getattr(credentials, "guest", False):
+            raise NoCredentials(gaps)
+        if made_up is not None:
+            made_up.extend(gaps)
     _tick_required(container, ticked)
     try:
         fields = container.query_selector_all("input, select, textarea")
@@ -2458,10 +2504,7 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
             # name/id/placeholder, for the label shown in the report),
             # but matching now considers all of them together, not just
             # whichever one happened to win that preference order.
-            match_key = " ".join(filter(None, [
-                field.get_attribute("name"), field.get_attribute("id"),
-                field.get_attribute("placeholder"), data_test,
-            ]))
+            match_key = _field_match_key(field)
             configured = _configured_value(match_key, credentials)
             if tag == "select":
                 state = field.evaluate(_SELECT_STATE_JS)
@@ -2764,6 +2807,7 @@ class ActionOutcome(NamedTuple):
     focused_first: bool = False     # it was out of reach of scrolling and got focus before the click
     click_ms: int | None = None     # click (or selection, or direct navigation) until the page stopped changing
     place: dict | None = None           # where the pressed element sits (_PLACE_FN_JS); None: not read
+    made_up: list | None = None         # a guest's sign-in form: the fields that got made-up values
 
 
 def _noop():
@@ -3237,7 +3281,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             validation_before = []
     kept: dict = {}
     ticked: list = []
-    fill_summary = fill_enclosing_form(page, el_meta, credentials, kept, ticked)
+    made_up: list = []
+    fill_summary = fill_enclosing_form(page, el_meta, credentials, kept, ticked, made_up)
     listener = None
     if fill_summary is None:                             # not a submission: only a blocked request is judged
         watch, listener = None, watch
@@ -3297,7 +3342,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     return ActionOutcome(fill_summary, choice_state, holder["status"],
                          "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note,
                          own_trace_id, kept or None, effect, validation_before, located,
-                         focused_first, click_ms, place)
+                         focused_first, click_ms, place, made_up or None)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

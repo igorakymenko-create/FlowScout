@@ -41,11 +41,11 @@ def container_id(page, meta):
     return (handle.get_attribute("id") or handle.evaluate("e => e.tagName.toLowerCase()")) if handle else None
 
 
-def probe(page, html, text):
+def probe(page, html, text, values=PICK):
     """(inForm at discovery, container at action time, select value after the form fill)."""
     meta = meta_of(page, html, text)
     cid = container_id(page, meta)
-    summary = actions.fill_enclosing_form(page, meta, PICK)
+    summary = actions.fill_enclosing_form(page, meta, values)
     sel = page.query_selector("#s")
     return meta["inForm"], cid, (sel.evaluate("e => e.value") if sel else None), summary
 
@@ -74,7 +74,7 @@ def test_a_real_form_is_untouched(page):
 def test_a_formless_login_card_still_counts_and_is_filled(page):
     html = ('<div id="root"><header>logo</header><div id="card"><input id="u" name="user"><input id="p" type="password" name="pw">'
             '<button type="button">Sign in</button></div></div>')
-    in_form, cid, _, summary = probe(page, html, "Sign in")
+    in_form, cid, _, summary = probe(page, html, "Sign in", {**PICK, "user": "kim", "pw": "open-sesame-1"})
     assert (in_form, cid) == (True, "card") and set(summary) == {"user", "pw"}
 
 

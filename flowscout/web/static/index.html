@@ -186,6 +186,10 @@ button.secondary {
     <h2>Credentials <button type="button" class="icon-btn help-trigger" data-help="credentials" title="How field matching works">?</button></h2>
     <div id="f-creds"></div>
     <button type="button" class="link-btn" id="f-creds-add">+ add field</button>
+    <div class="check-row">
+      <input type="checkbox" id="f-guest">
+      <label for="f-guest">Guest: no credentials; sign-in forms may be sent with made-up values</label>
+    </div>
     <button type="button" class="link-btn" id="f-detect-fields">🔍 Detect fields from site</button>
     <p class="hint">Field names below have to match a site's own form attributes (see <span class="mono">?</span>) — this visits the Start URL and shows the real ones instead of guessing.</p>
     <div id="f-detect-results"></div>
@@ -527,7 +531,7 @@ function addCredRow(k = '', v = '', wrap = null) {
 document.getElementById('f-creds-add').onclick = () => addCredRow();
 addCredRow();
 
-function addPersonaBlock(name = '', creds = {}) {
+function addPersonaBlock(name = '', creds = {}, guest = false) {
   const wrap = document.getElementById('f-personas');
   const block = el('div', 'persona-block');
 
@@ -548,6 +552,12 @@ function addPersonaBlock(name = '', creds = {}) {
   const addFieldBtn = el('button', 'link-btn', '+ add field'); addFieldBtn.type = 'button';
   addFieldBtn.onclick = () => addCredRow('', '', credsWrap);
   block.appendChild(addFieldBtn);
+
+  const guestRow = el('label', 'check-row');
+  const guestIn = el('input'); guestIn.type = 'checkbox'; guestIn.checked = guest;
+  guestIn.classList.add('persona-guest');
+  guestRow.append(guestIn, ' Guest (no credentials)');
+  block.appendChild(guestRow);
 
   wrap.appendChild(block);
 }
@@ -892,6 +902,7 @@ function resetForm() {
   document.getElementById('f-project').value = '';
   document.getElementById('f-url').value = '';
   document.getElementById('f-creds').innerHTML = '';
+  document.getElementById('f-guest').checked = false;
   addCredRow();
   document.getElementById('f-personas').innerHTML = '';
   document.getElementById('f-handoff-steps').innerHTML = '';
@@ -940,9 +951,10 @@ function fillForm(cfg) {
   const personas = cfg.personas && cfg.personas.length ? cfg.personas : null;
   const baseCreds = personas ? (personas[0].credentials || {}) : (cfg.credentials || {});
   const baseEntries = Object.entries(baseCreds);
+  document.getElementById('f-guest').checked = !!(personas ? personas[0].guest : cfg.guest);
   if (baseEntries.length === 0) addCredRow(); else baseEntries.forEach(([k, v]) => addCredRow(k, v));
   if (personas) {
-    for (const p of personas.slice(1)) addPersonaBlock(p.name || '', p.credentials || {});
+    for (const p of personas.slice(1)) addPersonaBlock(p.name || '', p.credentials || {}, !!p.guest);
   }
   document.getElementById('f-handoff-steps').innerHTML = '';
   const hoSteps = (cfg.handoff && cfg.handoff.steps) || [];
@@ -1014,10 +1026,13 @@ function collectConfig() {
   // payload identical to the pre-multi-persona shape for the common
   // single-login case, rather than always sending a 1-item personas
   // array nothing downstream needs.
+  const guest = document.getElementById('f-guest').checked;
+  // A row with neither a name nor a value is not a credential: a guest's fields are left that way.
+  if (guest) Object.keys(credentials).forEach(k => { if (!credentials[k]) delete credentials[k]; });
   const personaBlocks = [...document.querySelectorAll('#f-personas .persona-block')];
   let personas = undefined;
   if (personaBlocks.length > 0) {
-    personas = [{name: 'default', credentials}];
+    personas = [{name: 'default', credentials, ...(guest && {guest})}];
     personaBlocks.forEach((block, i) => {
       const name = block.querySelector('.persona-name').value.trim() || `persona-${i + 1}`;
       const creds = {};
@@ -1025,7 +1040,9 @@ function collectConfig() {
         const [kIn, vIn] = row.querySelectorAll('input');
         if (kIn.value.trim()) creds[kIn.value.trim()] = vIn.value;
       });
-      personas.push({name, credentials: creds});
+      const asGuest = block.querySelector('.persona-guest').checked;
+      if (asGuest) Object.keys(creds).forEach(k => { if (!creds[k]) delete creds[k]; });
+      personas.push({name, credentials: creds, ...(asGuest && {guest: true})});
     });
   }
 
@@ -1034,7 +1051,7 @@ function collectConfig() {
   return {
     project: document.getElementById('f-project').value.trim() || 'run',
     start_url: document.getElementById('f-url').value.trim(),
-    ...(personas ? {personas} : {credentials}),
+    ...(personas ? {personas} : {credentials, ...(guest && {guest})}),
     ...(handoffSteps.length ? {handoff: {steps: handoffSteps}} : {}),
     limits: {
       max_depth: Number(document.getElementById('f-depth').value) || 4,

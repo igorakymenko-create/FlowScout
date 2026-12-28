@@ -137,6 +137,7 @@ def test_the_copy_of_the_internets_form_is_submitted_and_the_consent_is_named():
     try:
         run = crawl({"project": "f", "start_url": f"http://127.0.0.1:{server.server_address[1]}/form_validation",
                      "allow_mutating": True, "allowed_domains": ["127.0.0.1"], "semantic_dedup": {"enabled": False},
+                     "guest": True,
                      "limits": {"max_depth": 1, "max_breadth_per_state": 8, "max_states": 4, "max_flows": 10}})
     finally:
         server.shutdown()

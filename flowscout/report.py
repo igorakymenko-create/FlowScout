@@ -175,6 +175,8 @@ def _flow_steps_html(flow, states: dict) -> str:
         # click); a target="_blank"/window.open() spawned tab was
         # equally invisible, since the crawler only ever looks at the
         # ORIGINAL page, whose own fingerprint never changed.
+        if t.made_up_fields:
+            outcome_note += f' <span class="step-note">→ typed made-up values: {_esc(", ".join(t.made_up_fields))}</span>'
         if t.dialog_message:
             outcome_note += f' <span class="step-note">→ dialog: {_esc(t.dialog_message)}</span>'
         if t.opened_new_page:
