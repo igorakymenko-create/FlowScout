@@ -110,7 +110,7 @@ def test_the_table_says_what_has_no_test_and_who_answered(tmp_path, monkeypatch)
     assert f'<td>Order a lamp</td><td><a href="{SHOP}/lamp?id=*">shop.test/lamp</a></td><td>T-1</td><td></td>' in page
     assert f'<a href="{SHOP}/">shop.test/</a></td><td><b>NO TEST</b></td><td>needs sign-in</td>' in page
     assert "asked asked-model, answered by answering-model" in page
-    assert "Test cases of no function. T-2: only opens pages.</p>" in page and "cited something not given, left out: 1" in page
+    assert "test no function here. T-2: only opens pages.</p>" in page and "cited something not given, left out: 1" in page
     for gone in ("<ol>", "What to check", "does not check", "Could also", "second reading", "flowscout paths", "did not press"):
         assert gone not in page, gone
 
@@ -129,50 +129,81 @@ def test_a_case_that_stops_before_the_last_step_is_no_test(tmp_path, monkeypatch
     assert '"part" (performs only first steps' in scenario_model.GROUP
 
 
-def test_cases_of_no_function_are_one_line_that_says_why(tmp_path, monkeypatch):
+def under(tmp_path, monkeypatch, cases, ids, **other):
+    """The page for one row "Order a lamp" holding `cases`, with `ids` as the ids of the cases file."""
     run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
-    doc.update(content_only=[{"id": "T-4"}, {"id": "T-2"}],
-               unseen=[{"id": "T-3", "needs_sign_in": True}, {"id": "T-5", "needs_sign_in": False}, {"id": "T-6"}])
-    page = scenarios.section(run, doc)
-    assert ("<p class='sc-quiet'>Test cases of no function. T-2, T-4: only opens pages; T-3: behind sign-in; "
-            "T-5, T-6: about something not found here.</p>") in page
-    doc.update(content_only=[], unseen=[])
-    assert "of no function" not in scenarios.section(run, doc)
+    doc.update(rows=[{**doc["rows"][0], "cases": cases}] + doc["rows"][1:], cases=[{"id": i} for i in ids],
+               content_only=[], unseen=[])
+    doc.update(other)
+    return scenarios.section(run, doc)
+
+
+def test_every_case_outside_the_test_column_is_named_once_with_why(tmp_path, monkeypatch):
+    cases = [{"id": "T-1", "role": "test"}, {"id": "T-1", "role": "check"}, {"id": "T-7", "role": "part"},
+             {"id": "T-8", "role": "way_in"}, {"id": "T-9", "role": "check"}, {"id": "T-0", "role": "other"}]
+    page = under(tmp_path, monkeypatch, cases, ["T-0", "T-1", "T-2", "T-3", "T-4", "T-5", "T-6", "T-7", "T-8", "T-9"],
+                 content_only=[{"id": "T-4"}, {"id": "T-2"}, {"id": "T-1"}, {"id": "T-7"}],
+                 unseen=[{"id": "T-3", "needs_sign_in": True}, {"id": "T-5", "needs_sign_in": False}, {"id": "T-6"}])
+    assert ("<p class='sc-quiet'>Test cases that test no function here. T-0: no test of Order a lamp; T-2, T-4: only "
+            "opens pages; T-3: behind sign-in; T-5, T-6: about something not found here; T-7: only part of Order a "
+            "lamp; T-8: only leads to Order a lamp; T-9: only checks Order a lamp.</p>") in page
+    assert "Missing from this page" not in page and "more than one row" not in page
     assert '"needs_sign_in": true when' in scenario_model.GROUP
 
 
+def test_a_case_the_page_does_not_show_is_named(tmp_path, monkeypatch):
+    page = under(tmp_path, monkeypatch, [{"id": "T-1", "role": "test"}], ["T-1", "T-2", "T-3"],
+                 content_only=[{"id": "T-2"}])
+    assert "Missing from this page, please check: T-3</p>" in page
+    assert "test no function here. T-2: only opens pages.</p>" in page
+
+
+def test_a_case_in_two_rows_is_named(tmp_path, monkeypatch):
+    run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
+    for row in doc["rows"][:2]:
+        row["cases"] = [{"id": "T-1", "role": "test"}]
+    assert "Shown in more than one row: T-1</p>" in scenarios.section(run, doc)
+
+
 NOT_SIGNED = "Not signed in: functions behind sign-in are not listed."
+UNSURE = "Sign-in not confirmed: functions behind sign-in may not be listed."
+PASSWORD = [{"type": "email"}, {"type": "password"}]
 
 
-def login_run(config, outcome="ok", to="lamp", fields=("user", "password")):
+def login_run(config, sends=("user", "password"), outcome="ok", after=()):
+    """A run with one step from the sign-in page; `after` are the fields of the page it led to (None: not recorded)."""
     run = make_run()
     run.config = config
+    run.states["login"].fields = PASSWORD
+    run.states["lamp"].fields = after if after is None else list(after)
     run.flows = [Flow(id=1, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=[
-        step("Sign in", "login", to, form_fields=list(fields), outcome=outcome)])]
+        step("Sign in", "login", "lamp", form_fields=list(sends), outcome=outcome)])]
     return run
 
 
 @pytest.mark.parametrize("config, how, expected", [
-    ({"credentials": {"password": "x"}}, {}, True),
-    ({"personas": [{"name": "a", "credentials": {"Password": "x"}}]}, {}, True),
-    ({"storage_state": "session.json"}, {"fields": ()}, True),
-    ({"personas": [{"name": "a", "storage_state": "session.json"}]}, {"fields": ()}, True),
-    ({}, {}, False),                                                     # a password field filled with a made-up value
-    ({"credentials": {"password": ""}}, {}, False),
-    ({"credentials": {"username": "x"}}, {}, False),                    # no password given
-    ({"credentials": {"password": "x"}}, {"to": "login"}, False),        # refused: the page stayed
-    ({"credentials": {"password": "x"}}, {"outcome": "blocked"}, False),
-    ({"credentials": {"password": "x"}}, {"fields": ("name",)}, False),
+    ({}, {}, True),                                                    # sent, and the form is gone
+    ({}, {"sends": ("user", "userPwd")}, True),
+    ({}, {"after": PASSWORD}, None),                                   # the form stayed: refused, or something else
+    ({}, {"after": None}, None),                                       # the fields were not recorded
+    ({}, {"sends": ("name",)}, False),                                 # no password form was sent
+    ({}, {"outcome": "blocked"}, False),
+    ({"storage_state": "session.json"}, {"sends": ()}, None),          # a given session is not proof
+    ({"personas": [{"name": "a", "storage_state": "session.json"}]}, {"sends": ()}, None),
 ])
-def test_signed_in_needs_a_session_or_a_password_that_got_through(config, how, expected):
+def test_signed_in_is_decided_by_what_the_crawl_did(config, how, expected):
     assert scenarios.signed_in(login_run(config, **how)) is expected
 
 
 @pytest.mark.parametrize("settings", [None, scenario_model.Settings("gemini", "asked-model", "K")])
 def test_a_run_that_was_not_signed_in_says_what_that_hides(tmp_path, monkeypatch, settings):
     run, doc, page = analyzed(tmp_path, monkeypatch, Model(), settings=settings)
-    assert doc["signed_in"] is False and page.count(NOT_SIGNED) == 1
-    assert NOT_SIGNED not in scenarios.section(run, {**doc, "signed_in": True})
+    assert doc["signed_in"] is False and page.count(NOT_SIGNED) == 1 and UNSURE not in page
+    unsure = scenarios.section(run, {**doc, "signed_in": None})
+    assert unsure.count(UNSURE) == 1 and NOT_SIGNED not in unsure
+    for silent in ({**doc, "signed_in": True}, {k: v for k, v in doc.items() if k != "signed_in"}):
+        page = scenarios.section(run, silent)
+        assert NOT_SIGNED not in page and UNSURE not in page
 
 
 def test_without_cases_the_table_has_no_test_column_and_asks_once(tmp_path, monkeypatch):

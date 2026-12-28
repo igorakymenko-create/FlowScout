@@ -56,17 +56,20 @@ def _page(run: RunResult, state) -> str:
     return state.url_pattern.split("//")[-1]
 
 
-def signed_in(run: RunResult) -> bool:
-    """Whether the run was made signed in: a saved session, or a configured password that a step sent and the page
-    moved on. A sign-in that stays at its address is not seen, and the report then says "not signed in"."""
-    who = [run.config] + list(run.config.get("personas") or [])
-    if any(p.get("storage_state") for p in who):
+def signed_in(run: RunResult) -> bool | None:
+    """By what the crawl did. True: it sent a password form and the page that followed has none. False: it sent none and
+    was given no saved session. None: it cannot be told (the form stayed, the fields were not recorded, or a saved
+    session was given and nothing shows whether it was good)."""
+    def password_form(fp):
+        fields = run.states[fp].fields if fp in run.states else None
+        return None if fields is None else any(f.get("type") == "password" for f in fields)
+
+    sent = [t for f in run.flows for t in f.transitions if t.outcome in ("ok", "revisit")
+            and any(word in name.lower() for name in t.form_fields or [] for word in ("pass", "pwd"))]
+    if any(password_form(t.to_fp) is False for t in sent):
         return True
-    if not any(value for p in who for name, value in (p.get("credentials") or {}).items() if "pass" in name.lower()):
-        return False
-    url = lambda fp: run.states[fp].url_pattern if fp in run.states else None
-    return any(t.outcome in ("ok", "revisit") and any("pass" in name.lower() for name in t.form_fields or [])
-               and url(t.from_fp) != url(t.to_fp) for f in run.flows for t in f.transitions)
+    session = any(p.get("storage_state") for p in [run.config] + list(run.config.get("personas") or []))
+    return None if sent or session else False
 
 
 def seen_after(run: RunResult, run_dir) -> dict:
@@ -276,20 +279,47 @@ def _findings(doc: dict) -> str:
     return "".join(f"<p class='sc-warn'><b>{_esc(x)}</b></p>" for x in doc.get("findings") or [])
 
 
-def _not_signed_in(doc: dict) -> str:
-    return ("<p class='sc-quiet'>Not signed in: functions behind sign-in are not listed.</p>"
-            if doc.get("signed_in") is False else "")
+def _signed_in_line(doc: dict) -> str:
+    said = {False: "Not signed in: functions behind sign-in are not listed.",
+            None: "Sign-in not confirmed: functions behind sign-in may not be listed."}.get(doc.get("signed_in", True))
+    return f"<p class='sc-quiet'>{said}</p>" if said else ""
 
 
-def _outside(doc: dict) -> str:
-    """The test cases that belong to no function, each with why, in one line."""
-    why = {x["id"]: "only opens pages" for x in doc.get("content_only") or []}
-    why.update({x["id"]: "behind sign-in" if x.get("needs_sign_in") is True else "about something not found here"
-                for x in doc.get("unseen") or []})
-    if not why:
-        return ""
-    parts = [f"{', '.join(sorted(i for i in why if why[i] == w))}: {w}" for w in dict.fromkeys(why[i] for i in sorted(why))]
-    return f"<p class='sc-quiet'>Test cases of no function. {_esc('; '.join(parts))}.</p>"
+ONLY = {"part": "only part of", "way_in": "only leads to", "check": "only checks"}
+
+
+def _cases_under(doc: dict) -> str:
+    """The cases that are in no row, each once with why; then what the page does not account for: a case of the file
+    that is shown nowhere, and one that is shown in two rows."""
+    rows = doc["rows"]
+    tested = [x for r in rows for x in sorted({c["id"] for c in r["cases"] if c.get("role") == "test"})]
+    why: dict = {}
+    for r in rows:
+        for c in r["cases"]:
+            if c["id"] not in tested:
+                said = f"{ONLY.get(c.get('role'), 'no test of')} {r['name']}"
+                if said not in why.setdefault(c["id"], []):
+                    why[c["id"]].append(said)
+    why = {i: " and ".join(said) for i, said in why.items()}
+    for x in doc.get("content_only") or []:
+        if x["id"] not in tested:
+            why.setdefault(x["id"], "only opens pages")
+    for x in doc.get("unseen") or []:
+        if x["id"] not in tested:
+            why.setdefault(x["id"], "behind sign-in" if x.get("needs_sign_in") is True
+                           else "about something not found here")
+    html_out = ""
+    if why:
+        parts = [f"{', '.join(sorted(i for i in why if why[i] == w))}: {w}"
+                 for w in dict.fromkeys(why[i] for i in sorted(why))]
+        html_out += f"<p class='sc-quiet'>Test cases that test no function here. {_esc('; '.join(parts))}.</p>"
+    missing = sorted({c["id"] for c in doc["cases"]} - set(tested) - set(why))
+    if missing:
+        html_out += f"<p class='sc-warn'>Missing from this page, please check: {_esc(', '.join(missing))}</p>"
+    twice = sorted({i for i in tested if tested.count(i) > 1})
+    if twice:
+        html_out += f"<p class='sc-warn'>Shown in more than one row: {_esc(', '.join(twice))}</p>"
+    return html_out
 
 
 def _table(heads: list[str], rows: list[tuple[bool, list[str]]]) -> str:
@@ -311,7 +341,7 @@ def section(run: RunResult, doc: dict | None) -> str:
         items = [(False, [_esc(a["label"]), _link(run, a["pages"][0]), sign_in([k])]) for k, a in actions.items()]
         table = _table(["What changes something", "Page", ""], items) if items else "<p>Nothing was found.</p>"
         return (f"{STYLE}<section class='sc'><h2>Functions of the site</h2><p class='sc-warn'>{why}</p>"
-                f"{_findings(doc)}{table}{_not_signed_in(doc)}{limits}</section>")
+                f"{_findings(doc)}{table}{_signed_in_line(doc)}{limits}</section>")
 
     with_cases = bool(doc["cases"])
     tests = lambda r: sorted(c["id"] for c in r["cases"] if c.get("role") == "test")
@@ -329,9 +359,7 @@ def section(run: RunResult, doc: dict | None) -> str:
     by = answered if answered == asked else f"asked {asked}, answered by {answered}"
     who = (f"<p class='sc-quiet'>Only what changes something is listed. Names{' and test matching' if with_cases else ''}"
            f" by an AI model ({_esc(by)}), not checked by a person.</p>")
-    tail = _not_signed_in(doc) + (_outside(doc) if with_cases else "")
-    if with_cases and doc.get("nowhere"):
-        tail += f"<p class='sc-warn'>Not placed anywhere, please check: {_esc(', '.join(doc['nowhere']))}</p>"
+    tail = _signed_in_line(doc) + (_cases_under(doc) if with_cases else "")
     if doc.get("unused"):
         tail += f"<p class='sc-warn'>Found on the site but in no row: {_esc(_names(doc['unused']))}</p>"
     if doc.get("rejected"):

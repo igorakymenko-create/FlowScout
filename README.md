@@ -631,8 +631,8 @@ Says which functions of the site have no test, at the top of `report.html`: one 
 link), the ids of the test cases that test it or **NO TEST**, and "needs sign-in" where that is so. A function is what
 changes something: code decides what is listed, an AI model groups it, names it and places your cases in one request,
 and nobody has checked that reading. A case that only checks a result, only leads there or stops before the last step
-does not count as a test. Under the table: the cases that belong to no function, each with why, and, when the crawl was
-not signed in, that functions behind sign-in are not listed.
+does not count as a test. Under the table: every case that tests nothing, once, with why, so that all your cases are on
+the page (one that is not is named as missing), and, unless the crawl is seen to have signed in, a line saying so.
 Without `--cases` there is no test column. The site is not opened.
 
 The model is off until the config says `"scenarios": {"enabled": true, "provider": "gemini"}` (optional: `model`,

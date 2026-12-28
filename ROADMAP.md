@@ -12697,3 +12697,13 @@ the presses and checkpoints.
 - Predicted before the two live requests, and all of it held: amfit 4 of 7 without a test, saucedemo 2 of 8, TC-05
   "part", AM-03 "behind sign-in", the line on amfit only. 17 mutations of the new branches; one passed the first time
   (a config with a user name and no password) and got a test.
+
+## Every case on the page, and "signed in" only when seen (2026-12-27)
+
+- Every test case is now on the page once: in the test column, or under the table with why ("only part of / only leads
+  to / only checks <function>", "only opens pages", "behind sign-in", "about something not found here"). The code
+  compares the ids it shows with the ids of the file and names a missing one, and one that stands in two rows. Before,
+  a case whose role was not "test" was in neither place (AM-05, AM-06, AM-07, TC-04, TC-05).
+- "Signed in" is decided by what the crawl did: a password form was sent and the page that followed has none. No form
+  sent and no saved session: "Not signed in". Anything else: "Sign-in not confirmed". The address no longer counts.
+- 18 mutations of the new branches, all caught. No new model request: the two pages were rebuilt from kept answers.
