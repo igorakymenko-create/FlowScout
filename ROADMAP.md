@@ -12762,3 +12762,25 @@ before any mutation was left in a file and started again without one.
 forks, one sign-in, nothing pressed after it): none of the 31 showed the recorded page state. Most differ by one
 control added and one gone, some by 12 to 44. The address loads in 4.0 s against 26.1 s for the route, and with no
 match the estimated saving is none (-124 s of 6848). Why they differ is not analysed.
+
+### Verification runs on 6c6afc9 and the rebase plan (2026-12-28, nothing applied)
+
+One `--state-readonly` run per project from a clean worktree; predictions written first. Sites healthy except as said.
+
+| project | states / flows | new / changed / missing | time, s (db78a08) |
+|---|---|---|---|
+| the-internet | 76 / 92 | 0 / 0 / 0 | 338 (347) |
+| saucedemo | 21 / 115 | 0 / 0 / 0 | 862 (803) |
+| amfit | 33 / 101 | 7 / 1 / 0 | 635 (579) |
+| demo shop | 12 / 52 | 0 / 0 / 0 | 310 (301), "Place Order" accepted |
+
+- `state rebase`, plan only: nothing dropped or orphaned; amfit would gain 7 identities (24 kept), the other three
+  are unchanged. No baseline moved.
+- amfit's one "changed" identity is shown by its other path now that the first became a duplicate; the trial run
+  without these five fixes shows the same. The 7 new ones are "Log in to buy" and the generator's last steps.
+- saucedemo is 59 s slower (+7%). Covers account for about 16 s (the open menu, `bm-menu` and `bm-item-list`, on
+  three pages each). The other 40 s or so are outside the timed loads, steps and reads: **cause not known**.
+- **The first demo shop run is not a result** (3 states, 25 missing). The machine had restarted; `checkout` and
+  `product-catalog` spun at 700% and 235% CPU with 20 MB limits and `/api/products` answered 504. Probably they
+  started while the collector had nowhere to send (tempo and jaeger were down): not proven. Both were restarted and
+  the run made again; the first is kept in the review folder.
