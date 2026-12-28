@@ -12535,3 +12535,5 @@ one folder with the same verdict are one printed line; `links.json` keeps all. O
 "/download/*: 38 links", and the five others by name: `/about/`, `/contact-us/`, `/portfolio/` (all on
 `disappearing_elements`), `/status_codes/404`, `/status_codes/500`. The line goes into report.html after
 scenario-table is merged.
+
+baselines checked, no rebase, at merge commit db78a08 (crawler 8825574fe930). link-check (PR #64). the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86), demo shop 0/0/0 (12, 52), as predicted. 347, 803, 579, 301 s.
