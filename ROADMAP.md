@@ -12789,3 +12789,15 @@ One `--state-readonly` run per project from a clean worktree; predictions writte
 (amfit) refuses to start without a key; and the embeddings model reaches the baseline, because a flow it marks as a
 duplicate is not recorded: on the 6c6afc9 amfit run it merged 5 flows, and for one of them ("Blog" then "At Home") no
 other flow keeps that identity. `scenarios --show-request` also still speaks of a second request that is not made.
+
+### amfit without the merge by meaning (2026-12-28, Igor's decision; nothing applied)
+
+The amfit baseline must not depend on an embeddings model: its local config now says `"embeddings": {"enabled":
+false}` (merging by exact state stays). `--state-readonly` run on 6c6afc9, prediction first: 33 states, 101 flows
+(39 unique / 48 duplicate / 14 blocked), 8 new / 1 changed / 0 missing, 642 s.
+- As predicted: the 7 new ones and "Blog" then "At Home", which the merge used to hide.
+- Not as predicted: one "changed" ("How It Works", not "FAQ"): its flow is no longer a duplicate, so the identity is
+  shown by a shorter path. I had looked at one of the merged flows only.
+- **642 s is 10.9% over the db78a08 run (579 s), past the 10% line.** Per flow it is faster (6.4 s against 6.7 s):
+  101 flows against 86. To be watched in the next run.
+- The 40 s on saucedemo without a cause: noted, no work now.
