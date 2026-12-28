@@ -708,6 +708,16 @@ a form-like container the page built itself. An allow-list entry opens a `<form>
 the page. So search and filter forms without `method="get"` are not submitted either. WebSockets are not governed by the method: the connections that were
 opened (host and path) are listed in the summary, not blocked.
 
+Words are still read as a third check: a control named "pay", "delete", "add to cart" and the like is not pressed.
+On a plain link of the site the words for getting something ("buy", "pay", "purchase", "subscribe", "donate",
+"upgrade", "checkout") name the page it opens, so the link is followed ("Log in to buy"); the words of acting on data
+withhold a link too. A card or a tile inside a `<form>` that shows its own send button is pressed as a choice: the
+form is not filled in for it and it is not recorded as a submit.
+A word does not withhold a value of a group. A radio button or a tab is one by its role. A plain tile has to show it:
+before the walk skips it for a word, a copy of the page presses two of its neighbours that no word withholds, and the
+second press must take the mark off the first, leave the others as they were, send nothing and stay on the page. A
+group of two cannot be shown so and stays withheld. "Log out" and "unsubscribe" stay withheld whatever they are.
+
 A read-only `POST` (GraphQL, a flag evaluation, a search) is blocked too and loses its flows. Open one endpoint at a
 time in the config; every entry names ONE method, ONE host and ONE path template (as the run record shows it, ids
 as `{id}`), a wildcard is refused when the run starts, and the run summary says how many requests each entry let

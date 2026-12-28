@@ -1397,7 +1397,8 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         # reusing the one already proven safe rather than trusting a new
         # one without the same live check.
         norm_signature = normalize_signature(f"choice-{base}-{el['radioValue']}")
-        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                                one_of_group=True)      # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1479,7 +1480,8 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         seen.add(signature)
         label = name or el["dataTest"] or el["id"] or "option"
         norm_signature = normalize_signature(f"choice-{base}-{value_key}")
-        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                                one_of_group=True)      # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1514,7 +1516,8 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         seen.add(signature)
         label = name or el["dataTest"] or el["id"] or "tab"
         norm_signature = normalize_signature(f"choice-{group}-{value_key}")
-        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+        risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                                one_of_group=True)      # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1566,12 +1569,20 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
                       + " -- skipped rather than risk clicking the wrong element",
         }
     norm_signature = normalize_signature(el["dataTest"] or stable_id or el["text"] or el["tag"])
-    risk, reason = classify(label, el["href"] or None, current_domain, allowed_domains, exclude_patterns, excursion_domains)
+    risk, reason = classify(label, el["href"] or None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
+                            plain_link=_is_plain_link(el))
     return ElementCandidate(
         signature=signature, norm_signature=norm_signature, label=label,
         selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
         is_choice=is_choice, anchor_target_missing=bool(el.get("anchorTargetMissing", False)),
     ), None
+
+
+def _is_plain_link(el: dict) -> bool:
+    """A link that goes to an address: an <a> not dressed as a button, whose href is no "#..." and no script."""
+    href = (el.get("href") or "").strip()
+    return (el.get("tag") == "a" and el.get("role") != "button" and bool(href) and not href.startswith("#")
+            and urlsplit(href).scheme.lower() in ("", "http", "https"))
 
 
 def structural_form_risk(el: dict, allowed=None) -> str:
@@ -2151,6 +2162,21 @@ def _is_non_submit_control_in_loose_container(container, el_meta: dict) -> bool:
         return False
 
 
+def _is_beside_the_send_control(container, el_meta: dict) -> bool:
+    """A plain element (a card, a tile, a row) in a form that shows a send button of its own is not the sender:
+    pressing it chooses something. Without such a button the plain element may well be what sends, and stays so.
+    A custom element is left alone: it may stand for a send button the page hides."""
+    tag = (el_meta.get("tag") or "").lower()
+    if tag in ("button", "input", "a", "select", "textarea", "label") or "-" in tag or el_meta.get("role") == "button":
+        return False
+    try:
+        return container.evaluate("""f => [...f.querySelectorAll(
+            'button:not([type]), button[type="submit" i], input[type="submit" i], input[type="image" i]')]
+            .some(b => b.getClientRects().length > 0 && getComputedStyle(b).visibility !== 'hidden')""")
+    except Exception:
+        return False
+
+
 _ID_INTERLEAVED_DIGIT_RE = re.compile(r"[A-Za-z][0-9][A-Za-z]")
 _ID_LOWER_WORD_RE = re.compile(r"[a-z]{4,}")
 _ID_CAMEL_WORD_RE = re.compile(r"[A-Z]?[a-z]{2,}")
@@ -2226,7 +2252,7 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
     container = _closest_form_like_handle(page, el_meta)
     if container is None:
         return {}
-    if _is_non_submit_control_in_loose_container(container, el_meta):
+    if _is_non_submit_control_in_loose_container(container, el_meta) or _is_beside_the_send_control(container, el_meta):
         return None
     if el_meta.get("type") == "button":
         # type="button" is ambiguous on its own -- inside a REAL <form>

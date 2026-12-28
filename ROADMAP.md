@@ -12575,3 +12575,28 @@ function found.
   under test ran. The machine was also running a mutation check and two model requests. What had used up the buffers is
   not found out (an hour later: 434 connections, 16384 dynamic ports). Log kept in
   `FlowScout-review/made-up/probe-suite-failed-test.log`.
+
+## Keyword rules and the contact category tile (2026-12-26, build step 4, branch keyword-rules)
+
+- A word for getting something (checkout, pay, purchase, buy, subscribe, donate, upgrade) no longer withholds a plain
+  same-site link (`<a>` with an address: not "#...", not a script, not `role=button`). Words of acting on data still
+  withhold a link: a site may act on a GET. Exclude patterns, external domains, excursions and "unsubscribe" as before.
+  Known risk: a GET link named "Buy" that puts a thing in a cart is now followed; the network guard does not stop a GET.
+- amfit's contact "category tiles" are plain `<div>`s in a `<form>`: pressing one filled the whole form and was recorded
+  as "Fill form and submit". Now a plain element (no button, input, link, label, custom element or `role=button`) in a
+  form with a visible send button of its own is pressed as a choice. Outside a real `<form>` a plain element was never
+  a sender.
+- Reviewer: a word does not withhold a tile that behaves as a choice; behaviour or role decides, not the look. Done:
+  radios, `role=radio` and tabs by role; a plain tile by pressing two neighbours on a copy of the page
+  (`choice_proof.py`): the second takes the first's mark, the rest keep theirs, nothing is sent, the address stays.
+  Select options and checkboxes keep the word rule (a `<select>` often submits on change). Limits: a group of two is
+  not shown; an accordion that closes the others passes; a row of actions that highlights the last pressed would pass
+  and then one of them with a word could be pressed: the guard still stops every non-GET.
+- Recorded labels and risks change on amfit ("Log in to buy" followed, tiles "Click ..."): the rebase comes with step 5.
+  Not measured on a live site yet.
+- Tests on local pages, the guard on; 16 mutations of the new branches, all caught.
+- The first commit of this branch was refused: `test_a_copy_without_git_records_the_hash_and_an_unknown_commit`
+  (log `pytest-20261226-190720-1763.log`). Cause: a hook run from a linked worktree gets `GIT_DIR`, so the test's copy
+  "without git" read this repository. Reproduced with `GIT_DIR` set; the test now clears `GIT_*` like its neighbour.
+  The same holds for the product when it is run from inside a git hook (it would name that repository's commit): not
+  changed here.
