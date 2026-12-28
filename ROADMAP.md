@@ -12600,3 +12600,111 @@ function found.
   "without git" read this repository. Reproduced with `GIT_DIR` set; the test now clears `GIT_*` like its neighbour.
   The same holds for the product when it is run from inside a git hook (it would name that repository's commit): not
   changed here.
+
+## Wizards, preparation (2026-12-26, build step 5, branch wizard-prep): no product change
+
+Local page `tests/fixtures/wizard_one_url.html` (four steps on one URL; `tests/test_wizard_today.py` pins what happens
+today, step 5 is expected to turn those tests over).
+
+- **Two steps built alike share a fingerprint**, with buttons, with cards and with radios. The fingerprint is the URL
+  and the signatures of the controls; the question is text and is not in it. The crawl reads step 2 as a revisit and
+  never gets past step 1.
+- **The design's rule 2 would not see such a step either**: "choices and fields are replaced (some gone, new ones
+  there)" compares what is there, and by signature nothing changed. Proposed for step 5: inside a chain only, the state
+  is the fingerprint plus a hash of the visible text of the replaced block. Identities outside chains do not move.
+- **A second obstacle, not in the design**: a "Next" that stands in a block with radios or a checkbox and outside a
+  `<form>` is withheld when `allow_mutating` is false (a sender of a form the page built itself). Such a wizard cannot
+  be walked at all on a safe run. A wizard whose choices are plain cards or buttons is not affected. To decide: press it
+  when the guard is on (a non-GET is stopped at the network), only as a step of a chain; or leave it and say so.
+- **Required radio and checkbox** are read as required (attribute), but each is tried alone and nothing ticks both before
+  "Next": the step is never passed, with `allow_mutating` either way.
+- **Optional step, premium option**: the card with `aria-disabled` is listed as disabled and not pressed. It appeared
+  only once it had a click handler; one without is not seen at all. This is the standard attribute the reviewer asked
+  about for a locked choice; amfit's "60 Minutes" uses classes only.
+
+## Wizards, first part: forward button, required fields, typed values (2026-12-26, build step 5, branch wizard-prep)
+
+- A formless block with choices only (no text, file or editable field in it or in any ancestor below the page's chrome,
+  200 elements) is no longer withheld as a sender (`formKind` "choices"). Keyword rules still apply ("Continue",
+  "Submit" stay withheld). The network guard stays on; it does not cover WebSockets.
+- Before a submit-like press: required checkboxes ticked, a required radio group without a choice gets its first; named
+  in the step ("... ticked by FlowScout"), kept out of `form_fields` (codegen types into those).
+- Number, date, time, month, week, datetime-local and url fields get a value of their type inside `min`/`max`; a
+  required file field a tiny dummy file (PNG when it asks for images); a value the field's `pattern` or `minlength`
+  refuses is replaced by the first plain one it takes.
+- The local copy of the-internet's `form_validation` is submitted, terms box ticked (`allow_mutating` true; a `<form
+  method=post>` is still withheld when it is false).
+- Identities can move where a required box was unticked before, or a formless choice block is now pressed. Not measured
+  on a live site (none tonight).
+
+## Wizards, second part: the chain (2026-12-26, build step 5, branch wizard-prep)
+
+`flowscout/wizard.py`. The local four-step wizard is walked to the end with `max_depth` 2, buttons, cards and radios.
+
+- A step: same address, not a link, headings or choices replaced, something left to choose or write. One step of
+  `max_depth` for the whole chain; `max_wizard_steps` 12; the way forward exempt from the repeat cap and from the
+  breadth cut.
+- Fingerprint, narrower than approved: the block's headings and labels are added **only** when a later step of a path
+  has the fingerprint of an earlier one and shows another block. So outside such a collision nothing moves by
+  construction; a test crawls a page with a menu, a renaming button, a growing list and a counter with the rule on and
+  off and gets the same states and transitions.
+- Read twice (1.1 s apart) only where it decides: a press that looks like a step, or any press inside a chain. A block
+  with a ticking timer looks like a step on every press and so pays the wait there.
+- A wizard stopped at a step with text fields outside a `<form>` is a checkpoint the report shows.
+- **Not done** (design-wizards): the two passes (minimal without choosing, then full with each other value), "press
+  forward without choosing, choose only if no new step", negative tests as suggestions, "required" learnt from a
+  disabled button or a message. A choice is made before "Next" only when the page marks it required.
+- **Open:** the first step's forward button can be cut by breadth (amfit: "Next" on step 1 with `max_breadth` 8). No
+  rule without words or a press tells it from the other controls.
+- Runtime only: `Transition.wizard` / `block_before` and `run.wizard_plain` are not written; a resumed run starts a
+  chain afresh, and `flowscout paths` / the open-page reuse replay a chain state instead of recognising it.
+- Not measured on a live site (none tonight): amfit's identities, time and whether its steps are seen at all.
+
+Mistakes of the night: one mutation run was cut by my `timeout` between a mutation and its restore, leaving a mutated
+line in `crawler.py`; found by checking every anchor against the source before anything else, restored, the remaining
+mutations rerun without the outer timeout. Three mutations of the walk survived at first (weak tests for the breadth
+exemption, for "inside a chain" and for a chained earlier step); tests strengthened, all caught.
+
+The first commit attempt was refused by two red tests (`test_only_the_path_just_walked_counts`,
+`test_a_step_that_raises_is_logged_and_the_replay_stops_there`; log `.hook-logs/pytest-20261226-213255-2603.log`): the
+marks had been hung on `Transition` as undeclared attributes, so copying a step by its `__dict__` failed. They are
+declared fields now, left out of `run.json`; a test covers both. That new test was itself red on the second attempt (it named the wrong serialiser; log of the
+same night in `.hook-logs`), and I had started that commit without waiting for the targeted run.
+
+## Wizards, third part: the button after the choices (2026-12-27, branch wizard-prep)
+
+The reviewer's rule, by place and not by words. `actions._mark_after_choices` marks `afterChoices` on a button that
+follows a choice group inside the block holding it; `crawler._promoted_first` (was `_submits_first_in`) gives it a
+submit's claim to a kept place, with `allow_mutating` false too where safety lets it be pressed. A dropdown is not a
+group (saucedemo's sort select would have promoted an "Add to cart"). This closes the first-step limit written above,
+on local pages; amfit is not yet crawled with it.
+
+**The four projects, from the saved fd45a84 runs, no crawl.** Order can change only where a control was cut and the
+page has a group. saucedemo and the demo shop have no choices but dropdowns; the-internet's one page with a cut
+control has none. amfit: the generator steps. Step 1 gets "Next" in the last kept place; the later steps that cut
+"Back" get it, on the muscle step in the place of an external link, not of a tile. Saved runs hold no positions, so
+that "Back" and "Next" follow the tiles in one block is assumed, not read. So only amfit's baseline is expected to
+move, in the one rebase planned for keyword-rules and wizards. An attempt to replay the ordering on saved runs did not
+reproduce the recorded cuts and was dropped.
+
+Found on the way, older and not fixed: an unnamed `<select>` whose options have no `value` attribute is "not found" on
+every replay (`_locate_unnamed_select` looks for `option[value=...]`), so the crawl cannot choose them.
+
+## Wizards, fourth part: the two passes (2026-12-27)
+
+`crawler._pairs_after`, from the design. Native radios and tiles on local pages: a branching wizard shows 3 states
+instead of 2; one that needs a choice without saying `required` is passed instead of stopping at step 1. A disabled
+"Next" needed nothing new: choosing enables it, which is already a new state.
+
+- **Cost:** flows grow (the branching page: 6 to 13), each value of each step being one more. On amfit this is new
+  identities on top of the chain's; not measured yet.
+- Narrower than the design: each choice is tried alone, not each value per group with the others fixed; "required" is
+  not recorded anywhere for the report; fields are filled as before (no separate minimal fill); the suggested negative
+  tests are **not written**.
+- Affects any page with a choice group and a button below it, wizard or not: if the button did nothing there, it is
+  pressed once more after the first choice.
+
+Mistake, the same as the day before: a mutation run under an outer `timeout`. It had not stopped when I "restored" the
+file, wrote its next mutation and was then killed, so `crawler.py` held a mutated line, which a second run then saved
+as the original. Found by the second run's failed anchor, restored, checked against the whole diff, and all mutations
+rerun in the background with nothing else touching the file. Five survived in all on the way and led to new tests.

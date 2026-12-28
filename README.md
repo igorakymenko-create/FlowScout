@@ -691,6 +691,29 @@ check and the rest is listed as not asked. Redirects are followed and are furthe
 signed in. The links are those the crawl saw: on a site whose content changes, a link may be gone by the time of the
 check.
 
+## Wizards on one address
+
+A wizard that changes its content and keeps its URL is walked by what happens, not by words. A press is a step when the
+address stays, the control is no link, and the heading or the choices of its block are replaced while there is still
+something to choose or write; a menu that opens or a button that renames itself is not. All steps count as one step of
+`max_depth`; the control that led on may be pressed again at each step and is not cut by `max_breadth_per_state`;
+`limits.max_wizard_steps` (12) bounds them, and a step seen before ends the chain. Two steps built alike have one
+fingerprint (the question is text), so where that happens the later step's also takes its headings and control labels,
+masked; text that changes by itself is read twice and left out. No other fingerprint changes.
+
+Before any press, place says which button may lead on: on a page with a choice group (two or more radios,
+checkboxes, tabs or choice tiles; not a dropdown), a button that follows the group in its block is kept under
+`max_breadth_per_state` the way a form's submit is (it takes the last kept place, at most two per page). Links and menu
+buttons never are, and nothing safety withholds is.
+
+A step is walked twice. First as the page is: the button is pressed with nothing chosen. If that led to a new step,
+each choice is then tried followed by the same button; if it did nothing, the first choice is chosen and the button
+pressed again (never for a button that changes data). A value chosen on the way is no step of `max_depth`, but every
+such pair is one more flow.
+
+Limits: steps that differ only in plain text are still one state; a required choice the
+page does not mark as `required` is not chosen before the press.
+
 ## `allow_mutating: false` and the network guard
 
 With `"allow_mutating": false` nothing that can change data leaves the browser. This is enforced at the network, not
@@ -705,7 +728,11 @@ A second layer, by structure (not words), does not click what may send data: a b
 the form says `method="get"`; with no method, `post`, `dialog` or anything else it is withheld, and so is a button of
 a form-like container the page built itself. An allow-list entry opens a `<form>` (for one with no method, name
 `POST` and its action or the page's path); it does not open a form-like container, whose endpoint cannot be told from
-the page. So search and filter forms without `method="get"` are not submitted either. WebSockets are not governed by the method: the connections that were
+the page. A block outside a `<form>` that asks only to choose (radios, checkboxes, selects: no field to write or
+attach, here or around it) is not taken for a sender: its button, a wizard's "Next", is pressed, with the network guard
+on. **The guard does not cover WebSockets**, so a page that sends over one is not stopped there. Before a press, a
+required checkbox is ticked and a required radio group gets its first option; the step's name says "ticked by
+FlowScout", a consent box among them. So search and filter forms without `method="get"` are not submitted either. WebSockets are not governed by the method: the connections that were
 opened (host and path) are listed in the summary, not blocked.
 
 Words are still read as a third check: a control named "pay", "delete", "add to cart" and the like is not pressed.
