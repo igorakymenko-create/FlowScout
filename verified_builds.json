@@ -519,6 +519,43 @@
           "flows": 52
         }
       }
+    },
+    {
+      "crawl_hash": "f65f8c49c182fd724c2f15c17227c01b33ab99d12bf407dceb55a95d3d9ac9f6",
+      "commit": "04d9b24",
+      "date": "2026-12-28",
+      "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
+      "site_health": "all exit 0, no failed step; demo shop order accepted (/api/checkout 200); amfit (merge by meaning off in its config) rebased from a --no-state run of this commit (24 -> 32 identities, 8 added, none dropped), then 0/0/0; amfit locale check 4 switcher clicks (click_ms 295, 348, 330, 282), no second press. Run times 355, 864, 631, 300 s.",
+      "projects": {
+        "the-internet": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 76,
+          "flows": 92
+        },
+        "saucedemo": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 21,
+          "flows": 115
+        },
+        "amfit": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 33,
+          "flows": 101
+        },
+        "otel-demo-shop-regions": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 12,
+          "flows": 52
+        }
+      }
     }
   ]
 }

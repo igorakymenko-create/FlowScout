@@ -12801,3 +12801,14 @@ false}` (merging by exact state stays). `--state-readonly` run on 6c6afc9, predi
 - **642 s is 10.9% over the db78a08 run (579 s), past the 10% line.** Per flow it is faster (6.4 s against 6.7 s):
   101 flows against 86. To be watched in the next run.
 - The 40 s on saucedemo without a cause: noted, no work now.
+
+## Post-merge: baselines rebased at merge commit 04d9b24 (PR #65 crawl-rules; 2026-12-28)
+
+baselines rebased at merge commit 04d9b24 (crawler f65f8c49c182), amfit only. the-internet 0 new / 0 changed / 0 missing
+(76 states, 92 flows, 355 s), saucedemo 0/0/0 (21, 115, 864 s), demo shop 0/0/0 (12, 52, 300 s, order accepted). amfit
+now has the merge by meaning off in its own config: a --no-state run of 04d9b24 (33 states, 101 flows, 636 s), a dry run
+of `state rebase` (24 kept, 8 new, 0 dropped, 0 orphaned), written, then 0/0/0 (631 s). The 8: "Log in to buy" from the
+pricing page, "Blog > At Home", and the six muscle-group choices of the workout plan. The dry run prints counts only, not
+the names; they were read from a copy of the state the plan was first applied to. amfit's locale check: 4 switcher
+clicks, no second press, click_ms 375, 300, 292, 333 (the rebase run) and 295, 348, 330, 282 (the run after).
+The three other projects' runs started while nothing else was crawling.
