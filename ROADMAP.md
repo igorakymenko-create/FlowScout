@@ -12537,3 +12537,41 @@ one folder with the same verdict are one printed line; `links.json` keeps all. O
 scenario-table is merged.
 
 baselines checked, no rebase, at merge commit db78a08 (crawler 8825574fe930). link-check (PR #64). the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86), demo shop 0/0/0 (12, 52), as predicted. 347, 803, 579, 301 s.
+
+## Decisions of 2026-12-27 and what the next branch starts from
+
+**Breadth-first: closed, not merged** (branch `breadth-first`, `"crawl_order": "breadth"`, off by default). No new
+function found.
+
+| | states depth / breadth | identities depth / breadth | route avg depth / breadth | time, s depth / breadth |
+|---|---|---|---|---|
+| saucedemo | 21 / 61 | 38 / 63 | 5.67 / 5.11 | 792 / 3190 |
+| the-internet | 76 / 76 | 78 / 78 | 1.0 / 1.0 | 327 / 353 |
+| otel-demo-shop | 12 / 17 | 31 / 44 | 2.50 / 2.47 | 293 / 467 |
+| amfit | 33 / 42 | 31 / 33 | 3.64 / 2.62 | 625 / 1246 |
+
+- **Limit of these numbers:** the saucedemo and the-internet breadth runs were taken before the recorded-route fix and
+  not repeated; amfit and the shop were.
+- Only breadth-first: 31 identities on saucedemo and 14 on the shop with no state-changing action that depth-first did
+  not perform (net of the ones it lost: 25 and 13); amfit 2, one navigation only and one "Payment Issue".
+- **Known false hold, no work now:** amfit's "Payment Issue" is a topic of the contact form and sends nothing, but
+  depth-first withholds it for the word "pay". The proof that it is a choice (`choice_proof.py`, branch keyword-rules)
+  did not succeed on the 4-press route and did on the 2-press one. Why is not found out.
+
+**The shortest route to a page: not built.** The table shows the page link only. Design kept outside the repository.
+
+**Before the rule "no made-up values in a sign-in form"** (every persona; `"guest": true` declares a guest):
+- Configs: of saucedemo, the-internet, demo shop and amfit no baseline flow sends a sign-in form with a value the config
+  did not give (saved runs at 39b054b). orangehrm-demo and saucedemo_wide give a user name and a password under the
+  names of the fields (read from the config and the site's form names, not from a run). amfit has `credentials: {}`.
+- Test fixtures, measured with a logging line in a temporary copy of `breadth-first` (a field of a form with a password
+  field, empty and with no configured value): 7 tests in 4 files fill such a form today: `test_fields_and_place.py`
+  (3), `test_form_detection.py` (1), `test_step_effect.py` (2), `test_wizard_fields.py` (1).
+- keyword-rules and wizard-prep conflict in `ROADMAP.md`, `crawler.py` and `models.py`; fe72871 (in breadth-first) has
+  them resolved.
+- **A test failed in that probe run** (2550 passed, 1 failed, 455 s):
+  `test_paths.py::test_real_pages_a_silent_add_is_rejected_though_the_end_is_reached[localStorage.lamp=1-]`,
+  `net::ERR_NO_BUFFER_SPACE` on the load of the test's own local server: Windows refused the socket, before anything
+  under test ran. The machine was also running a mutation check and two model requests. What had used up the buffers is
+  not found out (an hour later: 434 connections, 16384 dynamic ports). Log kept in
+  `FlowScout-review/made-up/probe-suite-failed-test.log`.
