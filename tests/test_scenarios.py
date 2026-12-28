@@ -102,13 +102,16 @@ def test_the_table_says_what_has_no_test_and_who_answered(tmp_path, monkeypatch)
     model = Model()
     run, doc, page = analyzed(tmp_path, monkeypatch, model)
     assert len(model.asked) == 1 and doc["state"] == "grouped" and doc["rejected"] == 1          # one request
-    assert [r["name"] for r in doc["rows"]] == ["Order a lamp", "Log in to buy", "Everything else"]
+    assert [r["name"] for r in doc["rows"]] == [
+        "Order a lamp", "Log in to buy", "Everything else (lamp)", "Everything else (news)",
+        "Everything else (login)", 'Everything else (delete account)']           # one row, one page
     assert doc["rows"][1]["actions"] and len(doc["rows"][1]["actions"]) == 1      # never mixed with another purpose
-    assert "Functions with no test: 2 of 3" in page and "<b>NO TEST</b>" in page
+    assert "Functions with no test: 5 of 6" in page and "<b>NO TEST</b>" in page
     assert page.index("Everything else") < page.index("Order a lamp")             # no test comes first
     assert "<tr><th>Function</th><th>Page</th><th>Test</th><th></th></tr>" in page
     assert f'<td>Order a lamp</td><td><a href="{SHOP}/lamp?id=*">shop.test/lamp</a></td><td>T-1</td><td></td>' in page
-    assert f'<a href="{SHOP}/">shop.test/</a></td><td><b>NO TEST</b></td><td>needs sign-in</td>' in page
+    assert "<tr><th colspan='4'>Lamp</th></tr>" in page and "<tr><th colspan='4'>Start page</th></tr>" in page
+    assert f'<a href="{SHOP}/">shop.test/</a></td><td><b>NO TEST</b></td><td>needs sign-in, seen, not pressed</td>' in page
     assert "asked asked-model, answered by answering-model" in page
     assert "test no function here. T-2: only opens pages.</p>" in page and "cited something not given, left out: 1" in page
     for gone in ("<ol>", "What to check", "does not check", "Could also", "second reading", "flowscout paths", "did not press"):
@@ -119,13 +122,13 @@ def test_a_case_that_only_checks_or_leads_there_is_no_test(tmp_path, monkeypatch
     run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
     doc["rows"][0]["cases"] = [{"id": "T-1", "role": "check"}, {"id": "T-2", "role": "way_in"}]
     page = scenarios.section(run, doc)
-    assert "Functions with no test: 3 of 3" in page and "<td>T-1</td>" not in page
+    assert "Functions with no test: 6 of 6" in page and "<td>T-1</td>" not in page
 
 
 def test_a_case_that_stops_before_the_last_step_is_no_test(tmp_path, monkeypatch):
     run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
     doc["rows"][0]["cases"] = [{"id": "T-1", "role": "part"}]
-    assert "Functions with no test: 3 of 3" in scenarios.section(run, doc)
+    assert "Functions with no test: 6 of 6" in scenarios.section(run, doc)
     assert '"part" (performs only first steps' in scenario_model.GROUP
 
 
@@ -217,7 +220,7 @@ def test_a_run_that_was_not_signed_in_says_what_that_hides(tmp_path, monkeypatch
 def test_without_cases_the_table_has_no_test_column_and_asks_once(tmp_path, monkeypatch):
     model = Model()
     _run, doc, page = analyzed(tmp_path, monkeypatch, model, cases=[])
-    assert len(model.asked) == 1 and "Functions of the site: 3" in page
+    assert len(model.asked) == 1 and "Functions of the site: 6" in page
     assert "<th>Test</th>" not in page and "NO TEST" not in page and "sc-none'" not in page
 
 
@@ -533,3 +536,194 @@ def test_the_finding_needs_a_step_that_goes_through_with_nothing_added(tmp_path)
     assert found(lambda run: setattr(empty(run)[1], "outcome", "rejected")) == []
     assert found(lambda run: setattr(empty(run)[1], "storage_changed", None)) == []        # not recorded: unknown
     assert found(lambda run: empty(run).__setitem__(0, run.flows[1].transitions[0])) == []  # something was added first
+
+
+# ---- one row, one object ------------------------------------------------------------------------------------------------
+
+def under_heading(label, heading, frm, to, **more):
+    return step(label, frm, to, risk=Risk.MUTATING, storage_changed=["local:x"], place={"heading": heading}, **more)
+
+
+def split_run(*flows):
+    """Pages under a common prefix; `flows` are lists of steps."""
+    state = lambda fp, path, *cands: StateNode(fingerprint=fp, url_pattern=f"{SHOP}/app/index.php/{path}",
+                                               raw_url=f"{SHOP}/app/index.php/{path}", title=path, candidates=list(cands))
+    run = RunResult(project="p", start_url=SHOP + "/", config={"allow_mutating": False}, states={
+        "list": state("list", "shop/list"), "item": state("item", "shop/item"), "users": state("users", "admin/users")},
+        flows=[Flow(id=n, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=list(f))
+               for n, f in enumerate(flows, 1)])
+    return run
+
+
+def row(name, obj, *ids, cases=(), last=None):
+    return {"name": name, "object": obj, "actions": list(ids), "cases": list(cases), "last_action": last or ids[-1]}
+
+
+def cut(run, tmp_path, *rows):
+    actions = scenarios.actions_of(run, tmp_path)
+    out, joins, folded = scenarios.split_rows(run, list(rows), actions)
+    return actions, out, joins, folded
+
+
+def test_the_common_part_of_the_paths_is_no_section(tmp_path):
+    run = split_run([under_heading('Click "Remove"', "Products", "list", "list"),
+                     under_heading('Click "Delete"', "Users", "users", "users")])
+    actions = scenarios.actions_of(run, tmp_path)
+    assert [(a["section"], a["page"], a["heading"]) for a in actions.values()] == [
+        ("shop", "shop/list", "Products"), ("admin", "admin/users", "Users")]
+    for s in run.states.values():                                        # one address: the heading tells them apart
+        s.url_pattern = SHOP + "/graph"
+    assert [a["section"] for a in scenarios.actions_of(run, tmp_path).values()] == ["Products", "Users"]
+
+
+@pytest.mark.parametrize("name_b, object_b, heading_b, joined", [
+    ("Remove", "product", "", True),                    # same name, same object, no second heading
+    ("Remove", "product", "products", True),
+    ("Remove", "product", "Saved items", False),        # the headings contradict
+    ("Remove", "user", "", False),                      # another object
+    ("Remove", "", "", False),                          # no object named: in doubt, two rows
+    ("Drop", "product", "", False),                     # another name
+])
+def test_when_two_places_are_one_row(tmp_path, name_b, object_b, heading_b, joined):
+    run = split_run([under_heading('Click "Remove"', "Products", "list", "list")],
+                    [under_heading(f'Click "{name_b}"', heading_b, "item", "item")])
+    object_a = "" if object_b == "" else "product"
+    actions, rows, joins, _ = cut(run, tmp_path, row("Remove it", object_a, "A1"), row("Take out", object_b, "A2"))
+    assert (len(rows) == 1) is joined and bool(joins) is joined, rows
+    if joined:
+        assert rows[0]["actions"] == ["A1", "A2"] and joins[0]["control"] == "remove"
+        page = scenarios.section(run, {"state": "grouped", "message": "", "actions": actions, "rows": rows,
+                                       "cases": [], "model": {"asked": "m", "answered": ["m"]}})
+        assert "also on: " in page and "shop.test/app/index.php/shop/item" in page
+
+
+def test_a_model_row_over_two_objects_is_cut_and_a_case_goes_with_its_action(tmp_path):
+    run = split_run([under_heading('Click "Add"', "Education", "list", "list")],
+                    [under_heading('Click "Add"', "Skills", "item", "item")])
+    cases = [{"id": "T-1", "role": "test", "action": "A2"}, {"id": "T-2", "role": "test"}]
+    _, rows, joins, _ = cut(run, tmp_path, row("Add a record", "record", "A1", "A2", cases=cases))
+    assert [(r["name"], [c["id"] for c in r["cases"]]) for r in rows] == [
+        ("Add a record (Education)", []), ("Add a record (Skills)", ["T-1"])] and not joins    # T-2 names no action
+
+
+def test_a_step_on_the_way_to_the_end_is_no_row(tmp_path):
+    fill = lambda: step('Click "Continue"', "list", "item", form_fields=["name"], place={"heading": "Your details"})
+    end = lambda: under_heading('Click "Finish"', "Overview", "item", "users")
+    add = lambda: under_heading('Click "Add to cart"', "Products", "list", "list")
+    run = split_run([add(), fill(), end()], [fill(), end()])              # one way to the end skips the adding
+    cases = [{"id": "T-1", "role": "part", "action": "A2"}]
+    actions, rows, _, folded = cut(run, tmp_path, row("Order", "order", "A1", "A2", "A3", cases=cases, last="A3"))
+    assert [f["step"] for f in folded] == ['Click "Continue"']
+    assert [[actions[i]["label"] for i in r["actions"]] for r in rows] == [['Click "Add to cart"'], ['Click "Finish"']]
+    assert [c["id"] for r in rows for c in r["cases"]] == ["T-1"] and rows[1]["cases"]   # the step's case stays with it
+
+
+def test_a_value_chosen_on_the_way_is_a_step_and_a_withheld_control_never(tmp_path):
+    pick = lambda label: step(f'Click "{label}"', "list", "list", is_choice=True, place={"heading": "Level"})
+    end = lambda: under_heading('Click "Create"', "Plan", "list", "users")
+    run = split_run([pick("Easy"), end()], [pick("Hard"), end()])
+    _, rows, _, folded = cut(run, tmp_path, row("Plan", "plan", "A1", "A2", "A3", last="A2"))
+    assert sorted(f["step"] for f in folded) == ['Click "Easy"', 'Click "Hard"'] and len(rows) == 1
+    run.flows = run.flows[:1]                                             # "Create" never pressed: its page is reached
+    run.flows[0].transitions = [pick("Easy"), step("Open users", "list", "users")]
+    run.states["users"].candidates = [button("Create", inForm=True, formKind="loose")]
+    actions = scenarios.actions_of(run, tmp_path)
+    assert [a["pressed"] for a in actions.values()] == [True, False]
+    _, rows, _, folded = cut(run, tmp_path, row("Plan", "plan", "A1", "A2", last="A2"))
+    assert [f["step"] for f in folded] == ['Click "Easy"'] and len(rows) == 1
+    _, rows, _, folded = cut(run, tmp_path, row("Plan", "plan", "A2", "A1", last="A1"))
+    assert not folded and len(rows) == 2
+
+
+def test_a_control_under_several_headings_is_a_row_for_each(tmp_path):
+    add = button("Add", inForm=True, formKind="loose")
+    add.places = [{"heading": "Education"}, {"heading": "Skills"}, {"heading": "Skills"}]
+    run = split_run([step("Open list", "users", "list")])
+    run.states["list"].candidates = [add]
+    actions = scenarios.actions_of(run, tmp_path)
+    assert [(a["label"], a["heading"], a["pressed"]) for a in actions.values()] == [
+        ('Click "Add"', "Education", False), ('Click "Add"', "Skills", False)]
+
+
+def test_what_the_site_sends_unasked_makes_no_step_a_change(tmp_path):
+    sent = step("Open menu", "list", "list", api_calls=[{"method": "POST", "path": "/events/push"}])
+    run = split_run([sent])
+    assert len(scenarios.actions_of(run, tmp_path)) == 1
+    run.network_guard = {"blocked": [{"method": "POST", "path": "/events/push", "without_a_press": True}]}
+    assert not scenarios.actions_of(run, tmp_path)
+    assert '"object"' in scenario_model.GROUP and '"action":"A1"' in scenario_model.GROUP
+
+
+def test_a_control_not_pressed_here_is_no_step_though_one_of_its_name_was(tmp_path):
+    add = under_heading('Click "Add"', "Education", "list", "users")
+    end = under_heading('Click "Finish"', "Overview", "users", "users")
+    run = split_run([add, end])
+    withheld = button("Add", inForm=True, formKind="loose")
+    withheld.places = [{"heading": "Skills"}]
+    run.states["item"].candidates = [withheld]
+    run.states["item"].url_pattern = run.states["list"].url_pattern
+    actions = scenarios.actions_of(run, tmp_path)
+    ids = {(a["label"], a["heading"]): k for k, a in actions.items()}
+    skills, finish = ids['Click "Add"', "Skills"], ids['Click "Finish"', "Overview"]
+    assert skills not in scenarios.steps_of(run, actions, [skills, finish], finish)
+
+
+def test_sections_are_in_order_each_named_once_and_a_step_is_not_reported_missing(tmp_path, monkeypatch):
+    fill = step('Click "Continue"', "list", "item", form_fields=["name"], place={"heading": "Your details"})
+    run = split_run([fill, under_heading('Click "Finish"', "Overview", "item", "users")],
+                    [under_heading('Click "Delete"', "Users", "users", "users")],
+                    [under_heading('Click "Invite"', "Users", "users", "users")])
+    reply = {"scenarios": [row("Order", "order", "A1", "A2"), row("Zap a user", "user", "A3"),
+                           row("Invite", "invite", "A4")]}
+    monkeypatch.setattr(scenario_model, "ask", lambda *a, **k: (reply, "m"))
+    doc = scenarios.analyze(run, tmp_path, [], scenario_model.Settings("gemini", "m", "K"))
+    page = scenarios.section(run, doc)
+    assert page.index(">Admin</th>") < page.index("Zap a user") < page.index(">Shop</th>") < page.index(">Order<")
+    assert page.count(">Admin</th>") == 1 and doc["folded"] and not doc["unused"]
+
+
+def test_a_value_chosen_on_the_page_of_the_action_is_its_step_though_no_way_takes_it(tmp_path):
+    pick = step('Click "Easy"', "list", "list", is_choice=True, place={"heading": "Level"})
+    away = step('Click "Big"', "item", "item", is_choice=True, place={"heading": "Size"})
+    end = under_heading('Click "Create"', "Plan", "list", "users")
+    run = split_run([pick], [away], [end])
+    _, rows, _, folded = cut(run, tmp_path, row("Plan", "plan", "A1", "A2", "A3"))
+    assert [f["step"] for f in folded] == ['Click "Easy"'] and len(rows) == 2       # another page: its own row
+    _, rows, _, folded = cut(run, tmp_path, row("Level", "plan", "A1", "A3", last="A1"))
+    assert not folded                                          # nothing is a step towards a value
+
+
+def test_a_menu_of_the_frame_is_no_change_and_its_heading_names_nothing(tmp_path):
+    menu = step('Click "Users"', "list", "list", is_choice=True, meta={"tag": "li"},
+                place={"landmark": "nav: Topbar Menu"})
+    tile = step('Click "Gold"', "list", "list", is_choice=True, meta={"tag": "li"}, place={"landmark": "main"})
+    out = under_heading('Click "Save"', "Products", "list", "list")
+    out.place = {"landmark": "header", "heading": "Performance"}
+    actions = scenarios.actions_of(split_run([menu, tile, out]), tmp_path)
+    assert [(a["label"], a["heading"]) for a in actions.values()] == [('Click "Gold"', ""), ('Click "Save"', "")]
+
+
+@pytest.mark.parametrize("held, outcome, listed", [
+    ([{"method": "POST", "host": "shop.test", "path": "/save"}], "blocked", True),
+    ([{"method": "POST", "host": "stats.example", "path": "/hc"}], "ok", False),     # another site's statistics
+    ([{"method": "POST", "host": "shop.test", "path": "/events/push"}], "blocked", False),     # sent unasked
+    ([], "blocked", True),
+])
+def test_only_what_the_guard_held_of_the_steps_own_counts(tmp_path, held, outcome, listed):
+    run = split_run([step('Open "Help"', "list", "item", blocked_requests=held, outcome=outcome,
+                          storage_changed=["cookie:__cf_bm"])])
+    run.config["allowed_domains"] = ["shop.test"]
+    run.network_guard = {"blocked": [{"method": "POST", "path": "/events/push", "without_a_press": True}]}
+    assert bool(scenarios.actions_of(run, tmp_path)) is listed
+
+
+
+def test_values_are_no_steps_of_a_value_and_nothing_is_folded_where_no_way_is_recorded(tmp_path):
+    pick = lambda label: step(f'Click "{label}"', "list", "list", is_choice=True, place={"heading": label})
+    run = split_run([pick("Red")], [pick("Blue")])
+    _, rows, _, folded = cut(run, tmp_path, row("Colour", "colour", "A1", "A2"))
+    assert not folded and len(rows) == 2
+    run = split_run([under_heading('Click "Save"', "Products", "list", "list")])
+    run.states["item"].candidates = [button("Send", inForm=True, formKind="loose")]        # no way there is recorded
+    _, rows, _, folded = cut(run, tmp_path, row("Send", "order", "A1", "A2", last="A2"))
+    assert not folded and len(rows) == 2

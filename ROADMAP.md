@@ -12724,3 +12724,19 @@ the presses and checkpoints.
 - Faults of the throwaway runner, found in its first run and fixed before the figures above: the blocked background POST
   stopped 10 of 12 cases at their first press; a route offered as help began at the sign-in page; a made-up full name
   was typed into a pick-from-list field.
+
+## The table: one row, one object (2026-12-28, branch scenario-table)
+
+Approved design. An entry is one control on one page under one heading; the model names and groups and says what object
+a function acts on. The program cuts a model row by page and heading, and joins two cuts only for a control of the same
+name, the same object and headings that do not contradict ("also on: ..." in the row). Rows are grouped by the first
+part of the path after the part all pages share. A control seen and not pressed is marked. Two rules added while
+building, for the reviewer to judge: a step is not a row (a value chosen on the page of the action, or a step every
+recorded way to it takes), and a case names the action it performs, so a cut row does not hand it to both halves.
+
+Found on the saved runs and fixed before C: a menu marked as a choice was listed as a change (a choice in the frame of
+the page is none); a heading of the header split "Sign out" by page title; a request to another site's statistics and
+Cloudflare's cookies counted as a change. Saved data after the fixes: saucedemo 9 rows, amfit 7, OrangeHRM 52.
+
+Limits seen: saucedemo records almost no headings; "Cancel" of its first checkout step is a row of its own with no
+test; a control withheld by a keyword outside any form ("Upgrade", a FAQ question with "buy" in it) is not listed.

@@ -23,6 +23,8 @@ the tool that explored it: never use the words action, run, state, crawl or flow
 
 1. Group the actions into FUNCTIONS as a tester would name them: a user's purpose. The fields, choices and steps of one
    wizard or one form are ONE function. Every action belongs to exactly one function. Name the purpose, not a button.
+   One function acts on ONE object; give it in "object", one or two words in the singular ("user", "leave request").
+   Controls under different headings or pages that act on different things are different functions.
    An action marked "needs_sign_in" is ALWAYS its own function, never part of another: name it by what the user would get.
 2. Put EVERY test case in exactly one place:
    - on a function, with a role: "test" (performs the function to its end: the step that completes it is included),
@@ -32,9 +34,11 @@ the tool that explored it: never use the words action, run, state, crawl or flow
    - or in "unseen": it is about parts of the site that the actions and pages given do not contain. Add
      "needs_sign_in": true when the case cannot be done without signing in first.
    Opening a page is not a test of anything.
-For each function give "last_action": the action that completes it.
+For each function give "last_action": the action that completes it. For each case on a function give "action": the id
+of the action the case performs or checks.
 Cite only given ids. Invent nothing. Answer JSON only:
-{"scenarios":[{"name":"","actions":["A1"],"last_action":"A1","cases":[{"id":"X-1","role":"test"}]}],
+{"scenarios":[{"name":"","object":"","actions":["A1"],"last_action":"A1",
+"cases":[{"id":"X-1","role":"test","action":"A1"}]}],
 "content_only":[{"id":""}],"unseen":[{"id":"","needs_sign_in":false}]}
 """
 
