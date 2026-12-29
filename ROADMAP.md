@@ -12785,3 +12785,8 @@ its page from the test's own local server: Page.goto: net::ERR_NO_BUFFER_SPACE, 
 not anything the change touches (scenarios.py only). What used them up at that moment was not found: it came after a day
 of crawls with the demo shop's containers up; no process of the runs was left afterwards. Log and flows.json kept
 outside the repository (FlowScout-review/nav-commit-red-*).
+
+A wrong join found on the breadth-first table: claim/assignClaim (assign a claim to an employee) and claim/submitClaim
+(submit one's own) are one row, because the control ("Create"), the model's object ("claim") and the heading ("Create
+Claim Request") all agree. They are two functions; the case on the row covers one, and the other shows no NO TEST. The
+three conditions for a join are not enough.
