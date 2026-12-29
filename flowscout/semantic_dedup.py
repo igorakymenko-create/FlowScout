@@ -169,8 +169,16 @@ def apply_semantic_dedup(run: RunResult, threshold: float = DEFAULT_THRESHOLD) -
         )
         return
 
+    key = embeddings.missing_key(run.config)
+    if key:
+        run.semantic_dedup_status = (
+            f"state convergence: {convergence_merged} merged (exact fingerprint match); "
+            f"semantic (embeddings): skipped, {key} is not set"
+        )
+        return
+
     representatives: list[tuple[Flow, list[float], frozenset[str]]] = []
-    semantic_merged = 0
+    similar = 0
     try:
         # Batched (Aug 2026): one HTTP call per unique flow used to be
         # exactly the kind of thing that hit Gemini's free-tier 100
@@ -195,14 +203,14 @@ def apply_semantic_dedup(run: RunResult, threshold: float = DEFAULT_THRESHOLD) -
                 if score > best_score:
                     best_flow, best_score = rep_flow, score
             if best_flow is not None and best_score >= threshold:
-                flow.status = FlowStatus.DUPLICATE
-                flow.duplicate_of = best_flow.id
-                flow.dedup_reason = (
-                    f"Semantic dedup: {best_score:.0%} similar to flow #{best_flow.id} "
+                # Marked only: text likeness never takes a flow out of the record or the baseline.
+                flow.similar_to = best_flow.id
+                flow.similar_note = (
+                    f"{best_score:.0%} similar to flow #{best_flow.id} "
                     f"despite ending in a different state ({embeddings.model_name(provider)}, "
-                    f"cosine ≥ {threshold:.0%}) — text-similarity based, review recommended"
+                    f"cosine ≥ {threshold:.0%}) — text-similarity based, both are kept"
                 )
-                semantic_merged += 1
+                similar += 1
             else:
                 representatives.append((flow, vec, mutations))
     except EmbeddingsUnavailable as exc:
@@ -215,6 +223,6 @@ def apply_semantic_dedup(run: RunResult, threshold: float = DEFAULT_THRESHOLD) -
     _flatten_duplicate_chains(run)  # tier 2 can demote flows tier 1 already pointed duplicates at
     run.semantic_dedup_status = (
         f"state convergence: {convergence_merged} merged (exact fingerprint match); "
-        f"semantic: {len(unique_flows)} compared, {semantic_merged} merged "
+        f"semantic: {len(unique_flows)} compared, {similar} marked as similar "
         f"(embeddings, threshold {threshold:.0%})"
     )

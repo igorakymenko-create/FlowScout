@@ -69,6 +69,8 @@ class ElementCandidate:
     # anecdote (a bank FAQ page whose topic link had no matching anchor
     # and silently "led to itself").
     anchor_target_missing: bool = False
+    # Whether the page showed this control already picked when it was read; None: it cannot be told. Data only.
+    preselected: Optional[bool] = None
     # Where the elements of this signature sit on the page (actions._PLACE_FN_JS), the first one first; a description,
     # read by no identity. None: the run did not record places. [{}]: recorded, nothing names the place.
     places: Optional[list] = None
@@ -132,7 +134,8 @@ class StateNode:
     # test case describing "the checkout page" should never accidentally
     # match Stripe's own hosted UI text).
     external_domain: str = ""
-    # The visible fields of the state as first seen: tag, type, label, labelled_by, required, form. Never a value.
+    # The visible fields of the state as first seen: tag, type, label, labelled_by, required, required_by, prefilled
+    # (yes/no), form. Never a value.
     # Read by no identity. None: the run did not record fields, which is not "no fields".
     fields: Optional[list] = None
     fields_left_out: int = 0
@@ -165,6 +168,13 @@ class Transition:
     ms: Optional[int] = None
     # Where the element that was pressed sits (actions._PLACE_FN_JS). None: not recorded; {}: nothing names it.
     place: Optional[dict] = None
+    # What the step left behind besides requests (effects.py); None: not recorded. `storage_changed`: names of the
+    # cookie and storage keys, never a value. `download`: {"name" (pattern), "type"}, {} when there was none.
+    # `selection`, a choice only: {"preselected": bool or None, "among": [texts], and for a select or radio group
+    # "default": the text picked on load}. Read by no identity.
+    storage_changed: Optional[list] = None
+    download: Optional[dict] = None
+    selection: Optional[dict] = None
     # Field NAMES only (e.g. "user-name", "password") when this step filled
     # and submitted a form -- never values. action_label's own fill summary
     # masks password values for display and doesn't even store real ones for
@@ -314,6 +324,9 @@ class Flow:
     # NOT the same flow, since what they were *allowed* to do getting
     # there is the thing being tested.
     persona: str = "default"
+    # Set by the embeddings tier: the flow this one reads like. Both stay what they are.
+    similar_to: Optional[int] = None
+    similar_note: str = ""
     # True only for BLOCKED flows cut short by a budget anchored to THIS
     # flow's own path (max_depth, or a dead end from risk-policy/repeat-
     # cap withholding) -- see crawler.py's emit_flow(). Deliberately
@@ -416,6 +429,12 @@ class RunResult:
     # the normalized signatures clicked, of the persona being walked.
     cut_controls: dict = field(default_factory=dict)
     tried_signatures: set = field(default_factory=set)
+    # Runtime only: {address: keys a plain load of it changes} (effects.noisy_keys).
+    noisy_keys: dict = field(default_factory=dict)
+    # What those extra loads cost: {"addresses", "loads", "ms", "pages_not_kept"}. {} = none were made.
+    plain_loads: dict = field(default_factory=dict)
+    # The names of the keys a plain load changed, anywhere in the run: no evidence of any step.
+    noise_keys: set = field(default_factory=set)
     depth_controls: dict = field(default_factory=dict)      # state -> controls max_depth kept the walk from
     started_at: str = ""
     finished_at: str = ""
@@ -528,6 +547,8 @@ class RunResult:
             "skipped_candidates": self.skipped_candidates,
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
             **({"in_place": self.in_place} if self.in_place else {}),
+            **({"plain_loads": self.plain_loads} if self.plain_loads else {}),
+            **({"noise_keys": sorted(self.noise_keys)} if self.noise_keys else {}),
             **({"failed_steps": self.failed_steps} if self.failed_steps else {}),
             **({"second_pass": self.second_pass} if self.second_pass else {}),
             **({"timing": self.timing} if self.timing else {}),
@@ -560,6 +581,8 @@ class RunResult:
         run.skipped_candidates = d.get("skipped_candidates", [])
         run.anchor_clicks = d.get("anchor_clicks", [])
         run.in_place = d.get("in_place") or {}
+        run.plain_loads = d.get("plain_loads") or {}
+        run.noise_keys = set(d.get("noise_keys") or [])
         run.failed_steps = d.get("failed_steps") or []
         run.second_pass = d.get("second_pass") or {}
         run.timing = d.get("timing") or {}
@@ -593,6 +616,7 @@ class RunResult:
                 dedup_reason=f.get("dedup_reason", ""), transitions=transitions,
                 end_state_fp=f.get("end_state_fp", ""), persona=f.get("persona", "default"),
                 resumable=f.get("resumable", False), origin_note=f.get("origin_note", ""),
+                similar_to=f.get("similar_to"), similar_note=f.get("similar_note", ""),
             ))
         for c in d.get("checkpoints", []):
             run.checkpoints.append(Checkpoint(**c))
@@ -622,7 +646,7 @@ class RunResult:
         unique = sum(1 for f in self.flows if f.status == FlowStatus.UNIQUE)
         dup = sum(1 for f in self.flows if f.status == FlowStatus.DUPLICATE)
         blocked = sum(1 for f in self.flows if f.status == FlowStatus.BLOCKED)
-        semantic_merges = sum(1 for f in self.flows if f.dedup_reason.startswith("Semantic dedup"))
+        similar = sum(1 for f in self.flows if f.similar_to is not None)
         convergence_merges = sum(1 for f in self.flows if f.dedup_reason.startswith("State convergence"))
         states_with_gaps = sum(1 for s in self.states.values() if s.unclassified_interactive)
         unclassified_total = sum(u["count"] for s in self.states.values() for u in s.unclassified_interactive)
@@ -643,7 +667,7 @@ class RunResult:
             "checkpoints": real_checkpoints,
             **({"checkpoint_warnings": warnings} if warnings else {}),
             "skipped_candidates": len(self.skipped_candidates),
-            "semantic_merges": semantic_merges,
+            "similar_flows": similar,
             "convergence_merges": convergence_merges,
             "states_with_coverage_gaps": states_with_gaps,
             "unclassified_interactive_total": unclassified_total,

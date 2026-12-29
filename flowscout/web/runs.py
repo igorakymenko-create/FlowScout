@@ -28,6 +28,7 @@ from ..models import ChangeEvent, ChangeReport, GapAnalysis, RunResult
 from ..redaction import MissingValues, shown
 from ..run_loading import load_run
 from ..report import render_html
+from .. import scenarios as scenarios_module
 from ..semantic_dedup import DEFAULT_THRESHOLD as SEMANTIC_DEDUP_THRESHOLD, apply_semantic_dedup
 from ..tcms import TcmsItem, load_tcms_csv
 
@@ -124,7 +125,8 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
         if changes is not None:
             (out_dir / "change_report.json").write_text(json.dumps(run.masked(changes.to_json()), indent=2), encoding="utf-8")
 
-        (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id), encoding="utf-8")
+        (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
+                                                  scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
         if not stopped:
             project_state_module.record_run(run, run_id=run_id)
         handle.summary = run.summary()
@@ -305,7 +307,8 @@ def run_gap_analysis(run_id: str, tcms_path: str, threshold: float = DEFAULT_THR
     # Regenerating report.html here shouldn't silently drop a change-report
     # section the original crawl already produced.
     changes = _load_change_report(out_dir)
-    (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id), encoding="utf-8")
+    (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
+                                                  scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
     return gap
 
 
@@ -380,7 +383,8 @@ def resume_flow_in_run(run_id: str, flow_id: int, limit_overrides: dict) -> dict
                         "analysis ran -- re-upload the TCMS to refresh it)")
 
     changes = _load_change_report(out_dir)
-    (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id), encoding="utf-8")
+    (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
+                                                  scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
     return {"run": run, "delta": delta}
 
 
@@ -474,7 +478,8 @@ def resume_all_blocked_in_run(run_id: str, depth_increment: int = 5,
                         "analysis ran -- re-upload the TCMS to refresh it)")
 
     changes = _load_change_report(out_dir)
-    (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id), encoding="utf-8")
+    (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
+                                                  scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
     return {"run": run, "results": results, "delta": _flow_delta(before, run.summary())}
 
 
@@ -522,7 +527,8 @@ def explore_combination_in_run(run_id: str, state_fp: str, candidate_indices: li
                         "this gap analysis ran -- re-upload the TCMS to refresh it)")
 
     changes = _load_change_report(out_dir)
-    (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id), encoding="utf-8")
+    (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
+                                                  scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
     return {"run": run, "delta": delta}
 
 
@@ -565,7 +571,8 @@ def explore_combinations_pairwise_in_run(run_id: str, state_fp: str, limit_overr
                         "this gap analysis ran -- re-upload the TCMS to refresh it)")
 
     changes = _load_change_report(out_dir)
-    (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id), encoding="utf-8")
+    (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
+                                                  scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
     return {"run": run, "delta": delta, "pairwise": pairwise_summary}
 
 

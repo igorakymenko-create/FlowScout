@@ -353,6 +353,24 @@ def require(config: dict) -> None:
             'put your own key in .env.local or the environment, or set "enabled" to false')
 
 
+def missing_key(config: dict) -> str:
+    """The key's name when the config turns the service on and there is none; "" otherwise."""
+    if not enabled(config):
+        return ""
+    status = provider_status().get(config.get("embeddings_provider") or DEFAULT_PROVIDER)
+    return "" if status is None or status["configured"] else status["key_env"]
+
+
+def warn_without_key(config: dict) -> None:
+    """Before a crawl: without a key it goes on, and says what it will not do. An unknown provider still stops it."""
+    key = missing_key(config)
+    if not key:
+        require(config)
+        return
+    print(f"[flowscout] warning: embeddings are on in this config but {key} is not set: similar flows are not marked, "
+          f"and nothing is sent", file=sys.stderr)
+
+
 def record(config: dict) -> dict:
     """What a run says about the service; `texts_sent` grows with every call."""
     if not enabled(config):

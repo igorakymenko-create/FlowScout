@@ -177,7 +177,7 @@ async def create_run(request: Request):
     config.setdefault("allowed_domains", [])
     config.setdefault("embeddings_provider", embeddings.DEFAULT_PROVIDER)
     try:
-        embeddings.require(config)
+        (embeddings.require if tcms_path else embeddings.warn_without_key)(config)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     run_id = runs_module.start_run(config, tcms_path=tcms_path, gap_threshold=gap_threshold,

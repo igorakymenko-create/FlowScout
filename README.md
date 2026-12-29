@@ -1,14 +1,19 @@
 # FlowScout
 
-An autonomous browser agent that crawls a web app, discovers real user
-flows, and tells you which of your existing test cases are covered —
-and which aren't.
+FlowScout helps you find what your tests do not cover: it crawls a web app, lists the functions it finds, and shows
+the ones that none of your test cases seems to test.
+
+It does not find every gap. The report says what the crawl did not open. A function marked as tested was matched to your
+case by its text: the case was not run.
+
+It works without an AI key, except for matching test cases to functions. Without a key the functions are listed under
+their control names, not grouped, and flows that look alike are not marked.
 
 FlowScout does **not** invent expected results and does **not** assert
-anything about data correctness. It only reports what it can actually
-verify by exploring the app: which flows exist, which of your TCMS test
-cases match them, and which don't. That's a narrower promise than "AI
-writes your tests for you" — and a more honest one.
+anything about data correctness. It only reports what it saw while
+exploring the app: the flows it walked, which of your TCMS test cases
+match them by text, and for which it found none. That's a narrower
+promise than "AI writes your tests for you" — and a more honest one.
 
 One more honest boundary, worth stating up front rather than letting a
 report imply otherwise: a `not_found`/`gap` result means a TCMS item
@@ -38,11 +43,12 @@ verify quickly — it doesn't replace knowing what to point it at.
   sequence), state-convergence (different paths landing on the same
   application state), and — optionally, with an external embeddings service
   you turn on and your own API key, off by default — semantic (different
-  steps, same intent).
+  steps, same intent): such flows are only marked as similar, never merged
+  or removed.
 - **Compares against your TCMS** (a CSV export from TestRail, Zephyr,
   Xray, qTest, or similar) and reports each flow as covered (only what you
-  have confirmed), similar in text to a case (not coverage), or a gap — plus which of your test cases the crawl never
-  touched at all.
+  have confirmed), similar in text to a case (not coverage), or with no test found — plus which of your test cases
+  it found nothing for.
 - **Points out test cases that look redundant**: when several of your
   test cases matched one and the same action the crawl performed, the
   report groups them as "review together" -- a prompt, not a verdict
@@ -332,9 +338,9 @@ flowscout crawl --config configs/saucedemo.json --out runs/demo \
   --tcms fixtures/tcms_saucedemo.csv
 ```
 
-Open `runs/demo/report.html` when it finishes — every flow the crawler
-actually found; with embeddings on, each one matched against those 10 test
-cases and marked similar in text (not coverage) or a gap; only what you confirm is covered.
+Open `runs/demo/report.html` when it finishes — the flows the crawler
+found; with embeddings on, each one matched against those 10 test
+cases and marked similar in text (not coverage) or listed with no test found; only what you confirm is covered.
 
 ## `handoff` exit codes
 
@@ -638,6 +644,49 @@ pressed step, where it sits (`places` / `place`: landmark, nearest heading, conf
 and change no identity. A draft of a form that was never filled names its fields. In a run made before this they are
 `null`, which means "not recorded".
 
+## What no test was found for
+
+```
+flowscout scenarios --run runs/shop --cases cases.csv --config configs/shop.json
+```
+
+Lists the functions the crawl found, at the top of `report.html`, and with your cases the ones no test was found for:
+one row per function, with its page (a link), the ids of the test cases that seem to test it or **no test found**, and
+"needs sign-in" where that is so. A function is what
+changes something: code decides what is listed, an AI model groups it, names it and places your cases in one request,
+and nobody has checked that reading. No case is run. A case that only checks a result, only leads there or stops before the last step
+does not count as a test. Under the table: every case that tests nothing, once, with why, so that all your cases are on
+the page (one that is not is named as missing), and, unless the crawl is seen to have signed in, a line saying so.
+Without `--cases` there is no test column. The site is not opened, unless you ask for routes.
+
+Under the table, always: what the crawl did not open (how many controls, cut by which limit, in which parts of the
+site) and, by name, the controls withheld by a safety word. So the table is never the whole site.
+
+`--routes` (off by default; **experimental, unreliable on large sites or shared data**) opens a browser and, for each
+function with no test found, replays one short way to it and adds it to the table. A way is shown only after it was
+walked again; a row without one has the page link only, and a line under the table says how many were verified.
+
+A case you know tests a function can be set by hand; the row then says "(by hand)":
+
+```json
+"scenarios": {"assign": [{"case": "TC-7", "control": "Save", "heading": "Edit Profile"}]}
+```
+
+The model is off until the config says `"scenarios": {"enabled": true, "provider": "gemini"}` (optional: `model`,
+`api_key_env`; the key is `GEMINI_API_KEY`). It is sent the names of what changes something, page paths, what was seen
+after a step (configured values masked, typed values never) and your cases; a free tier may use what is sent.
+`--show-request` writes it to a file and sends nothing. Without a model or a key you get the plain list, ungrouped. When
+the model cannot answer, for example at its daily limit, no table is shown. An answer received is kept and not asked
+again.
+
+The crawl records on each step what it needs for this: the names of the cookie and storage keys the step changed (never
+a value; a key that any load of the page rewrites is left out. For that, an address where something was stored is loaded
+twice more in a separate browser context holding a copy of the session, with GET requests only), a downloaded file's
+name pattern and type (the file is not kept), and whether a choice was already picked when the page loaded. With a
+`paths.json` in the run folder, what its replays saw change is read too, so an order that also goes through with an
+empty cart is named as a finding; without one that finding cannot appear. A run made before the recording existed says
+so on the page. Not listed: a change that leaves nothing in a request, in the browser's storage or in a file.
+
 ## Regions of a page that hold data
 
 A feed, other visitors' records, a block the site picks at random: such controls
@@ -792,7 +841,8 @@ says so when a command first sends texts.
 
 A key in the environment alone turns nothing on. The key is **your own**: copy
 `.env.example` to `.env.local` and set `GEMINI_API_KEY=...`. With the switch on
-and no key, the command stops before a browser starts.
+and no key, a crawl goes on and says that flows were not compared by meaning; a command that has to match test
+cases (`gap`, `--tcms`) stops before a browser starts.
 
 **To whom:** Google Gemini (`generativelanguage.googleapis.com`,
 `batchEmbedContents`), under the terms of your key. Gemini is the only provider

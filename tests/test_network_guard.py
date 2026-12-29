@@ -436,7 +436,10 @@ def test_a_crawl_with_allow_mutating_false_sends_nothing_and_says_what_it_withhe
                for l, b in blocked)                                                        # layer 1, recorded per step
     summary = run.to_json()["network_guard"]
     assert summary["mode"].startswith("blocking") and summary["blocked_total"] >= 2
-    assert {b["path"] for b in summary["blocked"]} >= {"/api/send", "/api/beacon", "/api/read/{id}"}
+    # Failed once under the whole suite (2026-12-27, cause not found): say what the walk did with the missing button.
+    assert {b["path"] for b in summary["blocked"]} >= {"/api/send", "/api/beacon", "/api/read/{id}"}, (
+        [(x.action_label, x.outcome, x.blocked_requests) for f in run.flows for x in f.transitions],
+        [c.message for c in run.checkpoints])
     assert SECRET not in json.dumps(run.to_json())
 
 

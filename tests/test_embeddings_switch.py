@@ -123,34 +123,58 @@ def _config(**extra):
 
 
 @pytest.mark.parametrize("command", ["crawl", "handoff"])
-def test_on_without_a_key_stops_before_a_browser(no_browser, tmp_path, monkeypatch, capsys, command):
+def test_on_without_a_key_warns_and_goes_on_to_the_browser(no_browser, tmp_path, monkeypatch, capsys, command):
     monkeypatch.chdir(tmp_path)
     Path("c.json").write_text(json.dumps(_config()), encoding="utf-8")
-    with pytest.raises(SystemExit) as stopped:
+    with pytest.raises((AssertionError, SystemExit)) as stopped:
         cli.main([command, "--config", "c.json", "--out", "out", "--no-state"])
     err = capsys.readouterr().err
-    assert stopped.value.code == cli.COULD_NOT_RUN and "GEMINI_API_KEY is not set" in err
-    assert "Traceback" not in err and not Path("out").exists()
+    assert "a browser was started" in str(stopped.value) or "a browser was started" in err
+    assert "GEMINI_API_KEY is not set" in err and "warning" in err
 
 
-def test_on_without_a_key_stops_every_way_of_exploring_further(no_browser):
-    from flowscout.crawler import explore_combination, explore_combinations_pairwise, resume_flow
+def test_a_crawl_that_must_match_test_cases_still_stops_without_a_key(no_browser, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("c.json").write_text(json.dumps(_config()), encoding="utf-8")
+    Path("t.csv").write_text("ID,Title\nT1,Save\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["crawl", "--config", "c.json", "--out", "out", "--no-state", "--tcms", "t.csv"])
+    err = capsys.readouterr().err
+    assert stopped.value.code == cli.COULD_NOT_RUN and "GEMINI_API_KEY is not set" in err and not Path("out").exists()
+
+
+def test_without_a_key_nothing_is_marked_or_counted_as_sent(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     run = make_run(dict(ON))
-    for go in (lambda: resume_flow(run, run.flows[0], {}, {}),
-               lambda: explore_combination(run, "a", [0], {}, {}),
-               lambda: explore_combinations_pairwise(run, "a", {}, {}),
-               lambda: analyse(run)):
-        with pytest.raises(redaction.ConfigError, match="GEMINI_API_KEY"):
-            go()
+    semantic_dedup.apply_semantic_dedup(run)
+    assert "skipped, GEMINI_API_KEY is not set" in run.semantic_dedup_status
+    assert run.embeddings["texts_sent"] == 0 and [f.similar_to for f in run.flows] == [None, None]
+    with pytest.raises(redaction.ConfigError, match="GEMINI_API_KEY"):
+        analyse(run)
 
 
-def test_the_web_ui_refuses_to_start_a_run_it_could_not_finish(no_browser, tmp_path, monkeypatch):
+def test_alike_flows_are_marked_and_both_stay_in_the_record(sent):
+    run = make_run(dict(ON))
+    for f in run.flows:                                       # the same thing done, ending in two states
+        f.transitions[0].action_label = 'Click "Save"'
+    semantic_dedup.apply_semantic_dedup(run)
+    assert [f.status for f in run.flows] == [FlowStatus.UNIQUE] * 2 and len(run.testable_flows()) == 2
+    assert [f.similar_to for f in run.flows] == [None, 1] and "100% similar to flow #1" in run.flows[1].similar_note
+    again = RunResult.from_json(run.to_json())
+    assert [f.similar_to for f in again.flows] == [None, 1] and again.summary()["similar_flows"] == 1
+    assert "similar to flow #1" in render_html(again) and "1 marked as similar" in again.semantic_dedup_status
+
+
+def test_the_web_ui_starts_without_a_key_unless_test_cases_must_be_matched(no_browser, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from flowscout.web import app, runs
     started = []
     monkeypatch.setattr(runs, "start_run", lambda *a, **k: started.append(a) or "r1")
-    answer = TestClient(app.app).post("/api/runs", json=_config())
-    assert answer.status_code == 400 and "GEMINI_API_KEY" in answer.json()["detail"] and started == []
+    client = TestClient(app.app)
+    assert client.post("/api/runs", json=_config()).status_code == 200 and len(started) == 1
+    answer = client.post("/api/runs", data={"config": json.dumps(_config())},
+                         files={"tcms": ("t.csv", b"ID,Title\nT1,Save\n", "text/csv")})
+    assert answer.status_code == 400 and "GEMINI_API_KEY" in answer.json()["detail"] and len(started) == 1
 
 
 def test_of_the_shipped_configs_only_these_turn_it_on():
@@ -185,7 +209,7 @@ def test_what_was_not_compared_is_never_shown_as_absent(sent, tmp_path, monkeypa
     section = html[html.index("<h2>Gap analysis</h2>"):html.index("<h2>Flows</h2>") if html.index("<h2>Flows</h2>") >
                    html.index("<h2>Gap analysis</h2>") else None]
     assert "not compared (embeddings off)" in section and "T1" in section
-    for claim in ("no matching test", "not found in the", "Every discovered flow", "Every test case"):
+    for claim in ("no matching test", "no test found", "not found in the", "Every discovered flow", "Every test case"):
         assert claim not in section
 
 

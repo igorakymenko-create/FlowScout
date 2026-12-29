@@ -9,13 +9,15 @@ from pathlib import Path
 
 from . import locales as locales_module
 from . import urlscrub
+from . import scenario_model, scenarios as scenarios_module
+from . import ways as ways_module
 from . import blast, build_info, codegen, embeddings, heat, project_state, redaction, rerun, state_rebase
 from . import links as links_module
 from . import paths as paths_module
 from .run_loading import load_run
 from .unreached import never_pressed
 from .change_detection import detect_changes
-from .crawler import crawl, run_footprint_pass, run_handoff_scenario
+from .crawler import StartPageNotLoaded, crawl, run_footprint_pass, run_handoff_scenario
 from .dotenv import load_dotenv
 from .gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from . import run_notes
@@ -51,8 +53,8 @@ def _write_outputs(run: RunResult, out_dir: Path, gap: GapAnalysis | None,
         (out_dir / "gap_analysis.json").write_text(json.dumps(run.masked(gap.to_json()), indent=2), encoding="utf-8")
     if changes is not None:
         (out_dir / "change_report.json").write_text(json.dumps(run.masked(changes.to_json()), indent=2), encoding="utf-8")
-    (out_dir / "report.html").write_text(render_html(run, gap, changes, order=order),
-                                                encoding="utf-8")
+    (out_dir / "report.html").write_text(render_html(run, gap, changes, order=order,
+                                                     scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
     print(f"[flowscout] wrote {out_dir / 'flows.json'}"
           + (f", {out_dir / 'gap_analysis.json'}" if gap is not None else "")
           + (f", {out_dir / 'change_report.json'}" if changes is not None else "")
@@ -208,8 +210,14 @@ def _one_state_mode(args) -> None:
 def cmd_crawl(args) -> None:
     _one_state_mode(args)
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    if getattr(args, "tcms", None):
+        embeddings.require(config)         # test cases are matched by meaning: said now, not after the crawl
     print(f"[flowscout] crawling {config['start_url']} ...", file=sys.stderr)
-    run = crawl(config)
+    try:
+        run = crawl(config)
+    except StartPageNotLoaded as exc:
+        print(f"[flowscout] error: {exc}. Nothing was crawled and nothing was written.", file=sys.stderr)
+        sys.exit(COULD_NOT_RUN)
     run.config_file = args.config
     _finish_run(run, args)
 
@@ -604,6 +612,60 @@ def cmd_verify(args) -> None:
         sys.exit(1)
 
 
+def cmd_scenarios(args) -> None:
+    run_dir = Path(args.run)
+    run = load_run(args.run, args.config or "", require="scenarios")
+    config = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else run.config
+    try:
+        settings = scenario_model.settings(config)
+        by_hand = scenarios_module.assignments(config)
+        cases = [{"id": i.id, "title": i.title, "steps": i.steps}
+                 for i in load_tcms_csv(args.cases, args.encoding)] if args.cases else []
+    except (OSError, ValueError) as exc:
+        print(f"[flowscout] {exc}", file=sys.stderr)
+        sys.exit(COULD_NOT_RUN)
+    if args.show_request:
+        if settings is None:
+            print('[flowscout] nothing would be sent: "scenarios" is not switched on in the config', file=sys.stderr)
+            return
+        target = run_dir / "scenarios_request.txt"
+        text = scenarios_module.group_request(run, scenarios_module.actions_of(run, run_dir), cases)
+        target.write_text(text, encoding="utf-8")
+        print(f"[flowscout] nothing was sent. What would be sent is in {target}", file=sys.stderr)
+        return
+    if settings is None:
+        print('[flowscout] no model: add "scenarios": {"enabled": true, "provider": "gemini"} to the config',
+              file=sys.stderr)
+    elif not settings.key:
+        print(f"[flowscout] no model: {settings.key_env} is not set", file=sys.stderr)
+    else:
+        print(f"[flowscout] sending what changes something (names, page paths, what was seen after a step; no typed "
+              f"values) and the cases to {settings.provider} {settings.model}; a free tier may use what is sent",
+              file=sys.stderr)
+    doc = scenarios_module.analyze(run, run_dir, cases, settings)
+    scenarios_module.assign_by_hand(doc, by_hand)
+    if args.routes:
+        wanted = scenarios_module.wanted_ways(doc)
+        print(f"[flowscout] replaying a way to {len(wanted)} thing(s) in a browser; the last control is not pressed",
+              file=sys.stderr)
+        doc["routes"] = ways_module.build(run, run_dir, doc["actions"], wanted,
+                                            lambda line: print(f"[flowscout]   {line}", file=sys.stderr))
+    else:
+        doc["routes"] = ways_module.stored(run, run_dir)
+    scenarios_module.save(run, run_dir, doc)
+    gap, changes = _load_siblings(run_dir)
+    (run_dir / "report.html").write_text(render_html(run, gap, changes, scenarios=run.masked(doc)), encoding="utf-8")
+    if doc["state"] == "grouped":
+        for row in doc["rows"]:
+            ids = [c["id"] for c in row["cases"] if c.get("role") == "test"]
+            print(f"[flowscout]   {row['name']}" + (f": {', '.join(ids) or 'no test found'}" if cases else ""),
+                  file=sys.stderr)
+    else:
+        print(f"[flowscout] {len(doc['actions'])} thing(s) that change something, not grouped. {doc['message']}".rstrip(),
+              file=sys.stderr)
+    print(f"[flowscout] wrote {run_dir / 'scenarios.json'}, {run_dir / 'report.html'}", file=sys.stderr)
+
+
 def cmd_flags(args) -> None:
     """Record, next to a run, which fault flags were on when it was taken (run this BEFORE taking a reference)."""
     try:
@@ -829,6 +891,20 @@ def build_parser() -> argparse.ArgumentParser:
                        help="order of the gap section in the report: by production traffic when the run has it "
                             "(default), or in crawl order")
     p_gap.set_defaults(func=cmd_gap)
+
+    p_scen = sub.add_parser("scenarios",
+                            help="what a user can do on the site and, with --cases, for which of it no test was found")
+    p_scen.add_argument("--run", required=True, help="directory of a previous crawl (contains flows.json)")
+    p_scen.add_argument("--cases", help="CSV with id, title and steps; without it the table has no test column")
+    p_scen.add_argument("--encoding", help="encoding of the CSV when it is not UTF-8, for example cp1251")
+    p_scen.add_argument("--config", help="config to take \"scenarios\" (and configured values to mask) from; "
+                                         "default: the one stored in the run")
+    p_scen.add_argument("--show-request", action="store_true", help="write what would be sent, and send nothing")
+    p_scen.add_argument("--routes", action="store_true",
+                        help="experimental, unreliable on large sites or shared data: open a browser and verify one short way "
+                             "to each function with no test (without a model: to everything listed); the last control is "
+                             "never pressed")
+    p_scen.set_defaults(func=cmd_scenarios)
 
     p_flags = sub.add_parser(
         "flags", help="record which fault flags (a flagd file) are on, next to a run: do it before taking a reference")

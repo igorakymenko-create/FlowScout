@@ -5,6 +5,7 @@ import html
 import json
 from collections import Counter
 
+from . import scenarios as scenarios_module
 from . import embeddings, urlscrub
 from . import heat as heat_mod
 from .timing import SLOWEST_SHOWN
@@ -295,7 +296,7 @@ def _flow_card_html(flow, states: dict, show_persona: bool = False,
             <span class="flow-len">{len(flow.transitions)} step{'s' if len(flow.transitions) != 1 else ''}</span>
           </header>
           {_flow_steps_html(flow, states)}
-          <p class="flow-reason">{_esc(flow.dedup_reason)}</p>
+          <p class="flow-reason">{_esc(" ".join(x for x in (flow.dedup_reason, flow.similar_note) if x))}</p>
           {resume_html}
         </article>"""
 
@@ -565,7 +566,7 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
             f'<span class="mono">flowscout confirm --identity {_esc(x.identity)} --tcms-id &lt;ID&gt;</span> '
             f'makes that link durable across future runs.</p>')
     gap_flows_html = "".join(gap_flows_parts) or (
-        '<p class="empty">Every discovered flow matched something in the test plan.</p>')
+        '<p class="empty">No flow without a matching test was found.</p>')
 
     similar_tcms = [x for x in gap.tcms_coverage if x.status == "similar"]
     similar_html = ""
@@ -693,7 +694,7 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
   <h2>Gap analysis</h2>
   <p class="subhead">Compared against <span class="mono">{_esc(gap.tcms_source)}</span> — {_esc(gap.status)}</p>
   <div class="metrics">
-    <div class="metric"><div class="num">{s['flows_gap']}</div><div class="lbl">flows with no matching test</div></div>
+    <div class="metric"><div class="num">{s['flows_gap']}</div><div class="lbl">flows with no test found</div></div>
     <div class="metric"><div class="num">{s['flows_similar']}</div><div class="lbl">flows with similar text, not coverage</div></div>
     <div class="metric"><div class="num">{s['tcms_not_found']}</div><div class="lbl">tests not found in the app</div></div>
     <div class="metric"><div class="num">{s['flows_covered']}</div><div class="lbl">flows covered</div></div>
@@ -702,8 +703,8 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
     <div class="metric"><div class="num">{s['flows_confirmed']}</div><div class="lbl">confirmed by operator</div></div>
   </div>
 
-  <h3>Flows with no matching test case</h3>
-  <p class="subhead">The application does this. Nothing in the test plan says it should — that's the gap.</p>
+  <h3>Flows with no test found</h3>
+  <p class="subhead">The crawl walked these and found no test case for them by text. One may exist, in other words.</p>
   {order_html}{gap_flows_html}
   {similar_html}
 
@@ -1780,14 +1781,14 @@ def _without_credentials(cfg: dict) -> dict:
 
 
 def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
-                 run_id: str | None = None, order: str = "heat") -> str:
+                 run_id: str | None = None, order: str = "heat", scenarios: dict | None = None) -> str:
     """The report as written: query values of every URL in it replaced (urlscrub.py). `order` is how the gap section
     lists its flows: "heat" (production traffic, when the run has it) or "crawl"."""
-    return urlscrub.scrub_text(_render_html(run, gap, changes, run_id, order))
+    return urlscrub.scrub_text(_render_html(run, gap, changes, run_id, order, scenarios))
 
 
 def _render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
-                  run_id: str | None = None, order: str = "heat") -> str:
+                  run_id: str | None = None, order: str = "heat", scenarios: dict | None = None) -> str:
     # run_id (Aug 2026): only known when this report is being served by
     # the web UI (web/runs.py always passes it) -- a standalone report
     # written by the CLI (`flowscout crawl --out ...`, no server behind
@@ -1799,6 +1800,7 @@ def _render_html(run: RunResult, gap: GapAnalysis | None = None, changes: Change
         changes = changes and ChangeReport.from_json(run.masked(changes.to_json()))
         run = RunResult.from_json(run.to_json())
     s = run.summary()
+    scenarios_html = scenarios_module.section(run, scenarios)
     flows_html = _flows_html(run, run_id)
     resume_all_html = _resume_all_box_html(run, run_id)
     gap_html = _gap_section_html(gap, run, order)
@@ -2008,6 +2010,7 @@ a {{ color: var(--accent); }}
   {_run_status_banner(run)}
   {_incomplete_banner(run)}
   {_never_pressed_banner(run)}
+  {scenarios_html}
   <div class="meta-row">
     <span class="meta-item"><b>max depth</b> {_esc(limits.get('max_depth'))}</span>
     <span class="meta-item"><b>max breadth/state</b> {_esc(limits.get('max_breadth_per_state'))}</span>
@@ -2027,7 +2030,7 @@ a {{ color: var(--accent); }}
     <div class="metric"><div class="num">{s['flows_blocked']}</div><div class="lbl">blocked flows</div></div>
     <div class="metric"><div class="num">{s['checkpoints']}</div><div class="lbl">checkpoints raised</div></div>
     <div class="metric"><div class="num">{s['convergence_merges']}</div><div class="lbl">state-convergence merges</div></div>
-    <div class="metric"><div class="num">{s['semantic_merges']}</div><div class="lbl">semantic merges</div></div>
+    <div class="metric"><div class="num">{s['similar_flows']}</div><div class="lbl">similar flows</div></div>
     <div class="metric"><div class="num">{s['handler_discovered_total']}</div><div class="lbl">controls found via handler detection</div></div>
     <div class="metric"><div class="num">{s['disabled_interactive_total']}</div><div class="lbl">real controls found disabled</div></div>
     <div class="metric"><div class="num">{s['unclassified_interactive_total']}</div><div class="lbl">unverified (CDP fallback)</div></div>
@@ -2035,7 +2038,7 @@ a {{ color: var(--accent); }}
   {change_html}
 
   <h2>Flows</h2>
-  <p class="subhead">Every root-to-leaf path the crawler walked, in discovery order. <b style="color:var(--sem-safe)">Unique</b> flows introduce a new sequence of action types; <b style="color:var(--sem-mutating)">duplicates</b> repeat a known sequence — via an identical normalized action sequence, an identical resulting application state reached by a different path (exact, verified — see the note below each card), or high text similarity between different-ending flows (embeddings, lower confidence, worth a second look); <b style="color:var(--sem-destructive)">blocked</b> flows dead-ended because the risk policy withheld the only remaining actions, or an error occurred.</p>
+  <p class="subhead">Every root-to-leaf path the crawler walked, in discovery order. <b style="color:var(--sem-safe)">Unique</b> flows introduce a new sequence of action types; <b style="color:var(--sem-mutating)">duplicates</b> repeat a known sequence — via an identical normalized action sequence, an identical resulting application state reached by a different path (exact, verified — see the note below each card), (flows that only read alike, by embeddings, are marked as similar and stay unique); <b style="color:var(--sem-destructive)">blocked</b> flows dead-ended because the risk policy withheld the only remaining actions, or an error occurred.</p>
   <p class="subhead">Dedup beyond exact-sequence match: {_esc(run.semantic_dedup_status)}</p>
   {_settle_note(run)}
   {resume_all_html}

@@ -458,7 +458,7 @@ const HELP_TOPICS = {
   'gap-analysis': {
     title: 'Gap analysis',
     body: `
-      <p>Compares this run's own discovered flows against a test-case export (TestRail, Zephyr, Xray, qTest, or any CSV with an id/title/steps-shaped column) and reports each flow as covered (only what you have confirmed), similar in text to a test case (not coverage), or a gap — plus which of your test cases the crawl never touched at all. Needs an embeddings provider key (see Embeddings provider) to compare by meaning rather than exact text; without one every TCMS item is reported as unmatched instead.</p>
+      <p>Compares this run's own discovered flows against a test-case export (TestRail, Zephyr, Xray, qTest, or any CSV with an id/title/steps-shaped column) and reports each flow as covered (only what you have confirmed), similar in text to a test case (not coverage), or with no test found — plus which of your test cases it found nothing for. Needs an embeddings provider key (see Embeddings provider) to compare by meaning rather than exact text; without one every TCMS item is reported as unmatched instead.</p>
       <h4>TCMS CSV</h4>
       <p>Attach it now so this run's report has flows AND gap analysis together as soon as it finishes — no second step after. Leave empty to just crawl; a TCMS can still be uploaded afterward from a run's own detail page.</p>
       <h4>Gap threshold</h4>
@@ -1204,7 +1204,7 @@ function renderGapUploadUI(runId, hasGapAnalysis) {
   section.appendChild(el('h3', null, hasGapAnalysis ? 'Gap analysis vs TCMS' : 'Compare against your test plan'));
   section.appendChild(el('p', 'hint', hasGapAnalysis
     ? 'This run already has a gap analysis (see the report below). Upload a different CSV, or re-run with a new threshold, to replace it.'
-    : 'Upload a CSV export of your test plan (TestRail, Xray, Zephyr, or any export with an id/title/steps-shaped column) to see which discovered flows aren\'t covered by any existing test case, and which test cases don\'t match anything the crawl found.'));
+    : 'Upload a CSV export of your test plan (TestRail, Xray, Zephyr, or any export with an id/title/steps-shaped column) to see for which discovered flows no test was found, and which test cases don\'t match anything the crawl found.'));
 
   const wrap = el('div', 'gap-upload');
   const fileIn = el('input'); fileIn.type = 'file'; fileIn.accept = '.csv'; fileIn.id = 'gap-file';
