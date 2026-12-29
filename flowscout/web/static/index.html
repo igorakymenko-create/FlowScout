@@ -321,6 +321,12 @@ button.secondary {
       </div>
     </details>
 
+    <label for="f-baseline">Saved baseline</label>
+    <select id="f-baseline">
+      <option value="check">Check: compare, change nothing</option>
+      <option value="record">Save this run as the new baseline</option>
+    </select>
+    <p class="hint">The baseline is what later runs are compared with. A project that has none yet takes its first run.</p>
     <button class="primary" id="f-submit">Start crawl</button>
     <div id="f-error" class="error-box" style="display:none"></div>
   </aside>
@@ -368,7 +374,7 @@ const HELP_TOPICS = {
     title: 'New run',
     body: `
       <h4>Load saved config</h4>
-      <p>Prefills every field below from a JSON file in <code>configs/</code>. There's no limit on how many you can save — it's just files in a folder. Selecting <b>— blank —</b> resets the form to defaults. <b>Save current settings as…</b> writes the form to a new (or overwritten) file; the 🗑 button next to the dropdown deletes the selected one. All of this is also just editable by hand in <code>configs/*.json</code> if you prefer a text editor.</p>
+      <p>Prefills every field below from a JSON file in <code>configs/</code>. There's no limit on how many you can save — it's just files in a folder. Selecting <b>— blank —</b> resets the form to defaults. <b>Save current settings as…</b> writes the form to a new (or overwritten) file; the 🗑 button next to the dropdown deletes the selected one. A setting the form has no field for stays in the config as it was. All of this is also just editable by hand in <code>configs/*.json</code> if you prefer a text editor.</p>
       <h4>Project name</h4>
       <p>A label only — names the run's folder (<code>runs/&lt;project&gt;-&lt;timestamp&gt;-&lt;id&gt;</code>) and how it shows up in the list. No effect on crawl behavior.</p>
       <h4>Start URL</h4>
@@ -379,6 +385,8 @@ const HELP_TOPICS = {
     title: 'Credentials',
     body: `
       <p>Field-name → value pairs. When the crawler finds a form (e.g. a login page), it fills each input by matching a key against the input's <code>name</code>/<code>id</code>/<code>placeholder</code>/<code>data-test</code>/<code>data-testid</code> (all of them together, not just one) — case-insensitive, substring match. So a key of <code>user</code> matches an input named <code>user-name</code> just as well as one named <code>username</code> or marked <code>data-test="username"</code> — but the exact strings <code>user-name</code> and <code>username</code> do NOT match <em>each other</em> (the hyphen makes neither a substring of the other), so a key has to actually match something on the real page, not just look close to it.</p>
+      <h4>Passwords</h4>
+      <p>This page never takes, shows or saves a password or a card number. Write <code>SITE_PASSWORD=your password</code> into the file <code>.env.local</code> in the folder FlowScout was started from, and type <code>SITE_PASSWORD</code> into the field. No restart is needed. A user name may be typed as it is.</p>
       <h4>🔍 Detect fields from site</h4>
       <p>Visits the Start URL (a real, read-only page load) and shows the real name/id/placeholder/data-test values it finds, instead of you guessing what the site actually calls them. Fields that don't match anything entered here still get a synthetic safe value at crawl time (e.g. <code>flowscout_test</code>) — never left blank, never guessed from the page.</p>
     `,
@@ -518,15 +526,60 @@ function el(tag, cls, text) {
   return e;
 }
 
+// Which fields are secrets and how a value left in a file is marked: said by the server (see loadStatus). Until then
+// every field is taken for a secret. Declared before the first row is drawn.
+let SECRET_FIELD = null, PLAIN_FIELD = null, KEPT_VALUE = '__kept_in_the_file__';
+
 function addCredRow(k = '', v = '', wrap = null) {
   wrap = wrap || document.getElementById('f-creds');
   const row = el('div', 'kv-row');
   const kIn = el('input'); kIn.type = 'text'; kIn.placeholder = 'field name (e.g. user-name)'; kIn.value = k;
-  const vIn = el('input'); vIn.type = 'text'; vIn.placeholder = 'value'; vIn.value = v;
+  const vIn = el('input'); vIn.type = 'text';
   const rm = el('button', 'icon-btn', '×'); rm.type = 'button';
-  rm.onclick = () => row.remove();
+  const note = el('div', 'hint cred-note');
+  rm.onclick = () => { row.remove(); note.remove(); };
+  if (wrap.id === 'f-sandbox-fields') row.dataset.card = '1';
+  const ref = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(v);
+  if (v === KEPT_VALUE) row.dataset.kept = '1';
+  // a secret field shows the variable's name; its value never reaches this page
+  vIn.value = v === KEPT_VALUE ? '' : (ref && isSecretRow(row, k)) ? ref[1] : v;
+  const refresh = () => {
+    const secret = isSecretRow(row, kIn.value);
+    vIn.placeholder = secret ? 'variable name, e.g. SITE_PASSWORD' : 'value';
+    note.textContent = '';
+    if (!secret || !kIn.value.trim()) return;
+    const name = vIn.value.trim();
+    if (!name) {
+      note.textContent = row.dataset.kept
+        ? 'This saved config holds the value in plain text. It is not shown here; a run still uses it. To move it: '
+          + 'add NAME=value to .env.local, type NAME here, save under the same name.'
+        : 'Put the value into .env.local and type the variable’s name here.';
+      return;
+    }
+    fetch(API + '/api/env?name=' + encodeURIComponent(name)).then(r => r.ok ? r.json() : null).then(a => {
+      if (vIn.value.trim() !== name) return;
+      note.textContent = !a ? 'This is not a variable name. Type the name, not the value.'
+        : a.set ? name + ': set ✔' : name + ': not set — add ' + name + '=… to .env.local';
+    });
+  };
+  kIn.onchange = refresh; vIn.onchange = refresh;
   row.append(kIn, vIn, rm);
   wrap.appendChild(row);
+  wrap.appendChild(note);
+  refresh();
+}
+
+// What a row gives the config: the value, or for a secret field the reference to the variable.
+function credValue(row) {
+  const [kIn, vIn] = row.querySelectorAll('input');
+  const v = vIn.value.trim();
+  if (!isSecretRow(row, kIn.value)) return vIn.value;
+  if (!v) return row.dataset.kept ? KEPT_VALUE : '';
+  return /^\$\{.*\}$/.test(v) ? v : '${' + v + '}';
+}
+
+function isSecretRow(row, key) {
+  return !!row.dataset.card || !SECRET_FIELD || SECRET_FIELD.test(key) || !PLAIN_FIELD.test(key);
 }
 document.getElementById('f-creds-add').onclick = () => addCredRow();
 addCredRow();
@@ -629,7 +682,7 @@ function addHandoffStep(step = {}) {
   block.appendChild(el('label', null, 'Storage state to resume (optional)'));
   const storageIn = el('input'); storageIn.type = 'text';
   storageIn.placeholder = '{session_name} from an earlier step, or leave blank';
-  storageIn.value = typeof step.storage_state === 'string' ? step.storage_state : '';
+  storageIn.value = typeof step.storage_state === 'string' && step.storage_state !== KEPT_VALUE ? step.storage_state : '';
   storageIn.classList.add('hs-storage-state');
   block.appendChild(storageIn);
 
@@ -813,6 +866,11 @@ async function loadStatus() {
     }
     row.appendChild(b);
   }
+  if (r.secret_field) {
+    SECRET_FIELD = new RegExp(r.secret_field, 'i'); PLAIN_FIELD = new RegExp(r.plain_field, 'i'); KEPT_VALUE = r.kept_value;
+    // the row drawn before this answer learns which kind it is
+    document.querySelectorAll('.kv-row input').forEach(i => i.onchange && i.onchange());
+  }
   if (typeof r.gap_default_threshold === 'number') {
     GAP_DEFAULT_THRESHOLD = r.gap_default_threshold;
   }
@@ -863,7 +921,7 @@ document.getElementById('f-load').onchange = () => {
   // Selecting "blank" used to silently do nothing, leaving whatever was
   // typed before still sitting in the form -- looked like the reset
   // didn't work, because it didn't.
-  if (opt && opt._config) fillForm(opt._config); else resetForm();
+  if (opt && opt._config) { fillForm(opt._config); remember(sel.value, opt._config); } else resetForm();
 };
 
 document.getElementById('f-load-delete').onclick = async () => {
@@ -886,6 +944,8 @@ document.getElementById('f-save-as').onclick = async () => {
   if (!res.ok) { alert('Could not save: ' + await res.text()); return; }
   const { name: savedName } = await res.json();
   await loadConfigs(savedName);
+  const saved = document.getElementById('f-load').selectedOptions[0];
+  if (saved && saved._config) { fillForm(saved._config); remember(savedName, saved._config); }
 };
 
 // Collapsible setting groups (native <details>) -- closed by default so
@@ -897,7 +957,41 @@ function closeAllSettingsGroups() {
   document.querySelectorAll('details.settings-group').forEach(d => { d.open = false; });
 }
 
+// The config as loaded, and what the form made of it: only what the operator changed since is laid over the loaded
+// one, so a setting the form has no field for stays as it was.
+let loaded = null;
+
+function remember(name, config) {
+  loaded = { name, config, form: collectForm() };
+}
+
+function isObject(x) { return x !== null && typeof x === 'object' && !Array.isArray(x); }
+function same(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+function overlay(orig, before, now) {
+  if (same(before, now)) return orig;
+  if (isObject(now) && isObject(before) && (isObject(orig) || orig === undefined)) {
+    const out = { ...(orig || {}) };
+    for (const k of new Set([...Object.keys(before), ...Object.keys(now)])) {
+      if (!(k in now)) { delete out[k]; continue; }
+      const v = overlay(out[k], before[k], now[k]);
+      if (v !== undefined) out[k] = v;
+    }
+    return out;
+  }
+  if (Array.isArray(now) && Array.isArray(before) && Array.isArray(orig)
+      && now.length === before.length && now.length === orig.length) {
+    return now.map((v, i) => overlay(orig[i], before[i], v));
+  }
+  return now;
+}
+
+function collectConfig() {
+  return loaded ? overlay(loaded.config, loaded.form, collectForm()) : collectForm();
+}
+
 function resetForm() {
+  loaded = null;
   closeAllSettingsGroups();
   document.getElementById('f-project').value = '';
   document.getElementById('f-url').value = '';
@@ -1014,11 +1108,11 @@ function fillForm(cfg) {
   }
 }
 
-function collectConfig() {
+function collectForm() {
   const credentials = {};
   document.querySelectorAll('#f-creds .kv-row').forEach(row => {
     const [kIn, vIn] = row.querySelectorAll('input');
-    if (kIn.value.trim()) credentials[kIn.value.trim()] = vIn.value;
+    if (kIn.value.trim()) credentials[kIn.value.trim()] = credValue(row);
   });
 
   // Only emit "personas" (and skip the plain "credentials" key) when at
@@ -1038,7 +1132,7 @@ function collectConfig() {
       const creds = {};
       block.querySelectorAll('.persona-creds .kv-row').forEach(row => {
         const [kIn, vIn] = row.querySelectorAll('input');
-        if (kIn.value.trim()) creds[kIn.value.trim()] = vIn.value;
+        if (kIn.value.trim()) creds[kIn.value.trim()] = credValue(row);
       });
       const asGuest = block.querySelector('.persona-guest').checked;
       if (asGuest) Object.keys(creds).forEach(k => { if (!creds[k]) delete creds[k]; });
@@ -1083,7 +1177,7 @@ function collectConfig() {
       const fields = {};
       document.querySelectorAll('#f-sandbox-fields .kv-row').forEach(row => {
         const [kIn, vIn] = row.querySelectorAll('input');
-        if (kIn.value.trim()) fields[kIn.value.trim()] = vIn.value;
+        if (kIn.value.trim()) fields[kIn.value.trim()] = credValue(row);
       });
       return {payment_sandbox: {enabled: true, domains, fields}};
     })(),
@@ -1105,6 +1199,8 @@ document.getElementById('f-submit').onclick = async () => {
   if (!cfg.start_url) { errBox.textContent = 'Start URL is required.'; errBox.style.display = 'block'; return; }
   const btn = document.getElementById('f-submit');
   btn.disabled = true; btn.textContent = 'Starting…';
+  const query = '?baseline=' + document.getElementById('f-baseline').value
+    + (loaded ? '&saved=' + encodeURIComponent(loaded.name) : '');
   try {
     // Plain JSON when no TCMS is attached -- unchanged from before, and
     // still exactly what a script hitting this endpoint directly (no
@@ -1118,9 +1214,9 @@ document.getElementById('f-submit').onclick = async () => {
       form.append('tcms', tcmsFile);
       const gapThreshold = document.getElementById('f-gap-threshold').value;
       if (gapThreshold !== '') form.append('gap_threshold', gapThreshold);
-      res = await fetch(API + '/api/runs', { method: 'POST', body: form });
+      res = await fetch(API + '/api/runs' + query, { method: 'POST', body: form });
     } else {
-      res = await fetch(API + '/api/runs', {
+      res = await fetch(API + '/api/runs' + query, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg),
       });
     }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -844,6 +845,8 @@ def cmd_links(args) -> None:
 
 def cmd_serve(args) -> None:
     import uvicorn
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        os.environ["FLOWSCOUT_ANY_HOST"] = "1"                 # the operator chose to be reached by another name
     print(f"[flowscout] operator UI at http://{args.host}:{args.port}", file=sys.stderr)
     uvicorn.run("flowscout.web.app:app", host=args.host, port=args.port, reload=False)
 

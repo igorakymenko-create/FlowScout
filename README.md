@@ -546,6 +546,15 @@ flowscout serve
 # http://127.0.0.1:8787
 ```
 
+In the UI a password is never typed: the field takes the **name** of a variable (`SITE_PASSWORD`), and the value goes
+into `.env.local`, which is read again at each run. A saved config that still holds a plain value keeps it in the file;
+it is not sent to the page. A setting the form has no field for is kept when a config is loaded, started and saved.
+"Saved baseline" decides whether a run only compares with the project's baseline (the default on the page) or replaces
+what later runs are compared with; a project with no baseline takes its first run. The server answers only its own page;
+a script sends no `Origin` header and is answered as before, but it too gives variable names, not passwords, and
+records its run unless it asks for `?baseline=check`. Everything in `configs/` is ignored by git except the public demo
+configs.
+
 The UI is a **local, single-operator tool by design** — no auth, no
 multi-tenant isolation, reads/writes files on the machine it runs on.
 It is not meant to be exposed on a public network; see `ROADMAP.md`.
