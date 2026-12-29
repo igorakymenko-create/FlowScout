@@ -13301,3 +13301,13 @@ site 0/0/0 (33, 101, 651 s). The private site's locale check: 4 switcher clicks,
   test holds them as they stood before the move, another fails when a number is written beside one of these keys again.
 - One behaviour change: a config without `max_breadth_per_state`, `max_states` or `max_flows` crawls with the defaults;
   it failed with a KeyError.
+
+## Web UI, part a0, third step: a list's <label> is recorded; ports on a buffer failure (branch web-a0, 2026-12-29)
+
+- The plan said the run keeps only the id of a drop-down list. It already keeps `name` and `aria-label`; what was
+  missing is the `<label>` text. It is recorded as `selectLabel` (without the options inside the label). Step labels,
+  page fingerprints and flow identities are the same with and without it (a test crawls one page both ways).
+- A test that fails with `net::ERR_NO_BUFFER_SPACE` now has the temporary ports per program in its report
+  (`tests/conftest.py`).
+- Part a0 moves the crawl hash. One verification round after the merge; expected 0 new / 0 changed / 0 missing on the
+  four projects, counts as at c313c60.

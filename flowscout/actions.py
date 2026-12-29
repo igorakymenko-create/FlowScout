@@ -745,6 +745,13 @@ _DISCOVER_JS = r"""
             || style.display === 'none' || s.disabled) continue;
         const sameName = allSelects.filter(x => (x.getAttribute('name') || '') === (s.getAttribute('name') || ''));
         const selectOrdinal = allSelects.indexOf(s);
+        // What the page calls the list, in words for a reader: its <label>s without the options inside them. Kept
+        // beside `selectName` and `ariaLabel`; no key or label of a step is built from it.
+        const selectLabel = spaced(Array.from(s.labels || []).map(node => {
+            const copy = node.cloneNode(true);
+            copy.querySelectorAll('input, select, textarea, option, [contenteditable]').forEach(x => x.remove());
+            return copy.textContent;
+        }).join(' ')).slice(0, 80);
         for (const opt of s.options) {
             if (opt.disabled) continue;
             selects.push({
@@ -770,6 +777,7 @@ _DISCOVER_JS = r"""
                 // their count travel along: replay uses the position and
                 // refuses to guess when the count has changed.
                 selectName: s.getAttribute('name') || '',
+                selectLabel: selectLabel,
                 selectNameIndex: sameName.indexOf(s),
                 selectNameCount: sameName.length,
                 // The value the control already shows: choosing it again
