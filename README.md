@@ -338,8 +338,8 @@ flowscout crawl --config configs/saucedemo.json --out runs/demo \
   --tcms fixtures/tcms_saucedemo.csv
 ```
 
-Open `runs/demo/report.html` when it finishes — every flow the crawler
-actually found; with embeddings on, each one matched against those 10 test
+Open `runs/demo/report.html` when it finishes — the flows the crawler
+found; with embeddings on, each one matched against those 10 test
 cases and marked similar in text (not coverage) or listed with no test found; only what you confirm is covered.
 
 ## `handoff` exit codes
