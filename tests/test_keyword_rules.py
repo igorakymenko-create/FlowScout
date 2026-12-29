@@ -16,7 +16,7 @@ def risk_of(label, href="/page", plain_link=True):
     return classify(label, href, "shop.test", HERE, plain_link=plain_link)[0]
 
 
-@pytest.mark.parametrize("label", ["Log in to buy", "Pay online", "Purchase options", "Subscribe", "Donate",
+@pytest.mark.parametrize("label", ["Sign in to buy", "Pay online", "Purchase options", "Subscribe", "Donate",
                                    "Upgrade", "Checkout"])
 def test_a_word_for_getting_something_does_not_withhold_a_plain_link(label):
     assert risk_of(label) == Risk.SAFE
@@ -104,7 +104,7 @@ CONTACT = """<!doctype html><title>Contact</title><h1>Contact</h1>
 <form method="post" action="/contact"><input name="name" placeholder="Name"><textarea name="msg"></textarea>
 <div class="grid"><div class="tile on">General</div><div class="tile">Website</div><div class="tile">Ideas</div></div>
 <button type="submit">Send</button></form>
-<a href="/login?next=/pricing">Log in to buy</a>
+<a href="/login?next=/pricing">Sign in to buy</a>
 <a href="#">Buy now</a>
 <a href="/items/1/delete">Delete item</a>
 <button id="b">Upgrade</button>
@@ -148,7 +148,7 @@ def test_a_crawl_with_the_guard_on_follows_the_link_and_presses_the_tiles_as_cho
     finally:
         server.shutdown()
     pressed = {t.action_label for f in run.flows for t in f.transitions}
-    assert {'Click "Website"', 'Click "Ideas"', 'Open "Log in to buy"'} <= pressed, pressed
+    assert {'Click "Website"', 'Click "Ideas"', 'Open "Sign in to buy"'} <= pressed, pressed
     assert not any(label.startswith("Fill form") for label in pressed), pressed
     withheld = {s["label"] for s in run.skipped_candidates}
     for label in ("Buy now", "Delete item", "Upgrade", "Send"):

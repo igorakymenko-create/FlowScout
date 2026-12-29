@@ -1,7 +1,7 @@
 """`built_by` compares the CODE, not the commit (Dec 2026).
 
 A commit that touches only ROADMAP.md is another commit with the same code: the warning "the baseline was made by
-another FlowScout" fired on it (the amfit control run, 4b8038c vs 44dc753) and would have fired on every docs commit.
+another FlowScout" fired on it (the private site control run, 4b8038c vs 44dc753) and would have fired on every docs commit.
 What decides "another build" is now the hash of the package's source files; the browser stack is a difference of its
 own; the commit stays as information. The baseline's build and the previous run's build are kept apart."""
 import json

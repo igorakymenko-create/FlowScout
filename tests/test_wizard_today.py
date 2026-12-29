@@ -57,7 +57,7 @@ def test_two_steps_built_alike_have_one_fingerprint(page, wizard, kind):
     page.goto(f"{wizard}?answers={kind}")
     first = state(page)[0]
     page.click("#next")
-    assert page.locator("p").inner_text() == "Do you have an injury?"
+    assert page.locator("p").inner_text() == "Do you need a visa?"
     assert state(page)[0] == first                       # the question is text, and text is not in the fingerprint
     page.click("#next")
     assert state(page)[0] != first
@@ -67,7 +67,7 @@ def test_two_steps_built_alike_have_one_fingerprint(page, wizard, kind):
 def test_the_crawl_walks_all_four_steps_and_they_count_as_one_of_max_depth(wizard, kind):
     run = walked(wizard, f"?answers={kind}", max_depth=2)
     shown = sorted(sorted(c.label for c in s.candidates) for s in run.states.values())
-    assert shown == [["Create plan", "Stretching"], ["Easy", "Hard", "I accept the terms", "Next"],
+    assert shown == [["Create plan", "Gift wrap"], ["Easy", "Hard", "I accept the terms", "Next"],
                      ["Next", "No", "Yes"], ["Next", "No", "Yes"]], shown      # steps 1 and 2 are two states
     assert max(len(f.transitions) for f in run.flows) >= 3 and not [c for c in run.checkpoints if c.kind == "error"]
 
@@ -89,5 +89,5 @@ def test_what_is_known_about_the_fields_and_the_locked_option(page, wizard):
         ("radio", "Easy", True), ("radio", "Hard", True), ("checkbox", "I accept the terms", True)]
     page.goto(wizard + "?start=4")
     _fp, _fields, found = state(page)
-    assert [c.label for c in found[4]] == ["Stretching", "Create plan"]
-    assert [d["text"] for d in found[6]] == ["Coach calls (Premium)"]      # aria-disabled: listed, never pressed
+    assert [c.label for c in found[4]] == ["Gift wrap", "Create plan"]
+    assert [d["text"] for d in found[6]] == ["Phone support (Premium)"]      # aria-disabled: listed, never pressed

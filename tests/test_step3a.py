@@ -178,7 +178,7 @@ def test_adding_an_item_and_completing_the_order_is_buy_an_item():
     assert title([LOGIN, ADD_LIST, FINISH], FINISH) == testcase_draft.BUY_TITLE
     assert title([LOGIN, CHECKOUT, CONTINUE, FINISH], FINISH) != testcase_draft.BUY_TITLE       # nothing was added
     assert title([LOGIN, ADD, CART, CHECKOUT], CHECKOUT) != testcase_draft.BUY_TITLE            # not completed
-    other = tx("list", "list1", "Add workout", "change")
+    other = tx("list", "list1", "Add item", "change")
     assert title([LOGIN, other, FINISH], FINISH) != testcase_draft.BUY_TITLE
 
 

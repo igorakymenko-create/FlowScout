@@ -44,7 +44,7 @@ class ElementCandidate:
     # True for an action that picks one of several mutually-exclusive
     # alternatives (a <select> option, a wizard "choice card") --
     # deliberately independent of `risk`: picking a sort order or a
-    # workout type has no state-changing consequence worth gating behind
+    # plan type has no state-changing consequence worth gating behind
     # allow_mutating, but which alternative was picked is exactly the
     # kind of thing that should keep two flows distinct instead of
     # collapsing into one (see identity.py's mutating_signature_set,

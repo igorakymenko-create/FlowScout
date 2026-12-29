@@ -69,8 +69,8 @@ def test_a_value_that_is_a_path_is_normalized_as_a_path():
     assert normalize_url("https://h/login?next=//evil.example/x") == "https://h/login?next=%2A"      # not a path of this site
 
 
-def test_the_four_login_states_of_amfit_become_one_pattern():
-    seen = {normalize_url(f"https://h/en/login?next=%2Fcheckout%2F{u}") for u in (UUID, "2702ff65-9316-49ed-bb3e-9045e96c53fa")}
+def test_the_four_login_states_of_a_private_site_become_one_pattern():
+    seen = {normalize_url(f"https://h/uk/login?next=%2Fcheckout%2F{u}") for u in (UUID, "2702ff65-9316-49ed-bb3e-9045e96c53fa")}
     assert len(seen) == 1
 
 

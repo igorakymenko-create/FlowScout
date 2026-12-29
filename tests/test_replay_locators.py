@@ -148,9 +148,9 @@ def test_generated_tests_use_the_same_lookups(page):
 
 # ------------------------------------------------------------- long labels (found on an FAQ accordion, Dec 2026)
 LONG_QUESTIONS = {
-    61: "How does the timer handle single-leg or single-arm exercises?",
-    70: "What does the Premium subscription (FLEX, POWER, TOTAL plans) include?",
-    103: 'What are the "Support AM.FIT" and "Thank the author" buttons on the completion screen and pricing page?',
+    61: "How does the export treat half-filled or half-saved accounts?",
+    70: "What does the Extended membership (BASIC, EXTRA, WHOLE tiers) include?",
+    103: 'What are the "Support the club" and "Leave a tip" buttons on the finishing screen and on the plan page?',
 }
 
 
@@ -213,11 +213,11 @@ def test_generated_test_code_looks_for_the_full_text_too():
 
 
 SAME_ADDRESS = """
-<nav><a href="/go">Start now</a><a href="/about">About the Trainer</a><a href="/"><img alt="Logo" src="x.png"></a></nav>
+<nav><a href="/go">Start now</a><a href="/about">About the Assistant</a><a href="/"><img alt="Logo" src="x.png"></a></nav>
 <main>
-  <a href="/go" hidden>Open Generator</a>
-  <a href="/go" id="x1:2"><span style="display:block">Open Generator</span><span style="display:block">&rarr;</span></a>
-  <a href="/about">Read the full story</a>
+  <a href="/go" hidden>Open Wizard</a>
+  <a href="/go" id="x1:2"><span style="display:block">Open Wizard</span><span style="display:block">&rarr;</span></a>
+  <a href="/about">Read more about it</a>
   <a href="/">Continue Shopping</a>
   <a href="/about"><img alt="Team" src="x.png"></a>
 </main>
@@ -232,15 +232,15 @@ def test_of_several_links_with_one_address_the_one_showing_the_recorded_text_is_
         loc, _ = locate(pg, {"tag": "a", "href": href, "text": text, **more})
         return " ".join(loc.evaluate("e => e.innerText || e.querySelector('img').alt").split())
 
-    assert pressed("/go", "Open Generator") == "Open Generator \u2192"      # the visible one, not the hidden one
+    assert pressed("/go", "Open Wizard") == "Open Wizard \u2192"      # the visible one, not the hidden one
     assert pressed("/go", "Start now") == "Start now"
-    assert pressed("/about", "Read the full story") == "Read the full story"
+    assert pressed("/about", "Read more about it") == "Read more about it"
     assert pressed("/", "Continue Shopping") == "Continue Shopping"
     assert pressed("/", "Logo") == "Logo"
     assert pressed("/about", "Team") == "Team"             # named by its picture, and not the first
 @pytest.mark.parametrize("meta, shows", [
-    ({"href": "/go", "text": "Open Generator", "textSource": "text"}, "Open Generator \u2192"),
-    ({"href": "/about", "text": "Read the full story"}, "Read the full story"),
+    ({"href": "/go", "text": "Open Wizard", "textSource": "text"}, "Open Wizard \u2192"),
+    ({"href": "/about", "text": "Read more about it"}, "Read more about it"),
     ({"href": "/", "text": "Continue Shopping"}, "Continue Shopping"),
     ({"href": "/", "text": "Logo", "textSource": "alt"}, "Logo"),
     ({"href": "/about", "text": "Team", "textSource": "alt"}, "Team"),

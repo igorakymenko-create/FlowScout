@@ -11,7 +11,7 @@ from flowscout.testcase_draft import add_end_drafts, build_drafts, render_markdo
 
 SITE = "http://x.test"
 PAGES = {"home": "/", "login": "/login", "next": "/login?next=%2Fa", "contact": "/contact", "pricing": "/pricing",
-         "gen": "/generator"}
+         "gen": "/wizard"}
 
 
 def meta(tag="button", type_="submit", kind="post", target="", in_form=True, text=""):
@@ -49,7 +49,7 @@ def make_run(allow_mutating=False):
                                type_="button", kind="", target=post)
     ways = [[link("home", "login")], [link("home", "next")], [link("home", "pricing")],
             [link("home", "contact"), topic("Ideas")], [link("home", "contact"), topic("Website")],
-            [link("home", "gen"), press("gen", "gen", "Create Plan", outcome="blocked", type_="button", kind="",
+            [link("home", "gen"), press("gen", "gen", "Build Order", outcome="blocked", type_="button", kind="",
                                         in_form=False)]]
     flows = [Flow(id=i, transitions=steps, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="",
                   end_state_fp=steps[-1].to_fp) for i, steps in enumerate(ways, 1)]
@@ -67,8 +67,8 @@ def test_the_withheld_form_buttons_get_a_draft_and_nothing_else_does():
     ends, _, _ = drafts(make_run())
     titles = sorted(t.split(" on the ")[0] for t in ends)
     # not the form that only reads (method=get), not the link outside a form; the ?next= twin of Sign In is one draft
-    assert titles == ["Create Plan", "Pay", "Register", "Send", "Sign In"]
-    assert drafts(make_run(allow_mutating=True))[0].keys() == {t for t in ends if t.startswith("Create Plan")}
+    assert titles == ["Build Order", "Pay", "Register", "Send", "Sign In"]
+    assert drafts(make_run(allow_mutating=True))[0].keys() == {t for t in ends if t.startswith("Build Order")}
 
 
 def test_the_last_step_is_written_as_not_performed_and_no_field_is_invented():
@@ -104,8 +104,8 @@ def test_controls_with_an_amount_are_one_draft_with_a_table_and_a_warning():
 
 def test_a_blocked_press_says_it_was_pressed_and_is_not_pressed_again():
     ends, _, _ = drafts(make_run())
-    plan = next(c for t, c in ends.items() if t.startswith("Create Plan"))
-    assert plan.steps[-1].startswith('Click the "Create Plan" button. **Not performed by FlowScout')
+    plan = next(c for t, c in ends.items() if t.startswith("Build Order"))
+    assert plan.steps[-1].startswith('Click the "Build Order" button. **Not performed by FlowScout')
     assert "FlowScout pressed it, the request was blocked: finish by hand on a test environment." in plan.notes
     assert [t.action_norm_signature for t in plan.split.remainder] == ["go gen"]
 
@@ -126,7 +126,7 @@ def test_the_generated_test_is_skipped_and_never_presses(tmp_path, monkeypatch):
     source = (tmp_path / "out" / "test_flowscout_drafts.py").read_text(encoding="utf-8")
     ast.parse(source)
     assert summary["not_performed"] == 5 and source.count("@pytest.mark.skip(") == 5 and "import pytest" in source
-    for label in ("Sign In", "Register", "Send", "Create Plan"):
+    for label in ("Sign In", "Register", "Send", "Build Order"):
         clicks = [line for line in source.splitlines() if ".click()" in line and f'"{label}"' in line]
         assert clicks == [], label
     codegen.generate(run, run.testable_flows(), tmp_path / "approved", end_drafts=False)

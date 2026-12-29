@@ -376,7 +376,11 @@ class SlowStart(Site):
 def test_a_switch_that_is_not_ready_at_the_first_click_is_pressed_again():
     run = run_site({"ua": {"label": "UA", "role": "button"}, "ru": {"label": "RU", "role": "button"}}, site=SlowStart)
     check = run.locales["check"]
-    assert [s["verdict"] for s in check["switcher"]] == ["ok"] * 4
+    # once 2 switches instead of 4 (the crawl had not seen /en/about, cause not established): say what the crawl did
+    crawled = (sorted(s.raw_url for s in run.states.values()),
+               [(f.status, [t.action_label for t in f.transitions]) for f in run.flows],
+               run.skipped_candidates, run.checkpoints)
+    assert [s["verdict"] for s in check["switcher"]] == ["ok"] * 4, crawled
     assert check["second_clicks"] >= 1 and any("needed a second click" in s["detail"] for s in check["switcher"])   # said, not hidden
     assert any("needed a second click" in line for line in loc.summary_lines(run.locales))
     from flowscout.report import render_html

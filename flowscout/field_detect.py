@@ -70,7 +70,7 @@ _FIELD_SCAN_JS = r"""
 # Two signals, tried in order -- found necessary on a real trilingual
 # site (Site B), not assumed: its default locale (root URL redirects
 # to /ua) shows a login link whose visible text is "Вхід", which no
-# English keyword list will ever match. Its href is "/ua/login" --
+# English keyword list will ever match. Its href is "/uk/login" --
 # developer-facing URLs stay in English even when the whole UI doesn't,
 # so an href pattern is the language-agnostic signal and goes first;
 # the English text list is a fallback for JS-driven triggers with no

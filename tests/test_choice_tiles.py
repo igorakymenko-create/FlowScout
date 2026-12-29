@@ -19,7 +19,7 @@ def tiles(names, on_click=PICK_ONE, marked=0, extra=""):
             f"<script>document.querySelectorAll('.tile').forEach(t => t.addEventListener('click', () => ({on_click})(t)));</script>")
 
 
-NAMES = ["General", "Website", "Payment Issue", "Ideas"]
+NAMES = ["General", "Website", "Payment Problem", "Ideas"]
 
 
 @pytest.fixture()
@@ -36,7 +36,7 @@ def page():
     pw.stop()
 
 
-def proof(page, html, text="Payment Issue", **config):
+def proof(page, html, text="Payment Problem", **config):
     page.route("http://app.test/**", lambda r: r.fulfill(body=html if r.request.method == "GET" else "",
                                                           content_type="text/html"))
     page.goto("http://app.test/")
@@ -48,7 +48,7 @@ def proof(page, html, text="Payment Issue", **config):
 @pytest.mark.parametrize("marked", [0, 3, -1], ids=["first marked", "last marked", "none marked"])
 def test_one_of_a_group_is_shown_by_pressing_two_others(page, marked):
     assert proof(page, tiles(NAMES, marked=marked)) is True
-    assert "on" not in page.locator(".tile", has_text="Payment Issue").get_attribute("class")    # itself not pressed
+    assert "on" not in page.locator(".tile", has_text="Payment Problem").get_attribute("class")    # itself not pressed
 
 
 def test_aria_marks_count_as_the_look_does_not(page):
@@ -65,8 +65,8 @@ def test_aria_marks_count_as_the_look_does_not(page):
     (tiles(NAMES, f"t => {{ ({PICK_ONE})(t); t.parentElement.children[2].classList.toggle('x'); }}"), "it changes the rest"),
     (tiles(NAMES, f"t => t.textContent === 'Website' ? t.parentElement.querySelectorAll('.on').forEach(o => "
                   f"o.classList.remove('on')) : ({PICK_ONE})(t)"), "the second only clears"),
-    (tiles(["General", "Payment Issue"]), "a group of two cannot be shown"),
-    (tiles(["General", "Pay", "Payment Issue", "Delete"]), "no two members without such words"),
+    (tiles(["General", "Payment Problem"]), "a group of two cannot be shown"),
+    (tiles(["General", "Pay", "Payment Problem", "Delete"]), "no two members without such words"),
 ], ids=lambda v: v if " " in str(v) and "<" not in str(v) else "page")
 def test_what_is_not_shown_stays_withheld(page, html, why):
     assert proof(page, html) is False, why
@@ -85,7 +85,7 @@ def test_a_telemetry_export_is_not_a_submit(page):
 
 def cand(**over):
     meta = {"tag": "div", "role": "", **over.pop("meta", {})}
-    return ElementCandidate(**{"signature": "s", "norm_signature": "s", "label": "Payment Issue",
+    return ElementCandidate(**{"signature": "s", "norm_signature": "s", "label": "Payment Problem",
                                "selector": json.dumps(meta), "risk": Risk.MUTATING, "is_choice": True,
                                "discovered_via": "handler", "risk_reason": "matches mutating keyword 'pay'", **over})
 
@@ -114,7 +114,7 @@ def test_a_radio_and_a_tab_are_choices_by_role_and_a_checkbox_is_not():
 
 
 CONTACT = """<!doctype html><title>Contact</title><form method="post" action="/contact"><input name="n">
-<div><div class="tile on">General</div><div class="tile">Website</div><div class="tile">Payment Issue</div></div>
+<div><div class="tile on">General</div><div class="tile">Website</div><div class="tile">Payment Problem</div></div>
 <div><div class="act">Refresh</div><div class="act">Export</div><div class="act">Pay now</div></div>
 <button type="submit">Send</button></form><style>.tile,.act{cursor:pointer;display:inline-block;padding:9px}</style>
 <script>document.querySelectorAll('.tile').forEach(t => t.onclick = () => {
@@ -151,6 +151,6 @@ def test_the_crawl_presses_the_tile_and_not_the_action_that_only_stands_in_a_row
     finally:
         server.shutdown()
     pressed = {t.action_label for f in run.flows for t in f.transitions}
-    assert 'Click "Payment Issue"' in pressed, pressed
+    assert 'Click "Payment Problem"' in pressed, pressed
     assert 'Click "Pay now"' not in pressed and any("Pay now" in s["label"] for s in run.skipped_candidates)
     assert seen == [] and "choice_proofs" not in run.to_json()

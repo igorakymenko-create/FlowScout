@@ -1,6 +1,6 @@
 """The wait after a step includes "the page has stopped changing" (Dec 2026).
 
-Found on amfit: after a click on an SPA, `load` has already fired and the route change starts a few hundred
+Found on private site: after a click on an SPA, `load` has already fired and the route change starts a few hundred
 ms later, so the state was sometimes read before it. The window only catches a change that begins INSIDE it
 (test_a_change_that_starts_after_the_window_is_not_caught pins that limit down). Needs Chromium; skipped
 when it cannot be launched."""
@@ -116,7 +116,7 @@ def test_a_text_ticker_does_not_keep_the_page_unstable(browser):
 
 
 def test_elements_that_come_and_go_without_being_interactive_do_not_keep_the_page_unstable(browser):
-    """What amfit does for 1.4 s after every load (+1, +1, -1 elements in body, nothing interactive): version 1
+    """What the private site does for 1.4 s after every load (+1, +1, -1 elements in body, nothing interactive): version 1
     counted all elements, 29 % of the steps ended at the ceiling. A limit of the method on record: a page that
     only changes non-interactive elements is not waited for."""
     pg = _page_with(browser, "let n = 0; const o = document.getElementById('out'); setInterval(() => { "
@@ -185,7 +185,7 @@ def test_a_page_that_cannot_be_read_counts_as_changing():
 # --- configuration, summary -------------------------------------------------------------------------------
 
 def test_the_default_window_is_longer_than_the_measured_slowest_start():
-    assert DEFAULT_STABLE_QUIET_MS > 469          # the largest "load -> URL change" delay measured on amfit (72 tries), see ROADMAP
+    assert DEFAULT_STABLE_QUIET_MS > 469          # the largest "load -> URL change" delay measured on the private site (72 tries), see ROADMAP
 
 
 def test_stable_quiet_ms_from_defaults_validates_and_never_exceeds_the_ceiling():

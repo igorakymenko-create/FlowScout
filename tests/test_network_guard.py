@@ -266,7 +266,7 @@ def test_a_form_whose_own_request_the_allow_list_names_is_not_withheld():
 # ---------------------------------------------------------------- in a browser
 CONTACT = ("<!doctype html><title>Зворотний зв'язок</title><h1>Зворотний зв'язок</h1>"
            "<form method=\"post\" action=\"/contact\"><input name=\"name\"><textarea name=\"msg\"></textarea>"
-           "<button type=\"submit\">Надіслати повідомлення</button></form>")
+           "<button type=\"submit\">Переслати лист</button></form>")
 PAGES = {
     "/": ("<!doctype html><title>Головна</title><h1>Головна</h1><a href=\"/contact\">Зворотний зв'язок</a>"
           "<a href=\"/ajax\">Асинхронно</a><a href=\"/beacon\">Маяк</a><a href=\"/search\">Пошук</a>"
@@ -425,8 +425,8 @@ def test_a_crawl_with_allow_mutating_false_sends_nothing_and_says_what_it_withhe
     run = crawl(_crawl_config(base))
     assert _non_get() == [], _non_get()
     withheld = [c for s in run.states.values() for c in s.candidates if c.risk.value == "mutating"]
-    assert any("Надіслати" in c.label and "structure" in c.risk_reason for c in withheld)     # layer 2, no English word
-    skipped = [s for s in run.skipped_candidates if "Надіслати" in s["label"]]
+    assert any("Переслати" in c.label and "structure" in c.risk_reason for c in withheld)     # layer 2, no English word
+    skipped = [s for s in run.skipped_candidates if "Переслати" in s["label"]]
     assert skipped and "withheld" in skipped[0]["reason"] and "structure" in skipped[0]["reason"]
     labels = [t.action_label for f in run.flows for t in f.transitions]
     assert any("Знайти" in l for l in labels)                                              # the GET search form is explored
@@ -476,7 +476,7 @@ def test_the_allow_list_gives_a_login_like_form_back_and_only_that_one(plain_sit
         [(t.action_label, t.outcome, t.detail, t.located) for f in run.flows for t in f.transitions],
         [(c.kind, c.message, c.detail[:300]) for c in run.checkpoints])
     labels = [t.action_label for f in run.flows for t in f.transitions]
-    assert any("Надіслати" in l for l in labels)                                          # the form was submitted
+    assert any("Переслати" in l for l in labels)                                          # the form was submitted
     assert any(s.title == "Sent" for s in run.states.values())                            # and the page behind it reached
     summary = run.to_json()["network_guard"]
     assert summary["allow"][0]["let_through"] == len([e for e in _non_get()])
@@ -550,31 +550,31 @@ def test_state_readonly_and_no_state_together_are_refused_before_any_browser_sta
     assert not (tmp_path / "o").exists()
 
 
-# The live-markup check: the real form of amfit's contact page. It has NO method and NO action (by HTML a GET form);
-# the site sends it by script, which the stand-in below does as the old runs recorded it: POST to the page's own path.
+# The markup of a script-driven form: NO method and NO action (by HTML a GET form); a site sends it by script, which
+# the stand-in below does: POST to the page's own path.
 _SENDS = ("<script>document.querySelector('form').addEventListener('submit', e => { e.preventDefault();"
           " fetch(location.pathname, {method: 'POST', body: new URLSearchParams({x: '1'})}); });</script>")
 
 
 @pytest.mark.parametrize("allow_mutating", [False, True], ids=["guard on", "control"])
-def test_the_real_amfit_contact_form_sends_nothing_with_the_guard_on(plain_site, monkeypatch, allow_mutating):
+def test_the_live_markup_contact_form_sends_nothing_with_the_guard_on(plain_site, monkeypatch, allow_mutating):
     from flowscout.crawler import crawl
-    markup = (Path(__file__).parent / "fixtures" / "amfit_contact_ua.html").read_text(encoding="utf-8")
-    monkeypatch.setitem(PAGES, "/ua/contact", "<!doctype html><meta charset=utf-8><title>c</title>" + markup + _SENDS)
+    markup = (Path(__file__).parent / "fixtures" / "contact_form_uk.html").read_text(encoding="utf-8")
+    monkeypatch.setitem(PAGES, "/uk/contact", "<!doctype html><meta charset=utf-8><title>c</title>" + markup + _SENDS)
     del SEEN[:]
     cfg = _crawl_config(plain_site, allow_mutating=allow_mutating)
-    cfg["start_url"] = plain_site + "/ua/contact"
+    cfg["start_url"] = plain_site + "/uk/contact"
     run = crawl(cfg)
     if allow_mutating:
-        assert ("POST", "/ua/contact") in _non_get()                     # the counter sees this form being sent
+        assert ("POST", "/uk/contact") in _non_get()                     # the counter sees this form being sent
         return
     assert _non_get() == [], _non_get()
     summary = run.to_json()["network_guard"]
-    send = [c for s in run.states.values() for c in s.candidates if "Надіслати повідомлення" in c.label]
+    send = [c for s in run.states.values() for c in s.candidates if "Переслати лист" in c.label]
     # layer 2: no method is not a GET form; the button is withheld, so it is never clicked and nothing is blocked
     assert send and all(c.risk.value == "mutating" and "does not say method=get" in c.risk_reason
-                        and "/ua/contact" in c.risk_reason for c in send)
-    assert not [t for f in run.flows for t in f.transitions if "Надіслати" in t.action_label]
+                        and "/uk/contact" in c.risk_reason for c in send)
+    assert not [t for f in run.flows for t in f.transitions if "Переслати" in t.action_label]
     assert summary["blocked_total"] == 0
 
 

@@ -11,7 +11,7 @@ const root = document.querySelector('next-route-announcer').attachShadow({mode: 
 root.innerHTML = '<div aria-live="assertive" id="__next-route-announcer__" role="alert" style="position:absolute;border:0;'
   + 'height:1px;margin:-1px;padding:0;width:1px;clip:rect(0 0 0 0);overflow:hidden;white-space:nowrap;word-wrap:normal"></div>';
 </script>"""
-RECORDED = ["AMFIT — Because you are | Розумний генератор тренувань", "Зв'яжіться з нами"]
+RECORDED = ["ACME — Your slogan here | Зручний помічник для всіх", "Напишіть нам"]
 FORM = ('<h1>Contact</h1><form><input name="email"><button type="button" onclick="{}">Check</button></form>'
         '<div id="box" style="{}">{}</div>')
 
@@ -50,7 +50,7 @@ def alert(style="", inner="Email is required", wrap=""):
 
 
 def test_the_two_recorded_announcer_texts_and_an_empty_one_give_one_fingerprint(page):
-    show(page, ANNOUNCER + "<h1>Зв'яжіться з нами</h1><button>Send</button>")
+    show(page, ANNOUNCER + "<h1>Напишіть нам</h1><button>Send</button>")
     seen = [read(page)]
     for text in RECORDED:
         page.evaluate("t => { document.querySelector('next-route-announcer').shadowRoot.firstElementChild.textContent = t }", text)
