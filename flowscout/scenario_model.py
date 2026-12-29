@@ -102,9 +102,15 @@ def _post(url: str, body: bytes, headers: dict, sleep=time.sleep, opener=urllib.
         sleep(60 * attempt)
 
 
-def ask(s: Settings, text: str, cache: Path, **transport) -> tuple[dict, str]:
+def kept_at(s: Settings, cache: Path, kept_for: str) -> Path:
+    """Where the answer about `kept_for` is kept; a changed instruction is another question."""
+    said = f"{s.provider}\n{s.model}\n{GROUP}\n{kept_for}"
+    return cache / (hashlib.sha256(said.encode("utf-8")).hexdigest()[:24] + ".json")
+
+
+def ask(s: Settings, text: str, cache: Path, kept_for: str | None = None, **transport) -> tuple[dict, str]:
     """(the parsed answer, the model that gave it). A question already answered is not asked again."""
-    saved = cache / (hashlib.sha256(f"{s.provider}\n{s.model}\n{text}".encode("utf-8")).hexdigest()[:24] + ".json")
+    saved = kept_at(s, cache, text if kept_for is None else kept_for)
     if saved.exists():
         kept = json.loads(saved.read_text(encoding="utf-8"))
         return kept["answer"], kept["answered"]

@@ -606,7 +606,7 @@ def analyze_gaps(run: RunResult, tcms_items: list[TcmsItem], tcms_source: str,
     if fuzzy_note:
         status += f"; {fuzzy_note}"
     if compared:
-        status += f" — {gaps} flow(s) undocumented, {similar} with similar text (not coverage), {not_found} test(s) not found in the app"
+        status += f" — {gaps} flow(s) with no test found, {similar} with similar text (not coverage), {not_found} test(s) not found in the app"
     else:
         unmatched_flows = sum(1 for x in flow_coverage_list if x.status == "not_compared")
         unmatched_tests = sum(1 for x in tcms_coverage_list if x.status == "not_compared")

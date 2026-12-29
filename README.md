@@ -1,14 +1,19 @@
 # FlowScout
 
-An autonomous browser agent that crawls a web app, discovers real user
-flows, and tells you which of your existing test cases are covered —
-and which aren't.
+FlowScout helps you find what your tests do not cover: it crawls a web app, lists the functions it finds, and shows
+the ones that none of your test cases seems to test.
+
+It does not find every gap. The report says what the crawl did not open. A function marked as tested was matched to your
+case by its text: the case was not run.
+
+It works without an AI key, except for matching test cases to functions. Without a key the functions are listed under
+their control names, not grouped, and flows that look alike are not marked.
 
 FlowScout does **not** invent expected results and does **not** assert
-anything about data correctness. It only reports what it can actually
-verify by exploring the app: which flows exist, which of your TCMS test
-cases match them, and which don't. That's a narrower promise than "AI
-writes your tests for you" — and a more honest one.
+anything about data correctness. It only reports what it saw while
+exploring the app: the flows it walked, which of your TCMS test cases
+match them by text, and for which it found none. That's a narrower
+promise than "AI writes your tests for you" — and a more honest one.
 
 One more honest boundary, worth stating up front rather than letting a
 report imply otherwise: a `not_found`/`gap` result means a TCMS item
@@ -38,11 +43,12 @@ verify quickly — it doesn't replace knowing what to point it at.
   sequence), state-convergence (different paths landing on the same
   application state), and — optionally, with an external embeddings service
   you turn on and your own API key, off by default — semantic (different
-  steps, same intent).
+  steps, same intent): such flows are only marked as similar, never merged
+  or removed.
 - **Compares against your TCMS** (a CSV export from TestRail, Zephyr,
   Xray, qTest, or similar) and reports each flow as covered (only what you
-  have confirmed), similar in text to a case (not coverage), or a gap — plus which of your test cases the crawl never
-  touched at all.
+  have confirmed), similar in text to a case (not coverage), or with no test found — plus which of your test cases
+  it found nothing for.
 - **Points out test cases that look redundant**: when several of your
   test cases matched one and the same action the crawl performed, the
   report groups them as "review together" -- a prompt, not a verdict
@@ -334,7 +340,7 @@ flowscout crawl --config configs/saucedemo.json --out runs/demo \
 
 Open `runs/demo/report.html` when it finishes — every flow the crawler
 actually found; with embeddings on, each one matched against those 10 test
-cases and marked similar in text (not coverage) or a gap; only what you confirm is covered.
+cases and marked similar in text (not coverage) or listed with no test found; only what you confirm is covered.
 
 ## `handoff` exit codes
 
@@ -638,19 +644,32 @@ pressed step, where it sits (`places` / `place`: landmark, nearest heading, conf
 and change no identity. A draft of a form that was never filled names its fields. In a run made before this they are
 `null`, which means "not recorded".
 
-## What has no test
+## What no test was found for
 
 ```
 flowscout scenarios --run runs/shop --cases cases.csv --config configs/shop.json
 ```
 
-Says which functions of the site have no test, at the top of `report.html`: one row per function, with its page (a
-link), the ids of the test cases that test it or **NO TEST**, and "needs sign-in" where that is so. A function is what
+Lists the functions the crawl found, at the top of `report.html`, and with your cases the ones no test was found for:
+one row per function, with its page (a link), the ids of the test cases that seem to test it or **no test found**, and
+"needs sign-in" where that is so. A function is what
 changes something: code decides what is listed, an AI model groups it, names it and places your cases in one request,
-and nobody has checked that reading. A case that only checks a result, only leads there or stops before the last step
+and nobody has checked that reading. No case is run. A case that only checks a result, only leads there or stops before the last step
 does not count as a test. Under the table: every case that tests nothing, once, with why, so that all your cases are on
 the page (one that is not is named as missing), and, unless the crawl is seen to have signed in, a line saying so.
-Without `--cases` there is no test column. The site is not opened.
+Without `--cases` there is no test column. The site is not opened, unless you ask for routes.
+
+Under the table, always: what the crawl did not open (how many controls, cut by which limit, in which parts of the
+site) and, by name, the controls withheld by a safety word. So the table is never the whole site.
+
+`--routes` opens a browser and, for each function with no test found, replays one short way to it and adds it to the
+table. A way is shown only after it was walked again.
+
+A case you know tests a function can be set by hand; the row then says "(by hand)":
+
+```json
+"scenarios": {"assign": [{"case": "TC-7", "control": "Save", "heading": "Edit Profile"}]}
+```
 
 The model is off until the config says `"scenarios": {"enabled": true, "provider": "gemini"}` (optional: `model`,
 `api_key_env`; the key is `GEMINI_API_KEY`). It is sent the names of what changes something, page paths, what was seen
@@ -821,7 +840,8 @@ says so when a command first sends texts.
 
 A key in the environment alone turns nothing on. The key is **your own**: copy
 `.env.example` to `.env.local` and set `GEMINI_API_KEY=...`. With the switch on
-and no key, the command stops before a browser starts.
+and no key, a crawl goes on and says that flows were not compared by meaning; a command that has to match test
+cases (`gap`, `--tcms`) stops before a browser starts.
 
 **To whom:** Google Gemini (`generativelanguage.googleapis.com`,
 `batchEmbedContents`), under the terms of your key. Gemini is the only provider

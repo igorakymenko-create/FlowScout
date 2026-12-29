@@ -324,6 +324,9 @@ class Flow:
     # NOT the same flow, since what they were *allowed* to do getting
     # there is the thing being tested.
     persona: str = "default"
+    # Set by the embeddings tier: the flow this one reads like. Both stay what they are.
+    similar_to: Optional[int] = None
+    similar_note: str = ""
     # True only for BLOCKED flows cut short by a budget anchored to THIS
     # flow's own path (max_depth, or a dead end from risk-policy/repeat-
     # cap withholding) -- see crawler.py's emit_flow(). Deliberately
@@ -613,6 +616,7 @@ class RunResult:
                 dedup_reason=f.get("dedup_reason", ""), transitions=transitions,
                 end_state_fp=f.get("end_state_fp", ""), persona=f.get("persona", "default"),
                 resumable=f.get("resumable", False), origin_note=f.get("origin_note", ""),
+                similar_to=f.get("similar_to"), similar_note=f.get("similar_note", ""),
             ))
         for c in d.get("checkpoints", []):
             run.checkpoints.append(Checkpoint(**c))
@@ -642,7 +646,7 @@ class RunResult:
         unique = sum(1 for f in self.flows if f.status == FlowStatus.UNIQUE)
         dup = sum(1 for f in self.flows if f.status == FlowStatus.DUPLICATE)
         blocked = sum(1 for f in self.flows if f.status == FlowStatus.BLOCKED)
-        semantic_merges = sum(1 for f in self.flows if f.dedup_reason.startswith("Semantic dedup"))
+        similar = sum(1 for f in self.flows if f.similar_to is not None)
         convergence_merges = sum(1 for f in self.flows if f.dedup_reason.startswith("State convergence"))
         states_with_gaps = sum(1 for s in self.states.values() if s.unclassified_interactive)
         unclassified_total = sum(u["count"] for s in self.states.values() for u in s.unclassified_interactive)
@@ -663,7 +667,7 @@ class RunResult:
             "checkpoints": real_checkpoints,
             **({"checkpoint_warnings": warnings} if warnings else {}),
             "skipped_candidates": len(self.skipped_candidates),
-            "semantic_merges": semantic_merges,
+            "similar_flows": similar,
             "convergence_merges": convergence_merges,
             "states_with_coverage_gaps": states_with_gaps,
             "unclassified_interactive_total": unclassified_total,

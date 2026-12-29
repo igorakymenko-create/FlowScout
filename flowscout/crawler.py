@@ -2221,6 +2221,10 @@ def run_footprint_pass(run: RunResult, config: dict) -> None:
         run.otel_status = f"error: {type(exc).__name__}"
 
 
+class StartPageNotLoaded(Exception):
+    """Nothing was crawled because the start page did not load. No run comes of it."""
+
+
 def crawl(config: dict) -> RunResult:
     urlscrub.configure(config)             # a bad "query_allow" stops the run here; the allow-list of query keys
     _choice_sampling_options(config)       # a bad setting stops the run before any browser starts
@@ -2230,7 +2234,7 @@ def crawl(config: dict) -> RunResult:
     second_pass = second_pass_from(config)
     parse_allow(config)                    # a network_guard entry that names too much stops the run here
     locale_watch = locales_module.Locales.from_config(config)        # a bad "locales" stops the run before any browser
-    embeddings.require(config)             # on without a key: said now, not after the crawl
+    embeddings.warn_without_key(config)             # on without a key: said now, not after the crawl
     config, env_refs = redaction.resolve_env(config)
     personas_module.check(config)                          # before the sandbox's card fields are added to anyone
     config = _apply_payment_sandbox(config)
@@ -2348,11 +2352,12 @@ def crawl(config: dict) -> RunResult:
                     # than re-discovering it once per persona.
                     root = _run_path(browser, config, [], run, credentials)
                     if root is None:
-                        run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                        run.attach_fields()
-                        _close_quietly(browser)
-                        timing.finish(run, began)
-                        return run
+                        # Nothing was crawled: an error, not a run with no pages.
+                        failed = next((c for c in run.checkpoints
+                                       if c.message.startswith("Could not load start_url")), None)
+                        said = (failed.detail or "").splitlines()[0][:200] if failed else "it could not be read"
+                        raise StartPageNotLoaded(f"the start page did not load: "
+                                                 f"{run.masked(config['start_url'])}: {run.masked(said)}")
                     root_fp, root_url_pat, root_title = root.fp, root.url_pattern, root.title
                     root_candidates = root.candidates
                     root_unclassified, root_disabled = root.unclassified, root.disabled
@@ -2556,7 +2561,7 @@ def resume_flow(run: RunResult, flow: Flow, limit_overrides: dict, credentials: 
     "trust what's already known, don't re-earn it" reasoning
     `_run_path()`'s own replay-from-root already runs on for every DFS
     step, just anchored at a later point instead of the root."""
-    embeddings.require(run.config)
+    embeddings.warn_without_key(run.config)
     if not flow.resumable:
         raise ValueError(f"flow #{flow.id} is not resumable (status={flow.status.value}: {flow.dedup_reason})")
     node = run.states.get(flow.end_state_fp)
@@ -2856,7 +2861,7 @@ def explore_combination(run: RunResult, state_fp: str, candidate_indices: list[i
     control to set first/last is respected, the same way a real person
     filling in a form top-to-bottom would. Mutates `run` in place,
     exactly like resume_flow()."""
-    embeddings.require(run.config)
+    embeddings.warn_without_key(run.config)
     node = run.states.get(state_fp)
     if node is None:
         raise ValueError(f"state {state_fp} not found in this run")
@@ -2941,7 +2946,7 @@ def explore_combinations_pairwise(run: RunResult, state_fp: str, limit_overrides
     -- so a caller (the web API, a report) can show not just "done" but
     HOW MUCH was covered and what each specific combination actually
     found, not just a final aggregate."""
-    embeddings.require(run.config)
+    embeddings.warn_without_key(run.config)
     node = run.states.get(state_fp)
     if node is None:
         raise ValueError(f"state {state_fp} not found in this run")
@@ -3327,7 +3332,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     _choice_sampling_options(config)       # refused before any browser starts
     parse_allow(config)
     cluster_options(config)
-    embeddings.require(config)
+    embeddings.warn_without_key(config)
     config, env_refs = redaction.resolve_env(config)
     personas_module.check(config)                          # before the sandbox's card fields are added to anyone
     config = _apply_payment_sandbox(config)

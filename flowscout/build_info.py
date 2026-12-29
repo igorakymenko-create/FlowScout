@@ -34,7 +34,7 @@ _EXCLUDED_PREFIXES = ("web/static/",)
 # list honest: no decision module may import one of these, and every name must be a real file.
 VIEW_MODULES = frozenset({"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py", "codegen.py",
                           "testcase_draft.py", "playwright_codegen.py", "draft_text.py",
-                          "observed.py", "scenarios.py", "scenario_model.py"})
+                          "observed.py", "scenarios.py", "scenario_model.py", "ways.py"})
 VERIFIED_FILE = "verified_builds.json"
 
 

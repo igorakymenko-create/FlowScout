@@ -100,7 +100,7 @@ def test_the_view_list_is_the_approved_one():
     "what has no test" table, step 1 of the approved design), not a refactor."""
     assert build_info.VIEW_MODULES == {"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py",
                                        "codegen.py", "testcase_draft.py", "playwright_codegen.py", "draft_text.py", "observed.py",
-                                       "scenarios.py", "scenario_model.py"}
+                                       "scenarios.py", "scenario_model.py", "ways.py"}
 
 
 def test_every_name_in_the_view_list_is_a_real_top_level_module():

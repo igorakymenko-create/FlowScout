@@ -103,15 +103,15 @@ def test_the_table_says_what_has_no_test_and_who_answered(tmp_path, monkeypatch)
     run, doc, page = analyzed(tmp_path, monkeypatch, model)
     assert len(model.asked) == 1 and doc["state"] == "grouped" and doc["rejected"] == 1          # one request
     assert [r["name"] for r in doc["rows"]] == [
-        "Order a lamp", "Log in to buy", "Everything else (lamp)", "Everything else (news)",
-        "Everything else (login)", 'Everything else (delete account)']           # one row, one page
+        "Order a lamp", "Log in to buy", 'Everything else (delete account)', "Everything else (lamp)",
+        "Everything else (login)", "Everything else (news)"]           # one row, one page
     assert doc["rows"][1]["actions"] and len(doc["rows"][1]["actions"]) == 1      # never mixed with another purpose
-    assert "Functions with no test: 5 of 6" in page and "<b>NO TEST</b>" in page
+    assert "No test found for 5 of 6 functions" in page and "<b>no test found</b>" in page
     assert page.index("Everything else") < page.index("Order a lamp")             # no test comes first
     assert "<tr><th>Function</th><th>Page</th><th>Test</th><th></th></tr>" in page
     assert f'<td>Order a lamp</td><td><a href="{SHOP}/lamp?id=*">shop.test/lamp</a></td><td>T-1</td><td></td>' in page
     assert "<tr><th colspan='4'>Lamp</th></tr>" in page and "<tr><th colspan='4'>Start page</th></tr>" in page
-    assert f'<a href="{SHOP}/">shop.test/</a></td><td><b>NO TEST</b></td><td>needs sign-in, seen, not pressed</td>' in page
+    assert f'<a href="{SHOP}/">shop.test/</a></td><td><b>no test found</b></td><td>needs sign-in, seen, not pressed</td>' in page
     assert "asked asked-model, answered by answering-model" in page
     assert "test no function here. T-2: only opens pages.</p>" in page and "cited something not given, left out: 1" in page
     for gone in ("<ol>", "What to check", "does not check", "Could also", "second reading", "flowscout paths", "did not press"):
@@ -122,13 +122,13 @@ def test_a_case_that_only_checks_or_leads_there_is_no_test(tmp_path, monkeypatch
     run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
     doc["rows"][0]["cases"] = [{"id": "T-1", "role": "check"}, {"id": "T-2", "role": "way_in"}]
     page = scenarios.section(run, doc)
-    assert "Functions with no test: 6 of 6" in page and "<td>T-1</td>" not in page
+    assert "No test found for 6 of 6 functions" in page and "<td>T-1</td>" not in page
 
 
 def test_a_case_that_stops_before_the_last_step_is_no_test(tmp_path, monkeypatch):
     run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
     doc["rows"][0]["cases"] = [{"id": "T-1", "role": "part"}]
-    assert "Functions with no test: 6 of 6" in scenarios.section(run, doc)
+    assert "No test found for 6 of 6 functions" in scenarios.section(run, doc)
     assert '"part" (performs only first steps' in scenario_model.GROUP
 
 
@@ -221,7 +221,7 @@ def test_without_cases_the_table_has_no_test_column_and_asks_once(tmp_path, monk
     model = Model()
     _run, doc, page = analyzed(tmp_path, monkeypatch, model, cases=[])
     assert len(model.asked) == 1 and "Functions of the site: 6" in page
-    assert "<th>Test</th>" not in page and "NO TEST" not in page and "sc-none'" not in page
+    assert "<th>Test</th>" not in page and "no test found" not in page and "sc-none'" not in page
 
 
 def test_without_a_model_the_plain_list_is_shown_and_said(tmp_path):
@@ -229,7 +229,7 @@ def test_without_a_model_the_plain_list_is_shown_and_said(tmp_path):
     doc = scenarios.analyze(run, tmp_path, CASES, None)
     page = scenarios.section(run, doc)
     assert doc["state"] == "no model" and "No AI model is set up" in page
-    assert "Add to basket" in page and "Delete account" in page and "NO TEST" not in page
+    assert "Add to basket" in page and "Delete account" in page and "no test found" not in page
     assert ">shop.test/lamp<" in page and f'<a href="{SHOP}/login">shop.test/login</a>' in page
 
 
@@ -243,7 +243,7 @@ def test_a_missing_key_is_said_by_name(tmp_path, monkeypatch):
 def test_a_spent_daily_limit_shows_no_table_that_looks_complete(tmp_path, monkeypatch):
     _run, doc, page = analyzed(tmp_path, monkeypatch, Model(1, scenario_model.DailyLimit("spent")))
     assert doc["state"] == "not grouped" and "rows" not in doc
-    assert "daily limit is reached" in page and "NO TEST" not in page and "<th>Test</th>" not in page
+    assert "daily limit is reached" in page and "no test found" not in page and "<th>Test</th>" not in page
 
 
 def test_stored_scenarios_are_shown_only_for_the_run_they_were_made_from(tmp_path, monkeypatch):
@@ -259,8 +259,8 @@ def test_the_report_puts_the_table_before_the_rest(tmp_path, monkeypatch):
     from flowscout.report import render_html
     run, doc, _page = analyzed(tmp_path, monkeypatch, Model())
     page = render_html(run, scenarios=doc)
-    assert page.index("Functions with no test") < page.index("states discovered")
-    assert "Functions with no test" not in render_html(run)
+    assert page.index("No test found for") < page.index("states discovered")
+    assert "No test found for" not in render_html(run)
 
 
 # ---- the provider -----------------------------------------------------------------------------------------------------
@@ -353,7 +353,7 @@ def test_the_command_writes_the_table_into_the_report_and_sends_nothing_when_ask
     args = cli.build_parser().parse_args(["scenarios", "--run", str(tmp_path), "--cases", str(cases),
                                           "--config", str(config)])
     args.func(args)
-    assert "Functions with no test" in (tmp_path / "report.html").read_text(encoding="utf-8")
+    assert "No test found for" in (tmp_path / "report.html").read_text(encoding="utf-8")
     assert json.loads((tmp_path / "scenarios.json").read_text(encoding="utf-8"))["state"] == "grouped"
 
 
@@ -374,7 +374,7 @@ def test_the_web_uis_re_written_report_keeps_the_table(tmp_path, monkeypatch):
     scenarios.save(loaded, out, scenarios.analyze(loaded, out, CASES,
                                                   scenario_model.Settings("gemini", "m", "K")))
     web_runs.run_gap_analysis("r1", str(cases))
-    assert "Functions with no test" in (out / "report.html").read_text(encoding="utf-8")
+    assert "No test found for" in (out / "report.html").read_text(encoding="utf-8")
 
 
 # ---- what the step records (effects.py) ------------------------------------------------------------------------------
@@ -417,7 +417,7 @@ def test_files_reach_the_model_and_no_generated_text_is_asked_for(tmp_path):
     text = scenarios.group_request(sizes_run(), scenarios.actions_of(sizes_run(), tmp_path), [])
     payload = json.loads(text[len(scenario_model.GROUP) + 1:])
     assert sorted(payload) == ["actions", "test_cases"]
-    assert [k for k, a in payload["actions"].items() if a.get("produces_a_file")] == ["A5"]
+    assert [a["label"] for a in payload["actions"].values() if a.get("produces_a_file")] == ["Receipt"]
     for asked_for in ("suggested_check", "missing_step", "no_expected_result", "up_to", "reason"):
         assert asked_for not in scenario_model.GROUP
 
@@ -673,8 +673,9 @@ def test_sections_are_in_order_each_named_once_and_a_step_is_not_reported_missin
     run = split_run([fill, under_heading('Click "Finish"', "Overview", "item", "users")],
                     [under_heading('Click "Delete"', "Users", "users", "users")],
                     [under_heading('Click "Invite"', "Users", "users", "users")])
-    reply = {"scenarios": [row("Order", "order", "A1", "A2"), row("Zap a user", "user", "A3"),
-                           row("Invite", "invite", "A4")]}
+    asked = {here: there for there, here in scenarios.in_order(scenarios.actions_of(run, tmp_path)).items()}
+    reply = {"scenarios": [row("Order", "order", asked["A1"], asked["A2"]), row("Zap a user", "user", asked["A3"]),
+                           row("Invite", "invite", asked["A4"])]}
     monkeypatch.setattr(scenario_model, "ask", lambda *a, **k: (reply, "m"))
     doc = scenarios.analyze(run, tmp_path, [], scenario_model.Settings("gemini", "m", "K"))
     page = scenarios.section(run, doc)

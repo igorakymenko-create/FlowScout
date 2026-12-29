@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-from . import blast, draft_text, observed, paths, scenario_model, testcase_draft
+from . import blast, draft_text, observed, paths, scenario_model, testcase_draft, ways
 from .models import Risk, RunResult
 from .risk import domain_allowed
 
@@ -228,6 +228,19 @@ def empty_handed(run: RunResult, actions: dict) -> list[str]:
     return found
 
 
+_COUNTED = re.compile(r"^\d+\s+(comments?|shares?|likes?|replies|reply)$", re.I)
+
+
+def _no_function(a: dict) -> bool:
+    """A control that does nothing of its own, unless the guard held a request of it: a row's unnamed checkbox
+    ("Select ..."), "Back", and a count that opens what it counts ("0 Comments")."""
+    if a["blocked"] or a.get("file"):
+        return False
+    name = control_name(a["label"]).strip()
+    return (name.casefold() == "back" or bool(_COUNTED.match(name))
+            or (a["label"].startswith("Toggle ") and name.casefold() in ("checkbox", "")))
+
+
 def actions_of(run: RunResult, run_dir) -> dict:
     """{id: {label, pages, section, heading, pressed, blocked, needs_sign_in, seen, and when recorded "file"}} in the
     order they are first met. One entry is one control on one page under one heading."""
@@ -240,16 +253,22 @@ def actions_of(run: RunResult, run_dir) -> dict:
             "pressed": False, "blocked": False, "needs_sign_in": False, "seen": [], **more})
         return a
 
+    def framed(a, place):
+        a["frame"] = a.get("frame", False) or _chrome(place)
+        return a
+
     def listed(label, state, **more):
         """A control that was not pressed: one entry for each heading of its page it has not been pressed under."""
         same = [c for c in state.candidates if c.label and f'"{c.label}"' in label or c.label == label]
         for heading in _headings(same[0] if same else None):
-            add(label, state, heading, **more)
+            a = add(label, state, heading, **more)
+            for place in (same[0].places or []) if same else []:
+                framed(a, place)
 
     for f in run.flows:
         for t in f.transitions:
             if t.from_fp in run.states and changes_something(run, t):
-                a = add(t.action_label, run.states[t.from_fp], _object_heading(t.place))
+                a = framed(add(t.action_label, run.states[t.from_fp], _object_heading(t.place)), t.place)
                 a["pressed"] = True
                 a["blocked"] = a["blocked"] or _stopped(t)
                 a["seen"] = [] if a["blocked"] else seen.get(t.action_label, [])
@@ -272,7 +291,7 @@ def actions_of(run: RunResult, run_dir) -> dict:
         state = next(x for x in run.states.values() if _page(run, x) == where)
         if not any(a["label"] == label for a in found.values()):     # one already listed stays as it is
             listed(label, state, needs_sign_in=True)
-    return {f"A{i}": a for i, a in enumerate(found.values(), 1)}
+    return {f"A{i}": a for i, a in enumerate((a for a in found.values() if not _no_function(a)), 1)}
 
 
 # ---- rows: the object comes from the page and the form, the model only names and groups --------------------------------
@@ -314,6 +333,29 @@ def _contradict(a: str, b: str) -> bool:
     return bool(a and b) and a.casefold() != b.casefold()
 
 
+_VERB = re.compile(r"^(view|add|edit|save|assign|submit|search|define|create|update|delete|remove|apply|configure|purge)"
+                   r"(?=[A-Z_\-]|$)")
+_ID = re.compile(r"^(\*|%2A|\d+|\{id\}|:id)$", re.I)
+
+
+def _kind(a: dict) -> tuple[bool, str]:
+    """(whether the address is one item's, the action it names) of the page a control is on."""
+    address = urlsplit("//" + a["pages"][0])
+    parts = [p for p in address.path.split("/") if p]
+    named = [p for p in parts if not _ID.match(p)]
+    # the last part that names an action: "viewDetails/empNumber/*" names it before the id's own key
+    verbs = [m.group(1) for p in named if (m := _VERB.match(p))]
+    return bool(address.query) or len(named) < len(parts), verbs[-1] if verbs else ""
+
+
+def _same_place(x: list, y: list, actions: dict) -> bool:
+    """Whether two controls may be one: both in the frame of the page, or on pages of the same kind whose addresses
+    name no different action. In doubt they are two."""
+    if all(actions[i].get("frame") for i in x + y):
+        return True
+    return len({_kind(actions[i]) for i in x + y}) == 1
+
+
 def split_rows(run: RunResult, rows: list, actions: dict) -> tuple[list, list, list]:
     """(rows that hold one object each, the joins made, the steps folded). The model's row is cut by page and
     heading; two of the cuts are one row only when they have a control of the same name, the model names the same
@@ -338,7 +380,8 @@ def split_rows(run: RunResult, rows: list, actions: dict) -> tuple[list, list, l
     name_of = lambda p: {control_name(actions[i]["label"]) for i in p["actions"]}
     for p in parts:
         into = next((q for q in joined if p["object"] and p["object"] == q["object"] and name_of(p) & name_of(q)
-                     and not any(_contradict(x[1], y[1]) for x in p["keys"] for y in q["keys"])), None)
+                     and not any(_contradict(x[1], y[1]) for x in p["keys"] for y in q["keys"])
+                     and _same_place(p["actions"], q["actions"], actions)), None)
         if into is None:
             joined.append(p)
             continue
@@ -358,13 +401,47 @@ def split_rows(run: RunResult, rows: list, actions: dict) -> tuple[list, list, l
 
 # ---- the model's reading ---------------------------------------------------------------------------------------------
 
+def in_order(actions: dict) -> dict:
+    """{id in the question: id here}: the question numbers what a user can do by what it is, not by when the walk met
+    it, so the same set asks the same."""
+    ordered = sorted(actions, key=lambda i: (actions[i]["pages"][0], actions[i].get("heading", ""), actions[i]["label"]))
+    return {f"A{n}": i for n, i in enumerate(ordered, 1)}
+
+
+def question_key(run: RunResult, actions: dict, cases: list[dict]) -> str:
+    """What a kept answer is for: the cases and the set of functions."""
+    return json.dumps(run.masked({"functions": sorted([a["label"], a["pages"][0], a.get("heading", "")]
+                                                      for a in actions.values()),
+                                  "cases": sorted(cases, key=lambda c: c["id"])}), ensure_ascii=False, sort_keys=True)
+
+
 def group_request(run: RunResult, actions: dict, cases: list[dict]) -> str:
+    actions = {n: actions[i] for n, i in in_order(actions).items()}
+    cases = sorted(cases, key=lambda c: c["id"])
     payload = {"actions": {k: {"label": a["label"], "pages": a["pages"], "pressed": a["pressed"], "seen_after": a["seen"],
                                **({"heading": a["heading"]} if a["heading"] else {}),
                                **({"needs_sign_in": True} if a["needs_sign_in"] else {}),
                                **({"produces_a_file": True} if a.get("file") else {})} for k, a in actions.items()},
                "test_cases": cases}
     return scenario_model.GROUP + "\n" + json.dumps(run.masked(payload), ensure_ascii=False)
+
+
+def renumbered(reply: dict, ids: dict) -> dict:
+    """The answer in this run's ids; an id that was not given stays one, and its row is left out."""
+    said = lambda x: ids.get(x, f"?{x}") if isinstance(x, str) else x
+    rows = []
+    for r in reply.get("scenarios") or []:
+        if isinstance(r, dict):
+            r = dict(r)
+            if isinstance(r.get("actions"), list):
+                r["actions"] = [said(a) for a in r["actions"]]
+            if r.get("last_action"):
+                r["last_action"] = said(r["last_action"])
+            if isinstance(r.get("cases"), list):
+                r["cases"] = [{**c, "action": said(c["action"])} if isinstance(c, dict) and c.get("action") else c
+                              for c in r["cases"]]
+        rows.append(r)
+    return {**reply, "scenarios": rows}
 
 
 def rows_of(reply: dict, actions: dict, case_ids: set) -> tuple[list[dict], int]:
@@ -386,6 +463,47 @@ def rows_of(reply: dict, actions: dict, case_ids: set) -> tuple[list[dict], int]
     return rows, rejected
 
 
+def assignments(config: dict) -> list[dict]:
+    """"scenarios": {"assign": [{"case": "X-1", "control": "Save", "heading": "Add Employee"}]}; "heading" and "page"
+    narrow it. ValueError for anything else."""
+    given = (config.get("scenarios") or {}).get("assign") or []
+    if not isinstance(given, list) or not all(isinstance(x, dict) and x.get("case") and x.get("control") for x in given):
+        raise ValueError('"scenarios.assign" must be a list like [{"case": "X-1", "control": "Save", '
+                         '"heading": "Add Employee"}]')
+    return given
+
+
+def assign_by_hand(doc: dict, given: list[dict]) -> None:
+    """What the user says tests what: over the model's reading, and without one. What matches nothing is said."""
+    actions, known = doc["actions"], {c["id"] for c in doc["cases"]}
+    placed, unmatched = {}, []
+    for x in given:
+        ids = [i for i, a in actions.items()
+               if control_name(a["label"]).casefold() == str(x["control"]).casefold()
+               and (not x.get("heading") or a.get("heading", "").casefold() == str(x["heading"]).casefold())
+               and (not x.get("page") or str(x["page"]) in a["pages"][0])]
+        if not ids or x["case"] not in known:
+            unmatched.append(f"{x['case']} on {x['control']}" + (f" under {x['heading']}" if x.get("heading") else ""))
+            continue
+        placed.setdefault(x["case"], []).extend(ids)
+    doc["unmatched_by_hand"] = unmatched
+    doc["by_hand"] = {}
+    for case, ids in placed.items():
+        for i in ids:
+            doc["by_hand"].setdefault(i, []).append(case)
+    if doc["state"] != "grouped":
+        return
+    for r in doc["rows"]:
+        r["cases"] = [c for c in r["cases"] if c["id"] not in placed]
+    for case, ids in placed.items():
+        for r in doc["rows"]:
+            if set(ids) & set(r["actions"]):
+                r["cases"].append({"id": case, "role": "test", "by_hand": True})
+    for name in ("content_only", "unseen"):
+        doc[name] = [x for x in doc.get(name) or [] if x["id"] not in placed]
+    doc["nowhere"] = [c for c in doc.get("nowhere") or [] if c not in placed]
+
+
 def analyze(run: RunResult, run_dir, cases: list[dict], settings, **transport) -> dict:
     """The scenarios.json document. `state`: "grouped"; "no model"; "not grouped" (the model could not answer: the
     plain list is shown, never a table with a part of its reading missing)."""
@@ -398,9 +516,10 @@ def analyze(run: RunResult, run_dir, cases: list[dict], settings, **transport) -
         return doc
     cache, by_id, answered = Path(run_dir) / CACHE, {c["id"]: c for c in cases}, []
     try:
-        reply, model = scenario_model.ask(settings, group_request(run, actions, cases), cache, **transport)
+        reply, model = scenario_model.ask(settings, group_request(run, actions, cases), cache,
+                                          kept_for=question_key(run, actions, cases), **transport)
         answered.append(model)
-        rows, rejected = rows_of(reply, actions, set(by_id))
+        rows, rejected = rows_of(renumbered(reply, in_order(actions)), actions, set(by_id))
         rows, joins, folded = split_rows(run, rows, actions)
     except scenario_model.Unavailable as exc:
         limit = isinstance(exc, scenario_model.DailyLimit)
@@ -520,6 +639,95 @@ def _table(heads: list[str], rows: list[tuple]) -> str:
     return f"<table><tr>{''.join(f'<th>{h}</th>' for h in heads)}</tr>{body}</table>"
 
 
+_CUT = (("breadth limit", "the breadth limit"), ("max_depth", "the depth limit"), ("max_flows", "max_flows"),
+        ("max_states", "max_states"), ("repeat cap", "the repeat limit"))
+_SAFETY = ("matches destructive keyword", "mutating action withheld")
+
+
+def not_opened(run: RunResult) -> dict:
+    """Controls the crawl saw and never pressed, each once for its page: {"cut": {limit: n}, "sections": {name: n},
+    "other": n, "withheld": {(page, control name)}}. Links that leave the site are not counted."""
+    pressed = {(run.states[t.from_fp].url_pattern, t.action_label) for f in run.flows for t in f.transitions
+               if t.from_fp in run.states}
+    seen: dict = {}
+    for s in run.skipped_candidates:
+        state = run.states.get(s.get("state_fp"))
+        reason = s.get("reason") or ""
+        if state is None or reason.startswith("external navigation"):
+            continue
+        k = (state.url_pattern, s.get("label") or "")
+        if k not in pressed:
+            seen.setdefault(k, (state, []))[1].append(reason)
+    out = {"cut": {}, "sections": {}, "other": 0, "withheld": set()}
+    for (_url, label), (state, reasons) in seen.items():
+        if any(r.startswith(_SAFETY) for r in reasons):
+            out["withheld"].add((_page(run, state), ways.name_of(label)))
+            continue
+        limit = next((said for word, said in _CUT if any(word in r for r in reasons)), None)
+        if limit is None:
+            out["other"] += 1
+            continue
+        out["cut"][limit] = out["cut"].get(limit, 0) + 1
+        name = place_of(run, state, "")[0]
+        out["sections"][name] = out["sections"].get(name, 0) + 1
+    return out
+
+
+def _title(section: str) -> str:
+    return section.replace("-", " ").replace("_", " ").capitalize() or "Start page"
+
+
+def _based_on(run: RunResult, actions: dict) -> str:
+    """Under the table, always: what the page cannot speak of."""
+    left = not_opened(run)
+    # by path: the same form at "login?next=..." is the form of the row
+    listed = {(page.split("?")[0], control_name(a["label"])) for a in actions.values() for page in a["pages"]}
+    withheld = sorted({name for page, name in left["withheld"]
+                       if name and (page.split("?")[0], control_name(f'"{name}"')) not in listed})
+    said = ["Based on what the crawl opened."]
+    cut = sorted(left["cut"].items(), key=lambda x: -x[1])
+    if cut:
+        most = sorted(left["sections"].items(), key=lambda x: (-x[1], x[0]))[:3]
+        said.append(f"Not opened: {sum(n for _, n in cut)} controls, cut by "
+                    + ", ".join(f"{name} ({n})" for name, n in cut) + "; most in "
+                    + ", ".join(f"{_title(name)} ({n})" for name, n in most) + ".")
+    else:
+        said.append("No control was cut by a limit.")
+    if left["other"]:
+        said.append(f"A further {left['other']} could not be pressed.")
+    if withheld:
+        said.append("Withheld by a safety word and in no row above: " + ", ".join(withheld) + ".")
+    return f"<p class='sc-quiet'>{_esc(' '.join(said))}</p>"
+
+
+# ---- the page's ways --------------------------------------------------------------------------------------------------
+
+def wanted_ways(doc: dict) -> list[dict]:
+    """The actions a way is shown for: of each row with no test its completing one; without a model, every one."""
+    actions = doc["actions"]
+    if doc["state"] != "grouped":
+        return list(actions.values())
+    return [actions[r.get("last_action") if r.get("last_action") in r["actions"] else r["actions"][0]]
+            for r in doc["rows"] if not any(c.get("role") == "test" for c in r["cases"])]
+
+
+def _way(doc: dict, action: dict) -> str:
+    found = doc.get("routes") or {}
+    key = ways.key(action)
+    if key not in found:
+        return ""
+    line = found[key]
+    if not line:
+        return "<span class='sc-quiet'>route not verified</span>"
+    return " &gt; ".join([_esc(w) for w in line["steps"]] + [f"<b>{_esc(line['last'])}</b>"])
+
+
+def _cut_note(doc: dict) -> str:
+    cut = any(line and line.get("cut") for line in (doc.get("routes") or {}).values())
+    return ("<p class='sc-quiet'>The crawl's limits cut controls on pages of these routes: a shorter way may exist. "
+            "The last name, in bold, is not pressed.</p>" if cut else "")
+
+
 def section(run: RunResult, doc: dict | None) -> str:
     """The part of report.html; "" when there is nothing stored."""
     if not doc:
@@ -527,13 +735,29 @@ def section(run: RunResult, doc: dict | None) -> str:
     actions = doc["actions"]
     sign_in = lambda ids: "needs sign-in" if all(actions[a]["needs_sign_in"] for a in ids) else ""
     limits = "" if doc.get("recorded") else f"<p class='sc-quiet'>{NOT_YET}</p>"
+    with_ways = bool(doc.get("routes"))
+    unmatched = (f"<p class='sc-warn'>Set by hand and matching nothing here: "
+                 f"{_esc('; '.join(doc['unmatched_by_hand']))}</p>") if doc.get("unmatched_by_hand") else ""
     if doc["state"] != "grouped":
         why = (f"Not grouped and not compared with tests: {_esc(doc['message'])}" if doc["message"]
                else "No AI model is set up: not grouped into functions and not compared with tests.")
-        items = [(False, [_esc(a["label"]), _link(run, a["pages"][0]), sign_in([k])]) for k, a in actions.items()]
-        table = _table(["What changes something", "Page", ""], items) if items else "<p>Nothing was found.</p>"
-        return (f"{STYLE}<section class='sc'><h2>Functions of the site</h2><p class='sc-warn'>{why}</p>"
-                f"{_findings(doc)}{table}{_signed_in_line(doc)}{limits}</section>")
+        if doc.get("by_hand"):
+            why += " The Test column holds only what was set by hand (\"scenarios\": {\"assign\": ...})."
+        by_hand = doc.get("by_hand") or {}
+        items = []
+        for k, a in sorted(actions.items(), key=lambda x: (x[1].get("section") or "", x[1].get("page") or "")):
+            name = ways.name_of(a["label"]) + (f" \u2014 {a['heading']}" if a.get("heading") else "")
+            notes = [sign_in([k]), "" if a["pressed"] else "seen, not pressed"]
+            cells = ([_esc(name), _link(run, a["pages"][0])] + ([_way(doc, a)] if with_ways else [])
+                     + ([_esc(", ".join(by_hand.get(k, [])))] if by_hand else [])
+                     + [", ".join(n for n in notes if n)])
+            items.append((False, cells, a.get("section") or ""))
+        heads = (["What changes something", "Page"] + (["Way there"] if with_ways else [])
+                 + (["Test"] if by_hand else []) + [""])
+        table = _table(heads, items) if items else "<p>Nothing was found.</p>"
+        return (f"{STYLE}<section class='sc'><h2>What changes something: {len(items)}</h2><p class='sc-warn'>{why}</p>"
+                f"{_findings(doc)}{table}{_cut_note(doc)}{_based_on(run, actions)}{unmatched}{_signed_in_line(doc)}"
+                f"{limits}</section>")
 
     with_cases = bool(doc["cases"])
     tests = lambda r: sorted(c["id"] for c in r["cases"] if c.get("role") == "test")
@@ -547,13 +771,17 @@ def section(run: RunResult, doc: dict | None) -> str:
         if also:
             where += f"<br><span class='sc-quiet'>also on: {', '.join(_link(run, p) for p in also)}</span>"
         cells = [_esc(r["name"]), where]
+        if with_ways:
+            cells.append("" if tests(r) else _way(doc, actions[last]))
         if with_cases:
-            cells.append(_esc(", ".join(tests(r))) or "<b>NO TEST</b>")
+            hand = {c["id"] for c in r["cases"] if c.get("by_hand")}
+            cells.append(", ".join(_esc(i) + (" (by hand)" if i in hand else "") for i in tests(r))
+                         or "<b>no test found</b>")
         notes = [sign_in(r["actions"]),
                  "" if any(actions[i]["pressed"] for i in r["actions"]) else "seen, not pressed"]
         cells.append(", ".join(n for n in notes if n))
         items.append((with_cases and not tests(r), cells, section_of(r)))
-    title = (f"Functions with no test: {sum(marked for marked, *_ in items)} of {len(items)}" if with_cases
+    title = (f"No test found for {sum(marked for marked, *_ in items)} of {len(items)} functions" if with_cases
              else f"Functions of the site: {len(items)}")
     asked, answered = doc["model"]["asked"], ", ".join(doc["model"]["answered"])
     by = answered if answered == asked else f"asked {asked}, answered by {answered}"
@@ -564,6 +792,6 @@ def section(run: RunResult, doc: dict | None) -> str:
         tail += f"<p class='sc-warn'>Found on the site but in no row: {_esc(_names(doc['unused']))}</p>"
     if doc.get("rejected"):
         tail += f"<p class='sc-warn'>Rows of the model that cited something not given, left out: {doc['rejected']}</p>"
-    heads = ["Function", "Page"] + (["Test"] if with_cases else []) + [""]
-    return (f"{STYLE}<section class='sc'><h2>{title}</h2>{_findings(doc)}{_table(heads, items)}{tail}{who}{limits}"
-            f"</section>")
+    heads = ["Function", "Page"] + (["Way there"] if with_ways else []) + (["Test"] if with_cases else []) + [""]
+    return (f"{STYLE}<section class='sc'><h2>{title}</h2>{_findings(doc)}{_table(heads, items)}{_cut_note(doc)}"
+            f"{_based_on(run, actions)}{unmatched}{tail}{who}{limits}</section>")

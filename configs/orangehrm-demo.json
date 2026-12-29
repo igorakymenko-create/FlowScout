@@ -20,6 +20,7 @@
     "max_flows": 30,
     "max_breadth_per_state": 12
   },
+  "data_regions": [".oxd-userdropdown"],
   "allow_mutating": false,
   "allowed_domains": [
     "opensource-demo.orangehrmlive.com"

@@ -2,7 +2,7 @@
   <h2>Gap analysis</h2>
   <p class="subhead">Compared against <span class="mono">tcms.csv</span> — ok</p>
   <div class="metrics">
-    <div class="metric"><div class="num">3</div><div class="lbl">flows with no matching test</div></div>
+    <div class="metric"><div class="num">3</div><div class="lbl">flows with no test found</div></div>
     <div class="metric"><div class="num">2</div><div class="lbl">flows with similar text, not coverage</div></div>
     <div class="metric"><div class="num">0</div><div class="lbl">tests not found in the app</div></div>
     <div class="metric"><div class="num">0</div><div class="lbl">flows covered</div></div>
@@ -11,8 +11,8 @@
     <div class="metric"><div class="num">0</div><div class="lbl">confirmed by operator</div></div>
   </div>
 
-  <h3>Flows with no matching test case</h3>
-  <p class="subhead">The application does this. Nothing in the test plan says it should — that's the gap.</p>
+  <h3>Flows with no test found</h3>
+  <p class="subhead">The crawl walked these and found no test case for them by text. One may exist, in other words.</p>
   
         <article class="flow-card">
           <header class="flow-head">

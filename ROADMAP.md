@@ -13058,7 +13058,7 @@ guard on, only the sign-in address allowed, --no-state.
 | flows | 250: 82 unique, 55 duplicate, 113 blocked (max_flows) | 250: 81 / 62 / 107 (max_flows) |
 | page loads that failed | 23 | 5 |
 | table rows (after the fix below) | 45 | 45 |
-| Igor's cases on rows | 8 of 10 (not OH-03, OH-07) | 10 of 10 |
+| Igor's cases on rows | 7 of 10 (not OH-03, OH-07, OH-09) | 10 of 10 |
 
 Failed runs, kept and not counted: the first breadth-first attempt and a second depth-first attempt ended in 30 s with
 0 states, because the public demo delivered app.js and chunk-vendors.js too slowly (not within 90 s when checked). So
@@ -13095,3 +13095,54 @@ A wrong join found on the breadth-first table: claim/assignClaim (assign a claim
 (submit one's own) are one row, because the control ("Create"), the model's object ("claim") and the heading ("Create
 Claim Request") all agree. They are two functions; the case on the row covers one, and the other shows no NO TEST. The
 three conditions for a join are not enough.
+
+## The table, last round (branch functions-table, 2026-12-28)
+
+Correction first: the depth-first column above said 8 of 10 of Igor's cases on rows. It is 7: OH-09 was
+left out of the count, its page was never opened (cut by max_depth).
+
+**Rows and joins.** Two cuts of a row are joined only when both controls are in the frame of the page, or their pages
+are of the same kind (one item's or not) and their addresses name no different action; in doubt two rows. assignClaim and
+submitClaim are two rows. Not rows any more: "Back", "Select ..." checkboxes, opening the comments or shares of a post.
+Joins left, on the saved runs of the three sites: saucedemo 1 (logout in the menu, 3 pages), OrangeHRM 1 (logout in the
+header, 5 pages), amfit none.
+
+**Requests the "3+ different controls" rule drops.** OrangeHRM: POST /web/index.php/events/push (held in "ok" steps of 8
+controls), and nothing else. saucedemo and amfit: no request was held in an "ok" step at all. Not narrowed.
+
+**Under the table, always.** What the crawl did not open (count, limit, sections) and the controls withheld by a safety
+word that are in no row. Found on amfit while building the final pages: "Send reset link" and "Register" were listed as
+in no row although each has one, because the same form is also at "login?next=..."; matched by path now.
+
+**Set by hand** ("scenarios": {"assign": [...]}), and **a way there** (`scenarios --routes`): one short way to each
+function with no test, shown only after it was replayed; the last control is not pressed.
+
+**AI rules.** Without a key a crawl warns and goes on (`--tcms` and `gap` still stop). Embeddings only mark a flow as
+similar to another; nothing is merged or removed from the record or the baseline. The kept answer of the model is keyed
+by the cases and the set of functions, not by the order of the walk.
+
+**A start page that does not load** is an error now: a message, exit 2, nothing written (it said "done: 0 states").
+
+**The pages for Igor** were rebuilt from the answers already kept, with no model request (the ids were carried over; rows
+whose only control is no longer a function were dropped: 7 on OrangeHRM). OrangeHRM is shown from the breadth-first run.
+
+**configs/orangehrm-demo.json** names the header's user name as a data region (".oxd-userdropdown"): other visitors of
+the demo rename the account while a run goes. No full OrangeHRM run was made with it, and none is planned for now.
+
+**Breadth-first:** not closed and not merged. Each order found functions the other missed, and the depth-first run was
+not healthy. The branch `breadth-first` is kept, to be decided together with "new sections first".
+
+**Wording.** "no test found", not "not covered", in the README, the report, the web UI and the console; the README now
+says that the list of gaps is partial and that no case is run.
+
+A mistake of mine on the way: I saved the new route module as flowscout/routes.py over the existing module of that name.
+The crawl-hash test failed on it; restored from git (it had no uncommitted changes) and the new module is ways.py.
+
+**Return to a fork, measured again** (tier 3: restored session storage and the fork's address; on the breadth-first run,
+forks reached by a press on the header's user name left out; no product code). 30 of 31 forks sampled and measured.
+22 compared: 14 match, 8 differ. 8 routes could not be replayed at all (on controls that show other people's data:
+"(1) Candidate to Interview", "Texas R&D", "(1) Pending Self Review"; twice on a menu item). What differs, by the
+controls saved this time: 5 forks are a menu opened on a page (an address does not open a menu), 2 are dashboard
+widgets that the replay had not loaded yet and the direct load had, 1 is an open confirmation dialog (Purge Records). On
+the matches a replay took 29.7 s on average and a load 10.4 s. Carried over to a whole run: about 1036 s of 9769 (11%),
+an extrapolation from 30 forks on a public demo, not a measurement of a run.
