@@ -233,11 +233,12 @@ _COUNTED = re.compile(r"^\d+\s+(comments?|shares?|likes?|replies|reply)$", re.I)
 
 def _no_function(a: dict) -> bool:
     """A control that does nothing of its own, unless the guard held a request of it: a row's unnamed checkbox
-    ("Select ..."), "Back", and a count that opens what it counts ("0 Comments")."""
+    ("Select ..."), "Back", a form left by its "Cancel", and a count that opens what it counts ("0 Comments")."""
     if a["blocked"] or a.get("file"):
         return False
     name = control_name(a["label"]).strip()
     return (name.casefold() == "back" or bool(_COUNTED.match(name))
+            or (name.casefold() == "cancel" and a["label"].startswith("Fill form and submit"))
             or (a["label"].startswith("Toggle ") and name.casefold() in ("checkbox", "")))
 
 
@@ -348,12 +349,32 @@ def _kind(a: dict) -> tuple[bool, str]:
     return bool(address.query) or len(named) < len(parts), verbs[-1] if verbs else ""
 
 
-def _same_place(x: list, y: list, actions: dict) -> bool:
-    """Whether two controls may be one: both in the frame of the page, or on pages of the same kind whose addresses
-    name no different action. In doubt they are two."""
+def _effects(run: RunResult, a: dict) -> frozenset:
+    """What presses of this control were seen to change: keys kept in the browser and requests other than a read."""
+    seen = set()
+    for f in run.flows:
+        for t in f.transitions:
+            if (t.action_label != a["label"] or t.from_fp not in run.states
+                    or _page(run, run.states[t.from_fp]) not in a["pages"]):
+                continue
+            seen.update(k for k in t.storage_changed or [] if k not in run.noise_keys and k not in _NOT_THE_SITES)
+            seen.update(f"{c['method']} {c.get('path')}" for c in t.api_calls or []
+                        if c.get("method", "GET").upper() not in ("GET", "HEAD", "OPTIONS")
+                        and (c["method"].upper(), c.get("path")) not in _background(run))
+    return frozenset(seen)
+
+
+def _same_place(run: RunResult, x: list, y: list, actions: dict) -> bool:
+    """Whether two controls may be one: both in the frame of the page; or on pages whose addresses name no different
+    action, and either of the same kind or seen to change the same thing (a list and one item of it). In doubt they
+    are two."""
     if all(actions[i].get("frame") for i in x + y):
         return True
-    return len({_kind(actions[i]) for i in x + y}) == 1
+    kinds = {_kind(actions[i]) for i in x + y}
+    if len(kinds) == 1:
+        return True
+    done = {_effects(run, actions[i]) for i in x + y}
+    return len({verb for _, verb in kinds}) == 1 and len(done) == 1 and bool(next(iter(done)))
 
 
 def split_rows(run: RunResult, rows: list, actions: dict) -> tuple[list, list, list]:
@@ -381,7 +402,7 @@ def split_rows(run: RunResult, rows: list, actions: dict) -> tuple[list, list, l
     for p in parts:
         into = next((q for q in joined if p["object"] and p["object"] == q["object"] and name_of(p) & name_of(q)
                      and not any(_contradict(x[1], y[1]) for x in p["keys"] for y in q["keys"])
-                     and _same_place(p["actions"], q["actions"], actions)), None)
+                     and _same_place(run, p["actions"], q["actions"], actions)), None)
         if into is None:
             joined.append(p)
             continue
@@ -717,15 +738,26 @@ def _way(doc: dict, action: dict) -> str:
     if key not in found:
         return ""
     line = found[key]
-    if not line:
-        return "<span class='sc-quiet'>route not verified</span>"
+    if not line:                                             # the row keeps its page link
+        return ""
     return " &gt; ".join([_esc(w) for w in line["steps"]] + [f"<b>{_esc(line['last'])}</b>"])
 
 
-def _cut_note(doc: dict) -> str:
-    cut = any(line and line.get("cut") for line in (doc.get("routes") or {}).values())
-    return ("<p class='sc-quiet'>The crawl's limits cut controls on pages of these routes: a shorter way may exist. "
-            "The last name, in bold, is not pressed.</p>" if cut else "")
+def _ways_note(doc: dict) -> str:
+    """Under the table, when ways were asked for: how many of them were walked, and what a shown one is."""
+    found = doc.get("routes") or {}
+    tried = [found[k] for k in dict.fromkeys(ways.key(a) for a in wanted_ways(doc)) if k in found]
+    if not tried:
+        return ""
+    walked = [line for line in tried if line]
+    said = (f"A way there was verified for {len(walked)} of {len(tried)} "
+            f"{'functions with no test' if doc['state'] == 'grouped' else 'things tried'}; a row without one has the "
+            "page link only. Experimental: unreliable on large sites or shared data.")
+    if walked:
+        said += " The last name, in bold, is not pressed."
+    if any(line.get("cut") for line in walked):
+        said += " The crawl's limits cut controls on pages of these routes: a shorter way may exist."
+    return f"<p class='sc-quiet'>{_esc(said)}</p>"
 
 
 def section(run: RunResult, doc: dict | None) -> str:
@@ -756,7 +788,7 @@ def section(run: RunResult, doc: dict | None) -> str:
                  + (["Test"] if by_hand else []) + [""])
         table = _table(heads, items) if items else "<p>Nothing was found.</p>"
         return (f"{STYLE}<section class='sc'><h2>What changes something: {len(items)}</h2><p class='sc-warn'>{why}</p>"
-                f"{_findings(doc)}{table}{_cut_note(doc)}{_based_on(run, actions)}{unmatched}{_signed_in_line(doc)}"
+                f"{_findings(doc)}{table}{_ways_note(doc)}{_based_on(run, actions)}{unmatched}{_signed_in_line(doc)}"
                 f"{limits}</section>")
 
     with_cases = bool(doc["cases"])
@@ -793,5 +825,5 @@ def section(run: RunResult, doc: dict | None) -> str:
     if doc.get("rejected"):
         tail += f"<p class='sc-warn'>Rows of the model that cited something not given, left out: {doc['rejected']}</p>"
     heads = ["Function", "Page"] + (["Way there"] if with_ways else []) + (["Test"] if with_cases else []) + [""]
-    return (f"{STYLE}<section class='sc'><h2>{title}</h2>{_findings(doc)}{_table(heads, items)}{_cut_note(doc)}"
+    return (f"{STYLE}<section class='sc'><h2>{title}</h2>{_findings(doc)}{_table(heads, items)}{_ways_note(doc)}"
             f"{_based_on(run, actions)}{unmatched}{tail}{who}{limits}</section>")

@@ -901,8 +901,9 @@ def build_parser() -> argparse.ArgumentParser:
                                          "default: the one stored in the run")
     p_scen.add_argument("--show-request", action="store_true", help="write what would be sent, and send nothing")
     p_scen.add_argument("--routes", action="store_true",
-                        help="open a browser and verify one short way to each function with no test (without a model: "
-                             "to everything listed); the last control is never pressed")
+                        help="experimental, unreliable on large sites or shared data: open a browser and verify one short way "
+                             "to each function with no test (without a model: to everything listed); the last control is "
+                             "never pressed")
     p_scen.set_defaults(func=cmd_scenarios)
 
     p_flags = sub.add_parser(

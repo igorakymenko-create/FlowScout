@@ -662,8 +662,9 @@ Without `--cases` there is no test column. The site is not opened, unless you as
 Under the table, always: what the crawl did not open (how many controls, cut by which limit, in which parts of the
 site) and, by name, the controls withheld by a safety word. So the table is never the whole site.
 
-`--routes` opens a browser and, for each function with no test found, replays one short way to it and adds it to the
-table. A way is shown only after it was walked again.
+`--routes` (off by default; **experimental, unreliable on large sites or shared data**) opens a browser and, for each
+function with no test found, replays one short way to it and adds it to the table. A way is shown only after it was
+walked again; a row without one has the page link only, and a line under the table says how many were verified.
 
 A case you know tests a function can be set by hand; the row then says "(by hand)":
 

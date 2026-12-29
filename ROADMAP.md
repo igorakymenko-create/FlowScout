@@ -13153,3 +13153,25 @@ verified" (why was not recorded), some routes go through other visitors' data ("
 Interview"), and the menu's search box is listed among the fields of a form ("fill in: Search, ..."). That is more than
 a small fix, so it was not patched. The console shows "Admin" in a route as "${credentials.username}" (the user name is
 also a menu item); the files and the page keep "Admin".
+
+## Before the push of functions-table (Igor's answer, 2026-12-28)
+
+**saucedemo: 5 of 11 with no test, where the last table had 2 of 8.** The three extra rows were not new functions:
+"Add product to cart" and "Remove product from cart" from the page of one product repeated the same from the list and the
+cart (my "one item's page is another kind" rule), and "Complete order checkout (step one)" held only the shipping form
+left by its "Cancel". Fixed: a list and one item of it join when both controls were seen to change the same thing (the
+same key in the browser or the same request), and the address still must not name another action; a form left by "Cancel"
+is no function (a button "Cancel" that cancels something stays one). saucedemo is 8 rows, 2 with no test again. amfit: 7
+rows, 4 with no test, as the last table. OrangeHRM: 39 rows against 45 in the last table: seven rows that are no
+functions are gone and "Assign claim" is split from "Submit claim"; no new repeat. Joins left: saucedemo 3 (add to cart,
+remove, logout), OrangeHRM 1 (logout), amfit none.
+
+**Routes.** `--routes` stays optional, off by default, marked experimental (unreliable on large sites or shared data). A
+row without a verified route has the page link only; one line under the table gives the count. The OrangeHRM page is shown
+without routes.
+
+**Later task, no work now: repair the routes.** Record why a replay failed; no steps through data other people can change;
+a search box outside a form is not one of its fields.
+
+**Return to a fork: closed.** The numbers are above (22 compared, 14 match, about 11% of a run): not worth the added
+complexity. `data_regions` stays in configs/orangehrm-demo.json.

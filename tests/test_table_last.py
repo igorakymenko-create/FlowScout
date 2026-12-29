@@ -41,14 +41,48 @@ def place(run, fp, path):
 ])
 def test_two_places_are_one_control_only_on_pages_of_one_kind(tmp_path, one, other, framed, joined):
     where = {"heading": "Claim", **({"landmark": "header"} if framed else {})}
-    steps = [step('Click "Create"', fp, fp, risk=Risk.MUTATING, storage_changed=["local:x"], place=where)
-             for fp in ("list", "item")]
+    steps = [step('Click "Create"', fp, fp, risk=Risk.MUTATING, storage_changed=[f"local:{fp}"], place=where)
+             for fp in ("list", "item")]                      # each press changes a thing of its own
     run = split_run([steps[0]], [steps[1]])
     place(run, "list", one)
     place(run, "item", other)
     actions = scenarios.actions_of(run, tmp_path)
     rows, joins, _ = scenarios.split_rows(run, [row("Make", "claim", "A1", "A2")], actions)
     assert len(rows) == (1 if joined else 2) and bool(joins) is joined, rows
+
+
+@pytest.mark.parametrize("one, other, keys, calls, joined", [
+    ("shop/list", "shop/item?id=*", ("cart", "cart"), None, True),                   # both seen to fill the cart
+    ("shop/list", "shop/item?id=*", ("cart", "wishlist"), None, False),
+    ("shop/list", "shop/item?id=*", (None, None), None, False),                      # nothing seen: in doubt
+    ("shop/list", "shop/item?id=*", (None, None), ("POST", "POST"), True),
+    ("shop/list", "shop/item?id=*", (None, None), ("GET", "GET"), False),            # reading changes nothing
+    ("claim/assignClaim", "claim/submitClaim", ("cart", "cart"), None, False),       # the addresses name two actions
+])
+def test_a_list_and_one_item_join_when_both_were_seen_to_change_the_same(tmp_path, one, other, keys, calls, joined):
+    steps = [step('Click "Add"', fp, fp, risk=Risk.MUTATING,
+                  storage_changed=[f"local:{key}"] if key else [], place={"heading": "Claim"},
+                  api_calls=[{"method": calls[n], "path": "/add"}] if calls else [])
+             for n, (fp, key) in enumerate(zip(("list", "item"), keys))]
+    run = split_run([steps[0]], [steps[1]])
+    place(run, "list", one)
+    place(run, "item", other)
+    actions = {f"A{n}": {"label": 'Click "Add"', "pages": [scenarios._page(run, run.states[fp])], "page": fp,
+                         "heading": "Claim", "pressed": True, "choice": False}
+               for n, fp in enumerate(("list", "item"), 1)}
+    rows, _, _ = scenarios.split_rows(run, [row("Make", "claim", "A1", "A2")], actions)
+    assert len(rows) == (1 if joined else 2), rows
+
+
+@pytest.mark.parametrize("label, listed", [
+    ('Fill form and submit "Cancel" (name)', False),        # the way out of a form
+    ('Fill form and submit "Continue" (name)', True),
+    ('Click "Cancel"', True),                               # a button that cancels something is a function
+])
+def test_a_form_left_by_cancel_is_no_function(tmp_path, label, listed):
+    run = split_run([step(label, "list", "list", risk=Risk.MUTATING, storage_changed=["local:x"],
+                          form_fields=["name"])])
+    assert bool(scenarios.actions_of(run, tmp_path)) is listed
 
 
 def test_the_page_says_what_it_does_not_cover(tmp_path):
@@ -221,7 +255,13 @@ def test_the_way_stands_in_the_row_with_no_test(tmp_path, monkeypatch):
     doc["routes"][ways.key(doc["actions"][row_tested])] = {"steps": ["Nowhere"], "last": "Lamp", "cut": False}
     page = scenarios.section(run, doc)
     assert "<th>Way there</th>" in page and "Sign in &gt; News &gt; <b>Publish</b>" in page
-    assert "route not verified" in page and "a shorter way may exist" in page
+    assert "route not verified" not in page and "a shorter way may exist" in page
+    assert "A way there was verified for 1 of 2 functions with no test" in page and "in bold" in page
+    doc["routes"] = {ways.key(wanted[0]): None}
+    none = scenarios.section(run, doc)
+    assert "verified for 0 of 1 " in none and "in bold" not in none and "shorter way" not in none
+    doc["routes"] = {}
+    assert "A way there was" not in scenarios.section(run, doc)
     assert "Nowhere" not in page
     plain = scenarios.analyze(run, tmp_path, [], None)
     assert len(scenarios.wanted_ways(plain)) == len(plain["actions"])
