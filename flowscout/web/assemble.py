@@ -81,8 +81,8 @@ def create_run(config: dict, saved: str = "", baseline: str = "record", tcms_pat
             raise ValueError("gap_threshold must be a number") from None
         if not config.get("start_url"):
             raise ValueError("start_url is required")
-        if baseline not in ("check", "record"):
-            raise ValueError('baseline must be "check" or "record"')
+        if baseline not in ("check", "record", "compare"):
+            raise ValueError('baseline must be "check", "record" or "compare"')
         config = credentials.from_page(config, stored_config(config_path(saved) if saved else None))
         redaction.resolve_env(config)                   # an unset variable is told now, not in the run's error
         config.setdefault("project", "run")
@@ -99,7 +99,7 @@ def create_run(config: dict, saved: str = "", baseline: str = "record", tcms_pat
         raise ValueError(str(exc)) from None
     try:
         return start_run(config, tcms_path=tcms_path, gap_threshold=threshold, tcms_encoding=tcms_encoding,
-                         check=baseline == "check")
+                         check=baseline == "check", keep=baseline == "compare")
     except AlreadyRunning:
         if tcms_path:
             Path(tcms_path).unlink(missing_ok=True)
@@ -201,7 +201,7 @@ def _slugify(project: str) -> str:
 
 
 def start_run(config: dict, tcms_path: Optional[str] = None, gap_threshold: float = DEFAULT_THRESHOLD,
-              tcms_encoding: Optional[str] = None, check: bool = False) -> str:
+              tcms_encoding: Optional[str] = None, check: bool = False, keep: bool = False) -> str:
     """`tcms_path` (Aug 2026): attach a TCMS export at crawl-creation time
     so a single API call produces a complete report -- flows AND gap
     analysis -- with nothing left for a human to do afterward. The step
@@ -212,7 +212,10 @@ def start_run(config: dict, tcms_path: Optional[str] = None, gap_threshold: floa
     call and poll for THAT.\"
 
     `check`: compare with the project's baseline and record nothing into it. A project that has no baseline yet takes
-    this run as its first one: there is nothing to lose, and without it no later run has anything to compare with."""
+    this run as its first one: there is nothing to lose, and without it no later run has anything to compare with.
+
+    `keep`: record nothing whatever the project has -- the page's "compare only". A first run made so is saved
+    later by save_as_baseline, if the operator says so."""
     project = config.get("project") or "run"
     run_id = f"{_slugify(project)}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
     handle = RunHandle(run_id=run_id, config=config)
@@ -229,14 +232,14 @@ def start_run(config: dict, tcms_path: Optional[str] = None, gap_threshold: floa
         raise
     with _lock:
         _runs[run_id] = handle
-    threading.Thread(target=_execute, args=(run_id, config, tcms_path, gap_threshold, tcms_encoding, check),
+    threading.Thread(target=_execute, args=(run_id, config, tcms_path, gap_threshold, tcms_encoding, check, keep),
                      daemon=True).start()
     return run_id
 
 
 def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
              gap_threshold: float = DEFAULT_THRESHOLD, tcms_encoding: Optional[str] = None,
-             check: bool = False) -> None:
+             check: bool = False, keep: bool = False) -> None:
     handle = _runs[run_id]
     out_dir = RUNS_DIR / run_id
     operation = _active.get(run_id) or _claim(run_id, config.get("project") or "run", config, "run")
@@ -288,8 +291,8 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
         # is neither compared with earlier runs nor remembered by the project.
         stopped = run.run_status != "complete"
         changes = None if stopped else detect_changes(run, gap)
-        readonly = check and project_state_module.state_path(
-            run.project, project_state_module.variant_of(run.config)).exists()
+        readonly = keep or (check and project_state_module.state_path(
+            run.project, project_state_module.variant_of(run.config)).exists())
         if changes is not None and readonly:
             changes.state_recorded = False
         if changes is not None:
@@ -418,7 +421,7 @@ def resume_flow_in_run(run_id: str, flow_id: int, limit_overrides: dict) -> dict
     if flow is None:
         raise ValueError(f"no flow #{flow_id} in run {run_id}")
 
-    with _continuing(run_id, run, "resume"):
+    with _continuing(run_id, run, "resume") as operation:
         run = _load_run(run_id, require="resume")             # as it is now that nothing else can write it
         flow = next(f for f in run.flows if f.id == flow_id)
         before = run.summary()
@@ -426,6 +429,9 @@ def resume_flow_in_run(run_id: str, flow_id: int, limit_overrides: dict) -> dict
         try:
             resume_flow(run, flow, limit_overrides, credentials)
         except progress.Stopped:                              # nothing is written: the run is as it was
+            return {"run": _load_run(run_id, require="resume"), "delta": _flow_delta(before, before),
+                    "stopped": True}
+        if operation.progress.seal():                         # stopped in its last seconds
             return {"run": _load_run(run_id, require="resume"), "delta": _flow_delta(before, before),
                     "stopped": True}
         delta = _flow_delta(before, run.summary())
@@ -493,7 +499,7 @@ def resume_all_blocked_in_run(run_id: str, depth_increment: int = 5,
         raise FileNotFoundError(f"no completed run at {run_id}")
     run = _load_run(run_id, require="resume")
 
-    with _continuing(run_id, _load_run(run_id, require="resume"), "resume all"):
+    with _continuing(run_id, _load_run(run_id, require="resume"), "resume all") as operation:
         run = _load_run(run_id, require="resume")
         before = run.summary()
         targets = [f for f in run.flows if f.resumable]
@@ -530,8 +536,13 @@ def resume_all_blocked_in_run(run_id: str, depth_increment: int = 5,
             # Written after EACH flow, not only once at the end -- so a
             # crash or timeout partway through a large batch doesn't lose
             # whatever earlier flows in it already succeeded.
-            flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
+            if not operation.progress.commit(lambda: flows_path.write_text(
+                    json.dumps(run.to_json(), indent=2), encoding="utf-8")):
+                run, stopped = _load_run(run_id, require="resume"), True     # stopped in its last seconds
+                results.pop()
+                break
 
+        stopped = operation.progress.seal() or stopped      # from here a stop is refused
         sem_cfg = run.config.get("semantic_dedup", {})
         if sem_cfg.get("enabled", True) and not stopped:
             try:
@@ -583,13 +594,16 @@ def explore_combination_in_run(run_id: str, state_fp: str, candidate_indices: li
         if owner is not None:
             persona_name = owner.persona
 
-    with _continuing(run_id, run, "combination"):
+    with _continuing(run_id, run, "combination") as operation:
         run = _load_run(run_id, require="resume")
         before = run.summary()
         credentials = _credentials_for_persona(run.config, persona_name)
         try:
             explore_combination(run, state_fp, candidate_indices, limit_overrides, credentials, persona_name)
         except progress.Stopped:                              # nothing is written
+            return {"run": _load_run(run_id, require="resume"), "delta": _flow_delta(before, before),
+                    "stopped": True}
+        if operation.progress.seal():                         # stopped in its last seconds
             return {"run": _load_run(run_id, require="resume"), "delta": _flow_delta(before, before),
                     "stopped": True}
         delta = _flow_delta(before, run.summary())
@@ -632,7 +646,7 @@ def explore_combinations_pairwise_in_run(run_id: str, state_fp: str, limit_overr
         if owner is not None:
             persona_name = owner.persona
 
-    with _continuing(run_id, run, "pairwise"):
+    with _continuing(run_id, run, "pairwise") as operation:
         run = _load_run(run_id, require="resume")
         before = run.summary()
         credentials = _credentials_for_persona(run.config, persona_name)
@@ -641,6 +655,10 @@ def explore_combinations_pairwise_in_run(run_id: str, state_fp: str, limit_overr
         except progress.Stopped:                              # nothing is written
             return {"run": _load_run(run_id, require="resume"), "delta": _flow_delta(before, before),
                     "stopped": True, "pairwise": {"groups": [], "group_sizes": [], "full_factorial_size": 0, "combinations_tried": 0, "results": []}}
+        if operation.progress.seal():                         # stopped in its last seconds
+            return {"run": _load_run(run_id, require="resume"), "delta": _flow_delta(before, before),
+                    "stopped": True, "pairwise": {"groups": [], "group_sizes": [], "full_factorial_size": 0,
+                                "combinations_tried": 0, "results": []}}
         delta = _flow_delta(before, run.summary())
         flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
 
@@ -655,6 +673,29 @@ def explore_combinations_pairwise_in_run(run_id: str, state_fp: str, limit_overr
     (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
                                                   scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
     return {"run": run, "delta": delta, "pairwise": pairwise_summary}
+
+
+def save_as_baseline(run_id: str) -> None:
+    """Record a finished run as the FIRST baseline of its project: the run was made with "compare only" and there
+    was nothing to compare with. A project that has a baseline by now is left alone."""
+    out_dir = get_run_dir(run_id)
+    if not (out_dir / "flows.json").exists():
+        raise FileNotFoundError(f"no completed run at {run_id}")
+    with _continuing(run_id, _load_run(run_id, require="baseline"), "baseline"):
+        run = _load_run(run_id, require="baseline")
+        if run.run_status != "complete":
+            raise ValueError("this run did not finish: it cannot be a baseline")
+        if project_state_module.state_path(run.project, project_state_module.variant_of(run.config)).exists():
+            raise ValueError("this project has a baseline already")
+        gap_path = out_dir / "gap_analysis.json"
+        gap = GapAnalysis.from_json(json.loads(gap_path.read_text(encoding="utf-8"))) if gap_path.exists() else None
+        changes = detect_changes(run, gap)
+        if changes.not_compared:
+            raise ValueError(changes.not_compared)
+        project_state_module.record_run(run, run_id=run_id)
+        (out_dir / "change_report.json").write_text(json.dumps(run.masked(changes.to_json()), indent=2), encoding="utf-8")
+        (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
+                                                  scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
 
 
 def confirm_tcms_link(project: str, identity: str, tcms_id: str, variant: str = "") -> None:

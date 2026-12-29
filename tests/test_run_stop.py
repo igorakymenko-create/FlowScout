@@ -49,6 +49,12 @@ def site():
 
         def do_GET(self):
             time.sleep(slow["s"])
+            to = {"/to-www": "www.localhost", "/to-other": "localhost"}.get(self.path)
+            if to:
+                self.send_response(302)
+                self.send_header("Location", f"http://{to}:{self.server.server_address[1]}/")
+                self.end_headers()
+                return
             part = self.path.strip("/").split("/")[0]
             body = HOME if not part else PICK if part == "pick" else SUB.replace(b"PATH", part.encode())
             try:
@@ -559,10 +565,9 @@ def test_each_reason_has_its_group():
     assert skip("obstructed by another element: x") == "covered"
     assert skip("no credentials for this persona") == "no_credentials"
     assert skip("something else") == "other"
-    assert runs_module.why("stopped: the browser closed", None) == "browser"
-    assert runs_module.why(None, "environment variable X is not set") == "sign_in_value"
-    assert runs_module.why(None, "Executable doesn't exist at x") == "no_browser"
-    assert runs_module.why(None, "boom") == "other" and runs_module.why(None, None) is None
+    assert runs_module.reason("stopped: the browser closed", None)["why"] == "browser"
+    assert runs_module.reason(None, "Executable doesn't exist at x")["why"] == "no_browser"
+    assert runs_module.reason(None, "boom")["why"] == "other" and runs_module.reason(None, None)["why"] is None
 
 
 # -- a real server: closed while it runs ----------------------------------------------------------------------------

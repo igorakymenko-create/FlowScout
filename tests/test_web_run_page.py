@@ -21,7 +21,7 @@ GROUPS = ("max_breadth_per_state", "max_depth", "max_states", "max_flows", "max_
 def test_every_name_the_server_can_send_has_its_words():
     missing = [f"stage_{s.replace(' ', '_')}" for s in STAGES] + [f"grp_{g}" for g in GROUPS] + [f"fix_{g}" for g in GROUPS]
     missing += [f"why_{w}" for w in ("stopped", "interrupted", "browser", "start_page", "sign_in_value", "no_browser",
-                                     "other")]
+                                     "other", "elsewhere", "setting")]
     missing += [f"kind_{k}" for k in ("resume", "resume_all", "combination", "pairwise")]
     missing += [f"out_{o}" for o in ("running", "done", "stopped", "interrupted", "browser", "failed")]
     missing += [f"{p}_{k}" for p in ("n", "h") for k in ("new", "changed", "missing", "failed", "not_reached")]
@@ -100,9 +100,11 @@ def test_a_run_from_the_page_to_its_result_and_its_changes(web, site):
     pg.locator("#report").click()
     pg.frame_locator("iframe.report").locator("h1").first.wait_for()
     pg.locator('[data-step="changes"]').click()
-    pg.wait_for_selector("#headline")
-    assert text(pg, "#headline") == TEXTS["first_saved"]
-    assert TEXTS["added_to_saved"] not in text(pg)
+    pg.wait_for_selector("#save-baseline")                  # "compare only", and there was nothing to compare with
+    assert TEXTS["first_not_saved"] in text(pg) and not _state_bytes(web["work"])
+    pg.locator("#save-baseline").click()
+    pg.wait_for_function(f"document.querySelector('#headline')?.textContent === {json.dumps(TEXTS['first_saved'])}")
+    assert TEXTS["added_to_saved"] not in text(pg) and _state_bytes(web["work"])
     # the second run compares only: the saved result stays as it was
     before = _state_bytes(web["work"])
     pg.locator('[data-step="run"]').click()
@@ -182,11 +184,45 @@ def test_change_data_says_the_data_stays_and_a_failed_run_says_why(web, site):
     pg.wait_for_selector("#new")
     open_run_tab(pg, "gone")
     pg.locator("#run").click()
-    pg.wait_for_selector("#see-found", timeout=60000)
-    assert TEXTS["why_start_page"] in text(pg, ".result")
-    pg.locator("#see-found").click()
-    pg.wait_for_selector(".error")
-    assert TEXTS["why_start_page"] in text(pg, ".error") and "did not load" in pg.locator("pre").text_content()
+    pg.wait_for_selector(".result button.to-field", timeout=60000)
+    assert TEXTS["why_start_page"] in text(pg, ".result") and pg.locator("#see-found").count() == 0
+    pg.locator('[data-step="found"]').click()               # a run that a setting stopped is not a result
+    pg.wait_for_selector("#setting-note")
+    assert pg.locator("#headline").count() == 0 and pg.locator("#run-pick").count() == 0
+    pg.locator("#setting-note button.to-field").click()
+    pg.wait_for_selector("#f-start_url")
+    assert pg.evaluate("document.activeElement.id") == "f-start_url"
+
+
+def test_an_address_that_opens_another_site_says_so_and_leads_to_the_field(web, site):
+    port = site["host"].split(":")[1]
+    web["put"]("t", {"project": "t", "start_url": f"http://127.0.0.1:{port}/to-other"})
+    pg = web["page"]()
+    open_run_tab(pg, "t")
+    pg.locator("#run").click()
+    pg.wait_for_selector(".result button.to-field", timeout=60000)
+    said = text(pg, ".result")
+    assert f"The address opens another site: localhost:{port}. If it is yours, add it under Other addresses it may visit." in said
+    assert "allowed_domains" not in text(pg) and "start_url" not in text(pg)
+    assert pg.title() == "Not run - FlowScout"
+    pg.locator(".result button.to-field").click()
+    pg.wait_for_selector("#f-allowed_domains")
+    assert pg.evaluate("document.activeElement.id") == "f-allowed_domains"
+
+
+def test_a_new_project_with_only_its_name_and_address_is_walked(web, site):
+    pg = web["page"]()
+    pg.locator("#new").click()
+    pg.locator("#f-project").fill("new-one")
+    pg.locator("#f-start_url").fill(f"http://{site['host']}/")
+    pg.locator("#continue").click()
+    pg.wait_for_selector("#run")
+    pg.locator("#run").click()
+    pg.wait_for_selector("#see-found", timeout=90000)
+    (run,) = _call(web["base"] + "/api/runs")[1]
+    assert run["summary"]["states_discovered"] > 1 and run["summary"]["flows_total"] > 1, run["summary"]
+    saved = json.loads((web["work"] / "configs" / "new-one.json").read_text(encoding="utf-8"))
+    assert not saved.get("allowed_domains")                        # the file says what the user said, no more
 
 
 def _fake_op(**more):

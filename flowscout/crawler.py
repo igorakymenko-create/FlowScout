@@ -835,6 +835,9 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             return None
         if not in_place:
             timing.add(run, "load_ms", "loads", load_began)
+            if run.start_unchecked:
+                run.start_unchecked = False
+                _check_where_the_start_page_is(page, config, run)
         if mock_clock and mock_clock.get("fast_forward"):
             try:
                 page.clock.fast_forward(_parse_clock_duration(mock_clock["fast_forward"]))
@@ -2187,30 +2190,6 @@ def _apply_payment_sandbox(config: dict) -> dict:
     return new_config
 
 
-def _warn_if_start_url_not_allowed(run: RunResult, config: dict) -> None:
-    """A start_url whose own domain isn't in allowed_domains (a typo, a
-    forgotten port on a config written before ports were matched
-    strictly) makes the ENTIRE app read as an external excursion, and
-    the crawl quietly collapses to a state or two with nothing saying
-    why -- reported by a user whose `["localhost"]` config stopped
-    matching an app on localhost:8080. Surfaced as a checkpoint at the
-    top of the report; the crawl itself proceeds unchanged. Silent when
-    the domain is also an approved excursion domain (deliberate)."""
-    domain = current_domain(config["start_url"])
-    allowed = config.get("allowed_domains", [])
-    if not domain or domain_allowed(domain, allowed):
-        return
-    if any(fnmatch(domain, pattern) for pattern in config.get("excursion_domains", [])):
-        return
-    run.checkpoints.append(Checkpoint(
-        kind="error", flow_id=None, state_fp=None,
-        message=f"start_url's domain '{domain}' is not in allowed_domains -- the whole app will read as external",
-        detail=f"allowed_domains is {allowed!r}. Add '{domain}' (or just the host, which matches any port) "
-               f"to allowed_domains; until then every page counts as an off-app excursion and the crawl "
-               f"will stop after a state or two.",
-    ))
-
-
 def run_footprint_pass(run: RunResult, config: dict) -> None:
     """Post-crawl: ask the configured trace backend what each traced step
     touched (otel.read_footprints). Never fails a crawl: a bad config, an
@@ -2230,6 +2209,47 @@ def run_footprint_pass(run: RunResult, config: dict) -> None:
 
 class StartPageNotLoaded(Exception):
     """Nothing was crawled because the start page did not load. No run comes of it."""
+
+
+class StartElsewhere(StartPageNotLoaded):
+    """The start page sent the browser to a site nobody named. Nothing is crawled: every page would read as external."""
+
+
+def _entry(url: str) -> str:
+    """The `allowed_domains` entry for this address: its host, with the port only when it is not the usual one."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    usual = {"http": 80, "https": 443}.get(parts.scheme)
+    return f"{host}:{parts.port}" if host and parts.port not in (None, usual) else host
+
+
+def _completed(config: dict) -> dict:
+    """The config as the run uses and records it: the start page's own host is always allowed, and a config that says
+    nothing about limits or other addresses has none. Called once, before anything reads them. `config`: a copy of the
+    caller's (redaction.resolve_env), so neither the caller's nor the saved file is changed."""
+    config.setdefault("limits", {})
+    allowed = config["allowed_domains"] = list(config.get("allowed_domains") or [])
+    start = config.get("start_url") or ""
+    if urlsplit(start).hostname and not domain_allowed(current_domain(start), allowed):
+        allowed.append(_entry(start))
+    return config
+
+
+def _check_where_the_start_page_is(page, config: dict, run: RunResult) -> None:
+    """After the first load of the start page. A redirect between a host and its "www." form allows both; to any other
+    host that was not named, the run ends here."""
+    landed = urlsplit(page.url)
+    if landed.scheme not in ("http", "https") or domain_allowed(landed.netloc, config["allowed_domains"]):
+        return
+    if any(fnmatch(landed.netloc, pattern) for pattern in config.get("excursion_domains") or []):
+        return
+    if _entry(page.url).removeprefix("www.") == _entry(config["start_url"]).removeprefix("www."):
+        config["allowed_domains"].append(_entry(page.url))          # the same list the run records
+        return
+    raise StartElsewhere(f"The address opens another site: {run.masked(landed.netloc.rpartition('@')[2])}. If it is "
+                         "yours, add it under Other addresses it may visit")
 
 
 def _note_mutating(run: RunResult) -> None:
@@ -2267,6 +2287,7 @@ def crawl(config: dict) -> RunResult:
     locale_watch = locales_module.Locales.from_config(config)        # a bad "locales" stops the run before any browser
     embeddings.warn_without_key(config)             # on without a key: said now, not after the crawl
     config, env_refs = redaction.resolve_env(config)
+    config = _completed(config)
     personas_module.check(config)                          # before the sandbox's card fields are added to anyone
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
@@ -2327,7 +2348,7 @@ def crawl(config: dict) -> RunResult:
     run.masker = redaction.from_config(config, env_refs)
     run.locale_watch = locale_watch
     run.embeddings = embeddings.record(config)
-    _warn_if_start_url_not_allowed(run, config)
+    run.start_unchecked = True
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     # Direct-URL seeding (see _resolve_seed_urls's own docstring) --
@@ -2526,6 +2547,9 @@ def crawl(config: dict) -> RunResult:
             run.run_status = progress.STOPPED
         except BrowserClosed as exc:
             run.run_status = str(exc)
+        except StartPageNotLoaded:
+            _close_quietly(browser)             # nothing is crawled: the error goes up
+            raise
         except Exception:
             if browser.is_connected():
                 raise
@@ -3365,6 +3389,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     cluster_options(config)
     embeddings.warn_without_key(config)
     config, env_refs = redaction.resolve_env(config)
+    config = _completed(config)
     personas_module.check(config)                          # before the sandbox's card fields are added to anyone
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
@@ -3377,6 +3402,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
     _note_mutating(run)
+    run.start_unchecked = True
     run.masker = redaction.from_config(config, env_refs)
     run.embeddings = embeddings.record(config)
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -3569,6 +3595,8 @@ def run_handoff_scenario(config: dict) -> RunResult:
         except progress.Stopped:
             run.run_status = progress.STOPPED
             run.handoff_stop = progress.STOPPED
+        except StartElsewhere:
+            raise                                   # not a step that failed: nothing to report on
         except BrowserClosed as exc:
             run.run_status = str(exc)
         except Exception as exc:

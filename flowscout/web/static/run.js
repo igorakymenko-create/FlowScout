@@ -6,7 +6,7 @@ const STUCK_AFTER_S = 60;           // no new step for this long is said out lou
 const MOVING_FOR_S = 15;            // the indicator moves only while steps arrive
 const WALK_STAGES = ['starting', 'walking', 'second look', 'checking other languages'];
 
-let ACTIVE = [], RUNS = [], selected = null, foundData = null, reportOpen = false, mode = 'check', runNote = null;
+let ACTIVE = [], RUNS = [], selected = null, foundData = null, reportOpen = false, mode = 'compare', runNote = null;
 let ended = null;                   // {run_id, project, word}: a run seen going on here that has ended
 let stuckSaid = false, ticking = false, timer = null;
 
@@ -29,8 +29,22 @@ const add = (node, ...parts) => node.append(...parts.filter(Boolean));
 // how a run ended, in one or two words
 function outcome(run) {
   if (run.status === 'running') return t('out_running');
+  if (run.field) return t('out_setting');
   if (run.why) return t('out_' + (['stopped', 'interrupted', 'browser'].includes(run.why) ? run.why : 'failed'));
   return t('out_done');
+}
+
+// why a run did not finish, in the page's words, and the way to the setting that has to be corrected
+const whyText = run => t('why_' + (run.why || 'other'), { host: run.host, label: field(run.field)?.label });
+const fieldLink = run => run.field ? button(t('go_field', { label: field(run.field).label }), () => goField(run.field),
+  { class: 'to-field' }) : null;
+function goField(id) {
+  go('project');
+  group = groupOf(id);
+  draw();
+  const at = $('f-' + id) || document.querySelector(`[data-field="${id}"]`);
+  at?.scrollIntoView({ block: 'center' });
+  at?.focus();
 }
 
 // ---- the running block ------------------------------------------------------------------------------------------
@@ -102,7 +116,7 @@ function paintHeader() {
     document.title = t('title_running', { paths: op.paths });
   } else if (ended) {
     chip.textContent = t('chip_ended', { project: ended.project, word: ended.word });
-    chip.onclick = () => { selected = ended.run_id; showProject(ended.project, 'found'); };
+    chip.onclick = () => { selected = ended.run_id; showProject(ended.project, ended.setting ? 'run' : 'found'); };
     document.title = t('title_ended', { word: ended.word });
   } else {
     document.title = t('title');
@@ -143,7 +157,7 @@ async function tick() {
     for (const op of gone) {
       const run = RUNS.find(r => r.run_id === op.run_id);
       if (!run) continue;
-      ended = { run_id: op.run_id, project: op.project, word: outcome(run) };
+      ended = { run_id: op.run_id, project: op.project, word: outcome(run), setting: !!run.field };
       announce(t('said_ended', { project: op.project, word: ended.word }));
       foundData = null;
       if (op.project === currentProject()) selected = op.run_id;
@@ -171,7 +185,8 @@ async function startRun() {
   if (answer.status === 409) {
     runNote = { text: t('already_running'), run_id: answer.body.run_id };
   } else if (!answer.ok) {
-    runNote = { text: t('start_failed', { why: typeof answer.body.detail === 'string' ? answer.body.detail : answer.status }) };
+    runNote = answer.body.field ? { text: whyText(answer.body), field: answer.body.field }
+      : { text: t('start_failed', { why: typeof answer.body.detail === 'string' ? answer.body.detail : answer.status }) };
   } else {
     ended = null; foundData = null; selected = null;
   }
@@ -179,11 +194,31 @@ async function startRun() {
   draw();
 }
 
+// a first run that was only compared has nothing to be compared with: it can still become the baseline
+function baselineOffer(run, changes) {
+  if (!changes?.baseline || changes.recorded) return null;
+  return el('div', { class: 'offer' }, el('p', {}, t('first_not_saved')),
+    button(t('save_baseline'), () => saveBaseline(run.run_id), { id: 'save-baseline' }));
+}
+
+async function saveBaseline(runId) {
+  const answer = await api(`/api/runs/${encodeURIComponent(runId)}/save-baseline`, { method: 'POST' });
+  runNote = answer.ok ? null : { text: t('baseline_failed', { why: answer.body.detail || answer.status }) };
+  if (!answer.ok) alert(runNote.text);
+  foundData = null;
+  draw();
+}
+
 function resultBlock(run) {
+  if (run.field) {                                 // a wrong setting: there is no result to look at
+    return el('div', { class: 'warn result' }, el('p', {}, el('b', {}, outcome(run) + '. '), whyText(run)), fieldLink(run));
+  }
+  const compared = run.why ? null : readFound(run).data?.changes;
   return el('div', { class: run.why ? 'warn result' : 'note result' }, el('b', {}, outcome(run) + '. '),
-    el('span', {}, run.why ? t('why_' + run.why) : t('said_result', { pages: run.summary?.states_discovered ?? 0,
+    el('span', {}, run.why ? whyText(run) : t('said_result', { pages: run.summary?.states_discovered ?? 0,
       paths: run.summary?.flows_total ?? 0 })), ' ',
-    button(t('see_found'), () => { selected = run.run_id; go('found'); }, { class: 'main', id: 'see-found' }));
+    button(t('see_found'), () => { selected = run.run_id; go('found'); }, { class: 'main', id: 'see-found' }),
+    baselineOffer(run, compared));
 }
 
 function runsTable(runs, withProject) {
@@ -193,6 +228,7 @@ function runsTable(runs, withProject) {
       el('td', {}, when(r)), el('td', {}, outcome(r)),
       el('td', {}, r.summary ? t('size', { pages: r.summary.states_discovered, paths: r.summary.flows_total }) : ''),
       el('td', {}, r.status === 'running' ? null
+        : r.field && !withProject ? fieldLink(r)
         : withProject ? (r.has_report ? el('a', { href: `/api/runs/${r.run_id}/report`, target: '_blank' }, t('open_report')) : null)
           : button(t('see_found'), () => { selected = r.run_id; reportOpen = false; go('found'); }, { class: 'see' }),
         ' ', r.status === 'running' ? null : button(t('delete_run'), () => deleteRun(r.run_id), { class: 'del' }))))));
@@ -218,6 +254,7 @@ function runStep() {
   const op = liveOf(project), runs = runsOf(project);
   if (runNote) {
     add(card, el('div', { class: 'error', role: 'alert' }, el('p', {}, runNote.text),
+      fieldLink(runNote),
       runNote.run_id ? button(t('show_running'), () => { runNote = null; draw(); $('live-block')?.scrollIntoView(); },
         { id: 'show-running' }) : null));
   }
@@ -231,7 +268,7 @@ function runStep() {
       radio.onchange = () => { mode = value; };
       return el('p', {}, el('label', {}, radio, ' ', t(label)));
     };
-    add(card, el('fieldset', { class: 'modes' }, el('legend', {}, t('mode_legend')), choice('check', 'mode_check'),
+    add(card, el('fieldset', { class: 'modes' }, el('legend', {}, t('mode_legend')), choice('compare', 'mode_check'),
       choice('record', 'mode_record'), el('p', { class: 'hint' }, t('mode_hint'))),
       el('div', { class: 'actions' }, button(t(loaded && !dirty() ? 'run' : 'save_and_run'), startRun,
         { class: 'main', id: 'run' })));
@@ -248,8 +285,15 @@ function otherRuns() {
 }
 
 // ---- What was found, Changes ------------------------------------------------------------------------------------
+// runs with something to show: one that a wrong setting stopped is not a result
+const resultsOf = project => runsOf(project).filter(r => r.status !== 'running' && !r.field);
+function settingNote() {
+  const newest = runsOf(currentProject()).find(r => r.status !== 'running');
+  return newest?.field ? el('div', { class: 'warn', id: 'setting-note' }, el('p', {}, whyText(newest)), fieldLink(newest)) : null;
+}
+
 function chosenRun() {
-  const runs = runsOf(currentProject()).filter(r => r.status !== 'running');
+  const runs = resultsOf(currentProject());
   return runs.find(r => r.run_id === selected) || runs[0] || null;
 }
 
@@ -259,13 +303,13 @@ function readFound(run) {
   api(`/api/runs/${encodeURIComponent(run.run_id)}/found`).then(answer => {
     if (foundData?.run_id !== run.run_id) return;
     foundData = { run_id: run.run_id, data: answer.ok ? answer.body : null };
-    if (['found', 'changes'].includes(step)) draw();
+    if (mayRedraw()) draw();
   });
   return foundData;
 }
 
 function runPicker(run) {
-  const runs = runsOf(currentProject()).filter(r => r.status !== 'running');
+  const runs = resultsOf(currentProject());
   const pick = el('select', { id: 'run-pick' }, ...runs.map(r => el('option', { value: r.run_id }, when(r) + ' — ' + outcome(r))));
   pick.value = run.run_id;
   pick.onchange = () => { selected = pick.value; reportOpen = false; draw(); };
@@ -274,7 +318,7 @@ function runPicker(run) {
 
 function noRunCard() {
   const running = liveOf(currentProject());
-  return el('div', { class: 'card' }, el('h2', {}, t(running ? 'out_running' : 'not_run')),
+  return el('div', { class: 'card' }, settingNote() || '', el('h2', {}, t(running ? 'out_running' : 'not_run')),
     el('p', {}, running ? t('after_this_run') : t('after_run', { what: t('will_' + step) })),
     button(t(loaded ? 'go_run' : 'go_project'), () => go(loaded ? 'run' : 'project'), { class: 'main' }));
 }
@@ -282,12 +326,12 @@ function noRunCard() {
 function foundStep() {
   const run = chosenRun();
   if (!run) return noRunCard();
-  const card = el('div', { class: 'card' }, el('h2', {}, t('step_found').replace(/^.*·\s*/, '')), runPicker(run));
+  const card = el('div', { class: 'card' }, el('h2', {}, t('step_found').replace(/^.*·\s*/, '')), settingNote() || '', runPicker(run));
   const state = readFound(run);
   if (state.loading) { add(card, el('p', { class: 'soft' }, t('reading'))); return card; }
   const data = state.data;
   if (!data) {                                          // it raised, or its server went away: there is no result
-    add(card, el('div', { class: 'error' }, el('b', {}, outcome(run) + '. '), t('why_' + (run.why || 'other'))),
+    add(card, el('div', { class: 'error' }, el('b', {}, outcome(run) + '. '), whyText(run)),
       run.error ? el('details', {}, el('summary', {}, t('message')), el('pre', {}, run.error)) : null);
     return card;
   }
@@ -324,14 +368,18 @@ const KINDS = ['new', 'changed', 'missing', 'failed', 'not_reached'];
 function changesStep() {
   const run = chosenRun();
   if (!run) return noRunCard();
-  const card = el('div', { class: 'card' }, el('h2', {}, t('step_changes').replace(/^.*·\s*/, '')), runPicker(run));
+  const card = el('div', { class: 'card' }, el('h2', {}, t('step_changes').replace(/^.*·\s*/, '')), settingNote() || '', runPicker(run));
   const state = readFound(run);
   if (state.loading) { add(card, el('p', { class: 'soft' }, t('reading'))); return card; }
   const c = state.data?.changes;
   const say = key => { add(card, el('p', { class: 'headline', id: 'headline' }, t(key))); return card; };
   if (!c) return say('not_compared_unfinished');
   if (c.not_compared) { add(card, el('p', { class: 'warn' }, c.not_compared)); return card; }
-  if (c.baseline) return say(c.recorded ? 'first_saved' : 'first_not_saved');
+  if (c.baseline) {
+    if (c.recorded) return say('first_saved');
+    add(card, baselineOffer(run, c));
+    return card;
+  }
   const count = kind => c.events.filter(e => e.kind === kind).length;
   add(card, el('p', { class: 'headline', id: 'headline' },
     KINDS.some(count) ? KINDS.filter(count).map(k => t('n_' + k, { n: count(k) })).join(', ') + '.' : t('nothing_changed')),

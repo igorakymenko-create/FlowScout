@@ -453,6 +453,7 @@ class RunResult:
     # "complete", or why the run stopped early ("stopped: the browser closed
     # ..."). A run that did not finish must not read like one that did.
     run_status: str = "complete"
+    start_unchecked: bool = False       # set by a new crawl until the start page has been loaded once; not saved
     # What heat.analyze() made of a production-traffic file (Stage 4): per
     # flow/step request counts, ranks and a confidence. None = never read.
     # Context only: nothing in identity, dedup, fingerprints or change

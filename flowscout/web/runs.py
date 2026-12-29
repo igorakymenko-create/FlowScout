@@ -3,6 +3,7 @@ assemble.py, which stays in the crawl hash). The run list survives a server rest
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 from calendar import timegm
@@ -62,23 +63,39 @@ def delete_run(run_id: str) -> None:
 INTERRUPTED = "interrupted"
 
 
-def why(run_status: str | None, error: str | None) -> str | None:
-    """Why a run did not finish, as a key of the page's plain words; None for a run that did."""
+# what a run that raised says about a setting -> (the page's words, the field to go to)
+_SETTINGS = (("The address opens another site", "elsewhere", "allowed_domains"),
+             ("the start page did not load", "start_page", "start_url"),
+             ("network_guard", "setting", "guard_allow"),
+             ("locales.", "setting", "locales"),
+             ("link_cluster", "setting", "collapse_link_clusters"),
+             ("limits.api_wait_ms", "setting", "api_wait"),
+             ("stable_quiet_ms", "setting", "stable_quiet"),
+             ("limits.second_pass", "setting", "second_pass"),
+             ("a guest has no credentials", "setting", "users"),
+             ('"guest" must be', "setting", "users"))
+
+
+def reason(run_status: str | None, error: str | None) -> dict:
+    """Why a run did not finish: {"why": a key of the page's plain words or None, "field": the setting to correct or
+    None, "host": the other site the address opened}."""
+    said = {"why": None, "field": None, "host": None}
     if run_status == progress.STOPPED:
-        return "stopped"
+        return {**said, "why": "stopped"}
     if run_status == INTERRUPTED:
-        return "interrupted"
+        return {**said, "why": "interrupted"}
     if run_status:
-        return "browser"
+        return {**said, "why": "browser"}
     if not error:
-        return None
-    if "the start page did not load" in error:
-        return "start_page"
-    if "environment variable" in error:
-        return "sign_in_value"
-    if "Executable doesn't exist" in error:
-        return "no_browser"
-    return "other"
+        return said
+    message = error.split("\n\n")[0]              # not the traceback under it: its file names match anything
+    if "which is not set" in message:
+        return {**said, "why": "sign_in_value", "field": "sandbox" if "payment_sandbox" in message else "users"}
+    for words, why, field in _SETTINGS:
+        if words in message:
+            host = re.search(r"opens another site: (.+?)\. If it is", message)
+            return {**said, "why": why, "field": field, "host": host.group(1) if host else None}
+    return {**said, "why": "no_browser" if "Executable doesn't exist" in error else "other"}
 
 
 def _unfinished(run_id: str, d: Path) -> Optional[dict]:
@@ -93,7 +110,7 @@ def _unfinished(run_id: str, d: Path) -> Optional[dict]:
             data = {}
         error = data.get("error") or ("the server was closed or crashed while this run was going" if run_status else "")
         return {"run_id": run_id, "project": data.get("project", run_id), "status": "error", "run_status": run_status,
-                "why": why(run_status, error), "summary": None, "error": error, "started_at": data.get("started_at"),
+                **reason(run_status, error), "summary": None, "error": error, "started_at": data.get("started_at"),
                 "finished_at": data.get("finished_at"), "has_report": False, "has_gap_analysis": False,
                 "has_change_report": False}
     return None
@@ -118,7 +135,7 @@ def _read_disk_run(run_id: str, d: Path) -> Optional[dict]:
         # the page shows that as "stopped", because a third of the data must not look done.
         "status": "done",
         "run_status": data.get("run_status") if data.get("run_status", "complete") != "complete" else None,
-        "why": why(data.get("run_status") if data.get("run_status", "complete") != "complete" else None, None),
+        **reason(data.get("run_status") if data.get("run_status", "complete") != "complete" else None, None),
         "summary": data.get("summary"),
         "error": None,
         "started_at": data.get("started_at"),
@@ -162,7 +179,7 @@ def list_runs() -> list[dict]:
                     "run_status": None,
                     "summary": None,
                     "error": h.error,
-                    "why": why(None, h.error),
+                    **reason(None, h.error),
                     "started_at": h.started_at,
                     "finished_at": h.finished_at,
                     "has_report": False,
@@ -183,7 +200,7 @@ def get_run_status(run_id: str) -> Optional[dict]:
         if h and h.status != "done":
             return {
                 "run_id": run_id, "status": h.status, "error": h.error, "summary": h.summary,
-                "why": why(None, h.error), "project": h.config.get("project", run_id),
+                **reason(None, h.error), "project": h.config.get("project", run_id),
                 "started_at": h.started_at, "finished_at": h.finished_at, "gap_error": h.gap_error,
             }
     info = _read_disk_run(run_id, assemble.RUNS_DIR / run_id)
@@ -306,7 +323,7 @@ def found(run_id: str) -> Optional[dict]:
     status = data.get("run_status", "complete")
     start, end = _seconds(data.get("started_at")), _seconds(data.get("finished_at"))
     return {"run_id": run_id, "project": data.get("project"), "summary": data.get("summary"),
-            "why": why(None if status == "complete" else status, None),
+            **reason(None if status == "complete" else status, None),
             "run_status": None if status == "complete" else status,
             "changed_data": bool((data.get("mutating") or {}).get("allowed", data.get("config", {}).get("allow_mutating"))),
             "duration_s": end - start if start is not None and end is not None else None,

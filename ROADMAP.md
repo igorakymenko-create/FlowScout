@@ -13376,8 +13376,7 @@ runs of the project, "What was found" with what was not opened and why, the full
   listed as interrupted. A failed run leaves `failed.json`, so that it is still listed, with its reason, after a restart.
 - Baseline: tests compare `projects/` byte for byte after a stopped, a failed and an interrupted run.
 
-Limits of this part: a continuation (resume, combination) stopped during its last seconds, after its walk, is written;
-runs started by a script through the API are now refused while another of the same project is going.
+Limits of this part: runs started by a script through the API are now refused while another of the same project is going.
 
 Found while building it, all fixed before the commit:
 
@@ -13394,3 +13393,35 @@ Found while building it, all fixed before the commit:
 (crawler, locales, assemble, progress). Watching a run reads nothing from the browser, so all four projects: 0 new,
 0 changed, 0 missing; flows and pages as before (the-internet 76/92, saucedemo 21/115, demo shop 12/52, private site
 33/101, pages/flows).
+
+## Part b, before the push: a new user's first run (2026-12-29)
+
+The first run of a project made on the new page walked one page: `allowed_domains` was empty, nothing added the site's
+own address (the hint said it was allowed), and every link read as external. From the command line a config with only
+a name and an address did not start at all (`KeyError: 'limits'`).
+
+- **One place** (`crawler._completed`, at the start of `crawl` and of a scripted scenario, before anything reads the
+  list): the start page's host is added when no entry covers it, and a missing `limits` is empty. The caller's config
+  and the saved file are not changed; the run records the list that was used.
+- **A redirect** of the start page between a host and its "www." form allows both. To another host that was not named:
+  the run ends, "The address opens another site: <host>. If it is yours, add it under Other addresses it may visit".
+- **Why no test saw it:** every config and every test fixture had filled these in by hand. What else our configs fill
+  and a new user leaves empty, each now run with nothing but a name and an address: `limits` (crashed the command
+  line), `allowed_domains` (the bug), `credentials` (none: fine), `allow_mutating` (off: buttons that change data are
+  listed under "Not opened"), `second_pass` and higher limits (off and default: less is walked, and said),
+  embeddings (off without a key: fine), guard, regions, tracing, scenario (all optional).
+- **A wrong setting** is told in the page's words with a button to the field; such a run is not shown under "What was
+  found".
+- **"Compare only" on a first run** recorded it as the baseline, the opposite of what was chosen. The page now sends
+  `baseline=compare`, records nothing, says there is nothing to compare with yet and offers to save that run. `check`
+  (scripts, the previous page) is unchanged: a project without a baseline takes its first run.
+- **Stop in the last seconds of a continuation** (resume, resume all, combinations) now writes nothing of what was in
+  hand; once the result is being written, Stop is refused.
+- Still not covered by the one-run rule: runs from the command line.
+
+My own mistake from part b, found here: the page recognised an unset variable by the words "environment variable",
+which the message does not have ("which is not set"); the test passed on a string written for it. The reasons are now
+tested with the messages the real functions raise.
+
+Verification round: the four projects' configs already name their host and have `limits`, so their lists and limits are
+unchanged (checked by script); the expectation above stands, 0 new / 0 changed / 0 missing.

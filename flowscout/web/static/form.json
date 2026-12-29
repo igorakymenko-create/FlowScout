@@ -464,7 +464,7 @@
   "mode_legend": "What to do with the result",
   "mode_check": "Compare only: show what changed, leave the baseline as it is",
   "mode_record": "Compare, then add to the baseline",
-  "mode_hint": "The first run of a project always becomes its baseline: without one there is nothing to compare with later.",
+  "mode_hint": "The first time there is nothing to compare with: “Compare only” saves nothing, and you can save that run as the baseline afterwards.",
   "already_running": "A run of this project is already going. Only one at a time.",
   "show_running": "Show the running one",
   "start_failed": "The run did not start: {why}",
@@ -570,7 +570,7 @@
   "report_title": "The full report",
   "not_compared_unfinished": "Not compared: this run did not finish, and nothing was recorded.",
   "first_saved": "This run is the first baseline of the project: there was nothing to compare with.",
-  "first_not_saved": "There is no baseline yet to compare with.",
+  "first_not_saved": "There is nothing to compare with yet.",
   "nothing_changed": "Nothing changed.",
   "added_to_saved": "The baseline now includes this run.",
   "compared_only": "Compared only: the baseline was not changed.",
@@ -584,6 +584,13 @@
   "h_changed": "Changed",
   "h_missing": "Missing",
   "h_failed": "Failed at a step",
-  "h_not_reached": "Not reached"
+  "h_not_reached": "Not reached",
+  "why_elsewhere": "The address opens another site: {host}. If it is yours, add it under Other addresses it may visit.",
+  "why_setting": "A setting is wrong, so nothing was run: check “{label}”.",
+  "go_field": "Go to “{label}”",
+  "out_setting": "Not run",
+  "save_baseline": "Save this run as the baseline",
+  "baseline_failed": "Not saved: {why}",
+  "kind_baseline": "Saving as the baseline"
  }
 }

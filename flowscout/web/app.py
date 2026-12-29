@@ -209,8 +209,8 @@ async def create_run(request: Request, saved: str = "", baseline: str = "record"
                                      gap_threshold=gap_threshold, tcms_encoding=tcms_encoding)
     except assemble.AlreadyRunning:
         raise                                # 409, below
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from None
+    except ValueError as exc:                # and which setting it is, for the page's own words
+        return JSONResponse({"detail": str(exc), **runs_module.reason(None, str(exc))}, status_code=400)
     return {"run_id": run_id}
 
 
@@ -232,6 +232,19 @@ def stop_run(run_id: str):
     if not accepted:
         raise HTTPException(409, "the run is already writing its result")
     return {"stopping": run_id}
+
+
+@app.post("/api/runs/{run_id}/save-baseline")
+def save_baseline(run_id: str):
+    try:
+        assemble.save_as_baseline(run_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "run not found") from None
+    except assemble.AlreadyRunning:
+        raise
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"saved": run_id}
 
 
 @app.get("/api/runs/{run_id}/found")

@@ -56,6 +56,14 @@ class Progress:
     def stopping(self) -> bool:
         return self._stop.is_set()
 
+    def commit(self, write) -> bool:
+        """`write()` unless a stop was asked for; a stop that arrives meanwhile waits, and finds it written."""
+        with self._lock:
+            if self._stop.is_set():
+                return False
+            write()
+            return True
+
     def seal(self) -> bool:
         """From here a stop is refused. Returns whether one was asked for before this moment."""
         with self._lock:

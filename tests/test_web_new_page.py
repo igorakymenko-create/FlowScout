@@ -426,7 +426,7 @@ def test_each_step_says_what_will_appear_and_where_to_go(web):
         pg.locator(f'[data-step="{step}"]').click()
         assert FORM["texts"]["will_" + step] in pg.locator("main").inner_text()
     pg.get_by_role("button", name="Go to Run").click()
-    assert pg.locator("#run").inner_text() == "Run" and pg.locator("#mode-check").is_checked()
+    assert pg.locator("#run").inner_text() == "Run" and pg.locator("#mode-compare").is_checked()
 
 
 def test_the_previous_page_is_one_click_away(web):
