@@ -590,7 +590,7 @@ _DISCOVER_JS = r"""
     // Div-as-button detection (Aug 2026 rewrite): a page can have real,
     // functional controls built as a <div onClick> instead of a
     // <button>/<a> (React/Tailwind apps do this constantly -- Site B's
-    // entire workout wizard, all 15 selectable cards across 4 steps, is
+    // entire setup wizard, all 15 selectable cards across 4 steps, is
     // built this way with zero ARIA signal). The old version of this pass
     // only *counted* such elements via a cursor:pointer/role/tabindex
     // guess and never clicked them, because a guess isn't safe to click.
@@ -3050,7 +3050,7 @@ def stable_quiet_ms_from(config: dict) -> int:
 
 SIGNATURE_PARTS = ("url", "title", "interactive")
 
-# The page's signature: no text, and no count of all elements (amfit moves that one by 1 for 1.4 s after every
+# The page's signature: no text, and no count of all elements (the private site moves that one by 1 for 1.4 s after every
 # load, see ROADMAP): a clock, a rotating quote or a small animation does not keep it changing.
 _PAGE_SIGNATURE_JS = """() => {
     return [location.href, document.title,

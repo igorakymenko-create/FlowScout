@@ -1,5 +1,6 @@
 """The embeddings service is external, so it is off unless the run's config says so."""
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -178,9 +179,11 @@ def test_the_web_ui_starts_without_a_key_unless_test_cases_must_be_matched(no_br
 
 
 def test_of_the_shipped_configs_only_these_turn_it_on():
-    on = {p.stem for p in (Path(__file__).parent.parent / "configs").glob("*.json")
-          if embeddings.enabled(json.loads(p.read_text(encoding="utf-8")))}
-    assert on - {"amfit"} == {"saucedemo_wide"}   # amfit.json is local (git-ignored), on by its owner
+    root = Path(__file__).parent.parent
+    tracked = subprocess.run(["git", "-C", str(root), "ls-files", "configs"], capture_output=True, text=True, check=True).stdout
+    shipped = [root / name for name in tracked.split() if name.endswith(".json")]      # a local config is its owner's
+    on = {p.stem for p in shipped if embeddings.enabled(json.loads(p.read_text(encoding="utf-8")))}
+    assert shipped and on == {"saucedemo_wide"}
 
 
 def test_a_tcms_upload_in_the_web_ui_is_part_of_the_record_of_the_run(sent, tmp_path, monkeypatch):

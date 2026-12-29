@@ -1,7 +1,7 @@
 """The network guard: with `allow_mutating: false`, no request that can change data leaves the browser.
 
 Why this is not a word list. `risk.py` classifies a control by its label, and a label is in any language: a
-Ukrainian "Надіслати повідомлення" ("Send message") was `safe`, and five `POST /ua/contact` reached a live site
+Ukrainian "Переслати лист" ("Send message") was `safe`, and five `POST /uk/contact` reached a live site
 in one run with `allow_mutating: false`. The guarantee therefore sits at the network: every request whose method
 is not GET, HEAD or OPTIONS is aborted, whatever sent it (a form submitted by navigation, fetch, a beacon), to
 any host, unless an entry of `network_guard.allow` names it.

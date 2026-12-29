@@ -14,14 +14,14 @@ const ask = (n, question) => {
   return `<h2>Step ${n} of 4</h2><p>${question}</p><div id="answers">${answers}</div><button id="next">Next</button>`;
 };
 const steps = [
-  () => ask(1, 'Do you train now?'),
-  () => ask(2, 'Do you have an injury?'),
+  () => ask(1, 'Do you travel often?'),
+  () => ask(2, 'Do you need a visa?'),
   () => `<h2>Step 3 of 4</h2><fieldset><legend>Level (required)</legend>
     <label><input type="radio" name="level" value="easy" required>Easy</label>
     <label><input type="radio" name="level" value="hard" required>Hard</label></fieldset>
     <label><input type="checkbox" id="terms" required>I accept the terms</label><button id="next">Next</button>`,
-  () => `<h2>Step 4 of 4</h2><p>Extras (optional)</p><div class="card">Stretching</div>
-    <div class="card locked" aria-disabled="true">Coach calls (Premium)</div><button id="finish">Create plan</button>`,
+  () => `<h2>Step 4 of 4</h2><p>Extras (optional)</p><div class="card">Gift wrap</div>
+    <div class="card locked" aria-disabled="true">Phone support (Premium)</div><button id="finish">Create plan</button>`,
 ];
 let at = Number(new URLSearchParams(location.search).get('start') || 1) - 1;
 function draw() {

@@ -34,7 +34,7 @@ runs.
 - **`onScreen` viewport filter was excluding all below-the-fold content**,
   not just genuinely off-canvas elements — any page taller than one
   viewport (720px default) silently lost everything past the first
-  screen, including a workout-wizard's own "Next" button. Root cause:
+  screen, including a setup wizard's own "Next" button. Root cause:
   the check didn't distinguish `position: fixed` off-canvas panels (where
   being outside the viewport really does mean hidden) from normal
   document-flow content (where it just means "hasn't been scrolled to
@@ -608,7 +608,7 @@ reaching the identical fingerprint already stayed distinct if one of
 them removed a cart item and the other didn't.
 
 **`is_choice` is deliberately independent from `risk`.** Picking a sort
-order or a workout focus has no state-changing consequence worth gating
+order or a plan type has no state-changing consequence worth gating
 behind `allow_mutating` (unlike checkout or add-to-cart) — conflating
 "carries a distinguishing choice" with "unsafe to click without opt-in"
 would have made `allow_mutating=false` silently stop exploring wizard
@@ -7186,7 +7186,7 @@ Known limit: in a wrapper form (WebForms) a submit LINK (`href="javascript:__doP
 - OpenTelemetry demo: "Fill form" 25 -> 2 (both are "Add To Cart" beside its quantity select, a real form); the replay of the "Cart icon" step, now `Open "Cart icon"`, is identical 12 of 12. The crawl size on the demo is NOT comparable between runs (10/29, 7/23, 10/30 states/flows with the same code and config: recommendations change each load), and the `Select "N" in "dropdown"` errors are still there, so they were not caused by this bug. One early "after" crawl with 7 states was read as an improvement; it was variance.
 
 **Consequences, decisions needed.**
-- Change detection against an existing baseline will report most flows of such a site as changed or new: step labels differ and states differ. The local baselines under `projects/` (amfit, fixture, flowscout-test, handoff-fixture, orangehrm-demo, otel-demo-*, saucedemo, ...) are NOT touched by this change. Recommended: after merging, run each project you track once as a new baseline and write "baselines re-based at commit X because of the form-detection fix" here. Better still, change detection should itself say "the baseline was made by an older FlowScout" instead of "everything is new": a small separate task, not done.
+- Change detection against an existing baseline will report most flows of such a site as changed or new: step labels differ and states differ. The local baselines under `projects/` (the private site, fixture, flowscout-test, handoff-fixture, orangehrm-demo, otel-demo-*, saucedemo, ...) are NOT touched by this change. Recommended: after merging, run each project you track once as a new baseline and write "baselines re-based at commit X because of the form-detection fix" here. Better still, change detection should itself say "the baseline was made by an older FlowScout" instead of "everything is new": a small separate task, not done.
 - Any earlier result measured on a site with a select in its header/body (saucedemo, the demo, probably alternateqa) carries this artifact. Footprints, heat, blast sets and reference runs made before this commit should be regenerated before the acceptance run.
 - The image filter (`api_ignore_content_types`) is applied while recording, not when a saved run is displayed: old `flows.json` keep their image entries.
 
@@ -7340,7 +7340,7 @@ Done:
 - [x] **Acceptance on the OpenTelemetry demo**, expectations written first (see the entries above). Reference conditions were checked (`flowscout flags`), all 22 flags off before and after.
 
 Open, and what they need:
-- [ ] **Local baselines under `projects/` (gitignored, not part of the branch) were made before c984e88.** Decision recorded earlier: one fresh run per project, with a ROADMAP line giving the commit; change detection against an old baseline reports most flows of a select-heavy site as changed. Needs the owner of those projects (amfit, orangehrm-demo, saucedemo*, ...): not done by me. Two scratch projects of the acceptance runs taken while the demo was broken (`accept-ref-1208`, `accept-ho-1208`) were deleted.
+- [ ] **Local baselines under `projects/` (gitignored, not part of the branch) were made before c984e88.** Decision recorded earlier: one fresh run per project, with a ROADMAP line giving the commit; change detection against an old baseline reports most flows of a select-heavy site as changed. Needs the owner of those projects (the private site, orangehrm-demo, saucedemo*, ...): not done by me. Two scratch projects of the acceptance runs taken while the demo was broken (`accept-ref-1208`, `accept-ho-1208`) were deleted.
 - [ ] Change detection should say "the baseline was made by an older FlowScout" instead of listing everything as changed (needs the commit in the baseline's header). Not done.
 - [ ] `_order_for` / the breadth limit skipping sort options on the shipped saucedemo config (TC-10 `not_found` there). A question, not a bug.
 - [ ] Recorded, not fixed (older): `otel.parse_spans` collapses spans without ids to one key; a truncated `textSourceValue` can be used for an exact locator; the popup XHR first-ms limit; the WebForms submit-link limitation; the image filter is applied when recording AND when `unfinished_calls` / `verify` read a run, but not when a saved `flows.json` is DISPLAYED.
@@ -7355,9 +7355,9 @@ This log refers to commits by hash (`c984e88`, `9c327d0`, `d121cbb` and dozens o
 After the merge: the local baselines under `projects/` are re-taken from `main` (one run per real project; scratch projects deleted), and one line is added here, "baselines rebased at merge commit X". Queue after that: (1) change detection says "the baseline was made by an older FlowScout"; (2) why TC-10 (sort) is not found by a real select step; (3) `_order_for` and the breadth limit on saucedemo, and the small leftovers. The demo (docker compose) stays available for the span-link work on Kafka consumers.
 
 
-### CAPTCHA detection: an invisible frame is not a challenge (found while re-taking the `amfit` baseline, 2026-12-08)
+### CAPTCHA detection: an invisible frame is not a challenge (found while re-taking the `private-site` baseline, 2026-12-08)
 
-**Found on a real site.** Re-taking the baseline of `amfit` (https://amfit.net/en, a real project, read-only config) with the merged code gave 11 states and 2 unique flows, 13 of 16 flows "Blocked by a CAPTCHA/challenge page (reCAPTCHA (iframe))". The site had been crawled in August with 18 unique flows. The site has NO captcha (its developer searched the whole code base and the dependencies: nothing). The page has exactly one frame with "recaptcha" in its address: `https://www.google.com/recaptcha/api2/aframe`, 0x0 pixels, loaded on every page by **Google AdSense** (`adsbygoogle.js?client=ca-pub-...`, its ad-traffic-quality check, the "sodar" requests come from that frame; measured by listing the page's scripts and which frame requested what). An earlier version of this entry called it the invisible reCAPTCHA v3: that was a guess and wrong. The detector took the word in an iframe address for a challenge, so every page was a "challenge page" and the crawl stopped at the first step. Not a regression of this branch: the detector is from September.
+**Found on a real site.** Re-taking the baseline of `private-site` (https://private.example/en, a real project, read-only config) with the merged code gave 11 states and 2 unique flows, 13 of 16 flows "Blocked by a CAPTCHA/challenge page (reCAPTCHA (iframe))". The site had been crawled in August with 18 unique flows. The site has NO captcha (its developer searched the whole code base and the dependencies: nothing). The page has exactly one frame with "recaptcha" in its address: `https://www.google.com/recaptcha/api2/aframe`, 0x0 pixels, loaded on every page by **Google AdSense** (`adsbygoogle.js?client=ca-pub-...`, its ad-traffic-quality check, the "sodar" requests come from that frame; measured by listing the page's scripts and which frame requested what). An earlier version of this entry called it the invisible reCAPTCHA v3: that was a guess and wrong. The detector took the word in an iframe address for a challenge, so every page was a "challenge page" and the crawl stopped at the first step. Not a regression of this branch: the detector is from September.
 
 **Consequence for every site with ads:** any page with AdSense was "behind a CAPTCHA" for FlowScout. **Fix.** A reCAPTCHA / hCaptcha / Turnstile iframe counts only when it is rendered for a user: at least 2x2 px, not `visibility:hidden`, not inside reCAPTCHA's own corner badge (`.grecaptcha-badge`, the invisible integration). A frame a challenge is shown in (anchor, bframe) is rendered exactly while one is shown, so it is still detected then. The widget markers (`.g-recaptcha`, `[data-sitekey]`, `.cf-turnstile`) and the Cloudflare interstitial are unchanged. `tests/test_captcha_detection.py`: 15 tests in real Chromium (there was no test of the detector at all), 9 of them failing before the fix; mutations on the new rule: all killed after one equivalent line was removed (`display:none` is a 0x0 box).
 
@@ -7366,13 +7366,13 @@ After the merge: the local baselines under `projects/` are re-taken from `main` 
 **Not fixed, noted:** an INVISIBLE reCAPTCHA v2 that is bound to a submit button carries `data-sitekey` on that button, which the marker rule still reads as "a captcha widget"; whether such a button should block a page is a separate question, not measured here. A real challenge is never solved: a blocked flow stays blocked, by design.
 
 **Baselines re-taken (local, `projects/` is not part of the repository).** Re-taking a baseline is NOT "run once more": `project state` is cumulative (a run adds identities and never removes old ones), so after a plain re-run the 18 old identities would stay "missing" in every future run. The state file has to be reset. Both projects had no TCMS links, confirmations or approvals, so nothing was lost; the old file was kept outside the repository.
-- `amfit`: reset and re-taken at `main` + this fix: 11 flows. Done.
+- `private-site`: reset and re-taken at `main` + this fix: 11 flows. Done.
 - `orangehrm-demo`: NOT re-taken. The public demo (opensource-demo.orangehrmlive.com) serves its two JS bundles (about 800 KB each) so slowly that `curl` times out at 40 s and Chromium never reaches `load` (`app.js` and `chunk-vendors.js` stay pending), so every crawl ends with 0 states and the checkpoint "Could not load start_url". Not a FlowScout fault. The old baseline (8 flows, 2026-12-06) is untouched. To do when the demo is fast again. Note for later: a run that never loaded the start page is compared like a complete run ("8 missing"); change detection should say that the run did not reach the application instead.
 
 ### Change detection: who made the baseline, and a run that never reached the application (2026-12-08)
 
 **Two false alarms seen on real projects** (queue item 1 after the merge):
-1. A baseline taken by an older FlowScout is compared with a newer one, and every difference is reported as "the application changed", although the crawler itself (CAPTCHA rule, form detection, asset filter) was what changed. The `amfit` baseline from August vs. the same site on `main` is the example.
+1. A baseline taken by an older FlowScout is compared with a newer one, and every difference is reported as "the application changed", although the crawler itself (CAPTCHA rule, form detection, asset filter) was what changed. The `private-site` baseline from August vs. the same site on `main` is the example.
 2. A run that never loaded the start page (the `orangehrm-demo` case: 0 states) was compared like a complete run: "8 missing". Worse, it was recorded into the project state.
 
 **Fix.** `flowscout/build_info.py` is the one place that knows the build: version, git commit, whether the tree had uncommitted changes. The project state records it (`built_by`) with every run. Change detection:
@@ -7381,11 +7381,11 @@ After the merge: the local baselines under `projects/` are re-taken from `main` 
 
 `tests/test_change_detection.py`: 19 tests; mutations on every new branch killed. Full suite: 868 passed.
 
-**Observed while checking on the real projects (my own mistake, recorded):** I ran the real `orangehrm-demo` and `amfit` configs against the real state to see the console text. The `orangehrm-demo` run (2 states, the demo partly loaded) and the `amfit` run were recorded as runs: both state files gained identities and now carry the current build in `built_by`, so the NOTE will not show again for them. The amfit state was reset a few hours earlier (backup outside the repository), so only its `built_by` and a few identities changed; the orangehrm-demo baseline is no longer the 2026-12-06 one (identities were only added, none removed: the state is cumulative). It is re-taken anyway when the demo is fast again, so nothing needs restoring.
+**Observed while checking on the real projects (my own mistake, recorded):** I ran the real `orangehrm-demo` and `private-site` configs against the real state to see the console text. The `orangehrm-demo` run (2 states, the demo partly loaded) and the `private-site` run were recorded as runs: both state files gained identities and now carry the current build in `built_by`, so the NOTE will not show again for them. The private site state was reset a few hours earlier (backup outside the repository), so only its `built_by` and a few identities changed; the orangehrm-demo baseline is no longer the 2026-12-06 one (identities were only added, none removed: the state is cumulative). It is re-taken anyway when the demo is fast again, so nothing needs restoring.
 
 **Still open, noted:** the state is cumulative, so a plain re-run never "rebases" a baseline (the note says to remove the file); (Update, same branch, after review:) a run that never loads the start page now exits 3, like an interrupted run ("RUN DID NOT FINISH"): code 0 told CI that all was well while the report was empty.
 
-**Review: the rule "check runs get their own project name" was broken a second time, so it moved into code.** `flowscout crawl|handoff --no-state` compares nothing with the baseline and records nothing into it. Protocol from now on: every check run on a real config is made with `--no-state`. Whether the earlier state files can be restored: the pre-reset copy of `amfit` exists but is the OLD (August) baseline, not the one before the agent's run; for `orangehrm-demo` no copy was made. Neither is restored: both baselines are re-taken anyway.
+**Review: the rule "check runs get their own project name" was broken a second time, so it moved into code.** `flowscout crawl|handoff --no-state` compares nothing with the baseline and records nothing into it. Protocol from now on: every check run on a real config is made with `--no-state`. Whether the earlier state files can be restored: the pre-reset copy of `private-site` exists but is the OLD (August) baseline, not the one before the agent's run; for `orangehrm-demo` no copy was made. Neither is restored: both baselines are re-taken anyway.
 **Next on the queue, before TC-10:** `flowscout state rebase`: reset the identity baseline but keep confirmations and approvals (those pointing at identities that no longer exist are marked, not deleted silently), so re-taking a baseline after a crawler fix no longer costs the operator's manual work.
 
 ### `flowscout state rebase`: a baseline from a run the operator chose (2026-12-09)
@@ -7396,44 +7396,44 @@ After the merge: the local baselines under `projects/` are re-taken from `main` 
 
 **Limits, recorded.** A baseline written before `scope` was kept cannot be compared with the run ("SCOPE UNKNOWN", check by hand); records written before the structure was kept get text candidates only; the pairing by gap analysis needs `--tcms` and an embeddings key (without it the other two sources remain, and the plan says so); the state still holds one scope, that of the last run that wrote it.
 
-**Checked on real data (read-only).** Plan against the last `amfit` run, state untouched byte for byte: 12 kept, 3 dropped (named), 0 orphaned, "SCOPE UNKNOWN" because that state predates `scope`. The first real application (`amfit`, `orangehrm-demo` baselines) is done AFTER this branch is merged, from `main`.
+**Checked on real data (read-only).** Plan against the last `private-site` run, state untouched byte for byte: 12 kept, 3 dropped (named), 0 orphaned, "SCOPE UNKNOWN" because that state predates `scope`. The first real application (`private-site`, `orangehrm-demo` baselines) is done AFTER this branch is merged, from `main`.
 
 **Tests.** `tests/test_state_rebase.py`: 44, real models and identities, every new branch mutated (36 mutants, all killed after three tests were added for what survived: orphans carried through a second rebase, the gap-analysis pairing, the number of dropped examples).
 
 **Review addition (same branch): an orphan that comes back is restored, not "new".** The identity is an exact match, so an ordinary crawl that finds an orphan's identity again moves it back into the baseline WITH its TCMS link and approval (`record_run`), change detection does not list it as a new flow, and the console / `change_report.json` / HTML say "restored from orphans: N"; `awaiting_resolution` counts only the orphans still not found. Tests 47; ten mutants on it, all killed.
 
-**First real application, order fixed by the reviewer:** `amfit` is NOT rebased from the last run (made before `built_by` existed and recorded into the state by mistake; the rebase refuses it, rightly). Order: a fresh run from `main` with `--no-state`; the operator reads its report; `state rebase --from-run` as a plan, then `--apply`. "SCOPE UNKNOWN" stays this one time (the old state has no scope); after the rebase the scope is recorded and the check works fully.
+**First real application, order fixed by the reviewer:** `private-site` is NOT rebased from the last run (made before `built_by` existed and recorded into the state by mistake; the rebase refuses it, rightly). Order: a fresh run from `main` with `--no-state`; the operator reads its report; `state rebase --from-run` as a plan, then `--apply`. "SCOPE UNKNOWN" stays this one time (the old state has no scope); after the rebase the scope is recorded and the check works fully.
 
-### Replaying an element whose label is longer than 60 characters (found on the `amfit` FAQ, 2026-12-09)
+### Replaying an element whose label is longer than 60 characters (found on the `private-site` FAQ, 2026-12-09)
 
-**Found.** The larger `amfit` run (depth 4, 60 states, 120 flows, `--no-state`) had 8 error checkpoints: clicks on three FAQ accordion questions ("How does the timer handle single-leg or single-arm exercises?", "What does the Premium subscription (FLEX, POWER, TOTAL plans) include?", "What are the "Support AM.FIT" and "Thank the author" buttons ..."), each failing every time it was tried, on different paths, with "the element recorded when this page was first seen was not found again on replay". Whether they fail the same way run after run was the reviewer's question (a run with a noticeable part of failing actions is not a baseline).
+**Found.** The larger `private-site` run (depth 4, 60 states, 120 flows, `--no-state`) had 8 error checkpoints: clicks on three FAQ accordion questions ("How does the export treat half-filled or half-saved accounts?", "What does the Extended membership (BASIC, EXTRA, WHOLE tiers) include?", "What are the "Support us" and "Leave a tip" buttons ..."), each failing every time it was tried, on different paths, with "the element recorded when this page was first seen was not found again on replay". Whether they fail the same way run after run was the reviewer's question (a run with a noticeable part of failing actions is not a baseline).
 
 **Cause, reproduced on the live page (not a site problem, not slowness).** Discovery records an element's label cut at 60 characters (`firstBlockText`), and replay looks the element up with `get_by_text(label, exact=True)`. An element whose text is longer than 60 characters therefore can never be found again: the three questions are 61, 70 and 103 characters, the exact match finds 0 elements for each, a plain click on the full text works. Deterministic, a crawler bug present since the label was cut (the comment next to the function names the cut but not this consequence). The same lookup is written into generated test code (`playwright_codegen.py`), so generated tests for such elements could never have found them either. `textSourceValue` (already the place for "the full value the page actually carries", used for alt / aria-label / title) was left empty for plain text.
 
 **Fix.** For plain text longer than 60 characters `textSourceValue` now holds the full first block (up to 300 characters), and replay and generated code look for that; the label shown in reports is still the cut one, nothing that identities or signatures are made of changes, a label of 60 characters or less leaves the field empty, and a run recorded before the fix replays as it did. Div-as-button candidates (found by their click handler) get the same. `tests/test_replay_locators.py`: 6 new tests in a real browser (61 / 70 / 103 characters, 60 exactly, short, a div handler, an old step, generated code), mutations all killed.
 
-**Expectations, written BEFORE the run with the fix.** `amfit`, depth 4 / `max_states` 60 / `max_flows` 120, `--no-state`, same site: the 8 error checkpoints are gone (no click on a FAQ question fails); the distinct pages are not fewer than the 27 of the run without the fix (the three questions' flows are now followed, so the number of states, flows and pages may grow: recorded, not a criterion); no CAPTCHA; two runs give the same pages (determinism at these limits). Not expected: any change on a site whose labels are all 60 characters or shorter (saucedemo's baseline: 19 states, 59 flows, 12 unique, covered TC-01, 02, 03, 04, 07), which is checked too.
+**Expectations, written BEFORE the run with the fix.** `private-site`, depth 4 / `max_states` 60 / `max_flows` 120, `--no-state`, same site: the 8 error checkpoints are gone (no click on a FAQ question fails); the distinct pages are not fewer than the 27 of the run without the fix (the three questions' flows are now followed, so the number of states, flows and pages may grow: recorded, not a criterion); no CAPTCHA; two runs give the same pages (determinism at these limits). Not expected: any change on a site whose labels are all 60 characters or shorter (saucedemo's baseline: 19 states, 59 flows, 12 unique, covered TC-01, 02, 03, 04, 07), which is checked too.
 
-**Results of the run with the fix (2026-12-09; `amfit`, depth 4, `--no-state`; fixed build d1a523c against the unfixed build b066fe9; scratch run directories, not in the repository).**
+**Results of the run with the fix (2026-12-09; `private-site`, depth 4, `--no-state`; fixed build d1a523c against the unfixed build b066fe9; scratch run directories, not in the repository).**
 - *At 60 states / 120 flows (both capped):* fixed 57 states, 34 unique, 25 pages, **0 error checkpoints** (the 8 FAQ errors are gone: expectation met), no CAPTCHA, every blocked flow cut by `max_depth`; unfixed (two runs): 53 and 55 states, 27 and 27 pages, the same 8 failing actions in both runs. The expectation "pages not fewer than 27" is NOT met under the cap (25): the FAQ questions are now followed and the cap is spent on them, which is the capped-run effect recorded in "How a change of the crawler is checked", so it is not read as a loss.
-- *At 150 states / 300 flows (both END BY THEMSELVES, no cap reached, so these count for coverage):* fixed 63 states, 144 flows, 38 unique, 26 pages, 3 error checkpoints; unfixed 61 states, 142 flows, 38 unique, 29 pages, 9 error checkpoints (the 8 FAQ and one `Open "Start"`). Pages only in the unfixed run: `/en/how-it-works`, `/ua/faq`, `/ru/pricing`; none only in the fixed run. **Not explained.** The fix cannot remove a page from what a crawl can reach, and two runs of the SAME unfixed build at 120 flows already differed by one page on each side, so run-to-run variance at these limits is the likely reason; but one run of each cannot prove it, and a second run of each was not made.
-- *New errors seen only in the fixed run:* clicks on `Стретчинг`, `Силова`, `Далі` (generator wizard choices on the ru / ua pages), "not found again on replay". These labels are SHORT, so this is not the long-label bug: the fixed run reaches further into the wizard and meets a second kind of replay failure, not yet investigated (a card whose text is a heading plus description, or content that depends on the earlier choices).
+- *At 150 states / 300 flows (both END BY THEMSELVES, no cap reached, so these count for coverage):* fixed 63 states, 144 flows, 38 unique, 26 pages, 3 error checkpoints; unfixed 61 states, 142 flows, 38 unique, 29 pages, 9 error checkpoints (the 8 FAQ and one `Open "Start"`). Pages only in the unfixed run: `/<locale>/guide`, `/<locale>/faq`, `/<locale>/pricing`; none only in the fixed run. **Not explained.** The fix cannot remove a page from what a crawl can reach, and two runs of the SAME unfixed build at 120 flows already differed by one page on each side, so run-to-run variance at these limits is the likely reason; but one run of each cannot prove it, and a second run of each was not made.
+- *New errors seen only in the fixed run:* clicks on `Варіант А`, `Варіант Б`, `Далі` (wizard choices on the ru / ua pages), "not found again on replay". These labels are SHORT, so this is not the long-label bug: the fixed run reaches further into the wizard and meets a second kind of replay failure, not yet investigated (a card whose text is a heading plus description, or content that depends on the earlier choices).
 
-**What this means for the `amfit` baseline (decision for the reviewer, nothing changed).** The reviewer's three conditions before a baseline at the larger limits: the FAQ errors understood and fixed (done), no noticeable share of failing actions (3 of 144 flows with the fix: small, but a second kind of failure is open), and determinism at the new limits (NOT shown: at 120 flows identical builds differ by about a page each way, whereas at 30 states / 50 flows three runs were identical). A baseline taken at limits where two runs of the same build differ would report a few new / missing flows on every later run, the false alarms the determinism check was made to rule out. So re-taking it now would be premature; the 11-page baseline stays until (a) the variance at the larger limits is explained or bounded, (b) the wizard replay errors are looked at.
+**What this means for the `private-site` baseline (decision for the reviewer, nothing changed).** The reviewer's three conditions before a baseline at the larger limits: the FAQ errors understood and fixed (done), no noticeable share of failing actions (3 of 144 flows with the fix: small, but a second kind of failure is open), and determinism at the new limits (NOT shown: at 120 flows identical builds differ by about a page each way, whereas at 30 states / 50 flows three runs were identical). A baseline taken at limits where two runs of the same build differ would report a few new / missing flows on every later run, the false alarms the determinism check was made to rule out. So re-taking it now would be premature; the 11-page baseline stays until (a) the variance at the larger limits is explained or bounded, (b) the wizard replay errors are looked at.
 
-**Determinism at the limits meant for a new `amfit` baseline: NOT deterministic, and what changes from run to run (2026-12-09, reviewer's question).** Two runs of the SAME build and config at 60 states / 120 flows (both cut by the flow cap) differ: 53 and 55 states, 27 pages each, 1 page present on only one side each way, 14 of 120 flows different. The first divergence is flow 2: the action sequence `Open "Start Workout" > Click "Strength"` ends on `/en/generator` in one run and on `/en` (the page it started from) in the other. Compared over all five larger runs I have (two unfixed and one fixed at 120 flows, one fixed and one unfixed at 300): of 146 action sequences that occur in at least two runs, 8 (5%) end on a different page in different runs, and each difference starts a different downstream set of states and flows.
+**Determinism at the limits meant for a new `private-site` baseline: NOT deterministic, and what changes from run to run (2026-12-09, reviewer's question).** Two runs of the SAME build and config at 60 states / 120 flows (both cut by the flow cap) differ: 53 and 55 states, 27 pages each, 1 page present on only one side each way, 14 of 120 flows different. The first divergence is flow 2: the action sequence `Open "Start Setup" > Click "Option B"` ends on `/<locale>/wizard` in one run and on `/en` (the page it started from) in the other. Compared over all five larger runs I have (two unfixed and one fixed at 120 flows, one fixed and one unfixed at 300): of 146 action sequences that occur in at least two runs, 8 (5%) end on a different page in different runs, and each difference starts a different downstream set of states and flows.
 
-**Cause (read from the code and the data, not yet proven by a change).** After an action the crawler waits for the page `load` event (already fired on a client-side route change, so it returns at once), `_settle` (CSS animations, at most 1.5 s) and the recorded API calls; nothing waits for the URL or the page to stop changing. A Next.js client route change, a locale switch, or a redirect to a login page (`/ua/checkout/*` read before the redirect to `/ua/login?next=...` completed, in one run of five) that takes longer than that wait is recorded as the state BEFORE the transition, or half-way through it. So the exploration of a live site is deterministic only as far as the site answers fast enough every time: the same crawler gave three identical runs at 30 / 50 (fast moments, fewer actions, about 100 distinct actions) and differing runs at 120 flows (more actions, each with a small chance of losing the race). Earlier differences of 1 to 3 pages between runs at the 30 / 50 limits, which I put down to different builds, may have been this too: not checked.
+**Cause (read from the code and the data, not yet proven by a change).** After an action the crawler waits for the page `load` event (already fired on a client-side route change, so it returns at once), `_settle` (CSS animations, at most 1.5 s) and the recorded API calls; nothing waits for the URL or the page to stop changing. A Next.js client route change, a locale switch, or a redirect to a login page (`/<locale>/checkout/*` read before the redirect to `/<locale>/login?next=...` completed, in one run of five) that takes longer than that wait is recorded as the state BEFORE the transition, or half-way through it. So the exploration of a live site is deterministic only as far as the site answers fast enough every time: the same crawler gave three identical runs at 30 / 50 (fast moments, fewer actions, about 100 distinct actions) and differing runs at 120 flows (more actions, each with a small chance of losing the race). Earlier differences of 1 to 3 pages between runs at the 30 / 50 limits, which I put down to different builds, may have been this too: not checked.
 
 **Consequence for a baseline.** At limits where two runs of the same build already differ, change detection would report a few "new" and "missing" flows on every later run (the false alarms the determinism check exists to rule out), and a baseline taken from one such run records its races as the norm. So the 11-page baseline (identical three times at 30 / 50) stays; a larger one needs the race removed first.
 
-**Next, to be designed (not done): wait until the page has stopped changing after an action** (the URL and the set of candidates unchanged for a short, bounded time after the existing waits), so a slow route change or redirect is read after it completes; it costs time on every step, so it is measured on two sites (saucedemo: its baseline must not change; `amfit`: two runs at the larger limits must agree) under the rule "How a change of the crawler is checked", with the expectations written first. Nothing about it is built.
+**Next, to be designed (not done): wait until the page has stopped changing after an action** (the URL and the set of candidates unchanged for a short, bounded time after the existing waits), so a slow route change or redirect is read after it completes; it costs time on every step, so it is measured on two sites (saucedemo: its baseline must not change; `private-site`: two runs at the larger limits must agree) under the rule "How a change of the crawler is checked", with the expectations written first. Nothing about it is built.
 
-**The three wizard errors on `amfit` (`Стретчинг`, `Силова`, `Далі`, 2026-12-09): the same race, not the non-Latin selector bug.** Checked before the design, as the reviewer asked.
-- Replayed from the recorded path (`Open "Start Workout" > Open "Pricing" > Click "UA" > Click "Стретчинг"`), the click fails every time: 16 of 16 replays, same message. By itself that says nothing about a race.
-- The element is findable: on `/ua/generator` the same recorded locator (`get_by_text` with the Cyrillic text, exact) finds and clicks it. So it is not "selectors break on non-Latin text".
-- What differs is the page. The same three steps ended on state `b75c2819bbfa06cb` in the five other runs of this session (`/ua/pricing`, no wizard); only in the 300-flow run of the fixed build did the third step end on a different state (`4aaf336036630967`) that contained the wizard. Replayed now, `Click "UA"` from `/en/pricing` lands on `/ua/pricing`.
-- Best explanation (not proven for that exact run): the click on "Pricing" had not finished its client-side route change when "UA" was clicked, so the language switch acted on `/en/generator` and produced `/ua/generator`. That the window exists is measured: in 6 of 6 tries of `Click "UA"` on `/en/pricing`, the URL was still the old one right after `load` and became `/ua/pricing` about 300 ms later.
+**The three wizard errors on `private-site` (`Варіант А`, `Варіант Б`, `Далі`, 2026-12-09): the same race, not the non-Latin selector bug.** Checked before the design, as the reviewer asked.
+- Replayed from the recorded path (`Open "Start Setup" > Open "Pricing" > Click "UA" > Click "Варіант А"`), the click fails every time: 16 of 16 replays, same message. By itself that says nothing about a race.
+- The element is findable: on `/<locale>/wizard` the same recorded locator (`get_by_text` with the Cyrillic text, exact) finds and clicks it. So it is not "selectors break on non-Latin text".
+- What differs is the page. The same three steps ended on state `b75c2819bbfa06cb` in the five other runs of this session (`/<locale>/pricing`, no wizard); only in the 300-flow run of the fixed build did the third step end on a different state (`4aaf336036630967`) that contained the wizard. Replayed now, `Click "UA"` from `/<locale>/pricing` lands on `/<locale>/pricing`.
+- Best explanation (not proven for that exact run): the click on "Pricing" had not finished its client-side route change when "UA" was clicked, so the language switch acted on `/<locale>/wizard` and produced `/<locale>/wizard`. That the window exists is measured: in 6 of 6 tries of `Click "UA"` on `/<locale>/pricing`, the URL was still the old one right after `load` and became `/<locale>/pricing` about 300 ms later.
 - So the errors are a product of the same non-determinism: the crawl recorded a state that the recorded path does not reproduce. They are one of the criteria for the fix (below), not a separate task.
 
 **Design: wait until the page has stopped changing after an action (written before any code; waits for the reviewer's answer).**
@@ -7442,16 +7442,16 @@ After the merge: the local baselines under `projects/` are re-taken from `main` 
 
 *The signature* (one `evaluate` per poll, 50 ms): `location.href`, `document.title`, the number of elements the candidate discovery looks at (links, buttons, inputs, `[role]`, `[onclick]` handlers) and the number of body descendants. It does not contain text, so a clock, a counter or a rotating quote does not keep the page "unstable"; a page that keeps adding elements (a feed, an unbounded animation) reaches the ceiling, as `pending` calls already do, and is recorded as such: the run summary says how many steps ended at the ceiling unstable, so a site that never settles is visible instead of silently slow.
 
-*What the operator sees.* Nothing new on a stable site except that the crawl takes longer. The report gets one line (the number of steps that ended at the ceiling instead of stable; none expected on `amfit` and saucedemo).
+*What the operator sees.* Nothing new on a stable site except that the crawl takes longer. The report gets one line (the number of steps that ended at the ceiling instead of stable; none expected on `private-site` and saucedemo).
 
-*Cost, stated before the measurement.* Every step now takes at least `quiet_ms` (0.3 s) where the old wait returned at once (a step with no tracked call). Crawl time is therefore about +0.3 s times the number of steps, and every path is replayed from the start, so the number of steps is large. I will measure the whole crawl time of the old and the new build on saucedemo and `amfit` (30 / 50, same session, same day, site health stated) and report the real figure; the ceiling stays 1500 ms for the first measurement, and the number of steps that end at it says whether it is enough.
+*Cost, stated before the measurement.* Every step now takes at least `quiet_ms` (0.3 s) where the old wait returned at once (a step with no tracked call). Crawl time is therefore about +0.3 s times the number of steps, and every path is replayed from the start, so the number of steps is large. I will measure the whole crawl time of the old and the new build on saucedemo and `private-site` (30 / 50, same session, same day, site health stated) and report the real figure; the ceiling stays 1500 ms for the first measurement, and the number of steps that end at it says whether it is enough.
 
 *Expectations, written before the runs.*
 1. saucedemo (30 / 50 config): the flows and fingerprints do not change; it is a site of full page loads, where `load` already waits for the end of a transition. If anything differs, that is a regression until shown otherwise.
-2. `amfit` 30 / 50, three runs in a row of the new build: identical to each other (the state before the fix). They may differ from the old 11-page baseline: where an end page changes (e.g. `Strength` read as `/en/generator` instead of `/en`), that is the intended change, listed one by one, each of them a "read before the transition" case, and the baseline is re-taken from the result by the ordinary rebase (a state kept as a copy first). Not accepted silently.
-3. `amfit` at the larger limits (60 / 120 and 150 / 300), two runs each of the new build: the same set of pages and flow identities. A pass is "identical"; anything else is reported as not met, with the differences, not tuned around. Only runs that end by themselves count, as agreed.
+2. `private-site` 30 / 50, three runs in a row of the new build: identical to each other (the state before the fix). They may differ from the old 11-page baseline: where an end page changes (e.g. `Option B` read as `/<locale>/wizard` instead of `/en`), that is the intended change, listed one by one, each of them a "read before the transition" case, and the baseline is re-taken from the result by the ordinary rebase (a state kept as a copy first). Not accepted silently.
+3. `private-site` at the larger limits (60 / 120 and 150 / 300), two runs each of the new build: the same set of pages and flow identities. A pass is "identical"; anything else is reported as not met, with the differences, not tuned around. Only runs that end by themselves count, as agreed.
 4. The wizard errors: no replay error of the kind above in those runs.
-5. Fingerprints of some states will change, because the end state is read instead of the intermediate one. That is the point; it means both baselines (`amfit`, and saucedemo only if expectation 1 fails) are re-taken from `main` after the merge, and `ROADMAP.md` gets "baselines rebased at merge commit X".
+5. Fingerprints of some states will change, because the end state is read instead of the intermediate one. That is the point; it means both baselines (`private-site`, and saucedemo only if expectation 1 fails) are re-taken from `main` after the merge, and `ROADMAP.md` gets "baselines rebased at merge commit X".
 
 *Tests (mutation-checked).* A fixture page with a client-side route change delayed by 600 ms and a delayed redirect: the step ends on the new page. A page with a text ticker: ends at about `quiet_ms`, not at the ceiling. A page that adds an element every 100 ms: ends at the ceiling and is counted. A static page: ends at about `quiet_ms`. The total of a step stays within the ceiling plus a poll (guards against a second, stacked wait). Mutations: drop the stability term; make the wait separate from the API one (total above the ceiling); put text into the signature (ticker test fails).
 
@@ -7459,10 +7459,10 @@ Not built yet.
 
 **Waiting for the page to stop changing: the reviewer's two amendments, the window chosen from measurements, and what is built (branch `stable-wait`, commit b77af2a, 2026-12-09).**
 
-*Amendment 1: the window must be longer than the delay it has to catch.* The first design had a 300 ms window against a measured delay of about 300 ms: the page would have "stood still" for 300 ms before the router even started, and been declared stable just before the change. The window catches only a change that begins INSIDE it. So the delay `load` -> URL change was measured on `amfit` (live site, 2026-12-09, polling every 10 ms after the click and the `load` wait), over 10 transitions (language switch en->ua and en->ru from three different pages, Start Workout, Pricing, Library):
+*Amendment 1: the window must be longer than the delay it has to catch.* The first design had a 300 ms window against a measured delay of about 300 ms: the page would have "stood still" for 300 ms before the router even started, and been declared stable just before the change. The window catches only a change that begins INSIDE it. So the delay `load` -> URL change was measured on `private-site` (live site, 2026-12-09, polling every 10 ms after the click and the `load` wait), over 10 transitions (language switch en->ua and en->ru from three different pages, Start Setup, Pricing, Library):
 - normal machine, 72 tries: min 140 ms, median about 250 ms, p95 359 ms, **max 469 ms**; by transition the medians run from 156 ms (Library) to 297 ms (Pricing);
 - the same with the CPU throttled 4x (Chrome DevTools), 45 tries: max 375 ms (the two measurements ran at the same time, so there was extra load on both; the throttling did not make the delay longer, it looks like a roughly fixed delay of the site's own);
-- not measured: the login redirect of a protected page (`/ua/checkout/*` -> `login?next=...`; the sign-in link was not found by my label), a slow network, a slow machine of someone else. The window is a setting for that reason.
+- not measured: the login redirect of a protected page (`/<locale>/checkout/*` -> `login?next=...`; the sign-in link was not found by my label), a slow network, a slow machine of someone else. The window is a setting for that reason.
 So the default window is **700 ms** (1.5 times the largest delay seen), `limits.stable_quiet_ms`; 0 turns it off. It is a part of the same wait and under the same ceiling (`limits.api_wait_ms`, 1500 ms), so a window longer than the ceiling is refused at the start of the run (it could never be seen as stable); a config that set the ceiling lower than 700 (or 0) before this setting existed gets the window cut to its ceiling and runs as it was configured. A route change of 469 ms plus a 700 ms window is about 1.2 s: inside the ceiling, with little to spare; the number of steps that end at the ceiling says whether it is enough.
 
 *What is built.* The wait (`actions._wait_for_api_calls`) has the third condition in the same loop and under the same ceiling; its early return ("no recorder, no hops") no longer skips it; the signature is the URL, the title, the number of interactive elements and the number of elements of `body` (no text). Unreadable page (a navigation is replacing the document) counts as a change. The run records `settle` (window, executed steps counted, steps that ended at the ceiling with the page still changing) and the report has one line about it.
@@ -7471,44 +7471,44 @@ So the default window is **700 ms** (1.5 times the largest delay seen), `limits.
 
 *Tests* (`tests/test_stable_wait.py`, 17, real browser): the bug itself as a control (without the check a route change that starts 450 ms after the click is read too early); the same with the check; **a change that starts AFTER the window is not caught (the boundary of the method, pinned as a test, not tuned away)**; a delayed redirect; a static page costs about the window; a text ticker (text only, length varying) does not keep the page unstable; a growing page ends at the ceiling and names `descendants`; a changing title names `title`; a changing URL names `url`; new buttons name `interactive`; one wait under one ceiling (calls pending and the page unstable: the step ends at the ceiling, not at twice it); no early return when nothing is tracked; an unreadable page is a change; the setting's validation; the summary through the run file; the report line. Mutations, all killed: drop the stability term, restore the old early return, text (length) in the signature, unreadable page not a change, only one part restarts the window, a stacked second wait, never counting unsettled, no ceiling check, the default ignoring the ceiling.
 
-*Next: the runs under the five expectations written above, unchanged.* Run order: saucedemo old and new build (one after the other, same session) for the cost and expectation 1; `amfit` 30 / 50 three times of the new build, once of the old for the time; then `amfit` 60 / 120 and 150 / 300, two runs each of the new build. All with `--no-state`. Results go below, whatever they are.
+*Next: the runs under the five expectations written above, unchanged.* Run order: saucedemo old and new build (one after the other, same session) for the cost and expectation 1; `private-site` 30 / 50 three times of the new build, once of the old for the time; then `private-site` 60 / 120 and 150 / 300, two runs each of the new build. All with `--no-state`. Results go below, whatever they are.
 
 **Results of version 1 of the wait (window 700 ms, signature of 4 parts; build b77af2a; live sites, 2026-12-09, `--no-state`; both sites answering normally).**
 
 | expectation | result |
 |---|---|
 | 1. saucedemo does not change | **met**: 59 flows and 19 states, identical sequences and end fingerprints in the old (main, aa12437) and the new build; 0 errors in both; 262 steps, all settled |
-| 2. `amfit` 30 / 50, three runs of the new build identical | **NOT met**: 24, 23 and 24 pages, 31 / 30 / 31 states, the three runs differ from each other (and one has 1 error). The old build's single run today: 25 pages, 31 states, 0 errors |
+| 2. `private-site` 30 / 50, three runs of the new build identical | **NOT met**: 24, 23 and 24 pages, 31 / 30 / 31 states, the three runs differ from each other (and one has 1 error). The old build's single run today: 25 pages, 31 states, 0 errors |
 | 3. 60 / 120, 150 / 300: two runs agree | not run: version 1 fails expectation 2 |
 | 4. no wizard-type errors | not run |
 
-*Cost (same session, one after the other):* saucedemo 171 s old, 366 s new (+195 s over 262 steps = 0.74 s per step, as 700 ms of window predicts: the design's "+0.3 s" was for a 300 ms window); `amfit` 30 / 50: 177 s old, 316 / 322 / 319 s new (+80 %).
+*Cost (same session, one after the other):* saucedemo 171 s old, 366 s new (+195 s over 262 steps = 0.74 s per step, as 700 ms of window predicts: the design's "+0.3 s" was for a 300 ms window); `private-site` 30 / 50: 177 s old, 316 / 322 / 319 s new (+80 %).
 
-*Why expectation 2 fails (the second risk of the review, realised):* in the `amfit` runs **52 of 179 steps (29 %) ended at the ceiling** with the page still changing; the parts that were still changing: `descendants` 49 / 43 / 45 per run, `unreadable` 3 to 7. Probe: on every `amfit` page tried (`/en`, `/en/generator`, `/en/pricing`, `/ua/pricing`, `/en/library`) the number of elements in `body` moves by one three times in the first 1.4 s after `load` (+1 at about 0.4 s, +1 at about 0.8 s, -1 at about 1.4 s; sampled every 50 ms for 5 s) and then stays still, while the number of interactive elements and the URL do not move. Gaps of 0.36 to 0.6 s between those changes are shorter than the 700 ms window, so the page is "quiet for 700 ms" only after about 2.1 s: after the 1.5 s ceiling. The wait therefore ended at the ceiling at an arbitrary point of that movement instead of at the end of anything; it cost the time and gave no stability.
+*Why expectation 2 fails (the second risk of the review, realised):* in the `private-site` runs **52 of 179 steps (29 %) ended at the ceiling** with the page still changing; the parts that were still changing: `descendants` 49 / 43 / 45 per run, `unreadable` 3 to 7. Probe: on every `private-site` page tried (`/en`, `/<locale>/wizard`, `/<locale>/pricing`, `/<locale>/pricing`, `/<locale>/catalogue`) the number of elements in `body` moves by one three times in the first 1.4 s after `load` (+1 at about 0.4 s, +1 at about 0.8 s, -1 at about 1.4 s; sampled every 50 ms for 5 s) and then stays still, while the number of interactive elements and the URL do not move. Gaps of 0.36 to 0.6 s between those changes are shorter than the 700 ms window, so the page is "quiet for 700 ms" only after about 2.1 s: after the 1.5 s ceiling. The wait therefore ended at the ceiling at an arbitrary point of that movement instead of at the end of anything; it cost the time and gave no stability.
 
 *So the part to relax is `descendants`* (the review's question, answered by the data: the number of interactive elements, the URL and the title were not what kept changing). What that gives up: a page that only adds or removes non-interactive elements is no longer waited for; that is a limit of the method, stated here and pinned by a test, not a finding about any site. Not done by retuning the window or the ceiling: the churn lasts about 1.4 s, and a ceiling long enough for it plus a window would make every step slower still.
 
-*Version 2 (next; one change: the signature loses `descendants`; window, ceiling and everything else as in version 1).* Expectations, written before the runs: (1) saucedemo identical again (59 flows, 19 states); (2) `amfit` 30 / 50: steps ending at the ceiling close to 0 and three runs identical to each other; (3) and (4) as before, now actually run. If version 2 fails again it is recorded as failed, with the part that kept changing.
+*Version 2 (next; one change: the signature loses `descendants`; window, ceiling and everything else as in version 1).* Expectations, written before the runs: (1) saucedemo identical again (59 flows, 19 states); (2) `private-site` 30 / 50: steps ending at the ceiling close to 0 and three runs identical to each other; (3) and (4) as before, now actually run. If version 2 fails again it is recorded as failed, with the part that kept changing.
 
 **Results of version 2 of the wait (signature: URL, title, number of interactive elements; window 700 ms, ceiling 1500 ms; build 6add470; live sites, 2026-12-09, `--no-state`).**
 
 | expectation | result |
 |---|---|
 | 1. saucedemo identical | **met**: 59 flows, 19 states, the same sequences and end fingerprints as the old build; 0 errors; 262 steps, 0 ended at the ceiling |
-| 2. `amfit` 30 / 50: steps at the ceiling close to 0, three runs identical | **met**: 179 steps, **0 at the ceiling**, in each of three runs; the three runs identical to each other (50 flows, 31 states, 24 pages, 0 errors, same sequences and end fingerprints) |
+| 2. `private-site` 30 / 50: steps at the ceiling close to 0, three runs identical | **met**: 179 steps, **0 at the ceiling**, in each of three runs; the three runs identical to each other (50 flows, 31 states, 24 pages, 0 errors, same sequences and end fingerprints) |
 
-Against the old build's run of the same day (50 flows, 31 states, 25 pages): the same 50 action sequences except 4 that differ on both sides, and 4 of the sequences common to both end on a different state. These are the intended change, listed: after `Open "Start Workout" > Open "Pricing" > Click "UA"` or `Click "RU"` the old build read the page the language switch had left (`/ua`, `/ru`: present only in the old run) and the new one reads the page it lands on; the new runs have one page the old run did not (a `login?next=` page reached from a checkout URL, read after the redirect). Both baselines would have to be re-taken from the new build (see expectation 5), `amfit`'s in any case; saucedemo's is unchanged.
+Against the old build's run of the same day (50 flows, 31 states, 25 pages): the same 50 action sequences except 4 that differ on both sides, and 4 of the sequences common to both end on a different state. These are the intended change, listed: after `Open "Start Setup" > Open "Pricing" > Click "UA"` or `Click "RU"` the old build read the page the language switch had left (`/ua`, `/ru`: present only in the old run) and the new one reads the page it lands on; the new runs have one page the old run did not (a `login?next=` page reached from a checkout URL, read after the redirect). Both baselines would have to be re-taken from the new build (see expectation 5), the private site's in any case; saucedemo's is unchanged.
 
-*Cost:* saucedemo 171 s old, 364 s new (+113 %); `amfit` 30 / 50 177 s old, 276 to 282 s new (+57 %). The price of a 700 ms window on a step that has nothing to wait for.
+*Cost:* saucedemo 171 s old, 364 s new (+113 %); `private-site` 30 / 50 177 s old, 276 to 282 s new (+57 %). The price of a 700 ms window on a step that has nothing to wait for.
 
 Expectation 3 (60 / 120 and 150 / 300, two runs of the new build each, same page sets and flow identities) and 4 (no wizard-type errors) are being run now; the results follow below.
 
 **Next task (not part of branch `stable-wait`): make the wait cheaper without losing the protection.** The window costs 0.7 s on every step of every site (saucedemo 171 s -> 364 s, which had no race), for a protection only some transitions need. Correctness first, and the window is a setting, so this does not hold up the merge. Two directions, each to be measured before anything is built:
-1. *What happens between `load` and the URL change* (the 150 to 470 ms measured on `amfit`). If a request is already in flight then (a Next.js route fetching its data before the address changes), the existing wait for unanswered calls could hold the step by itself, and the long window would be needed only where there is no such signal. To measure: for the same 117-try transitions, whether a tracked request is pending at `load` and until the URL changes, and for how many of the tries.
+1. *What happens between `load` and the URL change* (the 150 to 470 ms measured on `private-site`). If a request is already in flight then (a Next.js route fetching its data before the address changes), the existing wait for unanswered calls could hold the step by itself, and the long window would be needed only where there is no such signal. To measure: for the same 117-try transitions, whether a tracked request is pending at `load` and until the URL changes, and for how many of the tries.
 2. *A short window after a transition that already happened.* If the URL changed during the action itself (a synchronous router), the remaining risk is a later redirect, and the window could be shorter. To measure: how often a second URL change follows the first, and after how long, over the transitions of the crawls already taken (the `login?next=` redirect after a checkout URL is the known case), and on a site with many full-page navigations (saucedemo).
 Whatever is chosen is judged by the same rule as this change: expectations first, the two sites, identical results at the larger limits, the cost measured before and after.
 
-**Results of version 2 at the larger limits (build 6add470; `amfit`, live, 2026-12-09, `--no-state`, two runs of the same build each; the site answered normally).**
+**Results of version 2 at the larger limits (build 6add470; `private-site`, live, 2026-12-09, `--no-state`, two runs of the same build each; the site answered normally).**
 
 | expectation | result |
 |---|---|
@@ -7519,50 +7519,50 @@ This is the comparison that failed before the change: two runs of the same build
 
 What this does and does not show. It shows that at these limits, on this site, in these four runs, the race that made the runs differ is gone. It does not show that the method catches every transition (a change that starts after the 700 ms window is not caught, and the login redirect of a protected page and a slow network were not measured); nor is two runs a proof of determinism on a live site, which can have a slow moment. The method's check is the one in "How a change of the crawler is checked": two identical runs per limit, repeated when something changes.
 
-Expectation 5 (consequences for the baselines): `amfit` must be re-taken from the new build after the merge (the intended end-state differences above); saucedemo's does not change (identical flows and fingerprints). Re-taking is a separate step with a copy of `state.json` first, and the line "baselines rebased at merge commit X" goes in after the merge. The `amfit` baseline can now be taken at the wider limits (60 / 120 or 150 / 300), which the earlier entries held back because the runs there were not deterministic: which limits is the reviewer's decision.
+Expectation 5 (consequences for the baselines): `private-site` must be re-taken from the new build after the merge (the intended end-state differences above); saucedemo's does not change (identical flows and fingerprints). Re-taking is a separate step with a copy of `state.json` first, and the line "baselines rebased at merge commit X" goes in after the merge. The `private-site` baseline can now be taken at the wider limits (60 / 120 or 150 / 300), which the earlier entries held back because the runs there were not deterministic: which limits is the reviewer's decision.
 
-**`amfit` baseline re-taken at 150 states / 300 flows (2026-12-09), baselines rebased at merge commit 4b8038c.**
+**`private-site` baseline re-taken at 150 states / 300 flows (2026-12-09), baselines rebased at merge commit 4b8038c.**
 - Source: a run of `main` at 4b8038c (clean tree), `--no-state`, config depth 4 / breadth 8 / 150 states / 300 flows, 738 s, ended by itself: 142 flows, 64 states, 44 pages, 0 errors, 0 of 468 steps at the ceiling; identical to the three earlier runs of the same build at these limits (flows, end fingerprints, states). Why 150 / 300 and not 60 / 120: these runs end by themselves, so the page set does not depend on the exploration order; a run cut by the flow cap does.
-- Plan (before `--apply`): scope differs (max_states 30 -> 150, max_flows 50 -> 300); 10 identities kept, 24 new, 1 dropped (`Open "Start Workout" > Open "Pricing" > Click "RU" > Open "Войти"`, no operator decision on it, a path the old build read too early), 0 orphaned; no TCMS link or approval existed. Applied on the reviewer's go. The old `state.json` (SHA-256 3304e9dc5aaf705160c10200583043a40d20ee5e63f76ea3cc93d679c0cfefdc) is kept byte for byte as `projects/amfit/state.json.before-rebase-20261209T123323` and in a second copy outside the repo; the new file is 5110ee80bfbddfe9ac265febe5da822742b0f83270a13d2b694e6b31c5573740.
+- Plan (before `--apply`): scope differs (max_states 30 -> 150, max_flows 50 -> 300); 10 identities kept, 24 new, 1 dropped (`Open "Start Setup" > Open "Pricing" > Click "RU" > Open "Войти"`, no operator decision on it, a path the old build read too early), 0 orphaned; no TCMS link or approval existed. Applied on the reviewer's go. The old `state.json` (SHA-256 3304e9dc5aaf705160c10200583043a40d20ee5e63f76ea3cc93d679c0cfefdc) is kept byte for byte as `projects/private-site/state.json.before-rebase-20261209T123323` and in a second copy outside the repo; the new file is 5110ee80bfbddfe9ac265febe5da822742b0f83270a13d2b694e6b31c5573740.
 - saucedemo: unchanged by the new wait (identical flows and fingerprints), its baseline is not re-taken. `orangehrm-demo` is still to be re-taken when the demo is fast.
 
-**What this baseline does not see (known limits of its coverage).** 43 of its 64 states sit at the depth limit (4): 344 candidates, 112 distinct labels, were skipped for depth, and **66 of those labels were never taken anywhere in the run**: the login, registration and password-reset forms (in all three languages), the contact form options (General Inquiry, Website Issue, Payment Issue, Send Message), the cards of the workout generator, the social links. The breadth limit (8 per state) cut more: 780 candidates. The login, registration and contact paths are probably among the most important ones for a user, and this baseline does not see them: a change in them is not reported.
+**What this baseline does not see (known limits of its coverage).** 43 of its 64 states sit at the depth limit (4): 344 candidates, 112 distinct labels, were skipped for depth, and **66 of those labels were never taken anywhere in the run**: the login, registration and password-reset forms (in all three languages), the contact form options (General Question, Site Problem, Payment Problem, Send Message), the cards of the wizard, the social links. The breadth limit (8 per state) cut more: 780 candidates. The login, registration and contact paths are probably among the most important ones for a user, and this baseline does not see them: a change in them is not reported.
 
-**Queue (in this order).** (1) The cost of the wait: 0.7 s on every step of every site, now more visible at 150 / 300 (about 12 minutes a run); two directions are written above. (2) Coverage of `amfit`: start with `seed_urls` on the login, registration and contact pages, so the crawler explores them directly and not through eight places of budget on every page, not with wider limits (which make the run dearer). A separate experiment: `--no-state` runs, then a rebase.
+**Queue (in this order).** (1) The cost of the wait: 0.7 s on every step of every site, now more visible at 150 / 300 (about 12 minutes a run); two directions are written above. (2) Coverage of `private-site`: start with `seed_urls` on the login, registration and contact pages, so the crawler explores them directly and not through eight places of budget on every page, not with wider limits (which make the run dearer). A separate experiment: `--no-state` runs, then a rebase.
 
-**Control run after the `amfit` rebase, and one more small task for the queue (2026-12-09).** The control run (config 150 / 300, with the baseline compared and recorded, 725 s, ended by itself: 142 flows, 64 states, 0 of 468 steps at the ceiling) gave **0 new, 0 changed, 0 missing**, as expected. It recorded itself into the state (the "last seen" marks moved; the set of identities is the same), which is what change detection does on any run: `state.json` is therefore not the file written by `--apply` any more (SHA-256 025366e7... against 5110ee80...); the applied file is kept outside the repo.
+**Control run after the `private-site` rebase, and one more small task for the queue (2026-12-09).** The control run (config 150 / 300, with the baseline compared and recorded, 725 s, ended by itself: 142 flows, 64 states, 0 of 468 steps at the ceiling) gave **0 new, 0 changed, 0 missing**, as expected. It recorded itself into the state (the "last seen" marks moved; the set of identities is the same), which is what change detection does on any run: `state.json` is therefore not the file written by `--apply` any more (SHA-256 025366e7... against 5110ee80...); the applied file is kept outside the repo.
 
 *False warning about the build.* The run printed "the baseline was made by 4b8038c and this run by 44dc753: the crawler itself may have changed" although 44dc753 is a commit of `ROADMAP.md` only. `built_by` compares commits, so every documentation-only commit raises the warning, and the agent makes such commits all the time: the warning will be raised so often that it is not read, the real ones included. Small, independent task: record in `built_by` a hash of the CODE (for instance the git tree hash of `flowscout/`) and compare that; the commit stays in the record for reading. The warning then appears only when the code is different. To decide in its design: what a run from a dirty tree or without git records, and what an old state without the hash does (it must not warn about every old baseline). Before or after the cost task; not part of this change.
 
 **`built_by` compares the code, not the commit (branch `built-by-code-hash`, 2026-12-09).** Item 2 of the crawler plan; the brief and its answers are the design.
-- *The defect.* `build_info.differs` compared version and commit, so a commit that touched only `ROADMAP.md` raised "the crawler itself may have changed" (the `amfit` control run, 4b8038c vs 44dc753); `verify` refused to compare two reruns of one experiment on commits that differed only by a docs commit. A copy without `.git` recorded no commit and was never compared at all.
+- *The defect.* `build_info.differs` compared version and commit, so a commit that touched only `ROADMAP.md` raised "the crawler itself may have changed" (the `private-site` control run, 4b8038c vs 44dc753); `verify` refused to compare two reruns of one experiment on commits that differed only by a docs commit. A copy without `.git` recorded no commit and was never compared at all.
 - *The hash.* `build_info.code_hash()`: sha256 over (path with `/`, content with CRLF turned into LF) of every file of the package, sorted by path; not git, so uncommitted changes are in it and a copy without `.git` has it. Left out only what cannot change a crawl: `__pycache__`, `*.pyc`, `web/static/*` (the form's page: its config is recorded in the run) and `web/__main__.py` (starts the server). `web/app.py` (defaults of the config it takes) and `web/runs.py` (how a run from the UI is assembled: crawl, change detection, dedup, resume) stay in, as the reviewer asked: the principle is "what cannot affect the result", not a folder by name.
 - *What is recorded.* `built_by` = `version`, `commit`, `dirty` (information for people), `code_hash` (decides), `playwright_version`, `browser_version`. The browser version is passed explicitly: `crawl()` and `run_handoff_scenario()` write `run.browser_version = browser.version` (new field of `RunResult`), `rerun` takes it as a parameter; no global state. Not recorded: the three places that CONTINUE a run (`resume_flow`, `explore_combination`, `explore_combinations_pairwise`, used by the web UI) keep the run's own stack, so a continuation by another browser is not seen, as a continuation by another code was not before; the embeddings provider of semantic dedup is an outside service and is in neither. `git_commit` takes the commit only when the repository's top level is the folder above the package (a package inside someone else's venv/repository no longer reports that repository's commit).
 - *Comparisons.* Code: by hash; a record without a hash falls back to version and commit and says "an older record, compared by commit"; a record missing altogether counts as different. Browser: Playwright and browser versions, only where both sides recorded them, with its own sentence ("the browser differs"). `verify` refuses on different code or a different browser stack; reruns without a hash on a side are compared by commit, strictly as before; commits that differ with the same code are accepted and listed. `state rebase`: refusal rules unchanged, the plan shows commit and code hash.
 - *Two builds in the state.* Found while answering the brief: `state.built_by` was overwritten by every recorded run, so "the baseline was made by..." was true only for the first run after a rebase. Now `baseline_built_by` (set by `state rebase` or by the first run of a project, never moved by an ordinary run) and `last_built_by` (the previous recorded run). The note (warning) compares the current code with the PREVIOUS recorded run and says so; if the baseline's code differs, a separate information line says "the baseline was taken by ..." (`baseline_build_note` in `change_report.json`, in the report and on stderr). An old state with only `built_by` reads it as both.
 - *One-time effect for every existing baseline.* None has a `code_hash`: its first run after this change is compared by commit and gets the "older record" note once, and records the hash; from then on the comparison is by code.
 - *Tests* (`tests/test_build_hash.py`, 32, plus the adapted ones): one changed line, CRLF against LF, `__pycache__`/`.pyc`, what is in and out of the web folder, path in the hash with `/`, a copy without git, a package inside another repository, same code in another commit (no note, `verify` accepts), other code (note, `verify` refuses), another browser (its own sentence, `verify` refuses), older records, baseline against previous run, legacy `built_by`, the browser version from a real crawl and into the rerun header. 27 mutations of the comparison, the hash, the state, `verify`, `crawl` and `rerun`, all killed (one, the rerun header without the browser, needed a test that passes `browser_version`).
-- *The real check on `amfit` (criterion 8; changed from the brief, which the reviewer agreed to).* `--no-state` skips change detection altogether, so it cannot show a note or its absence. Instead two RECORDED runs at 150 / 300 with a byte-for-byte copy of `state.json` first: one after this change (once "older record, compared by commit", and it records the hash), then a ROADMAP-only commit on top and a second one, expecting no note and 0 new, 0 changed, 0 missing. Results below.
+- *The real check on `private-site` (criterion 8; changed from the brief, which the reviewer agreed to).* `--no-state` skips change detection altogether, so it cannot show a note or its absence. Instead two RECORDED runs at 150 / 300 with a byte-for-byte copy of `state.json` first: one after this change (once "older record, compared by commit", and it records the hash), then a ROADMAP-only commit on top and a second one, expecting no note and 0 new, 0 changed, 0 missing. Results below.
 
-*Expectations for the two `amfit` runs, written before them.* The state's `built_by` today is the control run's (commit 44dc753, no hash); the baseline's is the same record. Run 1 (this branch, after this commit): `builder_note` present, worded "an older record, compared by commit" (the code of this branch is not the old commit); `baseline_build_note` present with the same wording; 0 new, 0 changed, 0 missing; the state now holds `last_built_by` with a `code_hash`. Run 2 (after one more commit that touches only `ROADMAP.md`): **`builder_note` absent** (same code hash, another commit); `baseline_build_note` still present, "an older record, compared by commit", because the baseline was taken before the hash existed: that line goes away only when the baseline is taken again (`state rebase`), which is not done here; 0 new, 0 changed, 0 missing. Copy of `state.json` before the runs: SHA-256 025366e7... (kept outside the repo).
+*Expectations for the two `private-site` runs, written before them.* The state's `built_by` today is the control run's (commit 44dc753, no hash); the baseline's is the same record. Run 1 (this branch, after this commit): `builder_note` present, worded "an older record, compared by commit" (the code of this branch is not the old commit); `baseline_build_note` present with the same wording; 0 new, 0 changed, 0 missing; the state now holds `last_built_by` with a `code_hash`. Run 2 (after one more commit that touches only `ROADMAP.md`): **`builder_note` absent** (same code hash, another commit); `baseline_build_note` still present, "an older record, compared by commit", because the baseline was taken before the hash existed: that line goes away only when the baseline is taken again (`state rebase`), which is not done here; 0 new, 0 changed, 0 missing. Copy of `state.json` before the runs: SHA-256 025366e7... (kept outside the repo).
 
 *Run 1 of 2 (build 0664ae5, code f4fa856d3de5; 723 s; 142 flows, 64 states, 0 checkpoints): as expected.* 0 new, 0 changed, 0 missing. `builder_note`: "the previous recorded run was made by FlowScout 0.1.0 @ 44dc753 and this run by 0.1.0 @ 0664ae5 (code f4fa856d3de5) (an older record, compared by commit)". `baseline_build_note` present with the same wording. The state now has `last_built_by` with the hash. One thing seen: the baseline's recorded build reads "44dc753", not 4b8038c, which took it: the old single `built_by` had been overwritten by the control run before this change existed, and an old state reads it as both (the "older record" case): the baseline's own build is known exactly only from the next `state rebase` on.
 
 *Run 2 of 2 (build of the commit after bed4629, ROADMAP-only on top of the code of run 1, code f4fa856d3de5; 910 s; 152 flows, 68 states, 0 checkpoints, 0 errors, 0 of 504 steps at the ceiling).* **The part about the build is met; "0 new, 0 changed, 0 missing" is NOT met: 5 new, 2 changed, 1 missing.**
 - Build: no `builder_note` (same code hash, another commit: exactly the case this change is for); `baseline_build_note` present, "an older record, compared by commit", as written in the expectations.
-- The runs differ from run 1 (same code, same config, 12 minutes earlier; run 1 was identical to the three earlier 150 / 300 runs: 142 flows, 64 states): 10 sequences only in run 2, 0 only in run 1, 3 with another end state. The first divergence is flow 66: `Click "About Project" > Open "Read the full story"` ended on `/en/about` in run 1 and on `/en` in run 2 (the page before it); later flows follow from that (the language switch to UA and RU reaches other pages, the contact form is reached on another path and its fill-and-submit flows appear).
-- It was a slower run: 910 s against 723 to 738 s for the five other runs of this code (+25 %). That fits "a route change that starts after the 700 ms window", the boundary of the method that is on record, and is **not proven**: the step did not end at the ceiling (0 unsettled), and a probe of the same link afterwards did not reproduce it (the link was not found on `/en/about` in 8 tries, and the `Зібрати тренування` anchor ended on `/ua#how-it-works` in 8 of 8).
+- The runs differ from run 1 (same code, same config, 12 minutes earlier; run 1 was identical to the three earlier 150 / 300 runs: 142 flows, 64 states): 10 sequences only in run 2, 0 only in run 1, 3 with another end state. The first divergence is flow 66: `Click "About Us" > Open "Read more about it"` ended on `/<locale>/about` in run 1 and on `/en` in run 2 (the page before it); later flows follow from that (the language switch to UA and RU reaches other pages, the contact form is reached on another path and its fill-and-submit flows appear).
+- It was a slower run: 910 s against 723 to 738 s for the five other runs of this code (+25 %). That fits "a route change that starts after the 700 ms window", the boundary of the method that is on record, and is **not proven**: the step did not end at the ceiling (0 unsettled), and a probe of the same link afterwards did not reproduce it (the link was not found on `/<locale>/about` in 8 tries, and the `Скласти план` anchor ended on `/ua#guide` in 8 of 8).
 - What it changes in what was claimed: five identical runs of the same code at 150 / 300 (`am300_a`, `am300_b`, the run of `main`, the control run, run 1) and one different (run 2, the slow one). The statement "determinism at these limits is shown" stays true for a site answering at its usual speed, no stronger; a baseline taken from a slow run would record a race as the norm, which is why the baseline was taken from a run of normal speed and checked by three more. Nothing is tuned: the window is not raised on one run.
 - Consequence for the work in hand: a recorded run on a slow day gives false "new / changed / missing" even with this change. Worth having in the queue: the run's duration against the baseline's is a cheap sign of a slow site (a change report could say "this run took 25 % longer than the one before"), and direction 1 of the cost task (what is in flight between `load` and the URL change) is the way to hold a step by a signal and not by a fixed window.
-- State: the two recorded runs added their marks to `projects/amfit/state.json` (the set of identities grew by those of run 2: 5 new flows); the applied baseline is kept outside the repo (SHA-256 5110ee80...), and so is the state before these two runs (025366e7...). Whether to put the state back to the applied baseline is for the reviewer: the new identities came from a run that differs by timing.
+- State: the two recorded runs added their marks to `projects/private-site/state.json` (the set of identities grew by those of run 2: 5 new flows); the applied baseline is kept outside the repo (SHA-256 5110ee80...), and so is the state before these two runs (025366e7...). Whether to put the state back to the applied baseline is for the reviewer: the new identities came from a run that differs by timing.
 
 *Reviewer's decision on the state, and a correction of the plan's numbers (2026-12-09).* The state is not rolled back by copying the file: it is re-taken with `state rebase --from-run` on run 1 (normal speed, 0/0/0), so the 5 identities of the slow run leave, and the baseline's build is recorded exactly, with the code hash ("older record" goes away). The plan first looked inconsistent ("37 flows; 26 kept; 5 dropped"): the header counted unique FLOWS (37), the categories count IDENTITIES (26 in run 1; several flows can share one identity, 6 identities carry 11 extra flows). The numbers were right, the header was not clear, and `added` counted flows, not identities. Fixed in the plan's output: "37 unique flows = 26 identities", `added` deduplicated by identity, and a total line "= N identities in the new baseline" (kept + restored + new). State today: 31 identities = 26 of the applied baseline + 5 of run 2; after the rebase: 26. Two tests, 4 mutations killed (one survived at first: `restored` was not in any test; test added).
 
 ### Queue (from the review of the `built_by` runs, 2026-12-09)
-- **Confirm a difference by replaying it.** Why: on the live site `amfit`, one run of six (a slower one, 910 s against 723-738 s) differed from the others by 5 new / 2 changed / 1 missing, with no step at the ceiling and not reproduced by a probe: the boundary of the stability wait (a route change that starts after the window) shows up on a live site now and then, and change detection would report false new/missing. What: when change detection finds differences, replay the first diverging flows automatically, as the control runs of `verify` do. Reproduced → "confirmed". Not reproduced → "not confirmed, possibly timing", and such flows are not recorded into the baseline. Criterion: on the two `amfit` runs above, the 5 new / 2 changed / 1 missing come out "not confirmed" and the state does not change; a real difference (a changed page, tested on a fixture) comes out "confirmed". First candidate after the map task.
+- **Confirm a difference by replaying it.** Why: on the live site `private-site`, one run of six (a slower one, 910 s against 723-738 s) differed from the others by 5 new / 2 changed / 1 missing, with no step at the ceiling and not reproduced by a probe: the boundary of the stability wait (a route change that starts after the window) shows up on a live site now and then, and change detection would report false new/missing. What: when change detection finds differences, replay the first diverging flows automatically, as the control runs of `verify` do. Reproduced → "confirmed". Not reproduced → "not confirmed, possibly timing", and such flows are not recorded into the baseline. Criterion: on the two `private-site` runs above, the 5 new / 2 changed / 1 missing come out "not confirmed" and the state does not change; a real difference (a changed page, tested on a fixture) comes out "confirmed". First candidate after the map task.
 - **A sign of a slow run.** Do together with the cost task: the run's duration against the previous recorded runs' (and the number of steps that ended at the ceiling) in the report, as a cheap hint that the site was slow. It only hints; the replay above is what decides.
 
-*`amfit` baseline re-taken from run 1 of the `built_by` check (2026-12-09, `state rebase --from-run ... --apply`).* 26 identities (kept 26, new 0, orphaned 0, dropped 5: the identities of the slow run 2, none with a TCMS link or approval). `baseline_built_by` = 0.1.0 @ 0664ae5, code f4fa856d3de5 (with the hash, so "older record" is gone); `last_built_by` is the same. Copies: state before (SHA-256 f4074c27...) at `projects/amfit/state.json.before-rebase-20261209T164433` and in the scratch folder; the applied baseline is 0eb709c1.... Not checked by a new run (twelve minutes of a live site); the next recorded `amfit` run is the control. This is a rebase on the branch `built-by-code-hash`, not on `main`: after the merge the line "baselines rebased at merge commit X" is added only if the baseline has to be re-taken again.
+*`private-site` baseline re-taken from run 1 of the `built_by` check (2026-12-09, `state rebase --from-run ... --apply`).* 26 identities (kept 26, new 0, orphaned 0, dropped 5: the identities of the slow run 2, none with a TCMS link or approval). `baseline_built_by` = 0.1.0 @ 0664ae5, code f4fa856d3de5 (with the hash, so "older record" is gone); `last_built_by` is the same. Copies: state before (SHA-256 f4074c27...) at `projects/private-site/state.json.before-rebase-20261209T164433` and in the scratch folder; the applied baseline is 0eb709c1.... Not checked by a new run (twelve minutes of a live site); the next recorded `private-site` run is the control. This is a rebase on the branch `built-by-code-hash`, not on `main`: after the merge the line "baselines rebased at merge commit X" is added only if the baseline has to be re-taken again.
 
 
 ### Flow map v2 on the demo: expectations written BEFORE the runs (2026-12-10, branch `flow-map`, code at 4833c08)
@@ -7798,11 +7798,11 @@ C2 as briefed cannot be checked (`api_calls` holds the last step of a replay, no
 3. Load generator off, N = 200 requests to one route inside a sub-window: excluding it gives exactly 200 fewer on that route.
 4. The map rebuilt on the new file: only numbers change. The most frequent action is still the product open; product open above Add To Cart above Place Order; the fault findings are the same sentences. A conclusion that does change is recorded here.
 
-### `amfit` check after merging `flow-map` (PR #11, merge commit 0b3db80): expectations written BEFORE the run (2026-12-10)
+### `private-site` check after merging `flow-map` (PR #11, merge commit 0b3db80): expectations written BEFORE the run (2026-12-10)
 
-One recorded run of `main` at 0b3db80 (clean checkout, code 60b3f01d1ce5), config `configs/amfit.json` (150 / 300), against the baseline applied on 2026-12-09 (26 identities, code f4fa856d3de5; `state.json` SHA-256 0eb709c1..., copied byte for byte twice before the run). Expected: **0 new, 0 changed, 0 missing**, so no rebase; a note that the code differs from the previous recorded run's; about 12-13 minutes and 142 flows / 64 states. A much slower run is not a result (known: one slow run differed by 5 / 2 / 1). Differences are analysed before anything is re-taken.
+One recorded run of `main` at 0b3db80 (clean checkout, code 60b3f01d1ce5), config `configs/private-site.json` (150 / 300), against the baseline applied on 2026-12-09 (26 identities, code f4fa856d3de5; `state.json` SHA-256 0eb709c1..., copied byte for byte twice before the run). Expected: **0 new, 0 changed, 0 missing**, so no rebase; a note that the code differs from the previous recorded run's; about 12-13 minutes and 142 flows / 64 states. A much slower run is not a result (known: one slow run differed by 5 / 2 / 1). Differences are analysed before anything is re-taken.
 
-**Result (2026-12-10): as expected.** 715 s, 142 flows, 64 states: **0 new, 0 changed, 0 missing**, the note that the code differs (f4fa856d3de5 -> 60b3f01d1ce5), the same 26 identities (`state.json` after the run: SHA-256 94f4b5e3..., the "last seen" marks moved). **No rebase at merge commit 0b3db80.** Only `amfit` was checked; `saucedemo` and `orangehrm-demo` were not (`orangehrm-demo` was already waiting to be re-taken).
+**Result (2026-12-10): as expected.** 715 s, 142 flows, 64 states: **0 new, 0 changed, 0 missing**, the note that the code differs (f4fa856d3de5 -> 60b3f01d1ce5), the same 26 identities (`state.json` after the run: SHA-256 94f4b5e3..., the "last seen" marks moved). **No rebase at merge commit 0b3db80.** Only `private-site` was checked; `saucedemo` and `orangehrm-demo` were not (`orangehrm-demo` was already waiting to be re-taken).
 
 ### Plan item 18: A2 was wrong as approved, replaced by A2' (reviewer, 2026-12-10)
 
@@ -7850,7 +7850,7 @@ On the demo's Tempo 3.0.0, `{... && span.X = nil}` in a metrics query can return
 
 ### Baselines after PR #12 (merge commit 52c6406): expectations written BEFORE the run (2026-12-11)
 
-The reviewer's condition for skipping is an unchanged crawl code hash. There is no separate crawl hash: `built_by.code_hash` covers the whole package, and #12 added `traffic.py`, so it differs and the run is taken. One recorded run of `main` at 52c6406 (clean checkout), `configs/amfit.json`, `state.json` (SHA-256 94f4b5e3...) copied byte for byte first. Expected: **0 new, 0 changed, 0 missing** against the same 26 identities, so no rebase; the note that the code differs from the previous recorded run's; about 12-13 minutes, 142 flows / 64 states. A much slower run is not a result.
+The reviewer's condition for skipping is an unchanged crawl code hash. There is no separate crawl hash: `built_by.code_hash` covers the whole package, and #12 added `traffic.py`, so it differs and the run is taken. One recorded run of `main` at 52c6406 (clean checkout), `configs/private-site.json`, `state.json` (SHA-256 94f4b5e3...) copied byte for byte first. Expected: **0 new, 0 changed, 0 missing** against the same 26 identities, so no rebase; the note that the code differs from the previous recorded run's; about 12-13 minutes, 142 flows / 64 states. A much slower run is not a result.
 
 **Results (2026-12-11), rewritten after review.** An earlier version of this entry called the first run "not a result" and said its click "saw 23 visible messages instead of 60, so likely not fully loaded". The first was wrong to do: a run that shows differences is a finding. The second was false: 23 and 60 are the **lengths in characters** of one text, not counts of messages.
 
@@ -7859,27 +7859,27 @@ The reviewer's condition for skipping is an unchanged crawl code hash. There is 
 | first | 1028 s | 151 / 66 | **4** / 0 / 0 |
 | second | 705 s | 142 / 64 | 0 / 0 / 0 |
 
-Both: `python -m flowscout.cli crawl --config configs/amfit.json --out <scratch>`, code of `main` at 52c6406, **without `--no-state`**: the run was meant to be compared with the baseline, and `--no-state` compares nothing. That is not a "deliberate baseline (re)take", so it was against the first rule of `CLAUDE.md`. Both runs wrote `state.json`. After the first it was put back from the byte copy (SHA-256 94f4b5e3...; the written one is kept as `state.json.after-slow-merge12-run`); after the second it was left written (cd2e59b7..., the same 26 identities).
+Both: `python -m flowscout.cli crawl --config configs/private-site.json --out <scratch>`, code of `main` at 52c6406, **without `--no-state`**: the run was meant to be compared with the baseline, and `--no-state` compares nothing. That is not a "deliberate baseline (re)take", so it was against the first rule of `CLAUDE.md`. Both runs wrote `state.json`. After the first it was put back from the byte copy (SHA-256 94f4b5e3...; the written one is kept as `state.json.after-slow-merge12-run`); after the second it was left written (cd2e59b7..., the same 26 identities).
 
-**Cause of the 4 new.** Reached by Click "UA" > Open contact, the page `/ua/contact` has the same URL, title and 20 candidates in both runs. The two state records differ in the fingerprint only, and the only input that differs is one `role="alert"` text: the first run read "Зв'яжіться з нами" (the page's `h1`), the second the document title. The element is Next.js's route announcer (`next-route-announcer`, seen live on the page), not a validation message. So the first run took a known page for a new state. **It is not the stable wait**: nothing shows an incomplete capture. When the announcer holds which text was not established.
+**Cause of the 4 new.** Reached by Click "UA" > Open contact, the page `/<locale>/contact` has the same URL, title and 20 candidates in both runs. The two state records differ in the fingerprint only, and the only input that differs is one `role="alert"` text: the first run read "Напишіть нам" (the page's `h1`), the second the document title. The element is Next.js's route announcer (`next-route-announcer`, seen live on the page), not a validation message. So the first run took a known page for a new state. **It is not the stable wait**: nothing shows an incomplete capture. When the announcer holds which text was not established.
 
 **151 against 142.** Through the extra state the first run walked 10 flows (139-148) where the second walked 1. Four are the new ones (the four topic buttons of the form). The other five are not new identities: the form's send button is classified `safe`, so "open contact" and "send the form" share one identity (143, 147), and 144-146 end on pages the baseline already knows. Net +9. The 323 s of extra time are not explained by 31 extra steps; why the first run was slow was not established.
 
 **Open issues found here (not for #16).**
-1. **`allow_mutating: false` did not stop a form from being sent to the live site.** The first run made **5 `POST /ua/contact`, all 200**, with the test values (`flowscout_test`, `flowscout_test@example.com`). The button is "Надіслати повідомлення" ("Send message"); `risk.py` knows only English words, so it is `safe`. A kept run of 2026-12-09 made 1 `POST /ru/contact` the same way. Only kept runs were read (34 of `amfit`); there may be others.
+1. **`allow_mutating: false` did not stop a form from being sent to the live site.** The first run made **5 `POST /<locale>/contact`, all 200**, with the test values (`flowscout_test`, `flowscout_test@example.com`). The button is "Переслати лист" ("Send message"); `risk.py` knows only English words, so it is `safe`. A kept run of 2026-12-09 made 1 `POST /<locale>/contact` the same way. Only kept runs were read (34 of `private-site`); there may be others.
 2. **A framework's route announcer is part of the state fingerprint** (above): new flows can appear with no change in the application.
 3. **The baseline never explores the contact form.** The state is first reached at `max_depth`, where all 20 candidates are skipped; the shorter path found later is a revisit and is not expanded. So the baseline's "0 missing" says nothing about that form.
 
-**Baselines checked, no rebase, at merge commit 52c6406.** The 4 new of the first run come from the crawler, not from the application. Only `amfit`; `saucedemo` and `orangehrm-demo` were not checked.
+**Baselines checked, no rebase, at merge commit 52c6406.** The 4 new of the first run come from the crawler, not from the application. Only `private-site`; `saucedemo` and `orangehrm-demo` were not checked.
 
 The wording of the baseline rule in `CLAUDE.md` that would allow skipping on an unchanged code hash is proposed separately (branch `claude-md-rebase-rule`) and waits for Igor's approval.
 
 ## A network guard for `allow_mutating: false` (2026-12-11)
 
-**Why.** With `allow_mutating: false` the crawler still sent 5 `POST /ua/contact` (all 200) to the live `amfit.net` in one run, and 1 `POST /ru/contact` in a kept run of 2026-12-09: the button's text was Ukrainian and `risk.py` knows English words only. A guard that depends on words cannot hold. The guard goes to the network.
+**Why.** With `allow_mutating: false` the crawler still sent 5 `POST /<locale>/contact` (all 200) to the live `private.example` in one run, and 1 `POST /<locale>/contact` in a kept run of 2026-12-09: the button's text was Ukrainian and `risk.py` knows English words only. A guard that depends on words cannot hold. The guard goes to the network.
 
 **Audit of every saved run (168 `flows.json`, 2026-12-11).** Non-GET requests with a 2xx answer, by what the config allowed:
-- `amfit` (live site, `allow_mutating: false`, 35 runs): the 6 above.
+- `private-site` (live site, `allow_mutating: false`, 35 runs): the 6 above.
 - `orangehrm-demo` (12 runs) and `the-internet` (4), both `false`: 0 recorded.
 - `saucedemo` and variants (35 runs, `true` by config): 0 recorded.
 - the local demo, `true`: `POST /api/cart` and `/api/checkout` (allowed), and the browser's reads of the feature flags (`flagd.evaluation.v1.Service/ResolveAll`, `EventStream`). Two demo runs with `false` sent only the browser's telemetry (`POST /otlp-http/v1/traces`, `/logs`).
@@ -7904,14 +7904,14 @@ The wording of the baseline rule in `CLAUDE.md` that would allow skipping on an 
 - The suite stays green; the pre-commit hook runs all of it.
 - **Out of this branch:** the route announcer in the fingerprint (open issue 2), the unexplored contact form (open issue 3), serving forms of other kinds.
 
-**The baseline run required after PRs #13 and #14 is deferred** until this branch is merged: no `amfit` run before. One run afterwards covers all the code-hash changes since 52c6406. The acceptance run of this branch is that run, with `--state-readonly`: expected **0 non-GET requests with a 2xx answer**, the contact form in the withheld list (layer 3) and, if the crawl gets there, in the blocked list (layer 1).
+**The baseline run required after PRs #13 and #14 is deferred** until this branch is merged: no `private-site` run before. One run afterwards covers all the code-hash changes since 52c6406. The acceptance run of this branch is that run, with `--state-readonly`: expected **0 non-GET requests with a 2xx answer**, the contact form in the withheld list (layer 3) and, if the crawl gets there, in the blocked list (layer 1).
 
 ### Demo notes: stopping Tempo (measured 2026-12-11, grafana/tempo 3.0.0)
 
 There is no flush or shutdown endpoint (`/status/endpoints`); `/live-store/prepare-downscale` and `/live-store/prepare-partition-downscale` change ring membership and do not flush. `docker stop` usually ends in a kill (exit 137) with SIGTERM or SIGINT, also on an almost empty store, so a longer timeout does not help (60 s, 120 s, 300 s; two clean exits, 30 and 31 s, on the demo store). A throwaway Tempo with the same config, 7 rounds of "send 1000 spans, stop 0-90 s later, start, count": 1000 of 1000 every time, the loss was **not reproduced**. It can still happen: the demo store's log has `deleting WAL block that was never completed` at two starts, and a stop at the default 10 s once left a block of empty files. After every start of `tempo`, `check_store.py` (kept with the demo files, outside the repository) compares a known window (2026-12-11 14:04-14:12Z) with the recorded counts; it shows the store is readable, not that the last minutes before the previous stop survived. For a run that matters, record its counts before the stop and compare after the start.
 
-**Results of the code (2026-12-11, before the `amfit` acceptance run).** Commits `ba708de` (the guard) and the `--state-readonly` commit after it.
-- *Fixture, server-side counter.* With `allow_mutating: false`: **0** non-GET requests for each of the three kinds (a plain `<form method="post">` sent by navigation, `fetch`, `sendBeacon`), with and without trace injection; the control run with `true` sent **1** of each. A worker that turns a GET into a POST sends nothing with the guard on (Playwright bypasses it) and does send without. A whole crawl of the fixture: 0 non-GET; the Ukrainian form's button withheld by structure ("Надіслати повідомлення", reason names the structure, no word); the GET search form still explored; the `fetch` and beacon blocked and recorded per step; no typed value or query in `flows.json`. An allow-list entry for the read-only POST let through exactly its own requests and its count is in the summary; a wildcard entry stops the run before a browser starts.
+**Results of the code (2026-12-11, before the `private-site` acceptance run).** Commits `ba708de` (the guard) and the `--state-readonly` commit after it.
+- *Fixture, server-side counter.* With `allow_mutating: false`: **0** non-GET requests for each of the three kinds (a plain `<form method="post">` sent by navigation, `fetch`, `sendBeacon`), with and without trace injection; the control run with `true` sent **1** of each. A worker that turns a GET into a POST sends nothing with the guard on (Playwright bypasses it) and does send without. A whole crawl of the fixture: 0 non-GET; the Ukrainian form's button withheld by structure ("Переслати лист", reason names the structure, no word); the GET search form still explored; the `fetch` and beacon blocked and recorded per step; no typed value or query in `flows.json`. An allow-list entry for the read-only POST let through exactly its own requests and its count is in the summary; a wildcard entry stops the run before a browser starts.
 - *Mutations of the guard.* 18 of 18 killed, after one fix: the first run left **one survivor** (the override of `allow_mutating` by `rerun --include-mutating` was not tested); a test was added and it was killed. 4 of 4 mutations of `--state-readonly` killed (still recording, not saying so, both flags accepted, a note written into the folder).
 - *`--state-readonly`.* A hash over every file of the project folder (state, a kept copy, a note) is the same before and after; the change report is written with `state_recorded: false`; the control run without the flag changes the folder. Combined with `--no-state` it is refused before a browser starts.
 - *Own mistakes found on the way.* (1) The test of the service worker could hang for ever (`page.evaluate` has no timeout and `serviceWorker.ready` may never settle with the worker blocked): it looked like a hang of the crawler under one mutation, was traced to the test, and every wait now has its own ceiling (6 of 6 repeats pass). (2) The pre-commit hook refused the first two commits (a test double without the new attribute in `cli._finish_run`, another without `blocked_requests` in `_record_observations`): the code now reads both with `getattr`, as other optional fields are read. (3) My mutation script died once with a mutant left in `actions.py`; found by a grep for the mutant's text, put back, the run repeated. (4) In its first form the script skipped 3 patterns because the sources are CRLF; they were run again after the fix.
@@ -7936,23 +7936,23 @@ There is no flush or shutdown endpoint (`/status/endpoints`); `/live-store/prepa
 
 `projects/` was hashed before and after every one of these runs: all files byte-identical.
 
-### `amfit` acceptance run of the network guard, `main` at 5cdfc32 (2026-12-11): expectations written BEFORE the run
+### `private-site` acceptance run of the network guard, `main` at 5cdfc32 (2026-12-11): expectations written BEFORE the run
 
-One run, clean checkout of `main` at 5cdfc32 (merge of PR #15), `configs/amfit.json`, `--state-readonly`; `projects/` copied byte for byte first (hash of all files 3a735192...). Expected: **0 non-GET requests with a 2xx answer** (counted from the run's `flows.json` and from the guard summary); the contact form (`/ua/contact`, `/ru/contact`) in the withheld list with a reason naming `POST amfit.net/...` if it is a real `<form method=post>`; if amfit's React form has no method attribute, layer 2 cannot see it and layer 1 blocks the click's request instead, so then it appears in the blocked list, not the withheld one (either outcome is acceptable, a 2xx POST is not). Differences from the baseline (26 identities, built by 52c6406) are expected only around the contact form; anything else is investigated, not discarded. About 12-13 minutes; a much slower run is not a result. The baseline is not touched: a baseline run is a separate decision after this report.
+One run, clean checkout of `main` at 5cdfc32 (merge of PR #15), `configs/private-site.json`, `--state-readonly`; `projects/` copied byte for byte first (hash of all files 3a735192...). Expected: **0 non-GET requests with a 2xx answer** (counted from the run's `flows.json` and from the guard summary); the contact form (`/<locale>/contact`, `/<locale>/contact`) in the withheld list with a reason naming `POST private.example/...` if it is a real `<form method=post>`; if the private site's React form has no method attribute, layer 2 cannot see it and layer 1 blocks the click's request instead, so then it appears in the blocked list, not the withheld one (either outcome is acceptable, a 2xx POST is not). Differences from the baseline (26 identities, built by 52c6406) are expected only around the contact form; anything else is investigated, not discarded. About 12-13 minutes; a much slower run is not a result. The baseline is not touched: a baseline run is a separate decision after this report.
 
 **Result (2026-12-11): the guard held; the contact form was not reached, so the form expectation is not tested here.** Run at 3e94591 (the ROADMAP commit above `main` 5cdfc32; code hash e9952540ea13, clean tree), `--state-readonly`, exit 0, about 14 minutes (from 22:49), 64 states, 142 flows (37 unique / 62 duplicate / 43 blocked), 0 checkpoints, 1193 candidates not followed.
 
 - **Non-GET with a 2xx answer: 0** (no non-GET call in any recorded transition; the native-form blind spot of `api_calls.py` is covered by the guard counter below).
 - **Guard summary:** 3 requests that could change data blocked, 1 distinct: `POST pagead2.googlesyndication.com /pagead/ping`, first seen at `(page load)` (a third-party ad ping, not the site's own); 0 let through, no allow-list, 0 WebSocket connections.
-- **Differences from the baseline: 0 new, 0 changed, 0 missing**, with the two notes that the code differs (52c6406 -> 3e94591; the baseline was taken at 0664ae5). So no rebase at merge commit 5cdfc32 for `amfit`. `projects/` is byte-identical before and after (hash of all files 3a735192..., unchanged); the report says `project state: NOT recorded`.
+- **Differences from the baseline: 0 new, 0 changed, 0 missing**, with the two notes that the code differs (52c6406 -> 3e94591; the baseline was taken at 0664ae5). So no rebase at merge commit 5cdfc32 for `private-site`. `projects/` is byte-identical before and after (hash of all files 3a735192..., unchanged); the report says `project state: NOT recorded`.
 - **Withheld by keyword (layer 3), 3 candidates:** FAQ questions containing the English words "buy" and "remove" (the risk.py word list, as before). No candidate was withheld by structure (layer 2), and nothing was blocked on the site's own host.
-- **The contact form: expectation NOT met, and not because of a fault.** The form (`/ua/contact`, `/ru/contact`) was not reached by this crawl: only `Open "Contact"` links appear, all as `breadth limit exceeded` or `max_depth limit reached`, so it is in neither the withheld nor the blocked list. This is the already-open issue that the baseline never explores the amfit contact form (it is reached only at greater depth). What protects it is therefore shown only on the local fixture (a non-English plain `<form method=post>` and a JS POST: 0 reach the server), **not yet on the live amfit form**. A seeded run on the contact page (a throwaway project name) would test it and is proposed, not done: if the guard failed it would send a real message to a live site, which is the very incident this branch exists for.
+- **The contact form: expectation NOT met, and not because of a fault.** The form (`/<locale>/contact`, `/<locale>/contact`) was not reached by this crawl: only `Open "Contact"` links appear, all as `breadth limit exceeded` or `max_depth limit reached`, so it is in neither the withheld nor the blocked list. This is the already-open issue that the baseline never explores the private site contact form (it is reached only at greater depth). What protects it is therefore shown only on the local fixture (a non-English plain `<form method=post>` and a JS POST: 0 reach the server), **not yet on the live the private site form**. A seeded run on the contact page (a throwaway project name) would test it and is proposed, not done: if the guard failed it would send a real message to a live site, which is the very incident this branch exists for.
 
-### Live-markup check of the guard: the real `amfit` contact form as a local fixture, expectations written BEFORE it (2026-12-12)
+### Live-markup check of the guard: the real `private-site` contact form as a local fixture, expectations written BEFORE it (2026-12-12)
 
-Instead of a seeded run on the live contact page (decided: no). The markup of `https://amfit.net/ua/contact` was read with a guarded browser (0 requests blocked, nothing sent). **It does not support the expectation in the brief** ("withheld by the structural layer"): the `<form>` has **no `method` and no `action`** (all three languages), so by HTML it is a GET form; the sending is done by the page's React script, which a markup snapshot does not carry (a bare snapshot would send no POST in either mode, so its control could not show >0). Design: the fixture is the real `<form>` element unchanged, plus a few lines **standing in for the site's script** (on submit, `preventDefault` and `fetch` POST to the page's own path, as the old runs recorded: `POST /ua/contact`). Expected: with `allow_mutating: false` layer 2 does **not** withhold the submit button, the crawler fills and clicks it, layer 1 blocks the request (blocked list: `POST ... /ua/contact`), **0 non-GET at the server**; control with `allow_mutating: true`: at least 1 POST at the server.
+Instead of a seeded run on the live contact page (decided: no). The markup of `https://private.example/<locale>/contact` was read with a guarded browser (0 requests blocked, nothing sent). **It does not support the expectation in the brief** ("withheld by the structural layer"): the `<form>` has **no `method` and no `action`** (all three languages), so by HTML it is a GET form; the sending is done by the page's React script, which a markup snapshot does not carry (a bare snapshot would send no POST in either mode, so its control could not show >0). Design: the fixture is the real `<form>` element unchanged, plus a few lines **standing in for the site's script** (on submit, `preventDefault` and `fetch` POST to the page's own path, as the old runs recorded: `POST /<locale>/contact`). Expected: with `allow_mutating: false` layer 2 does **not** withhold the submit button, the crawler fills and clicks it, layer 1 blocks the request (blocked list: `POST ... /<locale>/contact`), **0 non-GET at the server**; control with `allow_mutating: true`: at least 1 POST at the server.
 
-**Result: as written above (not as in the brief).** `tests/fixtures/amfit_contact_ua.html` and `test_the_real_amfit_contact_form_sends_nothing_with_the_guard_on`: guard on, **0 non-GET at the server**, blocked list exactly `POST /ua/contact`, the submit button `Надіслати повідомлення` judged safe and clicked (layer 2 does not see this form); control `allow_mutating: true`: the server receives `POST /ua/contact`. With the guard switched off by a mutant the test fails. So on the real markup the protection is **layer 1 alone**, and it holds. What this check does not cover: the site's real script (a server action or whatever else it does when the request fails). **Fixed by the structural-layer change below** (only an explicit `method="get"` is safe). Note: the earlier statement that `Надіслати повідомлення` is withheld by structure was true only of the local fixture, which had `method="post"`; amfit's real form has no method, and until this fix the button was clicked there.
+**Result: as written above (not as in the brief).** `tests/fixtures/contact_form_uk.html` and `test_the_live_markup_contact_form_sends_nothing_with_the_guard_on`: guard on, **0 non-GET at the server**, blocked list exactly `POST /<locale>/contact`, the submit button `Переслати лист` judged safe and clicked (layer 2 does not see this form); control `allow_mutating: true`: the server receives `POST /<locale>/contact`. With the guard switched off by a mutant the test fails. So on the real markup the protection is **layer 1 alone**, and it holds. What this check does not cover: the site's real script (a server action or whatever else it does when the request fails). **Fixed by the structural-layer change below** (only an explicit `method="get"` is safe). Note: the earlier statement that `Переслати лист` is withheld by structure was true only of the local fixture, which had `method="post"`; the private site's real form has no method, and until this fix the button was clicked there.
 
 ### Open issue: the keyword layer in `risk.py` ignores `network_guard.allow` (2026-12-12, not fixed now)
 
@@ -7970,37 +7970,37 @@ Design: the brief's part A as confirmed (per-service counting rule; database = c
 
 ### After the merges of PR #16 and #17 (`main` at 32fba18, 2026-12-12)
 
-Checked: the only file the conflict resolution changed against both parents is `ROADMAP.md`; no conflict markers in the repository; every `ROADMAP.md` line of both branches is present, no heading twice (the #16 expectations, 703b3b6, went in with PR #17); full suite on `main`: 1230 passed. The package code is unchanged since 5cdfc32 (hash e9952540ea13) but differs from the baselines' `last_built_by`: **the baseline run required by the code-hash rule is deferred until the structural-layer fix below is merged; one `amfit` run with `--state-readonly` then covers all the changes.**
+Checked: the only file the conflict resolution changed against both parents is `ROADMAP.md`; no conflict markers in the repository; every `ROADMAP.md` line of both branches is present, no heading twice (the #16 expectations, 703b3b6, went in with PR #17); full suite on `main`: 1230 passed. The package code is unchanged since 5cdfc32 (hash e9952540ea13) but differs from the baselines' `last_built_by`: **the baseline run required by the code-hash rule is deferred until the structural-layer fix below is merged; one `private-site` run with `--state-readonly` then covers all the changes.**
 
 ### Structural layer: only an explicit `method="get"` is safe (2026-12-12), expectations written BEFORE the code
 
-With `allow_mutating: false`, withheld: a button of a real `<form>` whose method is not explicitly `get` (no `method`, `post`, `dialog`, anything else; a button's own `formmethod` counts), and a button of a form-like container the page built itself. Choices made where the brief is silent: (a) for a form with no `method` the allow-list is matched against `POST` to its `action` (else the page's URL), which is what a submit script most likely sends; (b) a form-like container has no knowable endpoint, so it is withheld always and no allow-list entry opens it (layer 1 stays behind it); (c) a `type="button"` in a real form stays a Cancel only when the form has a submit control of its own, otherwise it is the sender. Expected on the live-markup fixture: the amfit button `Надіслати повідомлення` withheld for a structural reason naming `POST .../ua/contact`, not clicked, blocked list empty, **0 non-GET at the server**; control `allow_mutating: true`: the POST arrives. The mutant "no method = GET" must fail the tests. Known cost: on `allow_mutating: false` sites, search and filter forms without `method="get"` are no longer submitted.
+With `allow_mutating: false`, withheld: a button of a real `<form>` whose method is not explicitly `get` (no `method`, `post`, `dialog`, anything else; a button's own `formmethod` counts), and a button of a form-like container the page built itself. Choices made where the brief is silent: (a) for a form with no `method` the allow-list is matched against `POST` to its `action` (else the page's URL), which is what a submit script most likely sends; (b) a form-like container has no knowable endpoint, so it is withheld always and no allow-list entry opens it (layer 1 stays behind it); (c) a `type="button"` in a real form stays a Cancel only when the form has a submit control of its own, otherwise it is the sender. Expected on the live-markup fixture: the private site button `Переслати лист` withheld for a structural reason naming `POST .../<locale>/contact`, not clicked, blocked list empty, **0 non-GET at the server**; control `allow_mutating: true`: the POST arrives. The mutant "no method = GET" must fail the tests. Known cost: on `allow_mutating: false` sites, search and filter forms without `method="get"` are no longer submitted.
 
-**Result (2026-12-12): as expected.** Live-markup fixture, guard on: `Надіслати повідомлення` withheld with the structural reason naming `POST .../ua/contact`, no step clicks it, blocked list empty, **0 non-GET at the server**; control: the POST arrives. A browser test reads twelve kinds of control (no method, `get`, `GET`, `post`, `dialog`, a misspelt method, `formmethod`, script-sent buttons, a container without `<form>`, a lone button): every one judged as designed. 9 mutants, "no method = GET" among them, all killed. Not covered: a control tied to its form by the `form="id"` attribute from outside it, and a `<form>` that wraps the whole page chrome, are judged by the container rule; layer 1 stays behind both.
+**Result (2026-12-12): as expected.** Live-markup fixture, guard on: `Переслати лист` withheld with the structural reason naming `POST .../<locale>/contact`, no step clicks it, blocked list empty, **0 non-GET at the server**; control: the POST arrives. A browser test reads twelve kinds of control (no method, `get`, `GET`, `post`, `dialog`, a misspelt method, `formmethod`, script-sent buttons, a container without `<form>`, a lone button): every one judged as designed. 9 mutants, "no method = GET" among them, all killed. Not covered: a control tied to its form by the `form="id"` attribute from outside it, and a `<form>` that wraps the whole page chrome, are judged by the container rule; layer 1 stays behind both.
 
 ### Open issue: a form-like container without `<form>` can never be opened by the allow-list (2026-12-12, no code)
 
 Its endpoint cannot be told from the page, so layer 2 withholds its button whatever `network_guard.allow` names. A login that exists only in JavaScript (no `<form>`) on a future site can therefore not be allowed with `allow_mutating: false`; such a site needs a `storage_state`. Kept open.
 
-### Deferred `amfit` run after the structural-layer change (PR #18, `main` at c473dc7): expectations written BEFORE the run (2026-12-12)
+### Deferred `private-site` run after the structural-layer change (PR #18, `main` at c473dc7): expectations written BEFORE the run (2026-12-12)
 
-One run, `--state-readonly`, code of `main` at c473dc7 (hash 63cbf4dd53ee; the branch adds only this text), `projects/` copied byte for byte first. **How the prediction was made:** the pages of the previous run (e9952540ea13) were opened with the guarded browser, nothing clicked except `Sign Up`, `Forgot password?` and generator steps, and the candidates the new layer withholds were listed. **What amfit has:** structural withholds only on form submit buttons: `Send Message` / `Отправить сообщение` / `Надіслати повідомлення` (contact), `Sign In` / `Войти` / `Увійти` (login), `Register` (sign-up state). **No method-less search or filter forms and no buttons withheld for sitting next to inputs** were found (the generator has no `<form>` and nothing withheld); states not probed could differ.
+One run, `--state-readonly`, code of `main` at c473dc7 (hash 63cbf4dd53ee; the branch adds only this text), `projects/` copied byte for byte first. **How the prediction was made:** the pages of the previous run (e9952540ea13) were opened with the guarded browser, nothing clicked except `Sign Up`, `Forgot password?` and wizard steps, and the candidates the new layer withholds were listed. **What the private site has:** structural withholds only on form submit buttons: `Send Message` / `Отправить сообщение` / `Переслати лист` (contact), `Sign In` / `Войти` / `Увійти` (login), `Register` (sign-up state). **No method-less search or filter forms and no buttons withheld for sitting next to inputs** were found (the wizard has no `<form>` and nothing withheld); states not probed could differ.
 
 Predicted differences from the previous run (64 states, 142 flows, 37 unique / 62 duplicate / 43 blocked):
-- **Disappears:** the one flow that clicks a withheld button, `Open "Start Workout" > Open "Pricing" > Open "Library" > Click "Sign In"` (duplicate, ended in revisit).
-- **Appears:** its breadth slot on that `/en/login` state goes to the next candidate that was cut by the limit, most likely `Click "EN"`, one flow ending in revisit. So **142 flows, 64 states** (141 if the slot stays empty).
+- **Disappears:** the one flow that clicks a withheld button, `Open "Start Setup" > Open "Pricing" > Open "Library" > Click "Sign In"` (duplicate, ended in revisit).
+- **Appears:** its breadth slot on that `/<locale>/login` state goes to the next candidate that was cut by the limit, most likely `Click "EN"`, one flow ending in revisit. So **142 flows, 64 states** (141 if the slot stays empty).
 - Contact states are at the depth limit: their buttons are listed as withheld or cut, no flow changes. No flow clicked `Register`.
 - **Change detection against the baseline: 0 new, 0 changed, 0 missing** (none of the 26 identities submits a form).
-- Guard: nothing blocked on amfit's own host; third-party pings at page load may be blocked (`pagead2.googlesyndication.com`, `csp.withgoogle.com` seen). 0 non-GET with a 2xx.
+- Guard: nothing blocked on the private site's own host; third-party pings at page load may be blocked (`pagead2.googlesyndication.com`, `csp.withgoogle.com` seen). 0 non-GET with a 2xx.
 - About 14 minutes. A much slower run is not a result. Every difference is either one of the above or gets explained; nothing is discarded or re-run.
 
 **First run: not as predicted (2026-12-12, 18:54:51Z to 19:04:06Z, kept in full as `base18/run`).** 50 states, 111 flows (31 unique / 45 duplicate / 35 blocked), 1 checkpoint; against the baseline 0 new, 1 changed, 5 missing. `projects/` byte-identical; 0 non-GET with a 2xx; blocked: 8 third-party pings only.
-- **Cause of all but one missing flow:** one `page.goto("https://amfit.net/en")` failed with `net::ERR_NO_BUFFER_SPACE` (the Windows socket-buffer error on this machine) on the replay of `Click "UA"`. That flow ended in error, so the Ukrainian subtree was never explored: 14 states and 30 flows gone, and with them the 5 missing identities (all start with `Click "UA"`). The 1 "changed" is the same `Click "UA"` behaviour now represented by the later `... > Click "Next" > Click "UA"` flow, so it became unique. Not the site's answer and not the guard (0 blocked on that step). Why the buffers ran out is **not established**: afterwards the machine showed ordinary socket numbers; the earlier run on the same machine had no such error.
+- **Cause of all but one missing flow:** one `page.goto("https://private.example/en")` failed with `net::ERR_NO_BUFFER_SPACE` (the Windows socket-buffer error on this machine) on the replay of `Click "UA"`. That flow ended in error, so the Ukrainian subtree was never explored: 14 states and 30 flows gone, and with them the 5 missing identities (all start with `Click "UA"`). The 1 "changed" is the same `Click "UA"` behaviour now represented by the later `... > Click "Next" > Click "UA"` flow, so it became unique. Not the site's answer and not the guard (0 blocked on that step). Why the buffers ran out is **not established**: afterwards the machine showed ordinary socket numbers; the earlier run on the same machine had no such error.
 - **Predicted and seen:** the `Click "Sign In"` flow gone; structural withholds exactly `Send Message`, `Отправить сообщение`, `Sign In`, `Войти`, `Увійти`, `Register` (the Ukrainian contact state was not reached).
-- **Prediction wrong in part:** the freed slot on `/en/login` stayed empty (`Click "EN"` is still "breadth limit exceeded"): the breadth limit is applied before the withheld candidates are dropped, so a withheld button keeps its slot. My main guess was wrong, the stated alternative (141) is the right one.
+- **Prediction wrong in part:** the freed slot on `/<locale>/login` stayed empty (`Click "EN"` is still "breadth limit exceeded"): the breadth limit is applied before the withheld candidates are dropped, so a withheld button keeps its slot. My main guess was wrong, the stated alternative (141) is the right one.
 - **Repeat, written before it:** same code and command, to cover the subtree the first run did not explore. Expected: 141 flows, 64 states, 0 new, 0 changed, 0 missing. The first run stays recorded whatever the second shows.
 
-**Repeat run: as predicted (19:04:42Z to 19:16:13Z).** 64 states (the same 64), 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints; against the previous good run the only difference is the `Click "Sign In"` flow; against the baseline **0 new, 0 changed, 0 missing**. 0 non-GET with a 2xx; blocked: 8 third-party pings, nothing on amfit's host; `projects/` byte-identical. **No rebase at merge commit c473dc7 (PR #18); `amfit` only** (`saucedemo` and `orangehrm-demo` were not run).
+**Repeat run: as predicted (19:04:42Z to 19:16:13Z).** 64 states (the same 64), 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints; against the previous good run the only difference is the `Click "Sign In"` flow; against the baseline **0 new, 0 changed, 0 missing**. 0 non-GET with a 2xx; blocked: 8 third-party pings, nothing on the private site's host; `projects/` byte-identical. **No rebase at merge commit c473dc7 (PR #18); `private-site` only** (`saucedemo` and `orangehrm-demo` were not run).
 
 ### After the merge of PR #19 (`main` at 2224688, 2026-12-12)
 
@@ -8155,11 +8155,11 @@ the `otel-demo-shop` state will differ, because the config crawls more.
   otel-demo:cart:valkey-memory-pressure`, 144 in the 12 minutes (12 a minute),
   parentless: `cart`'s own background read of its recovery key
   (`ValkeyMemoryPressure.cs`).
-- **`net::ERR_NO_BUFFER_SPACE` in the first `amfit` run: cause not
+- **`net::ERR_NO_BUFFER_SPACE` in the first `private-site` run: cause not
   established.** Searched the project, `FlowScout-review` and this session's
   work folder (4511 files): the only run with it is that one. Of 38 saved
-  `amfit` runs, 35 had no guard and none shows it; 3 had the blocking guard and
-  one shows it (the first guarded `amfit` run, 12 December 05:49Z, was clean).
+  `private-site` runs, 35 had no guard and none shows it; 3 had the blocking guard and
+  one shows it (the first guarded `private-site` run, 12 December 05:49Z, was clean).
   Handler read for leaks: every request ends in `abort` or `continue_` (this
   config has no `otel_propagation`, so no `route.fetch`), and each replay closes
   its context in a `finally`; **no leak path found**. One documented change the
@@ -8225,7 +8225,7 @@ not established.
 
 ### `net::ERR_NO_BUFFER_SPACE`: closed as a one-off
 
-1 of 38 saved `amfit` runs, the first guarded run was clean. Closed by the
+1 of 38 saved `private-site` runs, the first guarded run was clean. Closed by the
 reviewer; watch for it in later runs.
 
 ## Planned: judge a step by what happened, and stop overwriting prefilled values
@@ -8245,14 +8245,14 @@ map must not say "with a caller" of requests without a parent span), was made
 after the push and **is not in `main`**: `main` still prints the wrong sentence.
 It is merged into this branch (`map-reading`).
 
-Code hash of `main` 3488d392b8aa, `amfit` `last_built_by` dcd082131b3e: one
+Code hash of `main` 3488d392b8aa, `private-site` `last_built_by` dcd082131b3e: one
 verification run with `--state-readonly`, code of `main` (this branch adds only
 this text so far), `projects/` hashed and copied first. PR #20 changes the
 traffic reader, the map and the demo config, not the crawler, so the run should
 equal the last good one (`base18`, second run): **64 states, 141 flows (37
 unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0
 missing**, 0 non-GET with a 2xx, blocked third-party pings only, about 12
-minutes, `projects/amfit/` byte for byte unchanged. `saucedemo` and
+minutes, `projects/private-site/` byte for byte unchanged. `saucedemo` and
 `orangehrm-demo` are not run.
 
 **Result: as expected.** Run at `1507251` (code of `main`, 3488d392b8aa, clean
@@ -8260,8 +8260,8 @@ tree), started 2026-12-13 04:46:11Z, exit 0: 64 states, 141 flows (37 unique / 6
 duplicate / 43 blocked), 0 checkpoints, the same flows and statuses as `base18`
 run 2; **0 new, 0 changed, 0 missing**; 10 non-GET requests blocked, all
 third-party pings (`pagead2.googlesyndication.com`, `csp.withgoogle.com`), 0 let
-through; `projects/amfit/` byte for byte unchanged. **Baselines checked, no
-rebase, at merge commit 52a13bf** (`amfit` only).
+through; `projects/private-site/` byte for byte unchanged. **Baselines checked, no
+rebase, at merge commit 52a13bf** (`private-site` only).
 
 ### C7 result (Igor, `map_c3b.html`, without help, 2026-12-12): failed, 0 of 3 fully correct
 
@@ -8302,7 +8302,7 @@ plus `services.entry.gateway`.
   start (2026-12-13): **store OK**, the known window counts as recorded, the C3
   window reads the same as `c3c.json` (only the build fields differ). That stop
   ended 137 too.
-- The code hash differs from `main`: a verification run of `amfit` is due after
+- The code hash differs from `main`: a verification run of `private-site` is due after
   the merge.
 
 ### Igor's review of `map_c7`: decisions, written BEFORE the code (2026-12-13)
@@ -8317,7 +8317,7 @@ plus `services.entry.gateway`.
 all killed (two survived the first pass: nothing covered a service that only
 reads a queue, and the note about an uncounted kind was asserted too weakly; a
 test each). `map_c7.html` / `.png` redrawn from the same inputs, buttons off.
-C7 on it is Igor's; not answered yet. After the merge: `amfit` verification run
+C7 on it is Igor's; not answered yet. After the merge: `private-site` verification run
 with `--state-readonly`.
 
 **The database box says `calls by:`, not `used by:`** (the words of the review).
@@ -8336,16 +8336,16 @@ Font size across the map is too small; `entry: on the path of most requests` was
 
 ### After the merge of PR #21 (`main` at 3ba0b57): expectations written BEFORE the run (2026-12-13)
 
-Code hash of `main` 05b99df8ed1a, `amfit` `last_built_by` dcd082131b3e: one verification run with `--state-readonly`, code of `main` (this branch adds only this text), `projects/amfit/` hashed and copied first. Since the last check (52a13bf) only the traffic reader and the map changed, so the run should equal `base20`: **64 states, 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0 missing**, blocked third-party pings only, `projects/amfit/` byte for byte unchanged. `saucedemo` and `orangehrm-demo` are not run.
+Code hash of `main` 05b99df8ed1a, `private-site` `last_built_by` dcd082131b3e: one verification run with `--state-readonly`, code of `main` (this branch adds only this text), `projects/private-site/` hashed and copied first. Since the last check (52a13bf) only the traffic reader and the map changed, so the run should equal `base20`: **64 states, 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0 missing**, blocked third-party pings only, `projects/private-site/` byte for byte unchanged. `saucedemo` and `orangehrm-demo` are not run.
 
-**Result: not as predicted.** Run at `2a941c3` (code of `main`, 05b99df8ed1a, clean tree), 2026-12-13 15:37:23Z, exit 0, kept in full (`FlowScout-review/base22/`): 65 states, **145 flows** (42 unique / 60 duplicate / 43 blocked), 0 checkpoints; against the baseline **4 new, 0 changed, 0 missing**. `projects/amfit/` byte for byte unchanged; 5 non-GET blocked, all third-party pings, none on amfit's host, 0 let through.
+**Result: not as predicted.** Run at `2a941c3` (code of `main`, 05b99df8ed1a, clean tree), 2026-12-13 15:37:23Z, exit 0, kept in full (`FlowScout-review/base22/`): 65 states, **145 flows** (42 unique / 60 duplicate / 43 blocked), 0 checkpoints; against the baseline **4 new, 0 changed, 0 missing**. `projects/private-site/` byte for byte unchanged; 5 non-GET blocked, all third-party pings, none on the private site's host, 0 let through.
 
 - **The 4 new** are the four topic buttons of the contact form, after `Click "UA" > Open contact`. Those steps made no request at all (`calls: []`; `Send Message` stays withheld), so nothing was sent; their label "Fill form and submit" says more than happened (the planned task "judge a step by what happened").
-- **Cause: open issue 2 of the PR #12 run**, the Next.js route announcer in the state fingerprint. On that path `/ua/contact` got the fingerprint `271790f8...` where the other paths, and `base20`, have `52af8469...`; a page taken as new is explored. Checked without the site: both fingerprints are reproduced exactly from the stored 20 candidates, the URL and one `alert:` text, the document title for `52af8469`, the page's `h1` for `271790f8`. Apart from this one extra state and its flows, the flows are those of `base20`.
+- **Cause: open issue 2 of the PR #12 run**, the Next.js route announcer in the state fingerprint. On that path `/<locale>/contact` got the fingerprint `271790f8...` where the other paths, and `base20`, have `52af8469...`; a page taken as new is explored. Checked without the site: both fingerprints are reproduced exactly from the stored 20 candidates, the URL and one `alert:` text, the document title for `52af8469`, the page's `h1` for `271790f8`. Apart from this one extra state and its flows, the flows are those of `base20`.
 - My expectation did not allow for this known issue. The crawler is not changed since `base20` (only the traffic reader and the map).
 - No repeat run: the rule does not ask for one, and the cause is shown from this run's own records.
 
-**Baselines checked, no rebase, at merge commit 3ba0b57** (`amfit` only): the differences come from the crawler, not from the application. Open issue 2 has now shown false "new" flows twice; it is a candidate to fix (design first).
+**Baselines checked, no rebase, at merge commit 3ba0b57** (`private-site` only): the differences come from the crawler, not from the application. Open issue 2 has now shown false "new" flows twice; it is a candidate to fix (design first).
 
 ## Design: an alert nobody can see carries no page state (2026-12-13, no code yet)
 
@@ -8355,10 +8355,10 @@ that role; what it holds (nothing, the document title, the page's `h1`) depends
 on how and when the page was reached. One page becomes two states, and twice the
 extra one was explored and reported as "new" flows (PR #12, PR #21 runs).
 
-**Measured.** On `https://amfit.net/ua` (GET only, anything else blocked) the
+**Measured.** On `https://private.example/ua` (GET only, anything else blocked) the
 announcer is `position: absolute`, 1x1 px, `clip: rect(0 0 0 0)`,
 `overflow: hidden`, `display: block`, `visibility: visible`; empty both after the
-load and after one client-side navigation. In 39 stored `amfit` runs there are 13
+load and after one client-side navigation. In 39 stored `private-site` runs there are 13
 distinct alert texts, all of them page names (title or heading); in the demo's
 runs only the page titles. **No stored run of any config holds a real validation
 message.** The demo's announcer element was not measured (same framework).
@@ -8397,7 +8397,7 @@ explored can move them.
 
 | Config | Prediction |
 |---|---|
-| `amfit` | Every fingerprint of a state with an announcer text changes. `/en/generator` reached by load and by click becomes one state; `/ua/contact` can no longer split. Against `base20`: 63 states (was 64), 141 flows, **0 new / 0 changed / 0 missing**, all 26 identities; `validation_errors` holds no page title. The merged state expanded no flow in the stored runs, so nothing hangs on it |
+| `private-site` | Every fingerprint of a state with an announcer text changes. `/<locale>/wizard` reached by load and by click becomes one state; `/<locale>/contact` can no longer split. Against `base20`: 63 states (was 64), 141 flows, **0 new / 0 changed / 0 missing**, all 26 identities; `validation_errors` holds no page title. The merged state expanded no flow in the stored runs, so nothing hangs on it |
 | `saucedemo`, `the-internet`, `orangehrm-demo` | No alert in any stored run (27, 7 and 10 runs): fingerprints and flows unchanged. A visible alert they show later keeps counting |
 | `otel-demo-shop` | Announcer texts only; 0 to 2 states fewer where one page was split, no identity lost. Its baseline already differs since the config change of `826c3c5`, so 0/0/0 cannot be expected there and it is not run for this |
 
@@ -8410,7 +8410,7 @@ holding the two recorded texts and nothing: one fingerprint for the three.
 (2) The same fixture after a rejected submit with a visible alert: another
 fingerprint; also for `aria-invalid`, an alert below the fold, and one equal to
 the heading. (3) One hidden case per condition of the rule. (4) Mutations of each
-condition. (5) `amfit` verification run with `--state-readonly`, expectations as
+condition. (5) `private-site` verification run with `--state-readonly`, expectations as
 in the table. The demo is not needed.
 
 ### Design approved, with four additions; written BEFORE the code (2026-12-13)
@@ -8428,26 +8428,26 @@ Two narrowings found while writing it, both towards "counts": a small ancestor c
 
 **Code (`de7ed21`): 1337 tests; 22 mutations of the rule, all killed.** A test found a hole in the first version: an alert inside a closed `<details>` still has client rects, so "rendered" is now asked with `checkVisibility()`. One earlier "killed" was void (a test was red at the time) and the whole list was run again on the green suite.
 
-**Offline recomputation, before any live run.** For every stored run the old fingerprint of every state was first reproduced (1834 of `amfit`, 585, 43, 12 of the others: none failed), then computed without the `alert:` texts. **Assumption:** every recorded text is one nobody saw; all of them are page names.
+**Offline recomputation, before any live run.** For every stored run the old fingerprint of every state was first reproduced (1834 of `private-site`, 585, 43, 12 of the others: none failed), then computed without the `alert:` texts. **Assumption:** every recorded text is one nobody saw; all of them are page names.
 
 | Config | Stored runs | Fingerprints changed | States merged |
 |---|---|---|---|
-| `amfit` | 39 | 1277 of 1834 | 63 over all runs; `base20` 64 -> 63, `base22` 65 -> 63 |
+| `private-site` | 39 | 1277 of 1834 | 63 over all runs; `base20` 64 -> 63, `base22` 65 -> 63 |
 | `saucedemo` | 27 | 0 | 0 |
 | `the-internet` | 7 | 0 | 0 |
 | `orangehrm-demo` | 6 | 0 | 0 |
 
-As predicted: `amfit` 63 states (the `/en/generator` pair, which expanded no flow; in `base22` also the `/ua/contact` pair, whose second state carried the 4 extra flows), the others unchanged.
+As predicted: `private-site` 63 states (the `/<locale>/wizard` pair, which expanded no flow; in `base22` also the `/<locale>/contact` pair, whose second state carried the 4 extra flows), the others unchanged.
 
-**`amfit` verification run: expectations, written BEFORE it.** Code of `de7ed21` (this text only on top), `--state-readonly`, `projects/amfit/` hashed and copied: **63 states, 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0 missing**, no `alert:` with a page title or heading in any step's `validation_errors`, blocked third-party pings only, the project folder unchanged.
+**`private-site` verification run: expectations, written BEFORE it.** Code of `de7ed21` (this text only on top), `--state-readonly`, `projects/private-site/` hashed and copied: **63 states, 141 flows (37 unique / 61 duplicate / 43 blocked), 0 checkpoints, 0 new / 0 changed / 0 missing**, no `alert:` with a page title or heading in any step's `validation_errors`, blocked third-party pings only, the project folder unchanged.
 
 **Planned after this branch, separately:** rebase the demo's baseline (`otel-demo-shop`), which differs since `826c3c5` changed its config on purpose.
 
-**Result (2026-12-13 17:15:34Z, code of `264e986`, clean tree, exit 0, kept in `FlowScout-review/base23/`): as expected except one status.** 63 states, 141 flows, 0 checkpoints, **0 new, 0 changed, 0 missing**, no step carries any `validation_errors`, 2 non-GET blocked (third-party pings), `projects/amfit/` byte for byte unchanged. Statuses **37 unique / 62 duplicate / 42 blocked** (expected 37 / 61 / 43): one flow, `... > Open "Start Workout"` ending on `/en/generator`, was `blocked` in `base20` because it ended in the announcer's second copy of that page, taken as new at the depth limit; it now ends in the known state and is a duplicate. It follows from the merge I predicted; I had copied `base20`'s statuses. The only difference in flows from `base20`. No rebase.
+**Result (2026-12-13 17:15:34Z, code of `264e986`, clean tree, exit 0, kept in `FlowScout-review/base23/`): as expected except one status.** 63 states, 141 flows, 0 checkpoints, **0 new, 0 changed, 0 missing**, no step carries any `validation_errors`, 2 non-GET blocked (third-party pings), `projects/private-site/` byte for byte unchanged. Statuses **37 unique / 62 duplicate / 42 blocked** (expected 37 / 61 / 43): one flow, `... > Open "Start Setup"` ending on `/<locale>/wizard`, was `blocked` in `base20` because it ended in the announcer's second copy of that page, taken as new at the depth limit; it now ends in the known state and is a duplicate. It follows from the merge I predicted; I had copied `base20`'s statuses. The only difference in flows from `base20`. No rebase.
 
 ### After the merge of PR #23 (`main` at c168ccb, 2026-12-13)
 
-`main`'s code hash `d6f12aaa6ad9` **equals** that of the `amfit` run made on the branch at `264e986` (`base23`: 63 states, 141 flows, 0 new / 0 changed / 0 missing, project folder unchanged): **code hash unchanged by the merge, no new run; baselines checked, no rebase, at merge commit c168ccb** (`amfit`).
+`main`'s code hash `d6f12aaa6ad9` **equals** that of the `private-site` run made on the branch at `264e986` (`base23`: 63 states, 141 flows, 0 new / 0 changed / 0 missing, project folder unchanged): **code hash unchanged by the merge, no new run; baselines checked, no rebase, at merge commit c168ccb** (`private-site`).
 
 ### Demo baseline (`otel-demo-shop`): the rebase, plan and expectations written BEFORE the runs
 
@@ -8640,7 +8640,7 @@ branch with `--state-readonly`, and one control run of `main` with
 
 | project | expected of the branch run |
 |---|---|
-| `amfit` | 0 new / 0 changed / 0 missing; 63 states, 141 flows (37 / 62 / 42) as `base23`; contact topic buttons marked `no-effect`; no step `rejected` |
+| `private-site` | 0 new / 0 changed / 0 missing; 63 states, 141 flows (37 / 62 / 42) as `base23`; contact topic buttons marked `no-effect`; no step `rejected` |
 | `saucedemo` | the same identities and statuses as the `main` run (its forms start empty); no step `rejected` or `blocked` |
 | `the-internet` | the same identities and statuses as the `main` run |
 | `orangehrm-demo` | the same identities and statuses as the `main` run, if the public demo answers |
@@ -8657,14 +8657,14 @@ flow statuses and counts.
 
 | project | states / flows | new / changed / missing against the state, both runs | prediction |
 |---|---|---|---|
-| `amfit` | 63 / 141 (37 / 62 / 42) | 0 / 0 / 0 | met, except `no-effect` |
+| `private-site` | 63 / 141 (37 / 62 / 42) | 0 / 0 / 0 | met, except `no-effect` |
 | `saucedemo` | 19 / 59 | 9 / 0 / 9 | met |
 | `the-internet` | 7 / 25 | 0 / 0 / 0 | met |
 | `orangehrm-demo` | 2 / 3 | 0 / 0 / 6 | identities met; one `no-effect` not predicted |
 
-- **`amfit`: my `no-effect` prediction was wrong.** The topic-button "Fill form
+- **`private-site`: my `no-effect` prediction was wrong.** The topic-button "Fill form
   and submit" steps existed only under the extra announcer state, gone since
-  PR #23; neither run has one. So `amfit` did not exercise the new rules at all,
+  PR #23; neither run has one. So `private-site` did not exercise the new rules at all,
   and neither did `the-internet`. They were exercised by `saucedemo` (59 login
   steps, all `ok`) and `orangehrm-demo` (two steps). No kept field occurred in
   any run.
@@ -8677,7 +8677,7 @@ flow statuses and counts.
   still show the sort select being typed over (fixed in c984e88) and today's
   crawl walks "Dynamic Catalog" pages; the missing `orangehrm` flows are behind
   a login that today's run does not get through. Both baselines are stale.
-- Blocked requests in `amfit` were third-party pings only (1 and 4).
+- Blocked requests in `private-site` were third-party pings only (1 and 4).
 
 **Nothing was rebased.**
 
@@ -8731,7 +8731,7 @@ identity out of the unique set.
 | `the-internet` | off | 0 new / 0 changed / 0 missing |
 | `orangehrm-demo` | on, nothing merged by tier 2 | no shift from labels |
 | `saucedemo` | on, 4 flows merged by tier 2 | no shift expected; a tier-2 merge of a borderline pair is the only way |
-| `amfit` | on, 3 flows merged by tier 2 | the same |
+| `private-site` | on, 3 flows merged by tier 2 | the same |
 
 (`saucedemo` and `orangehrm-demo` differ from their baselines on `main` already; that is the next task.)
 `state.json` keeps each flow's `summary` (labels): old values stay there until a run records over it.
@@ -8818,7 +8818,7 @@ After the merge of `judge-step`, before the `saucedemo` / `orangehrm-demo` basel
    If the latter, predict the baseline shifts per config before any run.
 3. Test: no `credentials` value appears anywhere in run output (`flows.json`, reports, `state.json`, logs). The
    strict `xfail` becomes a normal passing test.
-4. After the fix: the deferred verification runs (`amfit`, `saucedemo`, `the-internet`, `orangehrm-demo`) with
+4. After the fix: the deferred verification runs (`private-site`, `saucedemo`, `the-internet`, `orangehrm-demo`) with
    `--state-readonly`, predictions first.
 
 Credentials scan: no rotation needed (agreed). The temporary run folders are Igor's to clean.
@@ -8828,7 +8828,7 @@ Credentials scan: no rotation needed (agreed). The temporary run folders are Igo
 ### After the merge of PR #24 (`main` at 5777962)
 
 **Baseline verification run deferred** until the `flows.json` fix: every run made now would leave one more file with
-credentials. Code hash of `main` b183da9d39e6; only `amfit`'s baseline is stamped (dcd082131b3e, commit 52c6406), so
+credentials. Code hash of `main` b183da9d39e6; only the private site's baseline is stamped (dcd082131b3e, commit 52c6406), so
 it differs. The other three baselines predate the stamp.
 
 ### The fingerprint question (addition 2)
@@ -8837,9 +8837,9 @@ Redaction applies to **stored output only**. The state fingerprint is computed i
 (`_discover_state`), and identity and `content_hash` from the live run. None of them sees a marker.
 
 **Predictions for the four verification runs, written before any code:** this change moves nothing: the same
-fingerprints, identities, content hashes and statuses. Against the baselines: `amfit` 0 new / 0 changed / 0 missing;
+fingerprints, identities, content hashes and statuses. Against the baselines: `private-site` 0 new / 0 changed / 0 missing;
 `the-internet` 0/0/0; `saucedemo` as on `main` before (9 new / 9 missing, stale baseline); `orangehrm-demo` as before
-(6 missing). A live site can change on its own; semantic dedup on `amfit` and `saucedemo` compares label texts, which
+(6 missing). A live site can change on its own; semantic dedup on `private-site` and `saucedemo` compares label texts, which
 `judge-step` shortened.
 
 ### How it is done, with two refinements of the approved design
@@ -8878,7 +8878,7 @@ One run per config, project folders byte for byte unchanged. Live sites, all rea
 
 | Config | States / flows (unique / duplicate / blocked) | Against the baseline, new / changed / missing | Predicted |
 |---|---|---|---|
-| `amfit` | 63 / 141 (37 / 62 / 42) | 0 / 0 / 0 | 0/0/0 |
+| `private-site` | 63 / 141 (37 / 62 / 42) | 0 / 0 / 0 | 0/0/0 |
 | `the-internet` | 7 / 25 (14 / 4 / 7) | 0 / 0 / 0 | 0/0/0 |
 | `saucedemo` | 19 / 59 (12 / 41 / 6) | 9 / 0 / 9 | 9 / 9 |
 | `orangehrm-demo` | 2 / 3 (2 / 1 / 0) | 0 / 0 / 6 | 6 missing |
@@ -8913,7 +8913,7 @@ tells nothing the file does not already show.
 
 **Predicted shifts, before the code:** a hash changes only where a placeholder would stand in hashed text (a URL
 pattern, an element signature, a validation message). In today's verification runs placeholders stand in the config
-block only (`saucedemo`, `the-internet`, `orangehrm-demo`; `amfit` has none), so: **no shift on any of the four**,
+block only (`saucedemo`, `the-internet`, `orangehrm-demo`; `private-site` has none), so: **no shift on any of the four**,
 the same state fingerprints and identities.
 
 ### Open items added by the review
@@ -8933,7 +8933,7 @@ signature (stubs updated, assertions unchanged); the suite then passed, 1454 tes
 
 **Verification at d91d939, `--state-readonly`:** the prediction held. On all four configs the identities, content
 hashes and every state fingerprint equal those of the 8848cbe runs (saucedemo 19 states / 59 flows, the-internet 7/25,
-orangehrm-demo 2/3, amfit 63/141), against the states as before (saucedemo 9 new / 9 missing and orangehrm-demo
+orangehrm-demo 2/3, the private site 63/141), against the states as before (saucedemo 9 new / 9 missing and orangehrm-demo
 6 missing: stale baselines), project folders byte unchanged, no value of 8 characters or more in the outputs.
 **Baselines checked, no rebase.**
 
@@ -8980,14 +8980,14 @@ machine; configured credential values are replaced first, other personal data on
 - The switch is read from the run's own config, saved in `flows.json`: a run made with embeddings off never sends its
   text later. Runs saved before this change have no switch, so they are off.
 - The run records the service and how many texts went to it (`flows.json`, report header, console).
-- Configs: `saucedemo` and `saucedemo_wide` (public practice site) set it on; `amfit` stays off; the others stay off.
+- Configs: `saucedemo` and `saucedemo_wide` (public practice site) set it on; `private-site` stays off; the others stay off.
 
 **Predicted shifts if a run is taken as today's verification runs were** (computed from those runs, no new run):
 
 | config | switch | prediction against the state |
 |---|---|---|
 | saucedemo | on | as today: 9 new / 9 missing (stale), 4 semantic merges |
-| amfit | off | 3 merges lost: **2 new** (flows 35 and 50 get identities of their own), 0 changed, 0 missing; unique 37 -> 40. The third (flow 60) shares its identity with a unique flow that stays last |
+| private site | off | 3 merges lost: **2 new** (flows 35 and 50 get identities of their own), 0 changed, 0 missing; unique 37 -> 40. The third (flow 60) shares its identity with a unique flow that stays last |
 | the-internet | off | no shift (its semantic dedup was already disabled) |
 | orangehrm-demo | off | no shift (0 merges); 6 missing as before (stale) |
 
@@ -9011,24 +9011,24 @@ line now reads it with a default, as for `masker`); the suite then passed, 1467 
 of items 2-3 were not repeated after this commit.
 
 **Verification at e4df5fa, `--state-readonly`, project folders byte unchanged: every prediction held exactly.**
-saucedemo (on) 9 new / 9 missing, 4 semantic merges, 16 texts sent; amfit (off) **2 new** (flows 35 and 50), 0 changed,
-0 missing, 40 unique; the-internet no shift; orangehrm-demo 6 missing as before. Apart from amfit's two new identities,
+saucedemo (on) 9 new / 9 missing, 4 semantic merges, 16 texts sent; the private site (off) **2 new** (flows 35 and 50), 0 changed,
+0 missing, 40 unique; the-internet no shift; orangehrm-demo 6 missing as before. Apart from the private site's two new identities,
 identities, content hashes and state fingerprints equal those of the d91d939 runs. **Baselines checked, no rebase.**
-Until Igor decides otherwise, amfit will report those 2 as new on every run: the switch, not the site.
+Until Igor decides otherwise, the private site will report those 2 as new on every run: the switch, not the site.
 
-**amfit switched on (Igor, 2026-12-13: the site is his wife's and she agrees to its page texts going to the service).**
+**The private site switched on (Igor, 2026-12-13: the site is his wife's and she agrees to its page texts going to the service).**
 Prediction before the run: against the state **0 new / 0 changed / 0 missing**, 3 semantic merges, 37 unique, the same
 identities and state fingerprints as the d91d939 run.
 
 **Result (`--state-readonly`, project folder byte unchanged): the prediction held exactly.** 0 new / 0 changed /
 0 missing, 37 unique, 3 semantic merges, 40 texts sent; identities, content hashes and all 63 state fingerprints equal
-those of the d91d939 run. **Baseline checked, no rebase.** `configs/amfit.json` is git-ignored, so the switch is local
+those of the d91d939 run. **Baseline checked, no rebase.** `configs/private-site.json` is git-ignored, so the switch is local
 to this machine. The test of the shipped configs was first written to require it, which would have failed on a fresh
 clone (and `git add` refused the file); it now allows it to be absent. A first edit of that test also cut off the test
 below it; caught by the count (12 instead of 13) and redone.
 
 **saucedemo switched off (review, 2026-12-13), so the README quick start works without a key.** `saucedemo_wide` and the
-local `amfit` stay on. Expected at the next saucedemo run, not measured: the 4 semantic merges are lost (16 unique
+local `private-site` stay on. Expected at the next saucedemo run, not measured: the 4 semantic merges are lost (16 unique
 instead of 12) and, as computed from the d91d939 run, each of those flows shares its identity with a unique one, so no
 new identity appears. It goes into the baseline triage.
 
@@ -9040,8 +9040,8 @@ matched". Now flows and test cases are `not_compared`, their counts are null, th
 `codegen` drafts them and says they could not be compared, `state rebase` says it had no comparison to go by.
 16 tests, 10 mutations, all killed.
 
-**Verification from `main` at merge commit 055a469** (code hash `11336252f575`, differs from `amfit`'s
-`last_built_by`), `--state-readonly`, project folders byte unchanged: amfit 0/0/0, the-internet 0/0/0, saucedemo 9 new
+**Verification from `main` at merge commit 055a469** (code hash `11336252f575`, differs from the private site's
+`last_built_by`), `--state-readonly`, project folders byte unchanged: the private site 0/0/0, the-internet 0/0/0, saucedemo 9 new
 / 9 missing, orangehrm-demo 6 missing, each as predicted and equal to the last branch runs; two saucedemo runs
 identical (16 unique, 9 identities). **Baselines checked, no rebase, at merge commit 055a469.**
 
@@ -9082,7 +9082,7 @@ them appear as new flows against a baseline.
 (also: a `<span>` inside the button, `input[type=submit]`, a `div[role=button]` under a same-text title); (2)
 orangehrm-demo: the crawler fills the login, the POST is the one already in `network_guard.allow`, the dashboard and
 pages behind it are back; the old identities need not all match (the demo's data, such as the signed-in user's name,
-changes); (3) saucedemo, the-internet, amfit: no shift expected, not measured; a difference is investigated and recorded.
+changes); (3) saucedemo, the-internet, private site: no shift expected, not measured; a difference is investigated and recorded.
 
 **Seen while probing, a separate fault, not fixed:** a label upper-cased by CSS is recorded as it looks and is then not
 found on replay.
@@ -9131,7 +9131,7 @@ FlowScout cannot load a run saved by this one (`located` is a new field of a ste
 `aria-label` elsewhere) is taken by (a). Position is a count on the page, and moves when such an element is added.
 A label upper-cased by CSS is still not found.
 
-**Predictions, written before measuring** (`--state-readonly`, project folders byte copied first): amfit and
+**Predictions, written before measuring** (`--state-readonly`, project folders byte copied first): the private site and
 the-internet 0 new / 0 missing / 0 changed. saucedemo: the same 25 identities as the two runs from `main` (every
 control it clicks has a data-test or id, or is a link). orangehrm-demo: the login succeeds, the only POST let through
 is the one already listed, the dashboard and pages behind it are found; its 2 present identities may or may not stay
@@ -9149,12 +9149,12 @@ The second attempt was refused too, by a stub result in a trace test that had no
 - the-internet: as predicted. 7 states, 25 flows; identities, content hashes and fingerprints those of `main`; 0 / 0 / 0.
 - saucedemo: as predicted. 20 / 60, the same 25 identities as the runs from `main`, content and fingerprints equal
   (against the old state: 16 new, 3 changed, 0 missing: the rebase not yet applied).
-- **amfit: the prediction failed.** 62 states / 141 flows (`main`: 63 / 141); 1 new identity (`3628b10077440026`,
-  "About Project" > "FAQ" > a question > "RU"), 0 missing, 0 changed. **Caused by this change, not by the site.** The
+- **The private site: the prediction failed.** 62 states / 141 flows (`main`: 63 / 141); 1 new identity (`3628b10077440026`,
+  "About Us" > "FAQ" > a question > "RU"), 0 missing, 0 changed. **Caused by this change, not by the site.** The
   same five steps replayed twice with each code: `main` ends at `scrollY` 746, the branch at 451, every time. `main`
   clicked the text inside the button, the branch clicks the button itself, the page scrolls differently to bring it
   into view, and a different FAQ question ends up under the header, is reported "occluded" and drops out of the
-  state's signatures. One state (`ee35df951cdd60d8`, present in all 7 earlier amfit runs) is no longer produced.
+  state's signatures. One state (`ee35df951cdd60d8`, present in all 7 earlier the private site runs) is no longer produced.
   The weakness is older: **a state's fingerprint depends on where the page is scrolled.** Not changed here: it needs its
   own design. 53 steps found by text: 45 by role, 8 by tag, 0 positional.
 - orangehrm-demo: the crawl signs in (9 `POST /auth/validate` let through, the only request listed) and reaches
@@ -9165,7 +9165,7 @@ The second attempt was refused too, by a stub result in a trace test that had no
 - **Found by reaching those pages, older code, not fixed:** an element whose `id` starts with a digit is replayed as
   `#4F28JGFD`, which is not a valid CSS selector, and the step errors (one user name button on the dashboard).
 
-**For the reviewer before merge:** accept the amfit identity (a rebase of amfit would add it), or require the click to
+**For the reviewer before merge:** accept the private site identity (a rebase of the private site would add it), or require the click to
 scroll as before first.
 
 ## Reviewer's decisions (2026-12-14) and what follows
@@ -9174,14 +9174,14 @@ scroll as before first.
 among the 25). Byte copy taken; `--apply`: 9 kept, 16 new, 0 dropped, 0 orphaned. Then `--state-readonly` from `main` (055a469): 20 states, 60 flows, 0 new / 0 changed / 0
 missing, project folder byte-unchanged.
 
-**amfit: the new identity is accepted, the old scroll is not restored.** Reason: the click now lands on the recorded
+**The private site: the new identity is accepted, the old scroll is not restored.** Reason: the click now lands on the recorded
 button instead of the text inside it, so the page scrolls to another position, and another question ends up under the
-header. Dry run from the measured run (`flows-click/amfit`, 803e235): 26 kept, **1 new, 0 dropped, 0 orphaned**, as
+header. Dry run from the measured run (`flows-click/private-site`, 803e235): 26 kept, **1 new, 0 dropped, 0 orphaned**, as
 expected; `state.json` unchanged. Waiting for the operator's confirmation to apply.
 
 **Separate task, design first: what makes two runs of an unchanged site differ.**
 1. A state's fingerprint depends on where the page is scrolled: what lies under a fixed header is "occluded" and
-   drops out of the signatures (amfit, above).
+   drops out of the signatures (the private site, above).
 2. Content blocks the site fills at random.
 3. Which flows fit into the 60-flow budget depends on the order of the walk (saucedemo: 7 states left queued every
    run; the order changed since September for a reason not found).
@@ -9259,14 +9259,14 @@ the check needs; budgets 30 / 30, breadth 12 so the side menu is not crowded out
 15 flows, 0 step errors, 148 s, PASS; `state.json` unchanged. 8 mutations of the check, all killed.
 
 **Order for what is left (operator, 2026-12-14):** push `baseline-triage` on the operator's go-ahead; the operator
-merges; then amfit: byte copy of `state.json`, `state rebase --apply` from `flows-click/amfit`, `--state-readonly`
-from `main`, expected 0 / 0 / 0; and the code-hash line for the merge commit. amfit is not applied before the merge,
+merges; then private site: byte copy of `state.json`, `state rebase --apply` from `flows-click/private-site`, `--state-readonly`
+from `main`, expected 0 / 0 / 0; and the code-hash line for the merge commit. The private site is not applied before the merge,
 or `main` would report the new identity as missing.
 
 ## After the merge of `baseline-triage` (merge commit aff70df, 2026-12-14)
 
-Code hash on `main` 3104835bc714. **Baseline rebased at merge commit aff70df:** amfit, from `flows-click/amfit`
-(byte copy first; 26 kept, 1 new, 0 dropped, 0 orphaned). **Verification from `main` with `--state-readonly`:** amfit
+Code hash on `main` 3104835bc714. **Baseline rebased at merge commit aff70df:** the private site, from `flows-click/private-site`
+(byte copy first; 26 kept, 1 new, 0 dropped, 0 orphaned). **Verification from `main` with `--state-readonly`:** the private site
 (62 states / 141 flows), saucedemo (20 / 60) and the-internet (7 / 25): 0 new / 0 changed / 0 missing each, project
 folders byte-unchanged. **Baselines checked, no rebase:** saucedemo, the-internet. orangehrm-demo (login check):
 PASS. The `otel-demo-*`, fixture and accept projects were not checked (their applications were not started).
@@ -9277,10 +9277,10 @@ Three separate causes; separate changes, in this order.
 
 ### 1. The state depends on where the page is scrolled
 
-**Measured on amfit:** the "occluded" question is 65 px tall with 17 px of it still on screen, all under a `sticky`
+**Measured on private site:** the "occluded" question is 65 px tall with 17 px of it still on screen, all under a `sticky`
 header 65 px high; scrolled to the middle of the screen it is reachable. The occlusion test takes the centre of the
 visible sliver, finds the header, and drops the control from the candidates, so from the signatures. The 7-8 states of
-`/en/faq` differ from each other only by which one question was in that position.
+`/<locale>/faq` differ from each other only by which one question was in that position.
 
 **Change:** when a control is covered at the current scroll and the cover is `fixed` or `sticky` (not a full-page
 blocking overlay, and not an ancestor of the control), scroll the control to the middle, test again, put the scroll
@@ -9288,7 +9288,7 @@ back. One function for discovery and for the check before a click (the replay ch
 covered: occluded, as now.
 **Operator sees:** fewer states and flows on pages with a pinned header or bar; no "occluded" entries for controls
 that only sat under it. Fingerprints change on such pages, so their baselines are retaken once.
-**Predictions:** amfit: one state per FAQ page and language, and fewer states in total; identities are by end page and
+**Predictions:** private site: one state per FAQ page and language, and fewer states in total; identities are by end page and
 choices, so no prediction of loss, every dropped or new one to be named. saucedemo, the-internet: no change.
 **Tests:** a fixture with a sticky header and a button under it (candidate either way, same fingerprint at two scroll
 positions); a menu panel and a modal stay "occluded"; mutations.
@@ -9333,7 +9333,7 @@ about test cases.
 - **Consequence to accept:** saucedemo stops at 60 flows in every run, so it could never report `missing`. Proposed
   with it: raise its `max_flows` until the walk ends (7 states, 37 actions were left) and retake that baseline once.
 - Predictions: a fixture cut by `max_flows` with a baseline flow past the cut reports `not_reached`, not `missing`;
-  the same fixture uncut and with the flow removed reports `missing`. amfit, the-internet: see which of them stop at a
+  the same fixture uncut and with the flow removed reports `missing`. The private site, the-internet: see which of them stop at a
   budget (the-internet does, `max_flows` 25) and say so.
 
 ### 1. Scroll position
@@ -9358,7 +9358,7 @@ where the page is scrolled, and the sticky header is one case. Measured on small
   the click, which is reported as covered, not as an error.
 - Cost: fingerprints change wherever something partially covers a control (pinned bars, open menus and popovers):
   every baseline of such a site is retaken once. States that differed only in what a partial cover hid become one.
-- **Predictions:** amfit: one state per FAQ page and language. saucedemo: fingerprints of menu-open states change,
+- **Predictions:** private site: one state per FAQ page and language. saucedemo: fingerprints of menu-open states change,
   the 25 identities do not. the-internet: unchanged. Any other difference is investigated.
 
 ### 2. Data regions: two separate settings, explicit selectors only
@@ -9402,10 +9402,10 @@ reach their branch.
 
 ### Predictions, written before measuring
 
-Before: amfit 62 states / 141 flows, 27 identities, 7 states of `/en/faq`; saucedemo 20 states / 60 flows (cut at
+Before: the private site 62 states / 141 flows, 27 identities, 7 states of `/<locale>/faq`; saucedemo 20 states / 60 flows (cut at
 `max_flows` 60), 25 identities; the-internet 7 / 25 (cut at `max_flows` 25), 7 identities.
 
-- **amfit:** `/en/faq` 7 states become 1, so 56 states in all; fewer flows. 27 identities, 0 new / 0 changed / 0
+- **The private site:** `/<locale>/faq` 7 states become 1, so 56 states in all; fewer flows. 27 identities, 0 new / 0 changed / 0
   missing. A "changed" would mean the walk now reaches an identity by another path.
 - **saucedemo, limit still 60:** fingerprints of states with something partly covered change, so the state count may
   move; reported as incomplete; no identity changes, though the cut may fall differently (then `not_reached`, not
@@ -9421,16 +9421,16 @@ Any other difference is investigated before a rebase.
 | run | states | flows | new | changed | missing | not reached | time |
 |---|---|---|---|---|---|---|---|
 | the-internet | 7 → 7 | 25 → 25 (cut) | 0 | 0 | 0 | 0 | 131 s |
-| amfit | 62 → 56 | 141 → 126 | 1 | 0 | 1 | 0 | 617 s |
+| private site | 62 → 56 | 141 → 126 | 1 | 0 | 1 | 0 | 617 s |
 | saucedemo, limit 60 | 20 → 20 | 60 → 60 (cut) | 0 | 2 | 0 | 2 | 582 s |
 | saucedemo, limit 400 | 20 → 21 | 60 → 110, ended on its own | 8 | 6 | 0 | 0 | 874 s |
 
-**As predicted:** the-internet (same states and flows, same 6 old step errors); amfit's `/en/faq` 7 states → 1, 56
+**As predicted:** the-internet (same states and flows, same 6 old step errors); the private site's `/<locale>/faq` 7 states → 1, 56
 in all, obstructed entries 14 → 0; all 25 saucedemo identities found once the walk ends; the two `not_reached` at 60.
 
 **Not predicted:**
-- **amfit, 1 missing (ends on `/ru/faq`) and 1 new (ends on `/ua/faq`).** Both come from `max_breadth_per_state` 8.
-  The eight clicks of `/en/faq` are its eight questions; "RU" was only ever clicked from the duplicate FAQ states,
+- **The private site, 1 missing (ends on `/<locale>/faq`) and 1 new (ends on `/<locale>/faq`).** Both come from `max_breadth_per_state` 8.
+  The eight clicks of `/<locale>/faq` are its eight questions; "RU" was only ever clicked from the duplicate FAQ states,
   which each had eight clicks of their own. And the order that puts site-wide navigation last counts over states
   (on 80% of the others): without the 6 duplicates the "FAQ" link moved into the first eight on two `/ua` pages.
   Both pages exist. A flow left out by the breadth limit is reported `missing`, not `not_reached`: breadth, like
@@ -9466,7 +9466,7 @@ The 8 new saucedemo identities: none appears at limit 60 with the same code, so 
      is not made (stays `missing`), and the report says the baseline has no full path for it.
    - `state rebase` keeps (does not drop and does not orphan) an identity that the run did not reach: its record, TCMS
      link and approval as they were, listed as "kept, not reached" with the limit.
-3. **amfit** after (2): rebase keeping `/ru/faq`; 62 → 56 states and 141 → 126 flows explained.
+3. **The private site** after (2): rebase keeping `/<locale>/faq`; 62 → 56 states and 141 → 126 flows explained.
 4. **the-internet**: raise `max_flows` until the walk ends, measure, rebase only if identities change.
 
 ### (1) saucedemo, applied and checked (2026-12-15)
@@ -9490,15 +9490,15 @@ is mixed with other withholding, a record with a summary cut at 200 characters a
 13 + 1 tests (`tests/test_not_reached.py`, a fixture per limit, the negative cases: a page the site lost, an excluded
 pattern); 16 mutations, all killed. Two run stubs of other tests lacked `from_fp` (fixed).
 
-### (3) amfit rebased, and (4) the-internet: expectations, written before the runs (2026-12-15)
+### (3) the private site rebased, and (4) the-internet: expectations, written before the runs (2026-12-15)
 
-amfit: byte copy `D:\Games\Mod\FlowScout-review\noise-2026-12-14\amfit-before-apply`, `state rebase --apply` from
-`noise-2026-12-14/amfit` (e0667f3): 26 kept, 1 new, **1 kept as not reached** (`/ru/faq`, `max_breadth_per_state`),
+The private site: byte copy `D:\Games\Mod\FlowScout-review\noise-2026-12-14\private-site-before-apply`, `state rebase --apply` from
+`noise-2026-12-14/private-site` (e0667f3): 26 kept, 1 new, **1 kept as not reached** (`/<locale>/faq`, `max_breadth_per_state`),
 0 dropped, old file as `state.json.before-rebase-20261215T080528`.
-**Why 62 → 56 states and 141 → 126 flows:** 7 states of the baseline run are gone: the 6 duplicate states of `/en/faq`
+**Why 62 → 56 states and 141 → 126 flows:** 7 states of the baseline run are gone: the 6 duplicate states of `/<locale>/faq`
 (they differed only in which question sat under the sticky header, which the new fingerprint ignores) and the
-`/ru/faq` state, which was only ever reached from those duplicates (the "RU" button is beyond the 8 clicks of the one
-`/en/faq` state); 1 is new (`/ua/faq`, see above). 20 of the 141 flows went through the gone states; the net is −15
+`/<locale>/faq` state, which was only ever reached from those duplicates (the "RU" button is beyond the 8 clicks of the one
+`/<locale>/faq` state); 1 is new (`/<locale>/faq`, see above). 20 of the 141 flows went through the gone states; the net is −15
 because the walk also took other routes.
 **Expected from the check** (`--state-readonly`, current code): 0 new / 0 changed / 0 missing / **1 not reached
 (`max_breadth_per_state`)**; 56 states, 126 flows; no "incomplete run" banner (breadth is scope, not a budget).
@@ -9510,8 +9510,8 @@ rebase only if identities changed, every difference explained.
 
 ### Results (2026-12-15)
 
-**amfit, checked from `main`-line code (cf77ed0), `--state-readonly`:** as expected. 0 new / 0 changed / 0 missing /
-**1 not reached (`max_breadth_per_state`)**: the `/ru/faq` flow, kept in the baseline; 56 states, 126 flows (32 unique,
+**The private site, checked from `main`-line code (cf77ed0), `--state-readonly`:** as expected. 0 new / 0 changed / 0 missing /
+**1 not reached (`max_breadth_per_state`)**: the `/<locale>/faq` flow, kept in the baseline; 56 states, 126 flows (32 unique,
 56 duplicate, 38 blocked); no incomplete-run banner. 620 s. Project folder unchanged.
 
 **the-internet at `max_flows` 200 / `max_states` 60:** the walk ended on its own: 10 states, 34 flows, 164 s (before:
@@ -9532,7 +9532,7 @@ limits).
 `state.json.before-rebase-20261215T083143`; the old file had no scope recorded, so "SCOPE UNKNOWN" was said and I
 checked by hand that this run is wider, not narrower): 7 kept, 4 new, 0 dropped. Check `--state-readonly` from the
 committed config: **0 new / 0 changed / 0 missing**, 10 states, 34 flows, ended on its own. All three baselines
-(amfit, saucedemo, the-internet) are now taken by one build and check 0 / 0 / 0 (amfit with its one `not_reached`).
+(the private site, saucedemo, the-internet) are now taken by one build and check 0 / 0 / 0 (the private site with its one `not_reached`).
 
 ## Noise task: item 2 done, `data_regions` and `no_click_regions` (2026-12-15)
 
@@ -9562,12 +9562,12 @@ Merge commit 0862ace, code hash `ecd91854ed77`; the baselines were last built by
 | project | result |
 |---|---|
 | the-internet | 10 states, 34 flows; 0 new / 0 changed / 0 missing |
-| amfit | 56 states, 126 flows; 0 / 0 / 0 and 1 not reached by a limit (`/ru/faq`, max_breadth_per_state), as expected |
+| private site | 56 states, 126 flows; 0 / 0 / 0 and 1 not reached by a limit (`/<locale>/faq`, max_breadth_per_state), as expected |
 | saucedemo | 21 states, 110 flows; 0 / 0 / 0 |
 | orangehrm-demo | login check PASS (4 pages reached) |
 
 Project folders compared with the byte copy afterwards: unchanged. **Baselines checked, no rebase, at merge commit 0862ace.**
-Mistake on the way: the first amfit run stopped at once (exit 2) because the clean worktree has no `.env.local` (the
+Mistake on the way: the first the private site run stopped at once (exit 2) because the clean worktree has no `.env.local` (the
 embeddings key); it was re-run with the file copied in unread and deleted afterwards. Not a result.
 
 ## Deterministic representative (2026-12-15)
@@ -9577,7 +9577,7 @@ could read as `changed` with no change of the site. Now `project_state.represent
 with the fewest steps, then the first by its normalized action signatures (not by labels). Used by `record_run`,
 `apply_plan` (rebase) and `detect_changes`, so all three agree.
 Predicted before any run (approved by the reviewer): identities with several flows whose representative changes:
-amfit 1 of 27 (5 have several flows), saucedemo 2 of 33 (7), the-internet 1 of 11 (4; `home` becomes the direct
+The private site 1 of 27 (5 have several flows), saucedemo 2 of 33 (7), the-internet 1 of 11 (4; `home` becomes the direct
 `Open "The Internet: home"`). Old baselines read with the new code show exactly these as `changed`; after a rebase from the
 same runs: 0 / 0 / 0, and the same under a shorter or longer crawl.
 Tests: `tests/test_representative.py` (unit: shortest, then signatures, order independence; crawl fixture: recorded flow
@@ -9589,26 +9589,26 @@ uses it (it reads `observations()` from `project_state`); fixed there.
 
 ### Representative: rebase and check (2026-12-15, commit e55410b)
 
-Rebased from the verification runs made from main (0862ace), dry-run first (0 new, 0 dropped, 0 orphaned; amfit 1 kept
+Rebased from the verification runs made from main (0862ace), dry-run first (0 new, 0 dropped, 0 orphaned; the private site 1 kept
 not reached), byte copies of `projects/` and each `state.json` taken first, then `--apply`. Identities whose recorded
 flow changed, exactly the predicted ones: the-internet 1 (`home`: `Open "Browser Permissions" > Open "The Internet: home"`
-to `Open "The Internet: home"`), saucedemo 2 (two identities with long menu paths; the shorter flow now recorded), amfit 1
-(`Click "EN"` to `Click "About Project"`). Added / gone: 0 / 0 everywhere.
+to `Open "The Internet: home"`), saucedemo 2 (two identities with long menu paths; the shorter flow now recorded), the private site 1
+(`Click "EN"` to `Click "About Us"`). Added / gone: 0 / 0 everywhere.
 Check runs from e55410b (clean worktree, `--state-readonly`, all sites healthy): the-internet 10 states / 34 flows, 0 / 0 / 0;
-saucedemo 21 / 110, 0 / 0 / 0; amfit 56 / 126, 0 / 0 / 0 plus 1 not reached (`/ru/faq`, max_breadth_per_state). Project
+saucedemo 21 / 110, 0 / 0 / 0; the private site 56 / 126, 0 / 0 / 0 plus 1 not reached (`/<locale>/faq`, max_breadth_per_state). Project
 folders unchanged by the runs. Baselines rebased at commit e55410b (not yet a merge commit).
 
-## Locales: predictions for amfit, written before any run with the new code (2026-12-15)
+## Locales: predictions for the private site, written before any run with the new code (2026-12-15)
 
 Design approved by the reviewer: one locale (`locales.primary`) crawled in full; each other locale gets a short check
 only; switcher controls are named in `locales.switcher_labels` and always matched together with the element's role
 (button / link), never plain text; an optional CSS selector per locale for an ambiguous label; neutral URLs (no locale
 prefix) are crawled as usual; baseline identities that end in a non-primary locale are dropped in the rebase with the
 reason recorded; a failed locale check has its own non-zero exit code.
-Measured on the current amfit baseline (28 records) and run (56 states, 126 flows), by locale of the end page: baseline
+Measured on the current the private site baseline (28 records) and run (56 states, 126 flows), by locale of the end page: baseline
 en 13 / ua 9 / ru 6; states en 21 / ua 22 / ru 13; 56 flows have no locale-switch step.
 Predicted with `locales: {patterns: en /en, ua /ua, ru /ru; primary: en}` and the three switcher labels (EN, UA, RU):
-- Check run: 15 baseline identities (9 ua + 6 ru, `/ru/faq` among them) read `not_reached` ("outside the primary locale,
+- Check run: 15 baseline identities (9 ua + 6 ru, `/<locale>/faq` among them) read `not_reached` ("outside the primary locale,
   checked, not crawled"); 13 en identities unchanged; 0 new, 0 changed, 0 missing.
 - States at most 21 (en); possibly a few NEW en states from the breadth that the three switcher controls no longer use
   (en blog posts were never reached while ua had 8). Switcher controls stay in the fingerprint (counted), so en
@@ -9616,9 +9616,9 @@ Predicted with `locales: {patterns: en /en, ua /ua, ru /ru; primary: en}` and th
 - Short check: about 9 distinct en paths x 2 other locales = 18 requests, plus the switcher check on the start page and one
   more page (about 6 clicks); hreflang read on each en page.
 - Rebase: 13 kept, 15 dropped with the reason recorded (none has a TCMS link or approval: 0 orphaned).
-- Known and out of this task: `/en/login?next=%2Fcheckout%2F<uuid>` makes a different state at each run (task 5 of the brief).
+- Known and out of this task: `/<locale>/login?next=%2Fcheckout%2F<uuid>` makes a different state at each run (task 5 of the brief).
 
-## Locales: implemented (2026-12-15, no amfit run yet)
+## Locales: implemented (2026-12-15, no private-site run yet)
 
 `flowscout/locales.py`; config `locales: {patterns, primary?, switcher_labels?}` as approved: role (button/link) + exact label,
 optional CSS selector per locale, neutral URLs crawled as usual, a link whose URL is in another locale is not followed
@@ -9639,20 +9639,20 @@ Mutations: 23 tried; first round 6 survived or could not be applied (my script m
 rule, wrong-landing switcher, detail text, `dropped_log` carried over, selector at crawl time, recording the locale in an
 ordinary run: a test added for each, all killed on the second round.
 
-### Locales: amfit check run, rebase and verification (2026-12-15, commit cdb987a)
+### Locales: the private site check run, rebase and verification (2026-12-15, commit cdb987a)
 
 Config (local, git-ignored): `locales` en/ua/ru, primary pinned to en, switcher labels UA and RU (any role). Byte copies taken:
 `projects/` before the rebase, `state.json.before-rebase-20261215T183221`.
 Check run (`--state-readonly`, site healthy): 22 states, 58 flows (16 unique), exit 0. Locale check: 9 pages x 2 other
 locales, 4 switcher clicks, 0 skipped, 0 failed, 0 warnings. Controls not followed: 22 to ru, 22 to ua.
-Against the prediction: **15 not reached (outside the primary locale: 9 ua, 6 ru, `/ru/faq` among them): as predicted;
+Against the prediction: **15 not reached (outside the primary locale: 9 ua, 6 ru, `/<locale>/faq` among them): as predicted;
 0 new, 0 missing: as predicted; URL patterns: the same 13 en ones: as predicted. NOT as predicted: 2 `changed`
 (predicted 0), and 22 states (predicted at most 21 plus possibly new ones: one more en state, same URL pattern).**
 The 2 changed are the same identities (same end page, same mutations) whose representative flow is another path now:
-- `Click "About Project" > Open "Read the full story"` became `Open "Read the full story"`: with the three switcher controls
-  no longer taking breadth on the home page, "Read the full story" is now within `max_breadth_per_state` there, and the
+- `Click "About Us" > Open "Read more about it"` became `Open "Read more about it"`: with the three switcher controls
+  no longer taking breadth on the home page, "Read more about it" is now within `max_breadth_per_state` there, and the
   shortest path to the page is one step shorter. The site did not change.
-- `Click "About Project" > Open "FAQ"` became `Open "Start Workout" > Click "About Project" > Click "Next" > Open "FAQ"`:
+- `Click "About Us" > Open "FAQ"` became `Open "Start Setup" > Click "About Us" > Click "Next" > Open "FAQ"`:
   this run did not walk the two-step path (the order of exploration changed with the freed breadth), so the shortest
   flow it has is a longer one. Not the site either. This is the limit of the deterministic representative: it is
   deterministic over the flows a run walked, and a change of exploration order changes which flows are walked.
@@ -9665,9 +9665,9 @@ after the merge by the code-hash rule.
 
 ## Design (no code): every distinct control tried once somewhere before repeats (2026-12-15)
 
-Measured on the last runs (en only for amfit): controls cut by `max_breadth_per_state` (distinct by label) and never clicked
-in any state of the run: amfit 14 of 31 (FAQ questions that sit behind another state, `Open "Advanced"`, `Open "Balance"`,
-`Click "Support AM.FIT"`...), saucedemo 10 of 19 (mostly external/social links, `Open "Logout"`, two products),
+Measured on the last runs (en only for the private site): controls cut by `max_breadth_per_state` (distinct by label) and never clicked
+in any state of the run: the private site 14 of 31 (FAQ questions that sit behind another state, `Open "Topic A"`, `Open "Topic B"`,
+`Click "Support us"`...), saucedemo 10 of 19 (mostly external/social links, `Open "Logout"`, two products),
 the-internet 70 of 71 (the home page has ~45 links and breadth 8).
 Proposal: `_order_for` gets one more sort key, after `in_data_region` and before the others: "this control (its
 norm_signature) was already clicked in some state of this persona's pass" goes behind "never clicked". The risk order from
@@ -9677,7 +9677,7 @@ elsewhere" after its first click, whatever the order. Nothing else changes (limi
 What it does not do: the result still depends on which state is explored first (the DFS order), as the representative
 changes in the locale run showed; it removes the dependence on the NUMBER of states seen.
 Expected effect on the three baselines (upper bounds, to be measured, not predicted exactly: the walk changes):
-amfit up to 14 more controls clicked, so new en identities (`new`), probably 0 missing but representatives may move again;
+The private site up to 14 more controls clicked, so new en identities (`new`), probably 0 missing but representatives may move again;
 saucedemo up to 10 (the external ones stay withheld by the allow-list, so about 3 real: two products, `Logout`): a few new
 identities; the-internet up to 70: the crawl would grow from 10 states to the limits (`max_states` 60, `max_flows` 200 are
 already set) and its baseline from 11 identities to many tens; that is the intended effect there, and it means a rebase of
@@ -9689,15 +9689,15 @@ explained), then decide whether it becomes the default.
 ## Queue item 5: query values in data (2026-12-15, found, nothing changed)
 
 `normalize_url` replaces a query value with `*` only when the WHOLE value is numeric or a UUID. `login?next=%2Fcheckout%2F<uuid>`
-is neither, so the uuid is stored: in `flows.json` (`url_pattern`, 4 different ones in one amfit run, so 4 states that differ
-only by a value that changes at every request) and in `state.json` (`end_url_pattern`, 1 record in the amfit baseline).
+is neither, so the uuid is stored: in `flows.json` (`url_pattern`, 4 different ones in one private-site run, so 4 states that differ
+only by a value that changes at every request) and in `state.json` (`end_url_pattern`, 1 record in the private site baseline).
 Other values are stored verbatim too (saucedemo `id=*` is masked only because it is numeric). That breaks the "no parameter
 values in data" rule for any `?email=`, `?token=`, `?q=` a site puts in a link.
 Proposal: (1) a value is kept only if it is a short route-like word (letters and `-_`, at most 24 characters, e.g. `tab=billing`),
 else `*`; (2) a value that is itself a path or URL (`next=/checkout/<uuid>`) is normalized as a path (`/checkout/*`) because it
 is where the page leads, not data; (3) keys named token, key, secret, password, code, session, auth, sig, email, mail are
-always `*`. Effect: amfit's 4 login states become 1 (state count down by 3, the fingerprint of the login state changes, so
-one rebase of amfit); saucedemo and the-internet have no such values. Waiting for the reviewer's answer before code.
+always `*`. Effect: the private site's 4 login states become 1 (state count down by 3, the fingerprint of the login state changes, so
+one rebase of the private site); saucedemo and the-internet have no such values. Waiting for the reviewer's answer before code.
 
 ## Query values: predictions per baseline, written before any run (2026-12-15)
 
@@ -9707,7 +9707,7 @@ short words are not kept (`?name=ivan` is personal data). The same function is a
 that leaves the process (flows.json, state.json, change report, HTML report, drafts, console); the operator's own `start_url`
 and the `config` block stay as written.
 Computed offline on the last runs (no crawl yet):
-- amfit: 4 states with a `login?next=%2Fcheckout%2F<uuid>` pattern, 4 different patterns, become 1 (`?next=%2Fcheckout%2F%2A`);
+- The private site: 4 states with a `login?next=%2Fcheckout%2F<uuid>` pattern, 4 different patterns, become 1 (`?next=%2Fcheckout%2F%2A`);
   22 states become 19 if the four have the same controls (the fingerprint is the pattern plus the controls); 1 unique flow ends
   there, so its identity changes: 1 `new` and 1 `missing` (or `not_reached`) in the check run, explained at the rebase. The
   baseline has 1 record ending on such a URL (of 13).
@@ -9720,7 +9720,7 @@ Computed offline on the last runs (no crawl yet):
 
 ## After the merge of deterministic-representative (2026-12-15)
 
-Merge commit 6ad3095, code hash `fe3961497513`. amfit: `last_built_by` is the same hash (the rebase was made with this
+Merge commit 6ad3095, code hash `fe3961497513`. The private site: `last_built_by` is the same hash (the rebase was made with this
 branch's code): **code hash unchanged at merge commit 6ad3095, no run.** saucedemo and the-internet: their baselines were last
 built by `ecd91854ed77`, so one `--state-readonly` run each from a clean worktree of 6ad3095 (byte copy of `projects/` first):
 the-internet 10 states / 34 flows, 0 / 0 / 0; saucedemo 21 states / 110 flows, 0 / 0 / 0; project folders unchanged afterwards.
@@ -9730,7 +9730,7 @@ the-internet run was finished by then with the code loaded at its start, but its
 the script was stopped before saucedemo started. Both were re-run from the clean worktree; the first outputs
 (`after-merge-2026-12-15b`) are not used.
 
-## Query values: implemented (2026-12-15, no amfit run yet)
+## Query values: implemented (2026-12-15, no private-site run yet)
 
 `flowscout/urlscrub.py`: every query value is `*`, but for the allow-list (`tab`, `page`, `sort`, `lang`, `view` + `query_allow`
 of the config) and path-like values (normalized as paths). One function for the URL pattern (`normalize_url`) and for every text
@@ -9743,7 +9743,7 @@ saucedemo's `id=%2A` patterns do not change.
 Mutations: 15 tried; 3 survived on the first round (the `project_state.save` scrub, the drafts scrub, `query_allow` read by
 `crawl`): a test added for each, all killed. Known: `page` is on the allow-list, so a pager's pages are separate states.
 
-### Query values: first amfit check run, and what it showed (2026-12-15, branch code, uncommitted at the time)
+### Query values: first the private site check run, and what it showed (2026-12-15, branch code, uncommitted at the time)
 
 My mistake first: I wrote that the commit of the query-value work had passed the hook; it had been **refused** (red:
 `test_no_values.py::test_a_saved_run_is_restored_exactly_from_its_config`). Cause, a real design conflict: `replay_meta` holds the
@@ -9755,7 +9755,7 @@ credential value in a query was written as its marker (`/c?pin=${credentials.pin
 pattern in memory no longer holds it, so "identities depended on the value" is no longer true there (stricter than before).
 Check run (`--state-readonly`, site healthy, exit 7): 19 states, 58 flows (16 unique / 31 duplicate / 11 blocked).
 As predicted: login states 4 to 1 (`login?next=%2Fcheckout%2F%2A`), 22 states to 19; the one unique flow that ended there changed
-identity: 1 new + 1 missing (`Open "Start Workout" > Open "Pricing" > Open "Start"`, end page the login with its `next`), no
+identity: 1 new + 1 missing (`Open "Start Setup" > Open "Pricing" > Open "Start"`, end page the login with its `next`), no
 `changed`; no `?name=` or token anywhere in flows.json or report.html (only `next=%2Fcheckout%2F%2A` and `next=/pricing`).
 NOT as expected: **the locale check failed 3 of 4 switcher clicks** ("led to locale en"; exit code 7), though it passed 4 of 4 in
 both earlier runs. Investigated: by hand the same clicks switch at once (0.2-0.5 s). The click came too early for a page whose
@@ -9770,7 +9770,7 @@ The run above is kept as it is; a repeat run follows from the committed code.
 
 Repeat check run from the committed code (site healthy): 19 states, 58 flows, exit 0, locale check 0 failed (the switch fix
 works); 1 new / 0 changed / 1 missing, the same pair as the first run. Both runs are kept.
-The pair, explained: one unique flow `Open "Start Workout" > Open "Pricing" > Open "Start"` ends on the login page, whose URL
+The pair, explained: one unique flow `Open "Start Setup" > Open "Pricing" > Open "Start"` ends on the login page, whose URL
 carried `?next=%2Fcheckout%2F<a uuid that changes at every request>`. The identity includes the end URL pattern, so it was a
 different identity at every run (it passed the earlier check runs only because the old baseline held one such uuid and the
 run happened to give it a pattern that looked the same); now the pattern is `login?next=%2Fcheckout%2F%2A` and it is stable.
@@ -9805,19 +9805,19 @@ rebase; folders unchanged afterwards. Off vs on, from the runs themselves:
 | project | states | unique flows | distinct controls clicked | cut by breadth and never clicked | against the baseline |
 |---|---|---|---|---|---|
 | the-internet | 10 -> 10 | 21 -> 21 | 17 -> 17 | 70 -> 70 | 0 new / 0 changed / 0 missing |
-| amfit (en) | 19 -> 18 | 16 -> 14 | 28 -> 28 | 14 -> 14 | 1 new / 1 changed / 0 missing / 2 not reached (max_breadth_per_state) |
+| the private site (en) | 19 -> 18 | 16 -> 14 | 28 -> 28 | 14 -> 14 | 1 new / 1 changed / 0 missing / 2 not reached (max_breadth_per_state) |
 | saucedemo | 21 -> 37 | 46 -> 78 | 37 -> 32 | 10 -> 11 | 21 new / 24 changed / 1 missing |
 
 **The switch does not do what it was designed to do: the number of distinct controls clicked did not rise on any project.**
-Predicted before: amfit up to 14 more, saucedemo about 3, the-internet up to 70 (a baseline growing to the limits). Measured: 0, -5, 0.
+Predicted before: the private site up to 14 more, saucedemo about 3, the-internet up to 70 (a baseline growing to the limits). Measured: 0, -5, 0.
 Why (understood from the code, and visible in the numbers): a state is expanded ONCE (a second arrival at the same fingerprint is a
 revisit and is not expanded again), so the key only reorders the controls of that single expansion; the controls it cuts stay cut.
 - the-internet: the 70 cut controls are all on the home page, the first node of the pass, where nothing has been tried yet: nothing to reorder.
-- amfit: the 14 are the FAQ questions beyond the 8 of the one expansion of the FAQ state, and similar; a second visit never expands.
+- The private site: the 14 are the FAQ questions beyond the 8 of the one expansion of the FAQ state, and similar; a second visit never expands.
 - saucedemo: the key moves already-clicked controls back, so the walk goes deeper into the cart/checkout combinations (37 states, 78
   unique flows: 21 new identities, 24 `changed` because a shorter path to the same end page now exists or not, 1 missing) while it
   clicked fewer distinct labels (the per-product "Show ..." buttons were not clicked; the sort dropdown options were).
-amfit's `changed` is the representative effect again (a longer path became the shortest this run walked), its 2 `not reached` are
+the private site's `changed` is the representative effect again (a longer path became the shortest this run walked), its 2 `not reached` are
 paths the new order did not walk.
 What would reach "each distinct control once somewhere": a second look at the states that cut controls nobody clicked anywhere, with
 the budget left (max_flows / max_states), by replaying the recorded path to the state and clicking only those controls. That is a
@@ -9841,7 +9841,7 @@ the document) reports it; a fixture that works at once says nothing; 3 mutations
 
 ### a. What failed, from the 91 saved runs (all projects, `flows.json` checkpoints of kind `error`)
 
-220 error checkpoints in 30 runs (amfit and saucedemo: 0 errors in 44 runs; their blocked flows are all "Truncated: max_depth").
+220 error checkpoints in 30 runs (the private site and saucedemo: 0 errors in 44 runs; their blocked flows are all "Truncated: max_depth").
 Counted by what the detail says, and by whether the failing step was the one under test ("final step") or an earlier step of
 the path being replayed ("replay step"):
 
@@ -9857,7 +9857,7 @@ flows were replay errors" is the otel-demo-shop run of 2026-12-13T02:55 (19 bloc
 (the select widget, independent of how the page is reached), 5 are cause A as the final step and 5 are cause A as an earlier
 replay step. So 10 of 17 are "the page did not come back the same"; 7 are not about replay at all.
 Blocked flows in total: orangehrm 176 (mostly "Truncated: max_depth"), otel 98, the-internet 135 (8 per run "Terminated: Skip to
-content"), amfit 727 and saucedemo 48 (all depth-truncated).
+content"), the private site 727 and saucedemo 48 (all depth-truncated).
 
 ### b. How the crawler returns to a state today
 
@@ -9867,7 +9867,7 @@ and storage empty, or the seeded `storage_state`), `goto(start_url)`, every reco
 fingerprint of the state reached is computed once at the end. There is no `history.back`, no navigation to the fork's URL, no
 snapshot: 100% of returns are replays from the start. A "return" is therefore also the thing that re-does the earlier steps:
 the cost of a trial is its depth. From the latest saved runs (approximate: distinct path prefixes of the flows): saucedemo ~180
-trials, ~1330 steps replayed (7.4 per trial, 99% of trials at depth >= 2); amfit ~51 trials, ~144 steps (2.8); the-internet ~30
+trials, ~1330 steps replayed (7.4 per trial, 99% of trials at depth >= 2); the private site ~51 trials, ~144 steps (2.8); the-internet ~30
 trials, ~50 steps (1.7); orangehrm ~15, ~28 steps (1.9).
 
 ### c. A tiered return to the fork point
@@ -9911,12 +9911,12 @@ report; mutating steps (`allow_mutating`) are where tier 1-2 should be judged fi
   first), which is not part of this task and is not proposed here.
 - Time: a return costs its depth today. With tiers 1-3 it costs one navigation plus one fingerprint (about the cost of the last
   step), so the time per trial drops from ~depth to ~2 steps. By the numbers above: saucedemo 1330 -> ~360 steps for 180 trials
-  (about 3.5x fewer steps, the run of ~15 minutes to roughly 6-8); amfit 144 -> ~100; the-internet and orangehrm: almost nothing
+  (about 3.5x fewer steps, the run of ~15 minutes to roughly 6-8); the private site 144 -> ~100; the-internet and orangehrm: almost nothing
   (paths of ~1.7). Where tiers mismatch the cost goes back up (tier 4 plus the failed attempts, about one extra navigation each).
 - Baselines: the walk visits the same controls in the same order, so the states and flows should not change, EXCEPT where a return
   at a deeper tier yields a state that differs from a replay-from-start (the page not reproducible, mutations kept in a reused
   context). Expected: the-internet 0 / 0 / 0; saucedemo 0 / 0 / 0 if the cart state does not leak (it is the project to check: cart
-  contents change the page); amfit 0 / 0 / 0 (a no-login site, the locale pinned). Measured before any rebase, per project, with the
+  contents change the page); the private site 0 / 0 / 0 (a no-login site, the locale pinned). Measured before any rebase, per project, with the
   per-tier report beside it; a project whose run differs is explained, not re-run.
 
 ## The second pass over states with cut, never-tried controls (design, no code; after the replay work)
@@ -9930,8 +9930,8 @@ control, `allow_mutating`), regions, locales (never leaves the primary locale), 
 controls were taken in pass two and how many were still left when the budget ended (the report block "Left untried", with the
 reason per control: budget / risk / out of locale / no longer on the page). Without the tiered return the second pass costs a
 full replay per control and is not worth it, which is why it follows the replay work. Off by default until measured.
-Predicted effect (from the measurements of this day; the controls that are cut and never clicked): amfit 14 (the FAQ questions
-beyond the eight of one expansion, `Open "Advanced"`, `Open "Balance"`, `Click "Support AM.FIT"` ...): up to 14 more flows,
+Predicted effect (from the measurements of this day; the controls that are cut and never clicked): the private site 14 (the FAQ questions
+beyond the eight of one expansion, `Open "Topic A"`, `Open "Topic B"`, `Click "Support us"` ...): up to 14 more flows,
 new identities, no missing; saucedemo 10, of which the external links stay withheld by the allow-list: about 3 (two products,
 `Logout` as a mutating action only if allowed): about 3 new; the-internet 70 (all on the home page): up to 70 more flows and 70
 more states, which the budget of the current config (max_states 60, max_flows 200) cannot hold with the depth-2 children: it
@@ -9991,12 +9991,12 @@ the recorded value, else the step is "not found". The option is always chosen wi
 **Predictions** (compared with the runs of the merge-commit verification):
 - the-internet: blocked flows 9 -> 1 (the 8 are "Skip to content"); 0 new / 0 changed / 0 missing, because
   each of those pages already has a shorter representative and URL fragments are dropped.
-- amfit: 0/0/0, no difference in errors (no such failures recorded).
+- The private site: 0/0/0, no difference in errors (no such failures recorded).
 - saucedemo: 0/0/0 (its select has a data-test).
 - otel-demo-shop: not measured here (needs the local demo); covered by tests only.
 
 **Verification after PR #30 (2026-12-16): baselines checked, no rebase, at merge commit 8c9c554.** From a
-clean worktree of `main`, `--state-readonly`: the-internet 0/0/0 (171 s, 34 flows, 9 blocked), amfit 0/0/0
+clean worktree of `main`, `--state-readonly`: the-internet 0/0/0 (171 s, 34 flows, 9 blocked), the private site 0/0/0
 (283 s, locale check 0 failed, 0 warnings), saucedemo 0/0/0 (866 s, 0 blocked). `projects/` unchanged.
 
 **Implemented (2026-12-16), before the measurement.** Checked against the code before the change: the
@@ -10017,12 +10017,12 @@ The first commit attempt was refused by the hook: a stand-in step result in
   page with no click, but it is one click on a link. Both are one step, and the skip link, now successful,
   sorts first. No TCMS link or approval on that identity. The baseline is retaken after the merge, unless the
   representative rule is changed (open question to Igor).
-- amfit: 0/0/0 (locale check 0 failed, 0 warnings). saucedemo: 0/0/0. As predicted.
+- The private site: 0/0/0 (locale check 0 failed, 0 warnings). saucedemo: 0/0/0. As predicted.
 
 ### Tiered return: two findings before the code (2026-12-16), waiting for Igor
 
 Measured with a short script (fresh context, start page plus one to three actions per site; not a crawl, and
-a small sample): the-internet and amfit sent no non-GET request. saucedemo sent two `POST` fetches to
+a small sample): the-internet and the private site sent no non-GET request. saucedemo sent two `POST` fetches to
 `events.backtrace.io` (third-party telemetry) at page load, none on login, add to cart or opening the cart.
 
 1. **The strict rule as worded would give saucedemo nothing.** Every replay from the start loads the page,
@@ -10060,7 +10060,7 @@ Non-GET: none to a counted host on any site (`events.backtrace.io`, `csp.withgoo
 | | returns | qualify (storage unchanged) | reproduced by back / goto | trial time saved | of it "page already there" |
 |---|---|---|---|---|---|
 | saucedemo (868 s) | 89 | 80 | 25 / 12 | 367 s, 42% | 18% |
-| amfit (294 s) | 50 | 50 | 10 / 17 | 84 s, 29% | 11% |
+| the private site (294 s) | 50 | 50 | 10 / 17 | 84 s, 29% | 11% |
 | the-internet (109 s) | 26 | 3 | 0 / 3 | 20 s, 18% | 16% |
 
 - "Page already there": the next trial starts where the previous one ended (the walk going down), so there is
@@ -10088,7 +10088,7 @@ The click is still made, the report lists what was left out, and the state's own
 Predictions, against the current baselines:
 - the-internet: flows 34 -> 26, **0 new / 0 changed / 0 missing**: the home identity goes back to
   `Open "The Internet: home"`, so no rebase is needed after the merge.
-- amfit: flows 58 -> 57 (one duplicate `#how-it-works`), 0/0/0.
+- The private site: flows 58 -> 57 (one duplicate `#guide`), 0/0/0.
 - saucedemo: 110 flows, 0/0/0 (its links are bare `#`).
 
 **Implemented (2026-12-16).** 17 mutations, all caught. The first commit attempt was refused: the crawl test
@@ -10111,13 +10111,13 @@ Predictions (from the instrumented runs of the estimate):
 | | in place | saving | run |
 |---|---|---|---|
 | saucedemo | 21 of 110 trials | about 150 s | 870 -> about 720 s |
-| amfit | 8 of 58 | about 30 s | about 10% |
+| private site | 8 of 58 | about 30 s | about 10% |
 | the-internet | 8 of 34 | about 17 s | about 15% |
 
 Baselines: 0 new / 0 changed / 0 missing on all three; 0 to few "differed".
 
 **Measured (2026-12-16, bd60837, clean worktree, `--state-readonly`, `projects/` unchanged).** As predicted:
-the-internet 34 -> 26 flows, amfit 58 -> 57, saucedemo 110; 0 new / 0 changed / 0 missing on all three (amfit
+the-internet 34 -> 26 flows, the private site 58 -> 57, saucedemo 110; 0 new / 0 changed / 0 missing on all three (the private site
 locale check 0 failed; 2 switcher clicks needed a second click). The-internet needs no rebase for this branch.
 
 **"Page already in place": implemented (2026-12-16), before the measurement.** 18 mutations, all caught. My
@@ -10132,12 +10132,12 @@ The first commit attempt was refused: a test hands the console summary a stand-i
 | | in place (predicted) | steps not replayed | run time, bd60837 -> d2c35fb (predicted saving) |
 |---|---|---|---|
 | saucedemo | 20 (21) | 119 | 869 -> 718 s, -151 s (150 s) |
-| amfit | 7 (8) | 15 | 280 -> 257 s, -23 s (30 s) |
+| private site | 7 (8) | 15 | 280 -> 257 s, -23 s (30 s) |
 | the-internet | 7 (8) | 7 | 110 -> 96 s, -14 s (17 s) |
 
 One fewer than predicted on each: the estimate counted the first step after the start page, which is read by
 the persona's pass and not by the walk, so no page is kept there (it would save one page load). Live sites
-vary from run to run; the small savings on amfit and the-internet are within that.
+vary from run to run; the small savings on the private site and the-internet are within that.
 
 ### Second pass: what is built, and predictions (2026-12-16, before the code)
 
@@ -10155,14 +10155,14 @@ Predictions, from the runs of 2026-12-16 (controls matched by label, so approxim
 | | safe cut, never clicked | withheld by risk | new flows | identities | added time |
 |---|---|---|---|---|---|
 | the-internet | 66, all on the home page | 4 | about 50 (stops at `max_states` 60), rest "budget" | about 45 new, 0 changed, 0 missing | +2 to 3 min on 96 s |
-| amfit | 7 | 7 | 5 to 7 | 3 to 6 new, 0-1 changed, 0 missing | +1 min on 257 s |
+| private site | 7 | 7 | 5 to 7 | 3 to 6 new, 0-1 changed, 0 missing | +1 min on 257 s |
 | saucedemo | 5 (2 sort options, 3 product links) | 5 (`Logout`, `About`, three social links) | about 5 | 2 new, 0-2 changed, 0 missing | +1 min on 718 s |
 
 `changed` is possible because a second-pass flow from a shallow state can be shorter than the flow that
 represents an identity today.
 
 **Verification after PR #31 (2026-12-16): baselines checked, no rebase, at merge commit 53e16e7.** From a
-clean worktree of `main`, `--state-readonly`: the-internet 0/0/0 (100 s, 26 flows), amfit 0/0/0 (253 s,
+clean worktree of `main`, `--state-readonly`: the-internet 0/0/0 (100 s, 26 flows), the private site 0/0/0 (253 s,
 locale check 0 failed, 1 switcher click needed a second click), saucedemo 0/0/0 (719 s). `projects/`
 unchanged.
 
@@ -10172,11 +10172,11 @@ configs outside the repo; `projects/` unchanged; one run per site). Project conf
 | | clicked (predicted) | left untried | new identities (predicted) | run time against 53e16e7 (predicted added) |
 |---|---|---|---|---|
 | the-internet | 51 (about 50) | 19: budget `max_states` 15, risk 4 | 51 (about 45) | 100 -> 229 s, +129 s (+2-3 min) |
-| amfit | 5 (5-7) | 9: risk 7, depth 2 | **0 (3-6)** | 253 -> 276 s, +23 s (+1 min) |
+| private site | 5 (5-7) | 9: risk 7, depth 2 | **0 (3-6)** | 253 -> 276 s, +23 s (+1 min) |
 | saucedemo | 5 (about 5) | 5: risk 5 | **5 (2)** | 719 -> 732 s, +13 s (+1 min) |
 
 0 changed and 0 missing on all three. The two misses are in my reading of the saved runs, not in the walk:
-amfit's four plan buttons lead to the login page and `Support AM.FIT` to the pricing page, both ends the
+the private site's four plan buttons lead to the login page and `Support us` to the pricing page, both ends the
 baseline already has; saucedemo's five were four sort options and one `Add to cart`, not the product links I
 expected (those signatures had been clicked elsewhere). The pass costs about 2.5 s a control: replay as the
 return is not slow enough to reopen the tiered return. Turning it on for a project means taking its new
@@ -10187,7 +10187,7 @@ identities into the baseline (dry run and a byte copy first).
 second pass covers 51 of 66. Push `second-pass`; after the merge, code-hash checks. The two prediction misses
 of the second pass and their causes are in the measurement above.
 
-**Rebase dry run** (from the measured runs, nothing written): the-internet 11 kept + 51 new = 62, amfit 13
+**Rebase dry run** (from the measured runs, nothing written): the-internet 11 kept + 51 new = 62, the private site 13
 kept + 0, saucedemo 33 kept + 5 = 38; none dropped, none orphaned.
 
 **What the-internet's remaining 15 would cost** (an estimate, not run): all 15 are home-page links left by
@@ -10196,15 +10196,15 @@ does not change. About 2.5 s a control: run about 229 -> 270 s, more if the page
 `Slow & Failing API` are as slow as their names (up to about 320 s). About 15 more identities (every one of
 the 51 was a new state of its own), 66 new instead of 51. Igor decides.
 
-**Igor confirmed (2026-12-16): rebase saucedemo and amfit; the-internet `max_states` 60 -> 80, rerun, rebase
-once.** saucedemo 33 kept + 5 new = 38 and amfit 13 kept + 0 = 13 applied from the measured runs (byte copies
+**Igor confirmed (2026-12-16): rebase saucedemo and the private site; the-internet `max_states` 60 -> 80, rerun, rebase
+once.** saucedemo 33 kept + 5 new = 38 and the private site 13 kept + 0 = 13 applied from the measured runs (byte copies
 first; none dropped, none orphaned).
 
 **Expected for the-internet at `max_states` 80 (written before the run):** second pass clicks 66, leaves 4
 (risk); 76 states; `--state-readonly` against today's baseline: 66 new, 0 changed, 0 missing; baseline after
 rebase 11 kept + 66 = 77 identities; run about 270 s, up to about 320 s.
 
-**saucedemo and amfit verified after the rebase (2026-12-16, 717a98a, `--state-readonly`):** amfit 0/0/0
+**saucedemo and the private site verified after the rebase (2026-12-16, 717a98a, `--state-readonly`):** the private site 0/0/0
 (282 s, locale check 0 failed), saucedemo 0/0/0 (733 s). Project folders unchanged by the runs.
 
 **the-internet at `max_states` 80, measured (2026-12-16, fe2e706, clean tree).** `--state-readonly`: 76 states,
@@ -10253,13 +10253,13 @@ microseconds a step). The code hash changes, so the usual verification runs foll
 
 **Step timing measured (2026-12-16, 256d9fe, clean tree, `--state-readonly`, projects unchanged, 1698 tests
 passed).** As predicted: 0 new / 0 changed / 0 missing on all three, same numbers of states and flows as the
-runs of the same day (the-internet 76 / 92, amfit 20 / 63, saucedemo 21 / 115); every clicked transition has its
+runs of the same day (the-internet 76 / 92, the private site 20 / 63, saucedemo 21 / 115); every clicked transition has its
 `ms`. What the new block says about where the time goes:
 
 | | run | start page loads | steps | page reads | what repeats most |
 |---|---|---|---|---|---|
 | the-internet | 433 s | 166 s (94 loads) | 261 s (117 steps) | 5 s | `Open "Advanced Shadow DOM"` 7 times, 35 s; `Accessibility Issues` 6 times, 28 s |
-| amfit | 278 s | 81 s (57) | 179 s (168) | 4 s | `Start Workout` 46 times, 48 s, 1.5 s each |
+| private site | 278 s | 81 s (57) | 179 s (168) | 4 s | `Start Setup` 46 times, 48 s, 1.5 s each |
 | saucedemo | 734 s | 107 s (96) | 624 s (585) | 3 s | `Open Menu` 81 times, 112 s, 1.4 s each |
 
 So the time is replays: saucedemo makes 585 step executions for 115 flows, and the hamburger menu alone is 15 %
@@ -10276,7 +10276,7 @@ change would be measured against.
 
 **Verification after PR #33 (2026-12-16): baselines checked, no rebase, at merge commit a7ff0e5.** Code hash of
 `main` 2c8f4b81de8a against 4886bdf1e560 in all three baselines. From a clean worktree of `main`,
-`--state-readonly`, byte copies of the projects first: the-internet 0/0/0 (266 s, 76 states, 92 flows), amfit
+`--state-readonly`, byte copies of the projects first: the-internet 0/0/0 (266 s, 76 states, 92 flows), the private site
 0/0/0 (276 s; locale check 0 failed, 4 of 4 switcher clicks needed a second click, against 1 after PR #31:
 a site-readiness effect on the check, no difference in the result), saucedemo 0/0/0 (734 s, 21 states, 115
 flows). `projects/` unchanged. The-internet's fourth run time of the day: 576, 372, 433, 266 s.
@@ -10583,18 +10583,18 @@ Why: twice a map "lost" steps because it was drawn from other runs than the one 
 **Verification after PR #34 (2026-12-17): baselines checked, no rebase, at merge commit e382172.** Code hash of
 `main` 32f7f39ec3f9 against 4886bdf1e560 in all three baselines. From a clean worktree of `main`,
 `--state-readonly`, byte copies of the projects first (the three runs went in parallel): the-internet 0/0/0
-(76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows; the run of
+(76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), the private site 0/0/0 (20 states, 62 flows; the run of
 2026-12-16 had 63, the change report shows no new, changed or missing flow, so the difference is not a
 baseline difference and was not investigated further). `projects/` unchanged (state.json byte-identical to
-the copies). amfit locale check: 0 failed, 4 switcher clicks, **2 needed a second click** (4 of 4 on
+the copies). The private site locale check: 0 failed, 4 switcher clicks, **2 needed a second click** (4 of 4 on
 2026-12-16 after PR #33, 1 after PR #31); the pattern is "some, not all", still unexplained, so a real
 first-click effect of the site is not ruled out. The run times were not recorded in this entry (three runs
-in parallel, so they are not comparable with the earlier single runs). The `.env.local` and `configs/amfit.json`
+in parallel, so they are not comparable with the earlier single runs). The `.env.local` and `configs/private-site.json`
 copies in the worktree were deleted after the runs.
 
 ### Locale check: the time of every switcher press (2026-12-17)
 
-Why: on amfit 4 of 4 switcher clicks needed a second press after PR #33, 2 of 4 after PR #34, 1 after PR #31. Whether a real
+Why: on the private site 4 of 4 switcher clicks needed a second press after PR #33, 2 of 4 after PR #34, 1 after PR #31. Whether a real
 visitor can hit it depends on how soon after the page came up the first press was made, and that was not recorded.
 
 What changes (a report addition, no change to what is clicked or when): every switcher entry in `locales.check.switcher` gets
@@ -10604,7 +10604,7 @@ What changes (a report addition, no change to what is clicked or when): every sw
 printed for every press that needed a second one; the report's switcher table has a "Press(es), ms after page load" column.
 Counts and verdicts do not change.
 
-Prediction for the next amfit run: same verdicts and counts as before (0 failed); every entry has its time; the entries that needed
+Prediction for the next the private site run: same verdicts and counts as before (0 failed); every entry has its time; the entries that needed
 a second press show a first press at some hundreds of ms to a few seconds, which is what the run will say about whether a
 visitor clicking at a normal pace can hit it. Not predicted: whether it does.
 
@@ -10615,11 +10615,11 @@ of 6 killed (2 first survived: the first press's time forced to 0, and no time o
 **Verification after PR #35 (2026-12-17): baselines checked, no rebase, at merge commit d470756.** Code hash of
 `main` ec14bfd72830 against 4886bdf1e560 in all three baselines. From a clean worktree of `main`, `--state-readonly`,
 byte copies of the projects first (three runs in parallel): the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0
-(21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows). `projects/` unchanged (state.json byte-identical to the copies).
+(21 states, 115 flows), the private site 0/0/0 (20 states, 62 flows). `projects/` unchanged (state.json byte-identical to the copies).
 
-**First click times of the locale check (amfit, same run).** 4 switcher clicks, 2 needed a second press, 0 failed.
+**First click times of the locale check (the private site, same run).** 4 switcher clicks, 2 needed a second press, 0 failed.
 `click_ms` (ms after the page started loading): `/en` to ua `[345]` (worked at once); `/en` to ru `[388, 512]` (second press
-needed); `/en/about` to ua `[305, 335]` (second press needed); `/en/about` to ru `[296]` (worked at once). What it says: the
+needed); `/<locale>/about` to ua `[305, 335]` (second press needed); `/<locale>/about` to ru `[296]` (worked at once). What it says: the
 first presses were all made 296 to 388 ms after load, and there is no threshold in them (305 needed a second press,
 345 and 296 did not). The second press came 30 and 124 ms after the first. So the effect is in the first half second
 of a page's life; a visitor who presses that early could see it, but a visitor typically presses later, and the
@@ -10630,7 +10630,7 @@ is a first look, not a measurement of a rate. Not acted on.
 
 ### Locale check: wait for the URL after the first press before pressing again: design and prediction, written BEFORE the code (2026-12-17)
 
-Hypothesis (from the first click times on amfit, a88ef37): the "second presses" made 30 and 124 ms after the first are not lost
+Hypothesis (from the first click times on the private site, a88ef37): the "second presses" made 30 and 124 ms after the first are not lost
 clicks. The first press had started the switch, and the check looked at the URL before it showed, then pressed again.
 
 Read of the code before changing it: after the first press `_switch` waits for a navigation event (up to 20 s), then for the URL
@@ -10648,7 +10648,7 @@ press (the 20 s navigation wait); now it costs ~0.7 s. A page whose handlers arr
 the old waiting accidentally allowed, can now fail where it passed. The slow-start test site had its handlers at 1200 ms; it
 moves to 600 ms to keep testing "not ready at the first press".
 
-Prediction for the amfit run after this change: "needed a second click" drops to 0 or near 0, verdicts unchanged (0 failed), counts of
+Prediction for the private site run after this change: "needed a second click" drops to 0 or near 0, verdicts unchanged (0 failed), counts of
 states/flows and 0/0/0 unchanged. If it stays at 2 of 4, the hypothesis is wrong and the 30 ms second presses have another
 cause, to be looked for in the first/second `click_ms` pairs. Both outcomes are written down.
 
@@ -10663,7 +10663,7 @@ a new column of the report. Tests: 3 new (a URL that changes 400 ms late needs o
 and answered in 1.5 s is requested once per press, not twice; a press that does nothing is pressed again after at least 700 ms and
 says so) and 2 extended; the slow-start site's handlers moved from 1200 to 600 ms, as announced. Mutants: 7 of 7 killed (4
 survived at first: Playwright's own click waits for a navigation it starts, so my first "slow navigation" test never reached the
-guard, and the console text and report column had no assertion; the test now starts the navigation after the press returns). The amfit run
+guard, and the console text and report column had no assertion; the test now starts the navigation after the press returns). The private site run
 that answers the hypothesis is still to be made after the merge.
 
 **Open item "tests that depend on the machine's load": item 1 failed again (2026-12-17, on `locale-click-wait`, no `tempo`/`flagd-ui`
@@ -10674,14 +10674,14 @@ the full run I made right after to read its name (1 failed, 1738 passed); passes
 had passed in every hook since 2026-12-16 is more than "failed once", so the item is now more likely a real order dependence in the crawl than a slow
 machine; still not looked into.
 
-**Result: amfit, three runs after the change (2026-12-17, branch `locale-click-wait` at 2dde66a, clean worktree, `--state-readonly`, run one after another,
-`projects/amfit` byte-identical afterwards).** All three: 20 states, 62 flows, 0/0/0, locale check 0 failed.
+**Result: the private site, three runs after the change (2026-12-17, branch `locale-click-wait` at 2dde66a, clean worktree, `--state-readonly`, run one after another,
+`projects/private-site` byte-identical afterwards).** All three: 20 states, 62 flows, 0/0/0, locale check 0 failed.
 
 | run | presses needing a second one | `click_ms` of those (first, second) | URL change after the (last) press |
 |---|---|---|---|
 | 1 | 0 of 4 | - | 250 ms for all four (first presses at 290, 296, 300, 340 ms) |
 | 2 | 0 of 4 | - | 264, 264, 264, 234 ms (first presses at 265 to 309 ms) |
-| 3 | **3 of 4** | `/en` to ua (316, 1036); `/en` to ru (290, 1025); `/en/about` to ru (295, 1059) | 359, 235, 265 ms after the second press; `/en/about` to ua worked at 370 ms, URL change 250 ms |
+| 3 | **3 of 4** | `/en` to ua (316, 1036); `/en` to ru (290, 1025); `/<locale>/about` to ru (295, 1059) | 359, 235, 265 ms after the second press; `/<locale>/about` to ua worked at 370 ms, URL change 250 ms |
 
 **The prediction ("0 or near 0") is met in two runs and missed in the third, so it is not confirmed. The hypothesis is wrong as the cause.** In run 3 the
 URL did not change within the 700 ms the check now waits after the first press (first presses at 290 to 316 ms, second at 1025 to 1059 ms, a gap of 730
@@ -10697,7 +10697,7 @@ not show that visitors lose clicks.
 
 **Verification after PR #36 (2026-12-17): baselines checked, no rebase, at merge commit 863d1ee.** Code hash of `main` 3cdaba4c029f against
 4886bdf1e560 in all three baselines. From a clean worktree of `main`, `--state-readonly`, byte copies of the projects first (three runs in parallel):
-the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows; locale check 0 failed, 0 of 4
+the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), the private site 0/0/0 (20 states, 62 flows; locale check 0 failed, 0 of 4
 switcher clicks needed a second press: `click_ms` 288, 266, 310, 268, URL change 233 to 296 ms after the press). `projects/` unchanged (state.json
 byte-identical to the copies). One run with no second press says nothing about the rate (the three runs of the branch gave 0, 0 and 3 of 4).
 
@@ -10838,8 +10838,8 @@ taking screenshots with Chromium on the same machine: one more test that depends
 when it had finished and refused the commit 5 minutes earlier: not checked, my mistake.
 
 **Baselines checked, no rebase, at merge commit b224bcc (PR #37, service → service calls on the map).** The code hash of `main` is 5fdfbe670d1d against 4886bdf1e560 in all three baselines. From a clean worktree of `main`,
-`--state-readonly`, byte copies of the projects first (three runs in parallel): the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows; locale check 0 failed, 0 of 4
-switcher clicks needed a second press: `click_ms` 233, 399, 265, 323, URL change 219 to 250 ms after the press; one run says nothing about the rate). `projects/` unchanged (byte-identical to the copies). The amfit config and
+`--state-readonly`, byte copies of the projects first (three runs in parallel): the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), the private site 0/0/0 (20 states, 62 flows; locale check 0 failed, 0 of 4
+switcher clicks needed a second press: `click_ms` 233, 399, 265, 323, URL change 219 to 250 ms after the press; one run says nothing about the rate). `projects/` unchanged (byte-identical to the copies). The private site config and
 `.env.local` were copied into the worktree unread and deleted afterwards.
 
 ### Step panels and the "no own action" wording: design in writing, before any code (2026-12-18, branch `step-panels` from `main` b224bcc)
@@ -10902,7 +10902,7 @@ local demo (flags off, `--no-state`): the 2 reads of a currency change DO carry 
 
 The hook refused the first commit of these corrections: `test_a_run_with_fewer_than_five_observed_steps_has_no_critical_block` (a map without a critical block must not contain the words "used by every page"; the panel's JS carried them in its code). Fixed by sending the note with the panel data only for steps that touch a critical component; the suite was re-run in full.
 
-Baselines checked, no rebase, at merge commit 71950e2 (PR #38, step panels). Code hash of `main` `1534dc381b42` vs `last_built_by` `4886bdf1e560` of the-internet, saucedemo and amfit: one `--state-readonly` run of each from a clean worktree at `71950e2`, prediction written before the runs (the change is the map and a boolean in `api_calls`, which these configs do not record: 0/0/0). Result as predicted: the-internet 0 new / 0 changed / 0 missing; saucedemo 0/0/0 (21 states, 115 flows); amfit 0/0/0 (20 states, 62 flows; locale check 0 failed, 4 switcher clicks with 0 second presses, `click_ms` 328, 279, 345, 304). `projects/` is byte-identical to the copy taken before the runs; secrets copied into the worktree were deleted afterwards.
+Baselines checked, no rebase, at merge commit 71950e2 (PR #38, step panels). Code hash of `main` `1534dc381b42` vs `last_built_by` `4886bdf1e560` of the-internet, saucedemo and private site: one `--state-readonly` run of each from a clean worktree at `71950e2`, prediction written before the runs (the change is the map and a boolean in `api_calls`, which these configs do not record: 0/0/0). Result as predicted: the-internet 0 new / 0 changed / 0 missing; saucedemo 0/0/0 (21 states, 115 flows); the private site 0/0/0 (20 states, 62 flows; locale check 0 failed, 4 switcher clicks with 0 second presses, `click_ms` 328, 279, 345, 304). `projects/` is byte-identical to the copy taken before the runs; secrets copied into the worktree were deleted afterwards.
 
 ### Route frequency from sessions (plan item 17): Part A, in writing before any code (2026-12-18)
 
@@ -11039,10 +11039,10 @@ Done, and only this (no documentLoad, no query-value signals, no change of the p
 **Baseline impact (4) is checked before the merge**: see the next entry.
 
 #### Route sessions fixes: baseline impact check, prediction before the runs (commit 6725166)
-The change that can touch a baseline is the link name (title/alt order in the page script; the address instead of the bare tag for a textless `<a>` with no data-test/id). Predicted, from a clean worktree at 6725166 with `--state-readonly` and byte copies of `projects/` first (`FlowScout-review\routes-fixes\projects-before`): the-internet, saucedemo, amfit: 0 new / 0 changed / 0 missing, same state and flow counts as at 71950e2 (76/92, 21/115, 20/62), because the step identity is the signature, not the label. The labels (`action_label` in `flows.json`) are what may differ: only for a textless link without data-test/id (the bare "a" becomes its address) or an element with both a title and an image alt; I expect a few on the-internet (its ribbon/logo links), none on saucedemo and amfit. The label diff against the runs at 71950e2 (`after-merge-pr38\out-*`) is made and listed. amfit: locale-check second presses and `click_ms` are reported as always.
-**Result (2026-12-18, clean worktree at 6725166, `--state-readonly`, three runs in parallel, byte copies of `projects/` first):** the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows); saucedemo 0/0/0 (21 states, 115 flows); amfit 0/0/0 (20 states, 62 flows; locale check 0 failed, 4 switcher clicks, 0 second presses (`second_clicks` 0), `click_ms` 271, 300, 305, 261). `projects/` byte-identical to the copies. Prediction for the counts held. **The label prediction did not**: I expected a few changed labels on the-internet; the labels and signatures of every transition (109, 704, 182) are identical to the runs at 71950e2 (`after-merge-pr38\out-*`): no baseline link has both a title and an image alt, or is a textless link without data-test/id. So the link-name change is not exercised by any baseline (only by unit tests); nothing needs a rebase. The amfit config and `.env.local` copied into the worktree were deleted afterwards. The worktree `main-e382172` is now at 6725166 (detached).
+The change that can touch a baseline is the link name (title/alt order in the page script; the address instead of the bare tag for a textless `<a>` with no data-test/id). Predicted, from a clean worktree at 6725166 with `--state-readonly` and byte copies of `projects/` first (`FlowScout-review\routes-fixes\projects-before`): the-internet, saucedemo, private site: 0 new / 0 changed / 0 missing, same state and flow counts as at 71950e2 (76/92, 21/115, 20/62), because the step identity is the signature, not the label. The labels (`action_label` in `flows.json`) are what may differ: only for a textless link without data-test/id (the bare "a" becomes its address) or an element with both a title and an image alt; I expect a few on the-internet (its ribbon/logo links), none on saucedemo and the private site. The label diff against the runs at 71950e2 (`after-merge-pr38\out-*`) is made and listed. The private site: locale-check second presses and `click_ms` are reported as always.
+**Result (2026-12-18, clean worktree at 6725166, `--state-readonly`, three runs in parallel, byte copies of `projects/` first):** the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows); saucedemo 0/0/0 (21 states, 115 flows); the private site 0/0/0 (20 states, 62 flows; locale check 0 failed, 4 switcher clicks, 0 second presses (`second_clicks` 0), `click_ms` 271, 300, 305, 261). `projects/` byte-identical to the copies. Prediction for the counts held. **The label prediction did not**: I expected a few changed labels on the-internet; the labels and signatures of every transition (109, 704, 182) are identical to the runs at 71950e2 (`after-merge-pr38\out-*`): no baseline link has both a title and an image alt, or is a textless link without data-test/id. So the link-name change is not exercised by any baseline (only by unit tests); nothing needs a rebase. The private site config and `.env.local` copied into the worktree were deleted afterwards. The worktree `main-e382172` is now at 6725166 (detached).
 
-Baselines checked, no rebase, at merge commit c32a2d1 (PR #39, route sessions). Code hash of `main` `3e8317021042` vs `last_built_by` `4886bdf1e560` of the-internet, saucedemo and amfit: it differs, but it is the code hash of the three `--state-readonly` runs already made from a clean worktree at 6725166 (the branch's last code commit; the merge commit adds no code): the-internet, saucedemo, amfit 0 new / 0 changed / 0 missing, labels and signatures identical to 71950e2, `projects/` byte-identical (see "Route sessions fixes: baseline impact check"). A second run of the same code was not made; if the reviewer wants one from `main` itself it is one command per project.
+Baselines checked, no rebase, at merge commit c32a2d1 (PR #39, route sessions). Code hash of `main` `3e8317021042` vs `last_built_by` `4886bdf1e560` of the-internet, saucedemo and private site: it differs, but it is the code hash of the three `--state-readonly` runs already made from a clean worktree at 6725166 (the branch's last code commit; the merge commit adds no code): the-internet, saucedemo, the private site 0 new / 0 changed / 0 missing, labels and signatures identical to 71950e2, `projects/` byte-identical (see "Route sessions fixes: baseline impact check"). A second run of the same code was not made; if the reviewer wants one from `main` itself it is one command per project.
 ### Map in two views: Routes, and Architecture & load. Part A, in writing before any code (2026-12-18)
 
 Draft for ROADMAP.md. It goes in as the first design commit of the new branch, after the post-merge line of `route-sessions` (which is the first commit of the branch). Nothing below is built.
@@ -11158,7 +11158,7 @@ Code `79a4625` (hook: 1861 passed). Screenshots in `FlowScout-review/two-views-2
 - **The rule "a click that returns to a state already seen without a URL change is not a route step" was NOT fully active on the fresh map.** The route "Home → Click Cart icon → Click Cart icon" was there: the second click went from state s2 to s2 (the same control clicked again in the state the first click reached), and the code remembered only the states where steps started, so s2 was not "seen" yet. Now the states a step arrived in are remembered too (`flow_map.py`, `before.update((t.from_fp, t.to_fp))`); a test for the self-loop and its mutant (only `from_fp` remembered) fails as it should. After the fix no route on the fresh map has two Cart-icon clicks in a row; routes 23 instead of 22 (a route that was only the beginning of a longer one is no longer folded into it once the extra step is gone).
 Not a baseline-relevant change by itself, but the code hash changes with it: after the merge the baselines' `last_built_by` is compared as usual.
 
-Baselines checked, no rebase, at merge commit 8ac429c (PR #40, map in two views). Code hash of `main` `83abdef78361` vs `last_built_by` `4886bdf1e560` of the-internet, saucedemo and amfit: it differs. Prediction written before the runs: the branch changes only the map (`map_views.py`, `flow_map.py`), not the crawler, so 0 new / 0 changed / 0 missing everywhere. Three `--state-readonly` runs from a clean worktree at `8ac429c`, byte copy of `projects/` first. Result as predicted: the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows). `projects/` byte-identical to the copy; the amfit config and `.env.local` were copied into the worktree unread and deleted afterwards. Amfit locale check: 0 failed, but this time 3 of 4 switcher clicks needed a second press (the first press at 296, 377 and 423 ms after the page started loading; the URL changed 250 to 280 ms after the second press); earlier runs had 0 of 4. One run says nothing about the rate; the second-press count is reported as the standing rule asks, and nothing was changed because of it.
+Baselines checked, no rebase, at merge commit 8ac429c (PR #40, map in two views). Code hash of `main` `83abdef78361` vs `last_built_by` `4886bdf1e560` of the-internet, saucedemo and private site: it differs. Prediction written before the runs: the branch changes only the map (`map_views.py`, `flow_map.py`), not the crawler, so 0 new / 0 changed / 0 missing everywhere. Three `--state-readonly` runs from a clean worktree at `8ac429c`, byte copy of `projects/` first. Result as predicted: the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), the private site 0/0/0 (20 states, 62 flows). `projects/` byte-identical to the copy; the private site config and `.env.local` were copied into the worktree unread and deleted afterwards. The private site locale check: 0 failed, but this time 3 of 4 switcher clicks needed a second press (the first press at 296, 377 and 423 ms after the page started loading; the URL changed 250 to 280 ms after the second press); earlier runs had 0 of 4. One run says nothing about the rate; the second-press count is reported as the standing rule asks, and nothing was changed because of it.
 
 ### "What if X fails": cascade prediction and confirmed experiments. Part A, in writing before any code (2026-12-20, branch `what-if-fails` from `main` 8ac429c)
 
@@ -11255,7 +11255,7 @@ Route order change (failed routes no longer first): accepted by the reviewer.
 
 Mutants killed: the dependency set (with and without the cycle rule), the explanation and its condition, the tag and class and their clearing, the unread wording and its plural, the merge of duplicate cards (the call itself, the worst effect, the largest toggle count, the variants line). One survived at first (the call of the merge in `_routes`, no test went through `build`); a test through `build` kills it.
 
-Baselines checked, no rebase, at merge commit 21b1b40 (PR #41, what if X fails). Code hash of `main` `7ce75cb7e791` vs `last_built_by` `4886bdf1e560` of the-internet, saucedemo and amfit: it differs. Prediction written before the runs: the branch changes only the map (`cascade.py`, `flow_map.py`, `map_load.py`, `map_views.py`), not the crawler, so 0 new / 0 changed / 0 missing everywhere. Three `--state-readonly` runs from a clean worktree at `21b1b40`, byte copy of `projects/` first. Result as predicted: the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows). `projects/` byte-identical to the copy; the amfit config and `.env.local` were copied into the worktree unread and deleted afterwards. Amfit locale check: 0 failed, 0 warnings, 4 switcher clicks and none needed a second press (`click_ms` 384, 346, 304, 248). **My mistake:** the first start of the runs was killed after 20 seconds: the clean worktree had no `projects/`, so the run would have had no baseline to compare with; I copied `projects/` into the worktree and restarted. Nothing was written to the real `projects/` by the killed run (checked: byte-identical to the copy).
+Baselines checked, no rebase, at merge commit 21b1b40 (PR #41, what if X fails). Code hash of `main` `7ce75cb7e791` vs `last_built_by` `4886bdf1e560` of the-internet, saucedemo and private site: it differs. Prediction written before the runs: the branch changes only the map (`cascade.py`, `flow_map.py`, `map_load.py`, `map_views.py`), not the crawler, so 0 new / 0 changed / 0 missing everywhere. Three `--state-readonly` runs from a clean worktree at `21b1b40`, byte copy of `projects/` first. Result as predicted: the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), the private site 0/0/0 (20 states, 62 flows). `projects/` byte-identical to the copy; the private site config and `.env.local` were copied into the worktree unread and deleted afterwards. The private site locale check: 0 failed, 0 warnings, 4 switcher clicks and none needed a second press (`click_ms` 384, 346, 304, 248). **My mistake:** the first start of the runs was killed after 20 seconds: the clean worktree had no `projects/`, so the run would have had no baseline to compare with; I copied `projects/` into the worktree and restarted. Nothing was written to the real `projects/` by the killed run (checked: byte-identical to the copy).
 
 ### Overview: how the maps fit into FlowScout, and how to integrate them (analysis only, no code; 2026-12-20, branch `integration-overview`)
 
@@ -11306,7 +11306,7 @@ Written from the code (module sizes, the CLI, the web UI's endpoints, who import
 5. **c, links** (M, after 2 and 3). Needs: the "route covered" rule decided with a reviewer (suggested: show the flows and their statuses, do not collapse them into one word).
 6. **d2, route-level ordering in the core** (L, last). Needs: 1 to 5 in use for a while, a wording for what the weight is and is not, and a decision whether the gap analysis, which is embedding-based and not deterministic across providers, may carry a second order key.
 
-**What this overview does not know.** Whether the operators run the web UI or the CLI more (the answer decides how soon b matters); how many projects have an `otel_backend` at all (only the demo has one today, and the whole production side is empty without it: amfit, saucedemo and the-internet baselines have no footprints, no traffic and no map worth having; options a to d are for projects with tracing, d1 works for any project with a traffic file); the real cost of each step, which is only a size-based guess.
+**What this overview does not know.** Whether the operators run the web UI or the CLI more (the answer decides how soon b matters); how many projects have an `otel_backend` at all (only the demo has one today, and the whole production side is empty without it: the private site, saucedemo and the-internet baselines have no footprints, no traffic and no map worth having; options a to d are for projects with tracing, d1 works for any project with a traffic file); the real cost of each step, which is only a size-based guess.
 
 ### Answers to the overview, and step 0 in writing (2026-12-20, branch `integration-overview`)
 
@@ -11322,7 +11322,7 @@ Written from the code (module sizes, the CLI, the web UI's endpoints, who import
 1. `build_info` gets `crawl_hash()`: the same hash over the package without an explicit set of view modules, `VIEW_MODULES = {flow_map, map_views, map_load, cascade, report, codegen, testcase_draft, playwright_codegen}`. `code_hash()` stays as it is (the whole package), and `describe()` records both, so every old record keeps its meaning.
 2. `compare(a, b)`: if both sides have `crawl_hash`, the code differs when that differs (the whole hash is shown for information); if one side lacks it (all records written before this change) it falls back to the whole `code_hash` exactly as today, and says "an older record, compared by the whole code". Nothing changes for an existing baseline until a run records into it; the three baselines keep the note until re-taken or stamped (see 4).
 3. **A guard test so the list cannot drift:** the import closure (static, `ast`) of the decision modules (`crawler`, `actions`, `change_detection`, `project_state`, `identity`, `fingerprint`, `state_rebase`, `gap_analysis`, `run_loading`, `rerun`, `verify`, `blast`, `heat`) must not contain a view module. I checked this on today's code: it holds for each of them. Found on the way: `traffic_sessions.py` (the `--routes-from` sessions of a traffic file) imports `flow_map` and calls `flow_map.build` to get route patterns, so a traffic file's session section depends on the map's route builder; it is not in the baseline's path, so `flow_map` stays on the views list, but it is one more reason to move the route builder into a shared module (step 2) and it goes into the step 2 design. `cli.py` stays on the crawl side though it holds the `map` command: a change of that file moves the crawl hash (conservative on purpose; moving the commands out is not part of this step).
-4. **Recording the verification where a check can read it.** A committed file `verified_builds.json` (project, crawl hash, commit, date, run counts new/changed/missing, the site's health as written) and a developer command `python -m flowscout.build_info --check` that prints "crawl hash X is verified for: the-internet, saucedemo, amfit (commit Y, date): no run needed" or "differs from the verified one: one `--state-readonly` run per project from a clean worktree". The post-merge rule in CLAUDE.md compares `crawl_hash`, not `code_hash`, against that file. It does not stamp the user's `state.json` (that stays an explicit later command, `state stamp`, if wanted: it would write into a state file, so it needs its own design and the byte-copy rule).
+4. **Recording the verification where a check can read it.** A committed file `verified_builds.json` (project, crawl hash, commit, date, run counts new/changed/missing, the site's health as written) and a developer command `python -m flowscout.build_info --check` that prints "crawl hash X is verified for: the-internet, saucedemo, the private site (commit Y, date): no run needed" or "differs from the verified one: one `--state-readonly` run per project from a clean worktree". The post-merge rule in CLAUDE.md compares `crawl_hash`, not `code_hash`, against that file. It does not stamp the user's `state.json` (that stays an explicit later command, `state stamp`, if wanted: it would write into a state file, so it needs its own design and the byte-copy rule).
 5. The first entry of `verified_builds.json` is what the 2026-12-20 runs already measured: crawl hash `76d0c26a80c7`, the three projects, 0/0/0, commit `21b1b40` (the run was made on that commit; the crawl hash of `8ac429c`, the earlier check, is the same).
 
 *What the operator sees.* A run prints "built by FlowScout 0.1.0 @ commit (code X, crawler Y)"; the note about "the previous recorded run was made by another FlowScout" now appears only when the crawler side differs, with the same wording; a map-only or report-only change no longer raises it. `verify` stops refusing controls and fault that differ only in a view module (they were from one checkout in practice).
@@ -11344,7 +11344,7 @@ Design approved by the reviewer on all three questions (the list of eight view m
 - Tests (`tests/test_crawl_hash.py`, 54): each view module edit moves the whole hash and not the crawl hash; a crawler module, a new module, a data file (`.js`, `.html`, `.json`, also under `web/`) and a view's name in another folder move both; the view list is pinned; every non-Python file of the package must be excluded on purpose (a new data file makes the author decide); the import closure (static `ast`, all import forms, also inside functions) of thirteen decision modules reaches no view module, with a test that the reader sees every form and that the closure would catch a planted import; the compare matrix; the change-detection notes; `--check` for verified, differs, a project the entry does not cover, no entries, a broken file; and a test that the hash in the file is the crawl hash of the commit it names (taken from `git archive`).
 - Mutants tried, all killed: a view dropped from the list; a decision module added to it; the crawl filter off; data files treated as views; the fallback to the whole hash removed; `compare` not using the crawl hash; the check on the whole hash; `describe()` without the crawl hash; `older_record` always false; the "older record" wording dropped; a missing project passing; any hash verified; the label without the crawler.
 
-**Prediction, written before the check, and the result.** Prediction: nothing in this branch writes into a project's state, so the three baselines' `last_built_by` stay `4886bdf1e560` with no crawl hash (a baseline moves only when a run is deliberately recorded into it); and `--check` on this branch says "differs", because the branch itself changes `build_info.py` and `change_detection.py`, which are crawler side by the safe default. Result as predicted: `projects/` byte-identical to the copy taken before the post-merge runs (`diff -rq`), `last_built_by` of the-internet, saucedemo and amfit still `4886bdf1e560`, and `--check` prints "crawl hash 9f41411c85eb differs from every verified one (76d0c26a80c7)". So after this branch is merged, the post-merge rule asks for one `--state-readonly` run per project (nothing in these changes can alter a crawl, but the rule is the rule), and that run adds the second entry to `verified_builds.json`.
+**Prediction, written before the check, and the result.** Prediction: nothing in this branch writes into a project's state, so the three baselines' `last_built_by` stay `4886bdf1e560` with no crawl hash (a baseline moves only when a run is deliberately recorded into it); and `--check` on this branch says "differs", because the branch itself changes `build_info.py` and `change_detection.py`, which are crawler side by the safe default. Result as predicted: `projects/` byte-identical to the copy taken before the post-merge runs (`diff -rq`), `last_built_by` of the-internet, saucedemo and the private site still `4886bdf1e560`, and `--check` prints "crawl hash 9f41411c85eb differs from every verified one (76d0c26a80c7)". So after this branch is merged, the post-merge rule asks for one `--state-readonly` run per project (nothing in these changes can alter a crawl, but the rule is the rule), and that run adds the second entry to `verified_builds.json`.
 
 **Known and left alone.** The three baselines carry no crawl hash: the first run that is deliberately recorded into each of them writes it. Until then a new run compares with them by the whole code and the note says so. `cli.py` and `web/runs.py` are crawler side though they hold view commands: a pure view change there still counts (safe direction). The influence of a view module through data rather than imports is not caught by the import guard; today none exists.
 
@@ -11352,7 +11352,7 @@ Design approved by the reviewer on all three questions (the list of eight view m
 
 ### Post-merge: baselines checked, no rebase, at merge commit 01024a2 (PR #42, step 0; 2026-12-21)
 
-`python -m flowscout.build_info --check` from `main`: crawl hash `9f41411c85eb` differs from the only verified one (`76d0c26a80c7`), as expected (the PR itself changes `build_info.py` and `change_detection.py`, crawler side by the safe default). Prediction written before the runs: 0 new / 0 changed / 0 missing for the-internet, saucedemo and amfit (nothing in the PR can alter a crawl); `projects/` byte-identical; `last_built_by` untouched; the build note reads "an older record, compared by the whole code". Three `--state-readonly` runs from a clean worktree at `01024a2`, byte copy of `projects/` first. Result as predicted: the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows); the note appeared exactly as predicted (baselines `4886bdf1e560`, this run `a467e24410b4` / crawler `9f41411c85eb`). `projects/` byte-identical (`diff -rq`, both the real folder and the worktree's copy). The amfit config and `.env.local` were copied into the worktree unread and deleted before the worktree was removed. Amfit locale check: 0 failed, 0 warnings, 4 switcher clicks, none needed a second press (`click_ms` 357, 277, 309, 270). The sites answered normally (all runs exit 0 with the usual counts). Second entry added to `verified_builds.json`; `--check` now says "verified for the-internet, saucedemo, amfit".
+`python -m flowscout.build_info --check` from `main`: crawl hash `9f41411c85eb` differs from the only verified one (`76d0c26a80c7`), as expected (the PR itself changes `build_info.py` and `change_detection.py`, crawler side by the safe default). Prediction written before the runs: 0 new / 0 changed / 0 missing for the-internet, saucedemo and the private site (nothing in the PR can alter a crawl); `projects/` byte-identical; `last_built_by` untouched; the build note reads "an older record, compared by the whole code". Three `--state-readonly` runs from a clean worktree at `01024a2`, byte copy of `projects/` first. Result as predicted: the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), the private site 0/0/0 (20 states, 62 flows); the note appeared exactly as predicted (baselines `4886bdf1e560`, this run `a467e24410b4` / crawler `9f41411c85eb`). `projects/` byte-identical (`diff -rq`, both the real folder and the worktree's copy). The private site config and `.env.local` were copied into the worktree unread and deleted before the worktree was removed. The private site locale check: 0 failed, 0 warnings, 4 switcher clicks, none needed a second press (`click_ms` 357, 277, 309, 270). The sites answered normally (all runs exit 0 with the usual counts). Second entry added to `verified_builds.json`; `--check` now says "verified for the-internet, saucedemo, private-site".
 
 ### Step 1, the design: gap, drafts and the report's gap section ordered by production traffic (2026-12-21; written before any code, for the reviewer's answer)
 
@@ -11392,14 +11392,14 @@ Design approved by the reviewer on all three questions: draft numbers stay the c
 
 ### Post-merge: baselines checked, no rebase, at merge commit 7e715ab (PR #43, step 1; 2026-12-21)
 
-`python -m flowscout.build_info --check` from `main`: crawl hash `92753d20d5aa` differs from the two verified ones (`76d0c26a80c7`, `9f41411c85eb`), as expected (the PR changes `heat.py` and `cli.py`, crawler side by the safe default, although it only reorders what is shown). Prediction written before the runs: 0 new / 0 changed / 0 missing for the-internet, saucedemo and amfit; `projects/` byte-identical; `last_built_by` untouched; the build note "an older record, compared by the whole code". Three `--state-readonly` runs from a clean worktree at `7e715ab`, byte copy of `projects/` first. Result as predicted: the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), amfit 0/0/0 (20 states, 62 flows); the note appeared as predicted. `projects/` byte-identical to the copy (`diff -rq`). The amfit config and `.env.local` were copied into the worktree unread and deleted before the worktree was removed. Amfit locale check: 0 failed, 0 warnings, 4 switcher clicks, none needed a second press (`click_ms` 238, 332, 279, 309). All runs exit 0 with the usual counts. Third entry added to `verified_builds.json`; `--check` says "verified for the-internet, saucedemo, amfit".
+`python -m flowscout.build_info --check` from `main`: crawl hash `92753d20d5aa` differs from the two verified ones (`76d0c26a80c7`, `9f41411c85eb`), as expected (the PR changes `heat.py` and `cli.py`, crawler side by the safe default, although it only reorders what is shown). Prediction written before the runs: 0 new / 0 changed / 0 missing for the-internet, saucedemo and the private site; `projects/` byte-identical; `last_built_by` untouched; the build note "an older record, compared by the whole code". Three `--state-readonly` runs from a clean worktree at `7e715ab`, byte copy of `projects/` first. Result as predicted: the-internet 0/0/0 (76 states, 92 flows), saucedemo 0/0/0 (21 states, 115 flows), the private site 0/0/0 (20 states, 62 flows); the note appeared as predicted. `projects/` byte-identical to the copy (`diff -rq`). The private site config and `.env.local` were copied into the worktree unread and deleted before the worktree was removed. The private site locale check: 0 failed, 0 warnings, 4 switcher clicks, none needed a second press (`click_ms` 238, 332, 279, 309). All runs exit 0 with the usual counts. Third entry added to `verified_builds.json`; `--check` says "verified for the-internet, saucedemo, private-site".
 
 ### Step 2, the design: one key for a step, a route and a flow; drafts by flow key (2026-12-21; 2b revised the same day; written before any code, for the reviewer's answer)
 
 Igor's decision (2026-12-21): **the sequential `TC-DRAFT-N` numbers go.** A TCMS assigns its own ids on import, so ours only get in the way. `drafts.md`, `drafts.csv` and the pytest file reference the same **flow key**; the pytest test names are derived from it plus a short label; the CSV has no id column and (first version, **revised below**) the flow key goes into a reference field. In the end the CSV keeps the key as an informational column that nothing reads back: see 2b. This also removes the old disagreement between the Markdown/CSV numbering and the pytest numbering (the item found in step 1).
 
 *What was measured today (the three baseline runs of the post-merge check at `7e715ab`, nothing run for this design beyond loading them).*
-1. **`flow_identity` is not a key.** It is 16 hex of (persona, the end page's url pattern, the set of mutating action signatures): a behaviour anchor, on purpose, so that a state record, `confirm` and `--approve` follow the behaviour and not the path. It is **not unique per unique flow**: the-internet 87 unique flows / 77 identities (4 groups share one, 14 flows), saucedemo 51 / 38 (7 groups, 20 flows), amfit 17 / 13 (3 groups, 7 flows). Two drafts with one reference would be ambiguous, so the identity alone cannot be the reference.
+1. **`flow_identity` is not a key.** It is 16 hex of (persona, the end page's url pattern, the set of mutating action signatures): a behaviour anchor, on purpose, so that a state record, `confirm` and `--approve` follow the behaviour and not the path. It is **not unique per unique flow**: the-internet 87 unique flows / 77 identities (4 groups share one, 14 flows), saucedemo 51 / 38 (7 groups, 20 flows), the private site 17 / 13 (3 groups, 7 flows). Two drafts with one reference would be ambiguous, so the identity alone cannot be the reference.
 2. **What is unique:** (persona, the ordered sequence of `action_norm_signature`) is distinct for every unique flow in all three runs (87/87, 51/51, 17/17); in every colliding group the signature sequences differ (the states do not even have to).
 3. **A step has two keys today.** The map keys a step by (page url pattern, `action_norm_signature`) and numbers it `s{n}` by order of appearance, which changes when a step is added; the heat matching keys it by (persona, `from_fp`, signature). A route has no id of its own beyond its position in the map. So "this step's count" in the heat file, "this step" on the map and "this step" in a draft are three things joined by a label.
 4. **A blind spot of step 0:** `traffic_sessions.py` (crawler side by the crawl hash, as `traffic*` stay) imports `flow_map`, a view module, and calls `flow_map.build` just to get `route_patterns`. A change of the map's route builder changes what `flowscout traffic --routes-from` writes, and the crawl hash does not move. The import guard of step 0 does not list `traffic_sessions`.
@@ -11444,13 +11444,13 @@ The reviewer accepted the revised 2b and said "continue with 2a". The questions 
 
 ### Post-merge: baselines checked, no rebase, at merge commit 8f08e0b (PR #44, step 2a; 2026-12-21)
 
-`python -m flowscout.build_info --check` from `main`: crawl hash `96b893763871` differs from the three verified ones, as expected (`routes.py`, `keys.py`, `heat.py`, `traffic_sessions.py` are crawler side). Prediction written before the runs: 0 new / 0 changed / 0 missing for the-internet, saucedemo and amfit (2a moved the route builder and added keys; no crawl step changed); `projects/` byte-identical; `last_built_by` untouched; the build note "an older record, compared by the whole code". Three `--state-readonly` runs from a clean worktree at `8f08e0b`, byte copy of `projects/` first. Result against the prediction: **0/0/0 on all three as predicted** (the-internet 76 states, 92 flows; saucedemo 21 states, 115 flows; amfit 20 states, 63 flows); `projects/` byte-identical (`diff -rq`); the build note appeared. The amfit config and `.env.local` were copied into the worktree unread and deleted before the worktree was removed.
+`python -m flowscout.build_info --check` from `main`: crawl hash `96b893763871` differs from the three verified ones, as expected (`routes.py`, `keys.py`, `heat.py`, `traffic_sessions.py` are crawler side). Prediction written before the runs: 0 new / 0 changed / 0 missing for the-internet, saucedemo and the private site (2a moved the route builder and added keys; no crawl step changed); `projects/` byte-identical; `last_built_by` untouched; the build note "an older record, compared by the whole code". Three `--state-readonly` runs from a clean worktree at `8f08e0b`, byte copy of `projects/` first. Result against the prediction: **0/0/0 on all three as predicted** (the-internet 76 states, 92 flows; saucedemo 21 states, 115 flows; the private site 20 states, 63 flows); `projects/` byte-identical (`diff -rq`); the build note appeared. The private site config and `.env.local` were copied into the worktree unread and deleted before the worktree was removed.
 
-**Two things on amfit that were not as in the four earlier runs (`21b1b40`, `01024a2`, `7e715ab`: 62 flows, no second press), written here and not smoothed over; the run was not repeated (the rule: a run that shows a difference is investigated, not re-run).**
-1. **63 flows instead of 62.** One more duplicate flow, `Open "Build workout"` (35 duplicates instead of 34). The 17 unique flows, their 13 identities and the 20 states are identical to the `7e715ab` run (compared from the two runs' `flows.json`), so change detection saw nothing (0/0/0). The crawl steps did not change between `7e715ab` and `8f08e0b` (2a only moved the route builder, which runs after the crawl, and added keys), so a code cause is not indicated, but a single run cannot establish the cause: a live site that answers a little differently, or a timing effect, are the candidates. If it shows again, it is a thing to investigate (what the extra flow's path is, and whether a page was not ready at that moment).
-2. **One locale switcher click needed a second press** (the first time in these checks): `https://amfit.net/en` to ru, first press 227 ms after the page started loading, second at 962 ms, the URL changed 296 ms after the second press; the others needed none (`click_ms` 323, 335, 286); the check itself: 9 pages x other locales, 4 switcher clicks, 0 failed, 0 warnings. The crawler printed its own WARNING for it, as it is built to. It is the behaviour the second-press logic exists for (a visitor who clicks early sees the same), not a failure; if the 227 ms is a slow page on that day or a change of the crawler's timing is not known from one run.
+**Two things on the private site that were not as in the four earlier runs (`21b1b40`, `01024a2`, `7e715ab`: 62 flows, no second press), written here and not smoothed over; the run was not repeated (the rule: a run that shows a difference is investigated, not re-run).**
+1. **63 flows instead of 62.** One more duplicate flow, `Open "Build plan"` (35 duplicates instead of 34). The 17 unique flows, their 13 identities and the 20 states are identical to the `7e715ab` run (compared from the two runs' `flows.json`), so change detection saw nothing (0/0/0). The crawl steps did not change between `7e715ab` and `8f08e0b` (2a only moved the route builder, which runs after the crawl, and added keys), so a code cause is not indicated, but a single run cannot establish the cause: a live site that answers a little differently, or a timing effect, are the candidates. If it shows again, it is a thing to investigate (what the extra flow's path is, and whether a page was not ready at that moment).
+2. **One locale switcher click needed a second press** (the first time in these checks): `https://private.example/en` to ru, first press 227 ms after the page started loading, second at 962 ms, the URL changed 296 ms after the second press; the others needed none (`click_ms` 323, 335, 286); the check itself: 9 pages x other locales, 4 switcher clicks, 0 failed, 0 warnings. The crawler printed its own WARNING for it, as it is built to. It is the behaviour the second-press logic exists for (a visitor who clicks early sees the same), not a failure; if the 227 ms is a slow page on that day or a change of the crawler's timing is not known from one run.
 
-Fourth entry added to `verified_builds.json` (with these two facts in its `site_health`); `--check` says "verified for the-internet, saucedemo, amfit".
+Fourth entry added to `verified_builds.json` (with these two facts in its `site_health`); `--check` says "verified for the-internet, saucedemo, private-site".
 
 ### Step 2b done: drafts named by the flow key, no numbers (2026-12-21, branch `step2b-draft-keys`)
 
@@ -11472,9 +11472,9 @@ Built as the revised 2b says; the reviewer's decisions are the spec (no Referenc
 
 ### Post-merge: baselines checked, no rebase, at merge commit 3f8a845 (PR #45, step 2b; 2026-12-21)
 
-`python -m flowscout.build_info --check` from `main`: crawl hash `1677d740539c` differs from the four verified ones, as expected (`cli.py` is crawler side and 2b changed `codegen`'s command line; no crawl step changed). One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (`diff -rq` before and after: identical). Results: **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **amfit** 0/0/0 (20 states, **62 flows** again: the 63 of the previous check did not repeat, the extra duplicate `Open "Build workout"` was not seen; cause still not established), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, **no second press** (click_ms 303, 270, 292, 358). All sites healthy, all exits 0. The build note read "an older record, compared by the whole code". The amfit config and `.env.local` were copied unread into the worktree and deleted with it.
+`python -m flowscout.build_info --check` from `main`: crawl hash `1677d740539c` differs from the four verified ones, as expected (`cli.py` is crawler side and 2b changed `codegen`'s command line; no crawl step changed). One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (`diff -rq` before and after: identical). Results: **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **The private site** 0/0/0 (20 states, **62 flows** again: the 63 of the previous check did not repeat, the extra duplicate `Open "Build plan"` was not seen; cause still not established), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, **no second press** (click_ms 303, 270, 292, 358). All sites healthy, all exits 0. The build note read "an older record, compared by the whole code". The private site config and `.env.local` were copied unread into the worktree and deleted with it.
 
-Fifth entry added to `verified_builds.json`; `--check` says "verified for the-internet, saucedemo, amfit". A baseline's `last_built_by` is untouched.
+Fifth entry added to `verified_builds.json`; `--check` says "verified for the-internet, saucedemo, private-site". A baseline's `last_built_by` is untouched.
 ## Drafts that a tester can use: design (2026-12-21, from Igor's review of the saucedemo drafts; design only, no code)
 
 Igor reviewed `drafts.md`, `drafts.csv` and the pytest file of the saucedemo run (51 unique flows, 39 drafts) and found them not usable as test cases. This goes before "TCMS matching without an external service". Facts below were read from that run (`flows.json`, 21 states, 115 flows) with the current code; paths marked "proposed" were computed on the recorded graph and **not yet replayed**.
@@ -11578,7 +11578,7 @@ The small part of the design, built before Igor's review of the three before/aft
 
 ### Post-merge: baselines checked, no rebase, at merge commit f043b1b (PR #46, step 2c; 2026-12-21)
 
-**Correction of the 2c entry above:** it says "nothing on the crawler side changed, so the crawl hash does not move". **That was wrong:** 2c changed `cli.py` (the printed paths and help text) and `build_info.py` (`VIEW_MODULES`), both crawler side. The crawl hash moved to `82cb178b02b1` and the three runs below were needed. No crawl step changed. One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (`diff -rq`: identical). **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **amfit** 0/0/0 (20 states, 62 flows), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, one click needed a second press (`/en/about` to ua, 300 then 1044 ms; the other three 327, 348, 383). All sites healthy, all exits 0. Sixth entry added to `verified_builds.json`; a baseline's `last_built_by` is untouched.
+**Correction of the 2c entry above:** it says "nothing on the crawler side changed, so the crawl hash does not move". **That was wrong:** 2c changed `cli.py` (the printed paths and help text) and `build_info.py` (`VIEW_MODULES`), both crawler side. The crawl hash moved to `82cb178b02b1` and the three runs below were needed. No crawl step changed. One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (`diff -rq`: identical). **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **The private site** 0/0/0 (20 states, 62 flows), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, one click needed a second press (`/<locale>/about` to ua, 300 then 1044 ms; the other three 327, 348, 383). All sites healthy, all exits 0. Sixth entry added to `verified_builds.json`; a baseline's `last_built_by` is untouched.
 
 **Open: view-only commands in `cli.py` keep moving the crawl hash.** 2c needed three live runs for a wording change. What it would take (no code now): move the view commands (`codegen`, `map`, `report`, `heat`'s printing) and their argument definitions out of `cli.py` into a module listed in `VIEW_MODULES` (for example `cli_views.py`), with `cli.py` keeping only a registration call and the crawler commands. The costs: the move itself is one crawl-hash change (one more round of runs); the guard test in `tests/test_crawl_hash.py` has to prove no decision module imports the new one; anything the view commands share with the crawler commands (config loading, run loading) stays in `cli.py`, so a change there still moves the hash, correctly. `build_info.py` itself would still move the hash when the list changes, which is rare and right.
 
@@ -11662,7 +11662,7 @@ View side only (the crawl hash stays `82cb178b02b1`; no live run is needed).
 
 ### Post-merge: baselines checked, no rebase, at merge commit 787226b (PR #48, step 2e; 2026-12-22)
 
-The crawl hash moved to `5f652c7b77f0` (`cli.py`, `crawler.py`, `paths.py`), as 2e said it would. One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (afterwards identical, `diff -rq`). **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **amfit** 0/0/0 (20 states, 62 flows), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (265, 265, 315, 295 ms). All exits 0. Entry added to `verified_builds.json`.
+The crawl hash moved to `5f652c7b77f0` (`cli.py`, `crawler.py`, `paths.py`), as 2e said it would. One `--state-readonly` run per project from a clean worktree of the merge commit, `projects/` byte-copied first (afterwards identical, `diff -rq`). **the-internet** 0 new / 0 changed / 0 missing (76 states, 92 flows); **saucedemo** 0/0/0 (21 states, 115 flows); **The private site** 0/0/0 (20 states, 62 flows), locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (265, 265, 315, 295 ms). All exits 0. Entry added to `verified_builds.json`.
 
 ### Step 2e on a site it was not tuned on: the OpenTelemetry demo shop, predictions (written before the crawl)
 
@@ -11673,7 +11673,7 @@ The committed config (`configs/otel-demo-shop.json`): `max_depth: 3`, `max_bread
 - **Shortened paths:** few, the walk is only 3 deep. 0 to 3 drafts shortened, at most 1 rejected.
 - **The purchase draft confirmed by replay:** yes, with "Observed" filled; the order number differs on every run, so if a path that ends after "Place Order" has to be compared (a shortened one), it will be rejected on that line.
 
-**`paths` on amfit, expectations.** The config's guard stays as it is. Non-GET requests sent to the site, counted outside the guard (a listener on every browser context, not the guard's own report): **0**. Few or no flows shortened; no stitched path (the run records no purchase). The page text of amfit stays on this machine.
+**`paths` on the private site, expectations.** The config's guard stays as it is. Non-GET requests sent to the site, counted outside the guard (a listener on every browser context, not the guard's own report): **0**. Few or no flows shortened; no stitched path (the run records no purchase). The page text of the private site stays on this machine.
 
 **Results (2026-12-22, merge commit 787226b; neither the rule nor a config changed).**
 
@@ -11691,7 +11691,7 @@ The committed config (`configs/otel-demo-shop.json`): `max_depth: 3`, `max_bread
 - The drafts on this site are three drop-down choices and read poorly: a page titled by its product id (`1YMWWN1N4O`), a list called "drop-down", a link named `/`, the route announcer "Otel Demo - Product" reported as a message, and **"item order did not change" for a quantity list**, where order means nothing (the sort wording is applied to any choice list).
 - **The environment:** the demo's compose folder lives in a session scratchpad and has been mostly cleared; `flagd` crash-looped on a missing `demo.flagd.json`. An empty flag set (every flag at its default) was written there; `product-catalog`, `checkout` and `cart` were restarted. `tempo` and the load generator were not started, so no footprint was read. The containers were stopped again afterwards.
 
-**amfit: 0 non-GET requests sent to the site, as expected.** `paths` on a copy of this merge's verification run, guard on (`allow_mutating: false`, no allow-list), counted by a listener on every browser context: 4 contexts, 200 GET answered, 17 GET without an answer, and **1 POST, to `csp.withgoogle.com`** (a third party's security report), which got no answer. 4 flows replayed, 0 shortened, 4 as recorded, 0 stitched. Websocket traffic is not counted by this listener.
+**The private site: 0 non-GET requests sent to the site, as expected.** `paths` on a copy of this merge's verification run, guard on (`allow_mutating: false`, no allow-list), counted by a listener on every browser context: 4 contexts, 200 GET answered, 17 GET without an answer, and **1 POST, to `csp.withgoogle.com`** (a third party's security report), which got no answer. 4 flows replayed, 0 shortened, 4 as recorded, 0 stitched. Websocket traffic is not counted by this listener.
 
 ### The demo shop moved to a permanent folder (2026-12-22)
 
@@ -11736,7 +11736,7 @@ Item 1, computed offline on the latest saved run of each site with the current c
 
 | Site (run) | Blocked, all `max_depth`, every step ok | Identities | New drafts | "new" at the next comparison |
 |---|---|---|---|---|
-| amfit | 11 of 62 | 13 to 14 | 0 | 1 |
+| private site | 11 of 62 | 13 to 14 | 0 | 1 |
 | the-internet | 1 of 92 | 77 to 78 | 0 | 1 |
 | saucedemo | 0 of 115 | 38 to 38 | 0 | 0 |
 | orangehrm (2026-12-15) | 9 of 15 | 4 to 9 | 0 | 2 (3 of the 5 are already in the baseline) |
@@ -11744,7 +11744,7 @@ Item 1, computed offline on the latest saved run of each site with the current c
 
 No recorded baseline flow gets another representative.
 
-Item 3, recomputed with the effective button type (on saved runs a `<button>` in a form with no `type` is taken as submit): only the demo shop changes, on one page, the filled cart, where both "Continue Shopping" and "Place Order" qualify. saucedemo: none (its cut buttons are in no form). amfit, the-internet, orangehrm: `allow_mutating` is off.
+Item 3, recomputed with the effective button type (on saved runs a `<button>` in a form with no `type` is taken as submit): only the demo shop changes, on one page, the filled cart, where both "Continue Shopping" and "Place Order" qualify. saucedemo: none (its cut buttons are in no form). The private site, the-internet, orangehrm: `allow_mutating` is off.
 
 Shop run (depth 4, second pass, `max_flows` as needed):
 
@@ -11776,11 +11776,11 @@ Tests: the hook ran 2232, green. 46 mutations of the new branches, all caught (t
 
 | Project | Predicted | Result |
 |---|---|---|
-| amfit | 1 new | 1 new, 0 changed, 0 missing. Locale check: 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (272, 267, 274, 277 ms) |
+| private site | 1 new | 1 new, 0 changed, 0 missing. Locale check: 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (272, 267, 274, 277 ms) |
 | the-internet | 1 new | 1 new, 0 changed, 0 missing |
 | orangehrm | 2 new | **No result.** 1 new, 2 changed, 5 missing with 8 failed steps: the public demo was slow (16 of 19 steps never settled). `main` (787226b, `--no-state`) run right after failed the same way (9 failed steps, 6 states) |
 
-Rebase dry-runs, nothing written, waiting for Igor: amfit 13 kept + 1 new; the-internet 77 kept + 1 new; 0 dropped and 0 orphaned in both. orangehrm is not rebased.
+Rebase dry-runs, nothing written, waiting for Igor: the private site 13 kept + 1 new; the-internet 77 kept + 1 new; 0 dropped and 0 orphaned in both. orangehrm is not rebased.
 
 **Found, open:**
 - A page first found at `max_depth` is never expanded, even when a shorter route reaches it later, so what gets explored depends on crawl order.
@@ -11816,7 +11816,7 @@ The site answered quickly and the login went through: 9 states, 15 flows (4 uniq
 
 ### Baselines after merging step 2f (2026-12-23)
 
-baselines rebased at merge commit 5943374 (crawler 704d09cef930). Verification runs: the-internet 1 new / 0 changed / 0 missing, saucedemo 0/0/0, amfit 1/0/0, as predicted. Rebased amfit (13 kept + 1 new) and the-internet (77 kept + 1 new), 0 dropped, 0 orphaned, the old files kept beside them; a second run of each: 0/0/0. saucedemo not rebased; orangehrm not checked here (no result before the merge).
+baselines rebased at merge commit 5943374 (crawler 704d09cef930). Verification runs: the-internet 1 new / 0 changed / 0 missing, saucedemo 0/0/0, the private site 1/0/0, as predicted. Rebased the private site (13 kept + 1 new) and the-internet (77 kept + 1 new), 0 dropped, 0 orphaned, the old files kept beside them; a second run of each: 0/0/0. saucedemo not rebased; orangehrm not checked here (no result before the merge).
 
 ## Step 2g: the second pass reaches a page at `max_depth` by a shorter known path
 
@@ -11827,24 +11827,24 @@ Design approved (2026-12-23). The main crawl is unchanged. With `limits.second_p
 | Project | New test flows, at most | Controls tried |
 |---|---|---|
 | demo shop (`max_depth` 4) | 9 | about 9, "Place Order" among them |
-| amfit | 24 | up to 24 |
+| private site | 24 | up to 24 |
 | the-internet, saucedemo | 0 | 0 |
 | orangehrm (`second_pass` off) | 0 | 0 |
 
 - Shop: the walk depends on the order pages load in. If it finds the filled cart within three steps, "Place Order" is pressed by the walk or listed as left at the depth limit, as before, and this pass has nothing to show for it. Expected: the walk finds it at four steps or more, a route of two or three steps exists, the fingerprint matches, "Place Order" is pressed and a purchase draft exists. Unsure: a random recommendation on the route, and a confirmation page that differs from run to run.
 - Nothing lost or changed: flows of the walk and of the breadth pass are the same; new flows are appended.
 - "Empty Cart" is pressed (rated safe).
-- Added time: shop 1 to 3 minutes, amfit 1 to 4 minutes.
-- New states found by these clicks: shop 1 or 2 (the confirmation page), amfit 0 to 5.
+- Added time: shop 1 to 3 minutes, the private site 1 to 4 minutes.
+- New states found by these clicks: shop 1 or 2 (the confirmation page), the private site 0 to 5.
 - codegen's shared prologue: unchanged on both (shop has none today).
 
 ### Results: step 2g (2026-12-23)
 
 Code a5aebf7, then 43a9d8b (the tie-break). Full suite in the hook: 2272 passed. 29 mutations of the new branches: 28 caught (one of them by hanging); the other, the early stop once three routes are found, changes no result because the per-state bound already caps them. 6 mutations of the tie-break, all caught.
 
-**Found by the first amfit run, and fixed.** The design said the new flows could not replace a representative. That was wrong: an identity is the persona, the end page and the state-changing actions, not the steps, so a shorter new flow with the same identity took over (1 baseline record "changed"), and state convergence turned 3 of the walk's own flows from unique to duplicate or back. The tie-break had been noted while designing and was left out of the code. Now a flow found by a shorter path yields to every other one in state convergence, in the baseline record and in drafts.
+**Found by the first the private site run, and fixed.** The design said the new flows could not replace a representative. That was wrong: an identity is the persona, the end page and the state-changing actions, not the steps, so a shorter new flow with the same identity took over (1 baseline record "changed"), and state convergence turned 3 of the walk's own flows from unique to duplicate or back. The tie-break had been noted while designing and was left out of the code. Now a flow found by a shorter path yields to every other one in state convergence, in the baseline record and in drafts.
 
-**amfit** (43a9d8b, `--state-readonly`, `projects/` byte-identical after):
+**The private site** (43a9d8b, `--state-readonly`, `projects/` byte-identical after):
 
 | | Predicted | Result |
 |---|---|---|
@@ -11858,13 +11858,13 @@ Locale check: 17 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press
 
 **Demo shop** (43a9d8b, one run, `--no-state`, committed config): 6 min 5 s, 14 states, 49 flows (34 unique / 4 duplicate / 11 blocked). **The purchase was found, by the walk itself**: this time it reached the filled cart within three steps and pressed "Place Order" (`POST /api/checkout` 200). The shorter-path pass therefore did not make the purchase: it had 1 control to try (48 s, 1 new state; predicted about 9 controls, 1 to 3 min). `paths`: 23 flows, 23 as recorded, 0 stitched. So the pass is not shown to find a purchase on this site, and the stitching rule was not exercised: it stays "confirmed on saucedemo only", now said in the `paths` summary and in every stitched draft. The demo started with `checkout` and `product-catalog` spinning; both restarted and healthy before the run; store OK before and after.
 
-**New states behind pages at `max_depth`** (to decide about re-expanding in the main crawl): amfit 8, demo shop 1. They were recorded but not expanded. The number for amfit is not small; no decision taken here.
+**New states behind pages at `max_depth`** (to decide about re-expanding in the main crawl): the private site 8, demo shop 1. They were recorded but not expanded. The number for the private site is not small; no decision taken here.
 
 ### Proposal, not implemented: state-changing by observation
 
 Rule: a control whose click sent a non-GET request (POST, PUT, PATCH, DELETE) to the app's own domains is state-changing, whatever its label. It only raises a level (safe to mutating), never lowers one; telemetry and GraphQL queries are excluded.
 
-Observed in this task's runs: shop, 5 controls sent such a request, 3 of them rated safe: "Empty Cart" (`DELETE /api/cart`) and two options of a drop-down on the cart page (`POST /api/cart`). amfit: 0 of 57.
+Observed in this task's runs: shop, 5 controls sent such a request, 3 of them rated safe: "Empty Cart" (`DELETE /api/cart`) and two options of a drop-down on the cart page (`POST /api/cart`). The private site: 0 of 57.
 
 - **Attribution is not proven.** The two drop-down options may be showing the request of the step before them ("Add To Cart"), which finished late. Before implementing, the rule needs a check that the request started after the click.
 - **Risk levels:** the report's chip and the safety register would show these controls as state-changing. With `allow_mutating` off the rule cannot stop the first click (the network guard does that); it would withhold later occurrences of the same control.
@@ -11874,9 +11874,9 @@ Observed in this task's runs: shop, 5 controls sent such a request, 3 of them ra
 
 ### Baselines after merging step 2g (2026-12-23)
 
-baselines rebased at merge commit a251113 (crawler b9093f622b95). Verification runs: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 10/0/0 (28, 86), the 10 being the flows step 2g adds. Rebased amfit only (14 kept + 10 new = 24 identities, 0 dropped, 0 orphaned, the old file kept beside it); a second run: 0/0/0.
+baselines rebased at merge commit a251113 (crawler b9093f622b95). Verification runs: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), the private site 10/0/0 (28, 86), the 10 being the flows step 2g adds. Rebased the private site only (14 kept + 10 new = 24 identities, 0 dropped, 0 orphaned, the old file kept beside it); a second run: 0/0/0.
 
-**Main-crawl re-expansion: closed (2026-12-23).** The 8 new amfit states behind pages at `max_depth` are one article template (`/en/blog/<slug>` with "Back to Blog" and a workout button), so expanding them in the main crawl would add no new kind of page. Not planned.
+**Main-crawl re-expansion: closed (2026-12-23).** The 8 new the private site states behind pages at `max_depth` are one article template (`/<locale>/blog/<slug>` with "Back to Blog" and a wizard button), so expanding them in the main crawl would add no new kind of page. Not planned.
 
 ## Step 3a: four fixes of the drafts from the shop review
 
@@ -11935,11 +11935,11 @@ Approved in principle by the reviewer (2026-12-23). Cause (diagnosis of the same
 
 ### Predictions (before code)
 
-Only the demo shop config sets `api_wait_ms` (15 s). amfit, saucedemo and the-internet run with the default ceiling, 1.5 s: there a response later than about 1.5 s after `load` is still missed.
+Only the demo shop config sets `api_wait_ms` (15 s). The private site, saucedemo and the-internet run with the default ceiling, 1.5 s: there a response later than about 1.5 s after `load` is still missed.
 
 | Project | Page loads (last run) | Added run time | Baseline (new / changed / missing) |
 |---|---|---|---|
-| amfit | 81 | about 40 s of 504 | 0 / 0 / 0 |
+| private site | 81 | about 40 s of 504 | 0 / 0 / 0 |
 | saucedemo | 96 | about 48 s of 735 | 0 / 0 / 0 |
 | the-internet | 94 | about 47 s of 271 | 0 / 0 / 0 |
 | orangehrm | not counted | not predicted | not predicted (a shared demo, often without a result) |
@@ -11981,7 +11981,7 @@ Two hook failures on the way, both of them stopped the commit. (1) A test of the
 
 ### Baselines after merging steps 3a and 3b (2026-12-23)
 
-baselines checked, no rebase, at merge commit c30c3a5 (crawler 5db0357d0dce). One verification round for both steps: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86), as predicted for step 3b. No load ended at the ceiling. Run times 342, 796 and 573 s against 271, 735 and 504 s before and about 318, 783 and 544 s predicted: longer than predicted on all three, by 24, 13 and 29 s; runs of different days, so the cause is not isolated. orangehrm not checked here; the shop has no baseline yet (taken on 2026-12-24, see the end of this file).
+baselines checked, no rebase, at merge commit c30c3a5 (crawler 5db0357d0dce). One verification round for both steps: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), the private site 0/0/0 (28, 86), as predicted for step 3b. No load ended at the ceiling. Run times 342, 796 and 573 s against 271, 735 and 504 s before and about 318, 783 and 544 s predicted: longer than predicted on all three, by 24, 13 and 29 s; runs of different days, so the cause is not isolated. orangehrm not checked here; the shop has no baseline yet (taken on 2026-12-24, see the end of this file).
 
 ## Design (no code): confirmation where a path does not repeat itself
 
@@ -12094,7 +12094,7 @@ Tests: 14 mutations of the new code, all caught (two survived the first round an
 
 ### Baselines after merging steps 3c and 3d, and the demo shop's first baseline of its own (2026-12-24)
 
-baselines checked, no rebase, at merge commit f51978b (crawler a31c9e6634b6). One verification round for both steps: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86). `projects/` byte-identical. orangehrm not checked.
+baselines checked, no rebase, at merge commit f51978b (crawler a31c9e6634b6). One verification round for both steps: the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), the private site 0/0/0 (28, 86). `projects/` byte-identical. orangehrm not checked.
 
 **The demo shop now has a baseline**, project `otel-demo-shop-regions` (the config's project name is changed to it). This replaces the earlier "no baseline for the demo" notes. The old `projects/otel-demo-shop/state.json` (2 flows, 2026-12-06) is left as it is. Taken on f51978b with `data_regions` and `no_click_regions`: two `--no-state` runs gave the same 31 identities (49 testable flows, 12 states, 52 flows), "Buy an item" among the drafts, `state rebase` dry-run 31 new and nothing else, written from the second run, then `--state-readonly`: 0 new / 0 changed / 0 missing.
 
@@ -12104,7 +12104,7 @@ baselines checked, no rebase, at merge commit f51978b (crawler a31c9e6634b6). On
 
 ### A withheld control is named as withheld by safety, not by a limit (2026-12-24)
 
-Found while reading amfit's run for the answer key: "Send Message" and "Register" were listed as `max_depth limit
+Found while reading the private site's run for the answer key: "Send Message" and "Register" were listed as `max_depth limit
 reached`, although safety would not press them at any depth. A limit named there invites raising it.
 
 - **Where it happened:** every place that records a control as skipped because of a limit (breadth, depth,
@@ -12123,11 +12123,11 @@ reached`, although safety would not press them at any depth. A limit named there
 
 ### After merging the safety-reason fix (2026-12-24)
 
-baselines checked, no rebase, at merge commit 4df9da4 (crawler 2b2f3717ba96, clean worktree, `projects/` byte-identical after): the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows, 370 s), saucedemo 0/0/0 (21, 115, 782 s), amfit 0/0/0 (28, 86, 565 s; locale check 0 failed, 4 switcher clicks, click_ms 297, 250, 307, 260, no second press). The demo shop was not checked: the demo and Docker were stopped.
+baselines checked, no rebase, at merge commit 4df9da4 (crawler 2b2f3717ba96, clean worktree, `projects/` byte-identical after): the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows, 370 s), saucedemo 0/0/0 (21, 115, 782 s), the private site 0/0/0 (28, 86, 565 s; locale check 0 failed, 4 switcher clicks, click_ms 297, 250, 307, 260, no second press). The demo shop was not checked: the demo and Docker were stopped.
 
 ### "blocked" for any click whose own request the guard stopped (2026-12-24)
 
-The amfit trial recorded "Create Plan" as `ok` although the guard had stopped its POST. **Why the earlier "blocked"
+The private site trial recorded "Build Order" as `ok` although the guard had stopped its POST. **Why the earlier "blocked"
 outcome missed it:** verdicts were given to form submissions only. `perform_action` dropped its watcher as soon as
 the click turned out to fill no form, so a button outside a `<form>` kept `ok` whatever happened to its request.
 
@@ -12137,7 +12137,7 @@ judged for it, the page is not read and nothing more is waited for. A background
 the step's window is counted to the step; a request sent after the wait is not seen. A `handoff` step blocked this
 way now exits 4.
 
-Prediction: no stored status changes in any baseline; in the amfit trial "Create Plan" becomes `blocked`. The three
+Prediction: no stored status changes in any baseline; in the private site trial "Build Order" becomes `blocked`. The three
 verification runs at 4df9da4 (above) hold no step with a blocked request to the app's own domains, which agrees
 with it; it has not been run on the new code.
 
@@ -12155,7 +12155,7 @@ with it; it has not been run on the new code.
 
 ### TCMS: review.csv dropped after the tester's trial; a score is not coverage (2026-12-24)
 
-**Trial verdict (Igor, amfit, 9 real cases): not a workable solution.** The three suggestions per case read as
+**Trial verdict (Igor, the private site, 9 real cases): not a workable solution.** The three suggestions per case read as
 duplicated test cases; judged strictly almost every useful one was "part", so the answers separated nothing; one
 suggestion only switched the language. Excel 2016 saved the file tab-delimited in Windows-1251. The branch
 `tcms-stage-a` is not merged. A format was approved without asking what a tester needs from it.
@@ -12175,7 +12175,7 @@ are rejected. Walked / not and why are computed from the run. Expectations writt
 
 | | status right | first unwalked step and reason |
 |---|---|---|
-| amfit, 9 cases | 8 in each run (9 if reaching a page by any route counts; added after the results) | wrong in all four "in part" cases |
+| the private site, 9 cases | 8 in each run (9 if reaching a page by any route counts; added after the results) | wrong in all four "in part" cases |
 | saucedemo, 10 cases | 8, 9, 8 | - |
 
 Why it misses: fields never filled are not in the run's list, and the model left some listed ones unmapped
@@ -12201,7 +12201,7 @@ with a draft's text, so the draft modules are in the hash and a change of wordin
 matching read a finished run and wrote only its own files, and neither the baseline nor change detection depended on
 it, the draft modules could be view modules again. Not designed.
 
-**Second-pass expansion: design accepted, not built.** For amfit it gives 2 presses and no new identity; on
+**Second-pass expansion: design accepted, not built.** For the private site it gives 2 presses and no new identity; on
 the-internet it would be cut by that project's limits and could take up to about 18 minutes (not measured).
 - The second pass presses a control a limit cut, once, and looks no further from the page it reaches.
 - Expansion: from each page it reached that no flow leaves from, press only controls pressed nowhere in the pass, by
@@ -12209,7 +12209,7 @@ the-internet it would be cut by that project's limits and could take up to about
   unchanged; new pages join one queue.
 - **Same template, from recorded data:** the controls agree in order (tag, role, type, class, inside a form, form
   kind, risk) and in each position have the same signature or the same link or form target. No URL words. One page is
-  expanded, the others are named. On amfit this groups exactly the 8 articles; without the target condition unrelated
+  expanded, the others are named. On the private site this groups exactly the 8 articles; without the target condition unrelated
   small pages of the-internet would merge.
 - Stop: a press uses a control up, and depth and budgets are bounded.
 - Proposed switch `limits.second_pass_expand`, default off.
@@ -12219,7 +12219,7 @@ the-internet it would be cut by that project's limits and could take up to about
 Changes: an unmapped step is "step not recognised"; parts labelled precondition / action / expected, only actions
 mapped; never-filled fields in the list (labels read from saved page copies: the crawler does not record them); a step
 walked by any recorded edge; reasons only from the run, else "reason unknown". Rules and expected answers written
-first; both sets were already tuned on. amfit: status 8 of 9, first unwalked step 8 of 9, **reason wrong in 3 of 8
+first; both sets were already tuned on. The private site: status 8 of 9, first unwalked step 8 of 9, **reason wrong in 3 of 8
 "in part / not walked" rows** (limit not recorded, a one-URL wizard, unmapped e-mail and password). saucedemo: 10 of
 10 statuses. The rule (more than 1 wrong in 5) drops the reason: what ships, if anything, is the status and the step
 where the walk stopped. New cases are the real check. To build it the crawler would have to record, per state, the
@@ -12229,9 +12229,9 @@ visible input, textarea and select elements: label, type, form, no values.
 
 baselines checked, no rebase, at merge commit 071ac9c (crawler 8509e5cc1d1a, clean worktree, `--state-readonly`,
 `projects/` byte-identical after): the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows, 321 s), saucedemo
-0/0/0 (21, 115, 798 s), amfit 0/0/0 (28, 86, 573 s; locale check 4 switcher clicks, click_ms 344, 291, 322, 276, no
+0/0/0 (21, 115, 798 s), the private site 0/0/0 (28, 86, 573 s; locale check 4 switcher clicks, click_ms 344, 291, 322, 276, no
 second press), demo shop (`otel-demo-shop-regions`, "Place Order" accepted) 0/0/0 (12, 52, 274 s) with 1 not reached.
-The amfit config and `.env.local` were copied unread into the worktree and deleted.
+The private site config and `.env.local` were copied unread into the worktree and deleted.
 
 **Demo shop: one replay step failed, and it is not explained.**
 - Run 1: `Select "6" in "dropdown"` after `Open "Eclipsmart..."`: "not found: select #2 of the page: 1 selects on
@@ -12258,7 +12258,7 @@ pressed gets a draft: the recorded way to its page, then the last step marked **
 choices of one form are one draft with a table; so are the amount buttons of one page, with "This may charge real
 money."; a press the network guard blocked ends the same way and says it was pressed. The pytest version is skipped
 and never performs the step. `--approved-only` leaves these drafts out. The drafts are built in view modules, but
-passing `--approved-only` through is one line of `cli.py`, so **the crawl hash moves** (I first said it would not). On the saved amfit run: 5 such drafts (Sign In, Send reset link, Register, Send Message with 3
+passing `--approved-only` through is one line of `cli.py`, so **the crawl hash moves** (I first said it would not). On the saved the private site run: 5 such drafts (Sign In, Send reset link, Register, Send Message with 3
 choices, the pricing page with 4 amounts); on saucedemo none.
 
 **Not built from the approved design:** `gap` and the project state do not count these drafts (no class "ends at a
@@ -12291,7 +12291,7 @@ defect.
 
 Added: a "needs first: ... - not checked by FlowScout" line for a precondition the case states, or "met on the recorded
 path" when a recorded flow did it or the press was on the page named; status and the step where it stopped, no reason.
-On the tuned sets: amfit 8 of 9 statuses, saucedemo 10 of 10, no false "walked". Prompt, script, model
+On the tuned sets: the private site 8 of 9 statuses, saucedemo 10 of 10, no false "walked". Prompt, script, model
 (gemini-2.5-flash) and rules were hashed before any demo-shop case was seen: prompt `6713dbf95a06`, script
 `b21a13c206ff`, rules `90a55afca1f0`. The answer key is written from the first shop run of the 071ac9c round before the
 model is run. Pass: status right in at least 5 of 6 and no false "walked".
@@ -12311,7 +12311,7 @@ baseline. The run now records `failed_steps`; `failed` comes before a limit and 
 such a record alone; `state rebase` keeps it and names a stand-in.
 
 Predicted before the code, then measured offline on the saved runs of the 071ac9c round against the byte copy of
-`projects/`: the-internet, saucedemo, amfit no events; shop run 1 `1 failed` (was 1 not reached), shop run 2 `1 failed`
+`projects/`: the-internet, saucedemo, the private site no events; shop run 1 `1 failed` (was 1 not reached), shop run 2 `1 failed`
 (was 1 changed). All as predicted. No identity, content hash or state format changes, no baseline to rebase. The crawl
 hash moves. A run saved before this has no `failed_steps`: its failed last steps are read from its flows.
 
@@ -12350,7 +12350,7 @@ again, and is named. Not covered: the locale check and field detection, which lo
 check: 8 changes of the new branches, all fail the tests.
 
 Predicted before the code (crawl time on 071ac9c → predicted): the-internet 321 → 310-345 s, saucedemo 798 → 780-830,
-amfit 573 → 560-640, demo shop 274 → 270-310; no request at the ceiling; 0 new / changed / missing everywhere; three
+The private site 573 → 560-640, demo shop 274 → 270-310; no request at the ceiling; 0 new / changed / missing everywhere; three
 shop runs without a failed step; the 2 s delay reads 2 selects. Results are below.
 
 The first commit attempt was refused by the hook: 4 tests failed (2369 passed) because their stand-ins for the run and
@@ -12366,12 +12366,12 @@ The 2 s delay test: the replayed step is now read at 3799 ms with 2 selects (bef
 |---|---|---|---|---|
 | the-internet | 76 / 92 | 0 / 0 / 0 | 0 | 321 → 325 s; 310-345 |
 | saucedemo | 21 / 115 | 0 / 0 / 0 | 0 | 798 → 799 s; 780-830 |
-| amfit (remote) | 28 / 86 | 0 / 0 / 0 | 0 | 573 → 572 s; 560-640 |
+| the private site (remote) | 28 / 86 | 0 / 0 / 0 | 0 | 573 → 572 s; 560-640 |
 | demo shop, run 1 | 12 / 52 | 0 / 0 / 0 | 0 | 274 → 262 s; 270-310 |
 | demo shop, run 2 | 12 / 52 | 0 / 0 / 0 | 0 | 274 → 259 s |
 | demo shop, run 3 | 12 / 52 | 0 / 0 / 0 | 0 | 274 → 261 s |
 
-`projects/` byte-identical after. The order was accepted (`/api/checkout` 200) in all three shop runs. amfit locale
+`projects/` byte-identical after. The order was accepted (`/api/checkout` 200) in all three shop runs. The private site locale
 check: 4 switcher clicks, one `click_ms` each (248, 324, 252, 257), so no second press.
 
 Two predictions were wrong:
@@ -12411,9 +12411,9 @@ Nothing was tuned afterwards.
 
 ## Post-merge: baselines checked, no rebase, at merge commit 95e3ef0 (PR #60 failed-step, PR #61 wait-rule; 2026-12-25)
 
-One round for both, predictions written first. the-internet 76/92, saucedemo 21/115, amfit 28/86, demo shop 12/52:
+One round for both, predictions written first. the-internet 76/92, saucedemo 21/115, the private site 28/86, demo shop 12/52:
 0 new / 0 changed / 0 missing and no failed step, as predicted; `projects/` byte-identical; the demo's order was
-accepted; amfit locale check with one `click_ms` each (303, 267, 322, 283). Missed: the-internet took 392 s, predicted
+accepted; the private site locale check with one `click_ms` each (303, 267, 322, 283). Missed: the-internet took 392 s, predicted
 about 325. Page loads (157 → 183 s) and steps (160 → 201 s) were both slower than on the wait-rule run, with the same
 number of each; a slow public site is likely, **not established**.
 
@@ -12450,13 +12450,13 @@ The first commit attempt was refused by the hook: 1 failed, 2391 passed. A stand
 |---|---|
 | the-internet | 854 → 945 KB (+10.8 %) |
 | saucedemo | 1496 → 1573 KB (+5.1 %) |
-| amfit | 1291 → 1357 KB (+5.1 %) |
+| private site | 1291 → 1357 KB (+5.1 %) |
 | demo shop | 1762 → 1877 KB (+6.5 %) |
 
-Within the predicted 5-15 %. State fingerprints are the same as before on saucedemo, amfit and the shop; on the-internet
+Within the predicted 5-15 %. State fingerprints are the same as before on saucedemo, the private site and the shop; on the-internet
 three differ, the pages the site changes by itself (`disappearing_elements`, `download`, `challenging_dom`), which
-also differed between two runs without this change. amfit locale check: `click_ms` 279, 304, 314 then 1075, 305: **one
-click needed a second press** (`/en/about` to ua). Run times 341, 801, 568, 256 s.
+also differed between two runs without this change. The private site locale check: `click_ms` 279, 304, 314 then 1075, 305: **one
+click needed a second press** (`/<locale>/about` to ua). Run times 341, 801, 568, 256 s.
 
 Found while reading the result, and fixed after that run: a control in a `no_click_region` is not a candidate, so it had
 no place at all, which is the DS-05 case. Skipped controls (not clicked, covered, another locale) now carry `places`.
@@ -12471,16 +12471,16 @@ On the final commit (58e7e91) the demo shop was run once more: 0 / 0 / 0, no fai
 ## Verification of the fields-and-place merge (2026-12-25)
 
 **Baselines checked, no rebase, at merge commit 78208cd** (crawl hash 14023cf12b62). One `--state-readonly` run per
-project from a clean worktree: the-internet 76/92, saucedemo 21/115, amfit 28/86, demo shop 12/52, each 0 new / 0
+project from a clean worktree: the-internet 76/92, saucedemo 21/115, the private site 28/86, demo shop 12/52, each 0 new / 0
 changed / 0 missing, no failed step, exit 0; `projects/` byte-identical; the shop's order accepted. Times 349, 799,
-574, 278 s (predicted about 340-390, 800, 570, 260). amfit locale check: one `click_ms` per click (358, 325, 254,
+574, 278 s (predicted about 340-390, 800, 570, 260). The private site locale check: one `click_ms` per click (358, 325, 254,
 329), no second press. State fingerprints equal the branch runs' on three projects; three of the-internet differ.
 
 ## A link with a shared address: the wrong one was clicked (2026-12-26)
 
-A link with no `id` or `data-test` was found as `a[href="..."]` and the first match taken. Four recorded presses (amfit 3,
-demo shop 1) had reached a navigation link instead of the one in the page: "Read the full story" pressed "About the
-Trainer", "Open Generator" and "Generate Workout" pressed "Start Workout", "Continue Shopping" pressed the logo (same
+A link with no `id` or `data-test` was found as `a[href="..."]` and the first match taken. Four recorded presses (the private site 3,
+demo shop 1) had reached a navigation link instead of the one in the page: "Read more about it" pressed "About the
+Assistant", "Open Wizard" and "Generate Plan" pressed "Start Setup", "Continue Shopping" pressed the logo (same
 destination in each). Now the link showing the recorded text is taken, a visible one first, on a replay and in the
 exported pytest; when none shows it, the replay takes the first as before. The exported test filters by the text (or
 alt, aria-label, title) and by visibility, so a closed menu's link no longer makes it time out.
@@ -12498,7 +12498,7 @@ The exported pytest carries the same rule and the same scripts in a `_link` help
 an address with a `*` query value (it wrote the literal before).
 
 **How many recorded steps depend on the old fallback: none.** Every recorded press of a link found by its address, from
-the 78208cd verification runs, was replayed live: amfit 50 (43 the only link, 7 by text), demo shop 10 (9, 1),
+the 78208cd verification runs, was replayed live: the private site 50 (43 the only link, 7 by text), demo shop 10 (9, 1),
 the-internet 82 (82 only link), saucedemo has none. This counts today's pages, not the pages of the recording.
 
 The demo shop first reached 4 of its 10 steps: Docker had restarted and `tempo` and `jaeger` (no restart policy) had
@@ -12519,7 +12519,7 @@ Measured on the runs of 39b054b, some five hours after them:
 - the-internet: 152 asked, 106 open, 43 broken (3 menu pages of `disappearing_elements`, `/status_codes/404` and
   `/500`, 38 others under `/download/`, a public upload folder whose content had changed since the crawl), 3 refused
   with 401 (basic and digest auth pages), 11 not asked; 89 s.
-- amfit: 26 asked, 26 open, 3 not asked (terms and privacy by the config, "Log in to buy" by the word "buy"); 23 s.
+- The private site: 26 asked, 26 open, 3 not asked (terms and privacy by the config, "Sign in to buy" by the word "buy"); 23 s.
   Not signed in: this config has no credentials.
 - saucedemo: signed in by the run's step, no same-site link with an address: 0 asked.
 
@@ -12536,7 +12536,7 @@ one folder with the same verdict are one printed line; `links.json` keeps all. O
 `disappearing_elements`), `/status_codes/404`, `/status_codes/500`. The line goes into report.html after
 scenario-table is merged.
 
-baselines checked, no rebase, at merge commit db78a08 (crawler 8825574fe930). link-check (PR #64). the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), amfit 0/0/0 (28, 86), demo shop 0/0/0 (12, 52), as predicted. 347, 803, 579, 301 s.
+baselines checked, no rebase, at merge commit db78a08 (crawler 8825574fe930). link-check (PR #64). the-internet 0 new / 0 changed / 0 missing (76 states, 92 flows), saucedemo 0/0/0 (21, 115), the private site 0/0/0 (28, 86), demo shop 0/0/0 (12, 52), as predicted. 347, 803, 579, 301 s.
 
 ## Decisions of 2026-12-27 and what the next branch starts from
 
@@ -12548,22 +12548,22 @@ function found.
 | saucedemo | 21 / 61 | 38 / 63 | 5.67 / 5.11 | 792 / 3190 |
 | the-internet | 76 / 76 | 78 / 78 | 1.0 / 1.0 | 327 / 353 |
 | otel-demo-shop | 12 / 17 | 31 / 44 | 2.50 / 2.47 | 293 / 467 |
-| amfit | 33 / 42 | 31 / 33 | 3.64 / 2.62 | 625 / 1246 |
+| private site | 33 / 42 | 31 / 33 | 3.64 / 2.62 | 625 / 1246 |
 
 - **Limit of these numbers:** the saucedemo and the-internet breadth runs were taken before the recorded-route fix and
-  not repeated; amfit and the shop were.
+  not repeated; the private site and the shop were.
 - Only breadth-first: 31 identities on saucedemo and 14 on the shop with no state-changing action that depth-first did
-  not perform (net of the ones it lost: 25 and 13); amfit 2, one navigation only and one "Payment Issue".
-- **Known false hold, no work now:** amfit's "Payment Issue" is a topic of the contact form and sends nothing, but
+  not perform (net of the ones it lost: 25 and 13); the private site 2, one navigation only and one "Payment Problem".
+- **Known false hold, no work now:** the private site's "Payment Problem" is a topic of the contact form and sends nothing, but
   depth-first withholds it for the word "pay". The proof that it is a choice (`choice_proof.py`, branch keyword-rules)
   did not succeed on the 4-press route and did on the 2-press one. Why is not found out.
 
 **The shortest route to a page: not built.** The table shows the page link only. Design kept outside the repository.
 
 **Before the rule "no made-up values in a sign-in form"** (every persona; `"guest": true` declares a guest):
-- Configs: of saucedemo, the-internet, demo shop and amfit no baseline flow sends a sign-in form with a value the config
+- Configs: of saucedemo, the-internet, demo shop and the private site no baseline flow sends a sign-in form with a value the config
   did not give (saved runs at 39b054b). orangehrm-demo and saucedemo_wide give a user name and a password under the
-  names of the fields (read from the config and the site's form names, not from a run). amfit has `credentials: {}`.
+  names of the fields (read from the config and the site's form names, not from a run). The private site has `credentials: {}`.
 - Test fixtures, measured with a logging line in a temporary copy of `breadth-first` (a field of a form with a password
   field, empty and with no configured value): 7 tests in 4 files fill such a form today: `test_fields_and_place.py`
   (3), `test_form_detection.py` (1), `test_step_effect.py` (2), `test_wizard_fields.py` (1).
@@ -12582,7 +12582,7 @@ function found.
   same-site link (`<a>` with an address: not "#...", not a script, not `role=button`). Words of acting on data still
   withhold a link: a site may act on a GET. Exclude patterns, external domains, excursions and "unsubscribe" as before.
   Known risk: a GET link named "Buy" that puts a thing in a cart is now followed; the network guard does not stop a GET.
-- amfit's contact "category tiles" are plain `<div>`s in a `<form>`: pressing one filled the whole form and was recorded
+- the private site's contact "category tiles" are plain `<div>`s in a `<form>`: pressing one filled the whole form and was recorded
   as "Fill form and submit". Now a plain element (no button, input, link, label, custom element or `role=button`) in a
   form with a visible send button of its own is pressed as a choice. Outside a real `<form>` a plain element was never
   a sender.
@@ -12592,7 +12592,7 @@ function found.
   Select options and checkboxes keep the word rule (a `<select>` often submits on change). Limits: a group of two is
   not shown; an accordion that closes the others passes; a row of actions that highlights the last pressed would pass
   and then one of them with a word could be pressed: the guard still stops every non-GET.
-- Recorded labels and risks change on amfit ("Log in to buy" followed, tiles "Click ..."): the rebase comes with step 5.
+- Recorded labels and risks change on the private site ("Sign in to buy" followed, tiles "Click ..."): the rebase comes with step 5.
   Not measured on a live site yet.
 - Tests on local pages, the guard on; 16 mutations of the new branches, all caught.
 - The first commit of this branch was refused: `test_a_copy_without_git_records_the_hash_and_an_unknown_commit`
@@ -12620,7 +12620,7 @@ today, step 5 is expected to turn those tests over).
   "Next": the step is never passed, with `allow_mutating` either way.
 - **Optional step, premium option**: the card with `aria-disabled` is listed as disabled and not pressed. It appeared
   only once it had a click handler; one without is not seen at all. This is the standard attribute the reviewer asked
-  about for a locked choice; amfit's "60 Minutes" uses classes only.
+  about for a locked choice; the private site's "60 Minutes" uses classes only.
 
 ## Wizards, first part: forward button, required fields, typed values (2026-12-26, build step 5, branch wizard-prep)
 
@@ -12654,11 +12654,11 @@ today, step 5 is expected to turn those tests over).
 - **Not done** (design-wizards): the two passes (minimal without choosing, then full with each other value), "press
   forward without choosing, choose only if no new step", negative tests as suggestions, "required" learnt from a
   disabled button or a message. A choice is made before "Next" only when the page marks it required.
-- **Open:** the first step's forward button can be cut by breadth (amfit: "Next" on step 1 with `max_breadth` 8). No
+- **Open:** the first step's forward button can be cut by breadth (private site: "Next" on step 1 with `max_breadth` 8). No
   rule without words or a press tells it from the other controls.
 - Runtime only: `Transition.wizard` / `block_before` and `run.wizard_plain` are not written; a resumed run starts a
   chain afresh, and `flowscout paths` / the open-page reuse replay a chain state instead of recognising it.
-- Not measured on a live site (none tonight): amfit's identities, time and whether its steps are seen at all.
+- Not measured on a live site (none tonight): the private site's identities, time and whether its steps are seen at all.
 
 Mistakes of the night: one mutation run was cut by my `timeout` between a mutation and its restore, leaving a mutated
 line in `crawler.py`; found by checking every anchor against the source before anything else, restored, the remaining
@@ -12677,13 +12677,13 @@ The reviewer's rule, by place and not by words. `actions._mark_after_choices` ma
 follows a choice group inside the block holding it; `crawler._promoted_first` (was `_submits_first_in`) gives it a
 submit's claim to a kept place, with `allow_mutating` false too where safety lets it be pressed. A dropdown is not a
 group (saucedemo's sort select would have promoted an "Add to cart"). This closes the first-step limit written above,
-on local pages; amfit is not yet crawled with it.
+on local pages; the private site is not yet crawled with it.
 
 **The four projects, from the saved fd45a84 runs, no crawl.** Order can change only where a control was cut and the
 page has a group. saucedemo and the demo shop have no choices but dropdowns; the-internet's one page with a cut
-control has none. amfit: the generator steps. Step 1 gets "Next" in the last kept place; the later steps that cut
-"Back" get it, on the muscle step in the place of an external link, not of a tile. Saved runs hold no positions, so
-that "Back" and "Next" follow the tiles in one block is assumed, not read. So only amfit's baseline is expected to
+control has none. The private site: the wizard steps. Step 1 gets "Next" in the last kept place; the later steps that cut
+"Back" get it, on the category step in the place of an external link, not of a tile. Saved runs hold no positions, so
+that "Back" and "Next" follow the tiles in one block is assumed, not read. So only the private site's baseline is expected to
 move, in the one rebase planned for keyword-rules and wizards. An attempt to replay the ordering on saved runs did not
 reproduce the recorded cuts and was dropped.
 
@@ -12696,7 +12696,7 @@ every replay (`_locate_unnamed_select` looks for `option[value=...]`), so the cr
 instead of 2; one that needs a choice without saying `required` is passed instead of stopping at step 1. A disabled
 "Next" needed nothing new: choosing enables it, which is already a new state.
 
-- **Cost:** flows grow (the branching page: 6 to 13), each value of each step being one more. On amfit this is new
+- **Cost:** flows grow (the branching page: 6 to 13), each value of each step being one more. On the private site this is new
   identities on top of the chain's; not measured yet.
 - Narrower than the design: each choice is tried alone, not each value per group with the others fixed; "required" is
   not recorded anywhere for the report; fields are filled as before (no separate minimal fill); the suggested negative
@@ -12723,7 +12723,7 @@ Seven tests went red with the rule, all expected: they sent a sign-in form with 
 with no credentials. Each got a declared guest or credentials; the rule was not weakened for them. The three
 `test_fields_and_place` tests named in the earlier measurement pass unchanged. Two losses of the guest flag found
 on the way: `links` built the first persona itself, and a test helper's `credentials or {}` turned an empty guest
-into nobody. The first commit of the rule was refused by a red test (`test_links`, the run's own sign-in step:\nlog `../guest-commit-red-links.log`): my edit of `links.py` removed a variable still read two lines below, and I had\nrun only two other tests after it. `configs/amfit.json` (not in git) now says `"guest": true`. Not yet measured against any baseline:
+into nobody. The first commit of the rule was refused by a red test (`test_links`, the run's own sign-in step:\nlog `../guest-commit-red-links.log`): my edit of `links.py` removed a variable still read two lines below, and I had\nrun only two other tests after it. `configs/private-site.json` (not in git) now says `"guest": true`. Not yet measured against any baseline:
 predictions and a dry run of the rebase come next, and no rebase without Igor's confirmation.
 
 ## Recorded, not built (2026-12-28)
@@ -12771,13 +12771,13 @@ One `--state-readonly` run per project from a clean worktree; predictions writte
 |---|---|---|---|
 | the-internet | 76 / 92 | 0 / 0 / 0 | 338 (347) |
 | saucedemo | 21 / 115 | 0 / 0 / 0 | 862 (803) |
-| amfit | 33 / 101 | 7 / 1 / 0 | 635 (579) |
+| private site | 33 / 101 | 7 / 1 / 0 | 635 (579) |
 | demo shop | 12 / 52 | 0 / 0 / 0 | 310 (301), "Place Order" accepted |
 
-- `state rebase`, plan only: nothing dropped or orphaned; amfit would gain 7 identities (24 kept), the other three
+- `state rebase`, plan only: nothing dropped or orphaned; the private site would gain 7 identities (24 kept), the other three
   are unchanged. No baseline moved.
-- amfit's one "changed" identity is shown by its other path now that the first became a duplicate; the trial run
-  without these five fixes shows the same. The 7 new ones are "Log in to buy" and the generator's last steps.
+- the private site's one "changed" identity is shown by its other path now that the first became a duplicate; the trial run
+  without these five fixes shows the same. The 7 new ones are "Sign in to buy" and the wizard's last steps.
 - saucedemo is 59 s slower (+7%). Covers account for about 16 s (the open menu, `bm-menu` and `bm-item-list`, on
   three pages each). The other 40 s or so are outside the timed loads, steps and reads: **cause not known**.
 - **The first demo shop run is not a result** (3 states, 25 missing). The machine had restarted; `checkout` and
@@ -12786,13 +12786,13 @@ One `--state-readonly` run per project from a clean worktree; predictions writte
   the run made again; the first is kept in the review folder.
 
 **Where the code differs from the AI rules** (found while reviewing, nothing changed): a config with embeddings on
-(amfit) refuses to start without a key; and the embeddings model reaches the baseline, because a flow it marks as a
-duplicate is not recorded: on the 6c6afc9 amfit run it merged 5 flows, and for one of them ("Blog" then "At Home") no
+(the private site) refuses to start without a key; and the embeddings model reaches the baseline, because a flow it marks as a
+duplicate is not recorded: on the 6c6afc9 the private site run it merged 5 flows, and for one of them ("Blog" then "At Home") no
 other flow keeps that identity. `scenarios --show-request` also still speaks of a second request that is not made.
 
-### amfit without the merge by meaning (2026-12-28, Igor's decision; nothing applied)
+### the private site without the merge by meaning (2026-12-28, Igor's decision; nothing applied)
 
-The amfit baseline must not depend on an embeddings model: its local config now says `"embeddings": {"enabled":
+The private site baseline must not depend on an embeddings model: its local config now says `"embeddings": {"enabled":
 false}` (merging by exact state stays). `--state-readonly` run on 6c6afc9, prediction first: 33 states, 101 flows
 (39 unique / 48 duplicate / 14 blocked), 8 new / 1 changed / 0 missing, 642 s.
 - As predicted: the 7 new ones and "Blog" then "At Home", which the merge used to hide.
@@ -12804,12 +12804,12 @@ false}` (merging by exact state stays). `--state-readonly` run on 6c6afc9, predi
 
 ## Post-merge: baselines rebased at merge commit 04d9b24 (PR #65 crawl-rules; 2026-12-28)
 
-baselines rebased at merge commit 04d9b24 (crawler f65f8c49c182), amfit only. the-internet 0 new / 0 changed / 0 missing
-(76 states, 92 flows, 355 s), saucedemo 0/0/0 (21, 115, 864 s), demo shop 0/0/0 (12, 52, 300 s, order accepted). amfit
+baselines rebased at merge commit 04d9b24 (crawler f65f8c49c182), the private site only. the-internet 0 new / 0 changed / 0 missing
+(76 states, 92 flows, 355 s), saucedemo 0/0/0 (21, 115, 864 s), demo shop 0/0/0 (12, 52, 300 s, order accepted). The private site
 now has the merge by meaning off in its own config: a --no-state run of 04d9b24 (33 states, 101 flows, 636 s), a dry run
-of `state rebase` (24 kept, 8 new, 0 dropped, 0 orphaned), written, then 0/0/0 (631 s). The 8: "Log in to buy" from the
-pricing page, "Blog > At Home", and the six muscle-group choices of the workout plan. The dry run prints counts only, not
-the names; they were read from a copy of the state the plan was first applied to. amfit's locale check: 4 switcher
+of `state rebase` (24 kept, 8 new, 0 dropped, 0 orphaned), written, then 0/0/0 (631 s). The 8: "Sign in to buy" from the
+pricing page, "Blog > At Home", and the six category choices of the plan. The dry run prints counts only, not
+the names; they were read from a copy of the state the plan was first applied to. the private site's locale check: 4 switcher
 clicks, no second press, click_ms 375, 300, 292, 333 (the rebase run) and 295, 348, 330, 282 (the run after).
 The three other projects' runs started while nothing else was crawling.
 
@@ -12823,7 +12823,7 @@ with half of its reading; answered requests are cached in the run directory.
 
 **What the approved page had and this does not**, because the runs do not record it (step 3): the PDF download; finishing
 an order (saucedemo "Finish") and "Reset App State", marked by hand for that page; which values are preselected, so the
-"could also be tested" line is left out. On the saved runs: amfit lists the same 26 things as the page, saucedemo 10 of
+"could also be tested" line is left out. On the saved runs: the private site lists the same 26 things as the page, saucedemo 10 of
 its 12.
 
 **Not measured:** no model request was made by this code; the three repeats are still to come. The rows shown in the
@@ -12855,14 +12855,14 @@ Log: `.hook-logs/pytest-20261226-140732-629.log`. The code was not changed; the 
 ## Verification of the shared-address link merge (2026-12-26)
 
 **Baselines checked, no rebase, at merge commit 39b054b** (crawl hash 4810156bbbde). One `--state-readonly` run per
-project from a clean worktree: the-internet 76/92, saucedemo 21/115, amfit 28/86, demo shop 12/52, each 0 new / 0
+project from a clean worktree: the-internet 76/92, saucedemo 21/115, the private site 28/86, demo shop 12/52, each 0 new / 0
 changed / 0 missing, no failed step, no "several links" failure, exit 0; `projects/` byte-identical; the shop's order
-accepted. Times 326, 787, 574, 270 s (predicted about 350, 800, 575, 280). amfit locale check: one `click_ms` per click
+accepted. Times 326, 787, 574, 270 s (predicted about 350, 800, 575, 280). The private site locale check: one `click_ms` per click
 (344, 329, 284, 275), no second press.
 
 ## What has no test: step 3, what a step leaves behind (branch `scenario-table`, 2026-12-26)
 
-Moved before the report: without it saucedemo lacked three of the approved page's rows and amfit its preselected values.
+Moved before the report: without it saucedemo lacked three of the approved page's rows and the private site its preselected values.
 Recorded on the final step of a replay (`effects.py`, part of the crawler): `storage_changed` (cookie and storage key
 names), `download` (name pattern, type; the file is cancelled), `selection` (preselected, the group's texts); on fields
 `prefilled` and `required_by`. Read by no identity. A key that two plain loads of the same address change is dropped,
@@ -12907,18 +12907,18 @@ be shown (64 repeats without one): **cause unknown**.
 ### The four runs of step 3 at 5be9936 (2026-12-26)
 
 `--state-readonly`, clean worktree. 0 new / 0 changed / 0 missing on all four, the same action sequences as the runs of
-39b054b, 76/92, 21/115, 28/86, 12/52, no failed step, `projects/` byte-identical, the shop's order accepted, amfit locale
+39b054b, 76/92, 21/115, 28/86, 12/52, no failed step, `projects/` byte-identical, the shop's order accepted, the private site locale
 check one `click_ms` per click (338, 285, 331, 264). State fingerprints equal on three; 2 of the-internet's 76 differ.
 
 | | run time, s (before) | addresses looked at | extra loads | time in them | pages not kept |
 |---|---|---|---|---|---|
 | the-internet | 619 (326) | 84 | 168 | 263 s | 18 |
 | saucedemo | 821 (787) | 3 | 6 | 9 s | 3 |
-| amfit | 577 (574) | 0 | 0 | 0 | 0 |
+| private site | 577 (574) | 0 | 0 | 0 | 0 |
 | demo shop | 292 (270) | 3 | 6 | 8 s | 3 |
 
 **Expectations missed.** Time: "up to a fifth more" was wrong for the-internet (+90 %): analytics keys change on nearly
-every page there, so nearly every address is looked at. amfit: of the preselected values only "Strength" and "General
+every page there, so nearly every address is looked at. The private site: of the preselected values only "Option B" and "General
 Inquiry" are recorded; "30" is below the depth of this config (the approved page used a depth-6 run), "5$" is never
 pressed (`allow_mutating` false), and a value that is not pressed has no record. saucedemo: **"Finish" carries no
 change** and is not listed: the crawl finishes an order with an empty cart, so nothing is left to remove. 12 of the 13
@@ -12939,7 +12939,7 @@ actions before and after), because a link that opens another page does not count
 - `preselected` is recorded on every candidate when the page is read: ARIA marks of its group, else the one of three or
   more marked apart by class. Unknown for groups of two and for groups with no mark. A "featured" card styled apart
   would read as preselected.
-- The deeper amfit crawl started on 5be9936 was stopped unfinished (it would not have had these values).
+- The deeper the private site crawl started on 5be9936 was stopped unfinished (it would not have had these values).
 
 Checked on the saved saucedemo run with the new `paths` (written before: 13 actions, "Finish" from a stitched path,
 one finding): as predicted. Mutations of the new branches: 10 missed at first. One showed a bug: the step that adds the
@@ -12951,16 +12951,16 @@ rest got tests; all caught.
 ### The runs at fd45a84 (2026-12-26)
 
 `--state-readonly`, clean worktree, expectations written before. 0 new / 0 changed / 0 missing on all four, 76/92,
-21/115, 28/86, 12/52, `projects/` byte-identical, the shop's `/api/checkout` answered 200. amfit locale check: 4
+21/115, 28/86, 12/52, `projects/` byte-identical, the shop's `/api/checkout` answered 200. The private site locale check: 4
 switcher clicks, one `click_ms` each (286, 326, 331, 245), 0 second presses. Run times 347, 823, 577, 299 s.
 
 - the-internet: 3 addresses looked at instead of 84, 6 loads, 10 s, 2 pages not kept; 347 s (was 619; 326 before step 3).
-- amfit, depth 6, `--no-state`: 34 states, 138 flows, 946 s. `paths` on a copy: 14 flows replayed, 0 failed, no
+- The private site, depth 6, `--no-state`: 34 states, 138 flows, 946 s. `paths` on a copy: 14 flows replayed, 0 failed, no
   stitched path, the same 26 actions with and without it.
 - saucedemo after `paths` (39 flows replayed, 0 failed, 2 stitched confirmed, 1341 s): 13 actions, "Finish" from a
   stitched path, the empty-cart finding. As predicted.
 
-**Expectation missed:** amfit "30" is not marked as preselected when the page is read. Its group has three looks, not
+**Expectation missed:** the private site "30" is not marked as preselected when the page is read. Its group has three looks, not
 two: the selected card, a plain one and the locked "60 Minutes". The rule says "unknown". The press of "30" does record
 it as preselected, so the table has it; a preselected card next to a locked one that is never pressed would not.
 
@@ -12968,7 +12968,7 @@ it as preselected, so the table has it; a preselected card next to a locked one 
 
 - `paths` took 1341 s on saucedemo, longer than the crawl itself (823 s). Say where the time goes, and whether replays
   can run in parallel, each in its own context, and when they must not (sites that share state between sessions).
-- A choice that is locked for this user (amfit "60 Minutes") is worth its own mark, if it can be seen from behaviour or
+- A choice that is locked for this user (the private site "60 Minutes") is worth its own mark, if it can be seen from behaviour or
   a standard attribute. Never guessed from class names. The missed "30" stays "unknown": accepted.
 
 ## The table cut to one question (2026-12-27)
@@ -12990,7 +12990,7 @@ the presses and checkpoints.
 ## The table: two lines under it, and "part" (2026-12-27)
 
 - Reviewer: the table's base stays placement by text, one request per site. Running the cases changed no verdict on 19
-  cases (amfit and saucedemo), so it stays a throwaway script until OrangeHRM shows whether it does on a larger app.
+  cases (the private site and saucedemo), so it stays a throwaway script until OrangeHRM shows whether it does on a larger app.
   The route to a page is not shown (designed, not built): the page link only.
 - **A case that stops before the completing step is no longer a test.** TC-05 (fills the shipping form, never presses
   "Finish") counted for "Complete an order": the request said "performs the function or its first part". Now there is a
@@ -12999,8 +12999,8 @@ the presses and checkpoints.
   session, and no configured password that a step sent and the page moved on; a sign-in that stays at its address is
   not seen), and one line with the cases of no function and why (only opens pages / behind sign-in / about something
   not found here; the model marks the second, code words all three).
-- Predicted before the two live requests, and all of it held: amfit 4 of 7 without a test, saucedemo 2 of 8, TC-05
-  "part", AM-03 "behind sign-in", the line on amfit only. 17 mutations of the new branches; one passed the first time
+- Predicted before the two live requests, and all of it held: the private site 4 of 7 without a test, saucedemo 2 of 8, TC-05
+  "part", AM-03 "behind sign-in", the line on the private site only. 17 mutations of the new branches; one passed the first time
   (a config with a user name and no password) and got a test.
 
 ## Every case on the page, and "signed in" only when seen (2026-12-27)
@@ -13041,7 +13041,7 @@ recorded way to it takes), and a case names the action it performs, so a cut row
 
 Found on the saved runs and fixed before C: a menu marked as a choice was listed as a change (a choice in the frame of
 the page is none); a heading of the header split "Sign out" by page title; a request to another site's statistics and
-Cloudflare's cookies counted as a change. Saved data after the fixes: saucedemo 9 rows, amfit 7, OrangeHRM 52.
+Cloudflare's cookies counted as a change. Saved data after the fixes: saucedemo 9 rows, the private site 7, OrangeHRM 52.
 
 Limits seen: saucedemo records almost no headings; "Cancel" of its first checkout step is a row of its own with no
 test; a control withheld by a keyword outside any form ("Upgrade", a FAQ question with "buy" in it) is not listed.
@@ -13105,13 +13105,13 @@ left out of the count, its page was never opened (cut by max_depth).
 are of the same kind (one item's or not) and their addresses name no different action; in doubt two rows. assignClaim and
 submitClaim are two rows. Not rows any more: "Back", "Select ..." checkboxes, opening the comments or shares of a post.
 Joins left, on the saved runs of the three sites: saucedemo 1 (logout in the menu, 3 pages), OrangeHRM 1 (logout in the
-header, 5 pages), amfit none.
+header, 5 pages), the private site none.
 
 **Requests the "3+ different controls" rule drops.** OrangeHRM: POST /web/index.php/events/push (held in "ok" steps of 8
-controls), and nothing else. saucedemo and amfit: no request was held in an "ok" step at all. Not narrowed.
+controls), and nothing else. saucedemo and private site: no request was held in an "ok" step at all. Not narrowed.
 
 **Under the table, always.** What the crawl did not open (count, limit, sections) and the controls withheld by a safety
-word that are in no row. Found on amfit while building the final pages: "Send reset link" and "Register" were listed as
+word that are in no row. Found on the private site while building the final pages: "Send reset link" and "Register" were listed as
 in no row although each has one, because the same form is also at "login?next=..."; matched by path now.
 
 **Set by hand** ("scenarios": {"assign": [...]}), and **a way there** (`scenarios --routes`): one short way to each
@@ -13147,7 +13147,7 @@ widgets that the replay had not loaded yet and the direct load had, 1 is an open
 the matches a replay took 29.7 s on average and a load 10.4 s. Carried over to a whole run: about 1036 s of 9769 (11%),
 an extrapolation from 30 forks on a public demo, not a measurement of a run.
 
-**Routes on the final pages** (commit 2c6e5d9, live demos): saucedemo 4 of 5 verified (287 s), amfit 4 of 4 (56 s),
+**Routes on the final pages** (commit 2c6e5d9, live demos): saucedemo 4 of 5 verified (287 s), the private site 4 of 4 (56 s),
 OrangeHRM **12 of 30** (3836 s; 30 is the cap). On OrangeHRM the column is not fit to show: most rows say "route not
 verified" (why was not recorded), some routes go through other visitors' data ("Rebecca Harmony", "(1) Candidate to
 Interview"), and the menu's search box is listed among the fields of a form ("fill in: Search, ..."). That is more than
@@ -13161,10 +13161,10 @@ also a menu item); the files and the page keep "Admin".
 cart (my "one item's page is another kind" rule), and "Complete order checkout (step one)" held only the shipping form
 left by its "Cancel". Fixed: a list and one item of it join when both controls were seen to change the same thing (the
 same key in the browser or the same request), and the address still must not name another action; a form left by "Cancel"
-is no function (a button "Cancel" that cancels something stays one). saucedemo is 8 rows, 2 with no test again. amfit: 7
+is no function (a button "Cancel" that cancels something stays one). saucedemo is 8 rows, 2 with no test again. The private site: 7
 rows, 4 with no test, as the last table. OrangeHRM: 39 rows against 45 in the last table: seven rows that are no
 functions are gone and "Assign claim" is split from "Submit claim"; no new repeat. Joins left: saucedemo 3 (add to cart,
-remove, logout), OrangeHRM 1 (logout), amfit none.
+remove, logout), OrangeHRM 1 (logout), the private site none.
 
 **Routes.** `--routes` stays optional, off by default, marked experimental (unreliable on large sites or shared data). A
 row without a verified route has the page link only; one line under the table gives the count. The OrangeHRM page is shown
@@ -13175,3 +13175,22 @@ a search box outside a form is not one of its fields.
 
 **Return to a fork: closed.** The numbers are above (22 compared, 14 match, about 11% of a run): not worth the added
 complexity. `data_regions` stays in configs/orangehrm-demo.json.
+
+### How a change of the crawler is checked (rule, from the exploration-order and breadth-budget work, 2026-12-09)
+
+Under a fixed flow cap, any change that spends the budget differently changes WHICH pages fit, not only how many (the sort-first order and the executable-only budget were both rejected partly for this). On saucedemo the standard config's baseline ends by itself at 59 flows with a cap of 60: it just fits, so anything that finds a little more loses something. So a change to the crawler is judged on two kinds of runs, each against the same baseline taken the same way:
+
+1. runs that END BY THEMSELVES (limits raised until the crawl is not cut by `max_flows` / `max_states`), which compare what the crawl can reach;
+2. the standard config users get, which says what they will see.
+
+A verdict from one kind alone is not a verdict; a run that hits its cap is not evidence about coverage. The criteria and expectations are written before the runs, and the comparison changes one thing at a time (the depth and the caps were once changed together in one comparison, which is how a wrong conclusion about a site's size arose).
+
+### The private site's name is out of the repository (2026-12-29)
+
+Written while `ui-defects` was not yet in `main` (`main` at 71e7edd). One verification round covers it and this change together, after both are merged.
+
+One of the local test projects is a real private site. Its name, addresses and page texts are removed from the tracked files: the text says "the private site", its project key in `verified_builds.json` and in paths is `private-site`, its buttons and questions are replaced by invented ones, and the recorded markup of its contact form is replaced by an invented page of the same shape (`tests/fixtures/contact_form_uk.html`). So quotes and labels of that project in the entries above are not what the site showed. The config stays on the operator's machine, unchanged, ignored through `.git/info/exclude`. `tests/test_private_site_name.py` fails if the name comes back; it spells the name by character codes. Git history is not rewritten.
+
+The crawl hash moves (comments in crawler modules changed); no behaviour is meant to change, and the verification round is what says so.
+
+**The first commit of this change was refused by the hook (1 failed, 2772 passed).** `test_locales.py::test_a_switch_that_is_not_ready_at_the_first_click_is_pressed_again`: 2 switcher results instead of 4, both `ok`. The switches are checked on the start page and one more page the crawl saw, so in that run the crawl did not see `/en/about`. **The cause is not established**: the run under the hook leaves nothing of the crawl in the log, and the same run repeated 120 times, 10 in parallel, saw the page every time. Neither `locales.py` nor the test had been changed (in `flowscout/` this change touches comments only). The test now prints the pages, flows, skipped candidates and checkpoints when it fails this way. The log is kept outside the repository.

@@ -4,7 +4,7 @@ A STEP is (the page's url pattern, the action's normalised signature); a ROUTE i
 shows (a click that only goes back is not a step, as on the map); a FLOW is its behaviour identity
 (`identity.flow_identity`, which state, `confirm` and `--approve` already use) plus a hash of its persona and ordered
 signatures, because the identity alone is not unique per flow (measured: 87 unique flows / 77 identities on the-internet,
-51 / 38 on saucedemo, 17 / 13 on amfit) while persona + signatures is. The map's own ids (`s3`, `r1`) are positions and
+51 / 38 on saucedemo, 17 / 13 on the private site) while persona + signatures is. The map's own ids (`s3`, `r1`) are positions and
 change when a step is added; the keys do not.
 
 A leaf module (it imports only `identity`): `heat` and `routes` both need it, and `routes` imports `heat`.

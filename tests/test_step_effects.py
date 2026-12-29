@@ -324,7 +324,7 @@ def test_no_page_is_loaded_when_every_changed_key_was_already_noise_in_this_run(
 
 PICKS = """<title>Picks</title>
 <div><button class="card">3$</button><button class="card on">5$</button><button class="card">10$</button></div>
-<div><button class="card on">Stretch</button><button class="card">Strength</button></div>
+<div><button class="card on">Morning</button><button class="card">Evening</button></div>
 <div><button class="card">15</button><button class="card">30</button><button class="card">45</button></div>
 <div><button aria-pressed="false">Day</button><button aria-pressed="true">Night</button></div>
 <div><button class="a">One</button><button class="b">Two</button><button class="c">Three</button></div>
@@ -344,7 +344,7 @@ def test_whether_a_control_was_picked_is_read_with_the_page(site):
     page.close()
     got = {c.label: c.preselected for c in candidates}
     assert [got[x] for x in ("3$", "5$", "10$")] == [False, True, False]
-    assert got["Stretch"] is None and got["Strength"] is None                # two: which one is apart cannot be told
+    assert got["Morning"] is None and got["Evening"] is None                # two: which one is apart cannot be told
     assert [got[x] for x in ("15", "30", "45")] == [None, None, None]        # nothing marked
     assert got["Day"] is False and got["Night"] is True
     assert got["N1"] is None and got["L1"] is None              # more than two kinds: the single one is not "picked"

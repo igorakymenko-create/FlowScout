@@ -30,7 +30,7 @@ def make_run():
     link = lambda label, href: ElementCandidate(signature=label, norm_signature=label, label=label, risk=Risk.SAFE,
                                                 selector=json.dumps({"tag": "a", "text": label, "href": href}))
     states = {
-        "home": state("home", "/", link("Log in to buy", "/login?next=/plans"), link("News", "/news?page=2"),
+        "home": state("home", "/", link("Sign in to buy", "/login?next=/plans"), link("News", "/news?page=2"),
                       link("Old news", "/news?from=/archive")),
         "login": state("login", "/login", button("Sign in", inForm=True, formKind="post")),
         "lamp": state("lamp", "/lamp?id=*"),
@@ -62,10 +62,10 @@ def labels(actions):
 def test_only_what_changes_something_is_listed(tmp_path):
     actions = scenarios.actions_of(make_run(), tmp_path)
     assert labels(actions) == ["Add to basket", "Fill form and submit", "Pick blue", "Ask for a quote", "Publish",
-                               'Click "Sign in"', "Delete account", 'Open "Log in to buy"']
+                               'Click "Sign in"', "Delete account", 'Open "Sign in to buy"']
     by = {a["label"]: a for a in actions.values()}
     assert by["Publish"]["blocked"] and by["Publish"]["pressed"]
-    assert not by['Click "Sign in"']["pressed"] and by['Open "Log in to buy"']["needs_sign_in"]
+    assert not by['Click "Sign in"']["pressed"] and by['Open "Sign in to buy"']["needs_sign_in"]
 
 
 class Model:
@@ -103,7 +103,7 @@ def test_the_table_says_what_has_no_test_and_who_answered(tmp_path, monkeypatch)
     run, doc, page = analyzed(tmp_path, monkeypatch, model)
     assert len(model.asked) == 1 and doc["state"] == "grouped" and doc["rejected"] == 1          # one request
     assert [r["name"] for r in doc["rows"]] == [
-        "Order a lamp", "Log in to buy", 'Everything else (delete account)', "Everything else (lamp)",
+        "Order a lamp", "Sign in to buy", 'Everything else (delete account)', "Everything else (lamp)",
         "Everything else (login)", "Everything else (news)"]           # one row, one page
     assert doc["rows"][1]["actions"] and len(doc["rows"][1]["actions"]) == 1      # never mixed with another purpose
     assert "No test found for 5 of 6 functions" in page and "<b>no test found</b>" in page

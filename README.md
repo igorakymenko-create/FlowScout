@@ -803,7 +803,7 @@ opened (host and path) are listed in the summary, not blocked.
 
 Words are still read as a third check: a control named "pay", "delete", "add to cart" and the like is not pressed.
 On a plain link of the site the words for getting something ("buy", "pay", "purchase", "subscribe", "donate",
-"upgrade", "checkout") name the page it opens, so the link is followed ("Log in to buy"); the words of acting on data
+"upgrade", "checkout") name the page it opens, so the link is followed ("Sign in to buy"); the words of acting on data
 withhold a link too. A card or a tile inside a `<form>` that shows its own send button is pressed as a choice: the
 form is not filled in for it and it is not recorded as a submit.
 A word does not withhold a value of a group. A radio button or a tab is one by its role. A plain tile has to show it:

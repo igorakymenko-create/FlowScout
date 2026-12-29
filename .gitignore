@@ -30,4 +30,3 @@ accepted-maps/**
 # committed. configs/saucedemo*.json (a public practice/demo site
 # built for exactly this kind of testing) stay tracked as the example
 # config.
-configs/amfit.json

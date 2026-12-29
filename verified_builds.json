@@ -23,7 +23,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -37,7 +37,7 @@
       "commit": "01024a2",
       "date": "2026-12-21",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
-      "site_health": "all three runs completed with exit code 0 and the counts below; amfit locale check: 0 failed, 0 warnings, 4 switcher clicks, each with one click_ms value (357, 277, 309, 270), so none needed a second press",
+      "site_health": "all three runs completed with exit code 0 and the counts below; the private site locale check: 0 failed, 0 warnings, 4 switcher clicks, each with one click_ms value (357, 277, 309, 270), so none needed a second press",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -53,7 +53,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -67,7 +67,7 @@
       "commit": "7e715ab",
       "date": "2026-12-21",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
-      "site_health": "all three runs completed with exit code 0 and the counts below; amfit locale check: 0 failed, 0 warnings, 4 switcher clicks, each with one click_ms value (238, 332, 279, 309), so none needed a second press",
+      "site_health": "all three runs completed with exit code 0 and the counts below; the private site locale check: 0 failed, 0 warnings, 4 switcher clicks, each with one click_ms value (238, 332, 279, 309), so none needed a second press",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -83,7 +83,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -97,7 +97,7 @@
       "commit": "8f08e0b",
       "date": "2026-12-21",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
-      "site_health": "all three runs completed with exit code 0. amfit differed from its earlier runs in two live-site ways, neither a difference against the baseline: 63 flows instead of 62 (one more duplicate, 'Open \"Build workout\"'; the 17 unique flows and their 13 identities and the 20 states are the same), and 1 of the 4 locale switcher clicks needed a second press (click_ms 227 then 962; the others 323, 335, 286); locale check 0 failed, 0 warnings. Not re-run; see the ROADMAP line.",
+      "site_health": "all three runs completed with exit code 0. The private site differed from its earlier runs in two live-site ways, neither a difference against the baseline: 63 flows instead of 62 (one more duplicate, 'Open \"Build plan\"'; the 17 unique flows and their 13 identities and the 20 states are the same), and 1 of the 4 locale switcher clicks needed a second press (click_ms 227 then 962; the others 323, 335, 286); locale check 0 failed, 0 warnings. Not re-run; see the ROADMAP line.",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -113,7 +113,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -127,7 +127,7 @@
       "commit": "3f8a845",
       "date": "2026-12-21",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
-      "site_health": "all three runs completed with exit code 0 and the sites were healthy. amfit: 62 flows (17 unique / 34 duplicate / 11 blocked), 20 states, as in the three runs before 8f08e0b (the 63 of the 8f08e0b run did not repeat); locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (click_ms 303, 270, 292, 358).",
+      "site_health": "all three runs completed with exit code 0 and the sites were healthy. The private site: 62 flows (17 unique / 34 duplicate / 11 blocked), 20 states, as in the three runs before 8f08e0b (the 63 of the 8f08e0b run did not repeat); locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no second press (click_ms 303, 270, 292, 358).",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -143,7 +143,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -157,7 +157,7 @@
       "commit": "f043b1b",
       "date": "2026-12-21",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
-      "site_health": "all three runs completed with exit code 0 and the sites were healthy. amfit: 62 flows (17 unique / 34 duplicate / 11 blocked), 20 states; locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, one click needed a second press (https://amfit.net/en/about to ua: 300 then 1044 ms; the other three 327, 348, 383).",
+      "site_health": "all three runs completed with exit code 0 and the sites were healthy. The private site: 62 flows (17 unique / 34 duplicate / 11 blocked), 20 states; locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, one click needed a second press (https://private.example/<locale>/about to ua: 300 then 1044 ms; the other three 327, 348, 383).",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -173,7 +173,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -187,7 +187,7 @@
       "commit": "787226b",
       "date": "2026-12-22",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
-      "site_health": "all three runs completed with exit code 0 and the sites answered before the runs. amfit: 62 flows (17 unique / 34 duplicate / 11 blocked), 20 states; locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (265, 265, 315, 295 ms).",
+      "site_health": "all three runs completed with exit code 0 and the sites answered before the runs. The private site: 62 flows (17 unique / 34 duplicate / 11 blocked), 20 states; locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (265, 265, 315, 295 ms).",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -203,7 +203,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -217,7 +217,7 @@
    "commit": "5943374",
    "date": "2026-12-23",
    "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first",
-   "site_health": "all three runs completed with exit code 0 and the sites answered before the runs. The 1 new flow of amfit and of the-internet is the depth-stopped flow this build records; both baselines were then rebased from these runs (13+1 and 77+1 identities, 0 dropped, 0 orphaned) and a second run each showed 0 new, 0 changed, 0 missing. amfit: 62 flows (17 unique / 34 duplicate / 11 blocked), 20 states; locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (358, 243, 280, 246 ms).",
+   "site_health": "all three runs completed with exit code 0 and the sites answered before the runs. The 1 new flow of the private site and of the-internet is the depth-stopped flow this build records; both baselines were then rebased from these runs (13+1 and 77+1 identities, 0 dropped, 0 orphaned) and a second run each showed 0 new, 0 changed, 0 missing. The private site: 62 flows (17 unique / 34 duplicate / 11 blocked), 20 states; locale check 9 pages, 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (358, 243, 280, 246 ms).",
    "projects": {
     "the-internet": {
      "new": 1,
@@ -233,7 +233,7 @@
      "states": 21,
      "flows": 115
     },
-    "amfit": {
+    "private-site": {
      "new": 1,
      "changed": 0,
      "missing": 0,
@@ -247,7 +247,7 @@
    "commit": "a251113",
    "date": "2026-12-23",
    "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
-   "site_health": "all three runs completed with exit code 0 and the sites answered before the runs. amfit's 10 new flows are the ones step 2g adds; its baseline was then rebased from this run (14 kept + 10 new = 24 identities, 0 dropped, 0 orphaned; old file kept beside it) and a second run showed 0 new, 0 changed, 0 missing. amfit: 86 flows (27 unique / 48 duplicate / 11 blocked), 28 states; shorter-path pass tried 24, 8 new states, 219 s; locale check 17 pages, 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (276, 345, 309, 415 ms).",
+   "site_health": "all three runs completed with exit code 0 and the sites answered before the runs. the private site's 10 new flows are the ones step 2g adds; its baseline was then rebased from this run (14 kept + 10 new = 24 identities, 0 dropped, 0 orphaned; old file kept beside it) and a second run showed 0 new, 0 changed, 0 missing. The private site: 86 flows (27 unique / 48 duplicate / 11 blocked), 28 states; shorter-path pass tried 24, 8 new states, 219 s; locale check 17 pages, 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (276, 345, 309, 415 ms).",
    "projects": {
     "the-internet": {
      "new": 0,
@@ -263,7 +263,7 @@
      "states": 21,
      "flows": 115
     },
-    "amfit": {
+    "private-site": {
      "new": 10,
      "changed": 0,
      "missing": 0,
@@ -277,7 +277,7 @@
    "commit": "c30c3a5",
    "date": "2026-12-23",
    "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
-   "site_health": "covers steps 3a and 3b together. All three runs completed with exit code 0 and the sites answered before the runs (the-internet 0.35 s, saucedemo 0.41 s, amfit 2.19 s). No page load ended at the ceiling (loads_unsettled 0 of 94, 96, 81). amfit: 86 flows (27 unique / 48 duplicate / 11 blocked), 28 states; locale check 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (257, 315, 284, 233 ms). Run times the-internet 342 s, saucedemo 796 s, amfit 573 s.",
+   "site_health": "covers steps 3a and 3b together. All three runs completed with exit code 0 and the sites answered before the runs (the-internet 0.35 s, saucedemo 0.41 s, the private site 2.19 s). No page load ended at the ceiling (loads_unsettled 0 of 94, 96, 81). The private site: 86 flows (27 unique / 48 duplicate / 11 blocked), 28 states; locale check 4 switcher clicks, 0 failed, 0 warnings, no click needed a second press (257, 315, 284, 233 ms). Run times the-internet 342 s, saucedemo 796 s, the private site 573 s.",
    "projects": {
     "the-internet": {
      "new": 0,
@@ -293,7 +293,7 @@
      "states": 21,
      "flows": 115
     },
-    "amfit": {
+    "private-site": {
      "new": 0,
      "changed": 0,
      "missing": 0,
@@ -307,7 +307,7 @@
    "commit": "f51978b",
    "date": "2026-12-24",
    "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after; the demo shop from the main checkout at the same commit",
-   "site_health": "covers steps 3c and 3d together. the-internet, saucedemo, amfit: exit 0, sites answered before the runs; no page load ended at the ceiling; amfit locale check 0 failed, 4 switcher clicks, 1 needed a second press (/en/about to ua: 259 ms then 1013 ms after load; the others 321, 345, 257 ms). Run times 328, 801, 574 s. Demo shop: the baseline was taken at this commit (project otel-demo-shop-regions) and compared once with --state-readonly, the order accepted in every run counted.",
+   "site_health": "covers steps 3c and 3d together. the-internet, saucedemo, private site: exit 0, sites answered before the runs; no page load ended at the ceiling; the private site locale check 0 failed, 4 switcher clicks, 1 needed a second press (/<locale>/about to ua: 259 ms then 1013 ms after load; the others 321, 345, 257 ms). Run times 328, 801, 574 s. Demo shop: the baseline was taken at this commit (project otel-demo-shop-regions) and compared once with --state-readonly, the order accepted in every run counted.",
    "projects": {
     "the-internet": {
      "new": 0,
@@ -323,7 +323,7 @@
      "states": 21,
      "flows": 115
     },
-    "amfit": {
+    "private-site": {
      "new": 0,
      "changed": 0,
      "missing": 0,
@@ -344,7 +344,7 @@
    "commit": "4df9da4",
    "date": "2026-12-24",
    "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
-   "site_health": "the-internet, saucedemo, amfit: exit 0, the three start pages answered 200 before the runs; amfit locale check 0 failed, 0 warnings, 4 switcher clicks, none needed a second press (click_ms 297, 250, 307, 260). Run times 370, 782, 565 s.",
+   "site_health": "the-internet, saucedemo, private site: exit 0, the three start pages answered 200 before the runs; the private site locale check 0 failed, 0 warnings, 4 switcher clicks, none needed a second press (click_ms 297, 250, 307, 260). Run times 370, 782, 565 s.",
    "projects": {
     "the-internet": {
      "new": 0,
@@ -360,7 +360,7 @@
      "states": 21,
      "flows": 115
     },
-    "amfit": {
+    "private-site": {
      "new": 0,
      "changed": 0,
      "missing": 0,
@@ -377,7 +377,7 @@
    "commit": "071ac9c",
    "date": "2026-12-25",
    "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
-   "site_health": "the-internet, saucedemo, amfit: exit 0, usual counts; amfit locale check 17 pages, 4 switcher clicks, one click_ms value each (344, 291, 322, 276), so no second press. Run times 321, 798, 573 s. Demo shop: the order was accepted (confirmation page with an order id), and one replay step failed, which the change report showed as 1 not reached; a repeat run showed 1 changed from the same fault on another flow. Cause not established: see the ROADMAP section.",
+   "site_health": "the-internet, saucedemo, private site: exit 0, usual counts; the private site locale check 17 pages, 4 switcher clicks, one click_ms value each (344, 291, 322, 276), so no second press. Run times 321, 798, 573 s. Demo shop: the order was accepted (confirmation page with an order id), and one replay step failed, which the change report showed as 1 not reached; a repeat run showed 1 changed from the same fault on another flow. Cause not established: see the ROADMAP section.",
    "projects": {
     "the-internet": {
      "new": 0,
@@ -393,7 +393,7 @@
      "states": 21,
      "flows": 115
     },
-    "amfit": {
+    "private-site": {
      "new": 0,
      "changed": 0,
      "missing": 0,
@@ -414,7 +414,7 @@
       "commit": "95e3ef0",
       "date": "2026-12-25",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
-      "site_health": "all four exit 0, usual counts, no failed step; the-internet names GET /slow_external; amfit locale check 17 pages, 4 switcher clicks, one click_ms each (303, 267, 322, 283), so no second press; demo shop order accepted (/api/checkout 200). Run times 392, 801, 573, 266 s; the-internet slower than the 325 predicted, spread over loads and steps, cause not established.",
+      "site_health": "all four exit 0, usual counts, no failed step; the-internet names GET /slow_external; the private site locale check 17 pages, 4 switcher clicks, one click_ms each (303, 267, 322, 283), so no second press; demo shop order accepted (/api/checkout 200). Run times 392, 801, 573, 266 s; the-internet slower than the 325 predicted, spread over loads and steps, cause not established.",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -430,7 +430,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -451,7 +451,7 @@
       "commit": "78208cd",
       "date": "2026-12-25",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
-      "site_health": "all four exit 0, usual counts, no failed step; the-internet names GET /slow_external; amfit locale check 17 pages, 4 switcher clicks, one click_ms each (358, 325, 254, 329), so no second press; demo shop order accepted (/api/checkout 200). Run times 349, 799, 574, 278 s.",
+      "site_health": "all four exit 0, usual counts, no failed step; the-internet names GET /slow_external; the private site locale check 17 pages, 4 switcher clicks, one click_ms each (358, 325, 254, 329), so no second press; demo shop order accepted (/api/checkout 200). Run times 349, 799, 574, 278 s.",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -467,7 +467,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -488,7 +488,7 @@
       "commit": "db78a08",
       "date": "2026-12-27",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
-      "site_health": "all four exit 0, usual counts, no failed step; the-internet names GET /slow_external; amfit locale check 17 pages, 4 switcher clicks (click_ms 305, 337, 391, 312), no second press; demo shop order accepted (/api/checkout 200). Run times 347, 803, 579, 301 s.",
+      "site_health": "all four exit 0, usual counts, no failed step; the-internet names GET /slow_external; the private site locale check 17 pages, 4 switcher clicks (click_ms 305, 337, 391, 312), no second press; demo shop order accepted (/api/checkout 200). Run times 347, 803, 579, 301 s.",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -504,7 +504,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -525,7 +525,7 @@
       "commit": "04d9b24",
       "date": "2026-12-28",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
-      "site_health": "all exit 0, no failed step; demo shop order accepted (/api/checkout 200); amfit (merge by meaning off in its config) rebased from a --no-state run of this commit (24 -> 32 identities, 8 added, none dropped), then 0/0/0; amfit locale check 4 switcher clicks (click_ms 295, 348, 330, 282), no second press. Run times 355, 864, 631, 300 s.",
+      "site_health": "all exit 0, no failed step; demo shop order accepted (/api/checkout 200); the private site (merge by meaning off in its config) rebased from a --no-state run of this commit (24 -> 32 identities, 8 added, none dropped), then 0/0/0; the private site locale check 4 switcher clicks (click_ms 295, 348, 330, 282), no second press. Run times 355, 864, 631, 300 s.",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -541,7 +541,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
@@ -562,7 +562,7 @@
       "commit": "39b054b",
       "date": "2026-12-26",
       "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
-      "site_health": "all four exit 0, usual counts, no failed step; the-internet names GET /slow_external; amfit locale check 17 pages, 4 switcher clicks, one click_ms each (344, 329, 284, 275), no second press; demo shop order accepted (/api/checkout 200). Run times 326, 787, 574, 270 s.",
+      "site_health": "all four exit 0, usual counts, no failed step; the-internet names GET /slow_external; the private site locale check 17 pages, 4 switcher clicks, one click_ms each (344, 329, 284, 275), no second press; demo shop order accepted (/api/checkout 200). Run times 326, 787, 574, 270 s.",
       "projects": {
         "the-internet": {
           "new": 0,
@@ -578,7 +578,7 @@
           "states": 21,
           "flows": 115
         },
-        "amfit": {
+        "private-site": {
           "new": 0,
           "changed": 0,
           "missing": 0,
