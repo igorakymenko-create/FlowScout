@@ -47,7 +47,9 @@ from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_fr
                       _wait_for_render, step_meta)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
-from .defaults import MAX_DEPTH, allows_mutating, mutating_text, record_mutating
+from .defaults import (ACTION_TIMEOUT_MS, EXCURSION_MAX_BREADTH, EXCURSION_MAX_DEPTH, MAX_ACTION_REPEAT,
+                       MAX_BREADTH_PER_STATE, MAX_DEPTH, MAX_FLOWS, MAX_SEED_URLS, MAX_STATES, allows_mutating,
+                       mutating_text, record_mutating)
 from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for, key_of as _blocked_key
 from .models import (
     MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, SHORTER_ROUTE_NOTE, Checkpoint, ElementCandidate, Flow, FlowStatus,
@@ -161,7 +163,7 @@ def _resolve_seed_urls(config: dict, allowed_domains: list[str], run: RunResult)
     external link would be) or its path matches an exclude_pattern.
     Also dropped if it normalizes to the same state as start_url
     itself -- nothing new to seed there. Capped at
-    `config.get("max_seed_urls", 50)`, applied AFTER filtering, since a
+    `config.get("max_seed_urls")` (defaults.MAX_SEED_URLS), applied AFTER filtering, since a
     real sitemap can easily list thousands of URLs and this crawler's
     per-seed exploration cost is the same as crawling an entire extra
     site; the operator raises the cap deliberately, not by accident.
@@ -186,7 +188,7 @@ def _resolve_seed_urls(config: dict, allowed_domains: list[str], run: RunResult)
     exclude_patterns = config.get("exclude_patterns", [])
     start_domain = current_domain(config["start_url"])
     start_norm = normalize_url(config["start_url"])
-    max_seed_urls = config.get("max_seed_urls", 50)
+    max_seed_urls = config.get("max_seed_urls", MAX_SEED_URLS)
 
     filtered: list[str] = []
     seen: set[str] = set()
@@ -799,7 +801,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     # above. Found necessary on a real production site (alternateqa.com,
     # not a local fixture): the previous hard-coded 8000ms wasn't always
     # enough, and there was no way to raise it short of patching code.
-    action_timeout_ms = config.get("limits", {}).get("action_timeout_ms", 8000)
+    action_timeout_ms = config.get("limits", {}).get("action_timeout_ms", ACTION_TIMEOUT_MS)
     api_wait_ms = api_wait_ms_from(config)
     stable_quiet_ms = stable_quiet_ms_from(config)
     ended_well = False
@@ -1729,8 +1731,8 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
     # (payment, OAuth/SSO) is typically 2-5 screens; walking it with the
     # SAME budget as the app itself risks wandering into the third
     # party's own marketing/nav pages instead of completing it.
-    excursion_max_depth = config.get("excursion_max_depth", 4)
-    excursion_max_breadth = config.get("excursion_max_breadth", 1)
+    excursion_max_depth = config.get("excursion_max_depth", EXCURSION_MAX_DEPTH)
+    excursion_max_breadth = config.get("excursion_max_breadth", EXCURSION_MAX_BREADTH)
 
     while stack:
         if len(run.flows) - flows_before >= max_flows:
@@ -2250,9 +2252,9 @@ def crawl(config: dict) -> RunResult:
 
     limits = config["limits"]
     max_depth = limits.get("max_depth", MAX_DEPTH)
-    max_breadth = limits["max_breadth_per_state"]
-    max_states = limits["max_states"]
-    max_flows = limits["max_flows"]
+    max_breadth = limits.get("max_breadth_per_state", MAX_BREADTH_PER_STATE)
+    max_states = limits.get("max_states", MAX_STATES)
+    max_flows = limits.get("max_flows", MAX_FLOWS)
     # Not a required key like the four above -- existing configs/*.json
     # written before this existed don't have it, and a plain limits[...]
     # index would KeyError every one of them the moment the CLI loaded
@@ -2263,7 +2265,7 @@ def crawl(config: dict) -> RunResult:
     # within one DFS path teaches the crawler nothing a second one didn't
     # already show, so 2 is the default: enough to see "one item" and
     # "two items" behavior, not enough to keep multiplying.
-    max_action_repeat = limits.get("max_action_repeat", 2)
+    max_action_repeat = limits.get("max_action_repeat", MAX_ACTION_REPEAT)
     allow_mutating = allows_mutating(config)
     allowed_domains = config.get("allowed_domains", [])
     # Same default as _run_dfs's own read of this -- root/seed states are
@@ -2272,7 +2274,7 @@ def crawl(config: dict) -> RunResult:
     # allowed_domains elsewhere), so this is a no-op safety net here,
     # not something expected to fire; kept for consistency rather than
     # assuming that invariant holds forever.
-    excursion_max_breadth = config.get("excursion_max_breadth", 1)
+    excursion_max_breadth = config.get("excursion_max_breadth", EXCURSION_MAX_BREADTH)
 
     # Multiple personas (named credential sets) walk the same config
     # sequentially into ONE RunResult -- one report, one change-report,
@@ -2581,12 +2583,12 @@ def resume_flow(run: RunResult, flow: Flow, limit_overrides: dict, credentials: 
 
     limits = {**run.config.get("limits", {}), **{k: v for k, v in limit_overrides.items() if k != "allow_mutating"}}
     max_depth = limits.get("max_depth", MAX_DEPTH)
-    max_breadth = limits["max_breadth_per_state"]
-    max_states = limits["max_states"]
-    max_flows = limits["max_flows"]
-    max_action_repeat = limits.get("max_action_repeat", 2)
+    max_breadth = limits.get("max_breadth_per_state", MAX_BREADTH_PER_STATE)
+    max_states = limits.get("max_states", MAX_STATES)
+    max_flows = limits.get("max_flows", MAX_FLOWS)
+    max_action_repeat = limits.get("max_action_repeat", MAX_ACTION_REPEAT)
     allow_mutating = limit_overrides.get("allow_mutating", allows_mutating(run.config))
-    excursion_max_breadth = run.config.get("excursion_max_breadth", 1)
+    excursion_max_breadth = run.config.get("excursion_max_breadth", EXCURSION_MAX_BREADTH)
 
     # Local only -- run.config stays an honest record of how the
     # original crawl was actually configured; a resume's own
@@ -2883,12 +2885,12 @@ def explore_combination(run: RunResult, state_fp: str, candidate_indices: list[i
 
     limits = {**run.config.get("limits", {}), **{k: v for k, v in limit_overrides.items() if k != "allow_mutating"}}
     max_depth = limits.get("max_depth", MAX_DEPTH)
-    max_breadth = limits["max_breadth_per_state"]
-    max_states = limits["max_states"]
-    max_flows = limits["max_flows"]
-    max_action_repeat = limits.get("max_action_repeat", 2)
+    max_breadth = limits.get("max_breadth_per_state", MAX_BREADTH_PER_STATE)
+    max_states = limits.get("max_states", MAX_STATES)
+    max_flows = limits.get("max_flows", MAX_FLOWS)
+    max_action_repeat = limits.get("max_action_repeat", MAX_ACTION_REPEAT)
     allow_mutating = limit_overrides.get("allow_mutating", allows_mutating(run.config))
-    excursion_max_breadth = run.config.get("excursion_max_breadth", 1)
+    excursion_max_breadth = run.config.get("excursion_max_breadth", EXCURSION_MAX_BREADTH)
 
     # Local only -- run.config stays an honest record of how the
     # original crawl was actually configured, same reasoning as
@@ -2989,12 +2991,12 @@ def explore_combinations_pairwise(run: RunResult, state_fp: str, limit_overrides
 
     limits = {**run.config.get("limits", {}), **{k: v for k, v in limit_overrides.items() if k != "allow_mutating"}}
     max_depth = limits.get("max_depth", MAX_DEPTH)
-    max_breadth = limits["max_breadth_per_state"]
-    max_states = limits["max_states"]
-    max_flows = limits["max_flows"]
-    max_action_repeat = limits.get("max_action_repeat", 2)
+    max_breadth = limits.get("max_breadth_per_state", MAX_BREADTH_PER_STATE)
+    max_states = limits.get("max_states", MAX_STATES)
+    max_flows = limits.get("max_flows", MAX_FLOWS)
+    max_action_repeat = limits.get("max_action_repeat", MAX_ACTION_REPEAT)
     allow_mutating = limit_overrides.get("allow_mutating", allows_mutating(run.config))
-    excursion_max_breadth = run.config.get("excursion_max_breadth", 1)
+    excursion_max_breadth = run.config.get("excursion_max_breadth", EXCURSION_MAX_BREADTH)
     config = {**run.config, "limits": limits, "allow_mutating": allow_mutating}
 
     next_flow_id = [max((f.id for f in run.flows), default=0) + 1]
@@ -3165,15 +3167,15 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
     else:
         limits = config.get("limits", {})
         frame = _Frame(fp=root_fp, path=[seed_trial])
-        frame.order = _order_for(root_node, limits.get("max_breadth_per_state", 8), run, set())
+        frame.order = _order_for(root_node, limits.get("max_breadth_per_state", MAX_BREADTH_PER_STATE), run, set())
         stack = [frame]
         states_before = len(run.states) - 1
         flows_before = len(run.flows)
         found_fp = _run_dfs(
             browser, config, run, credentials, persona_name, stack, next_flow_id,
-            limits.get("max_depth", MAX_DEPTH), limits.get("max_breadth_per_state", 8),
-            limits.get("max_states", 30), limits.get("max_flows", 50),
-            limits.get("max_action_repeat", 2), allows_mutating(config),
+            limits.get("max_depth", MAX_DEPTH), limits.get("max_breadth_per_state", MAX_BREADTH_PER_STATE),
+            limits.get("max_states", MAX_STATES), limits.get("max_flows", MAX_FLOWS),
+            limits.get("max_action_repeat", MAX_ACTION_REPEAT), allows_mutating(config),
             states_before, flows_before, False, {}, set(),
             origin_note=f"Handoff: searching for a state matching '{contains}'",
             stop_when=matches,
@@ -3509,7 +3511,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
                         load_and_wait(page, config["start_url"], config, run=run)
                         for t in path:
                             perform_action(page, step_meta(t.replay_meta, t.place, config), credentials,
-                                            timeout_ms=config.get("limits", {}).get("action_timeout_ms", 8000),
+                                            timeout_ms=config.get("limits", {}).get("action_timeout_ms", ACTION_TIMEOUT_MS),
                                             waits=Waits(config, run))
                         captured_sessions[session_name] = context.storage_state()
                     except Exception as exc:
@@ -3525,10 +3527,10 @@ def run_handoff_scenario(config: dict) -> RunResult:
                 if step.get("explore"):
                     limits = config.get("limits", {})
                     max_depth = limits.get("max_depth", MAX_DEPTH)
-                    max_breadth = limits.get("max_breadth_per_state", 8)
-                    max_states = limits.get("max_states", 30)
-                    max_flows = limits.get("max_flows", 50)
-                    max_action_repeat = limits.get("max_action_repeat", 2)
+                    max_breadth = limits.get("max_breadth_per_state", MAX_BREADTH_PER_STATE)
+                    max_states = limits.get("max_states", MAX_STATES)
+                    max_flows = limits.get("max_flows", MAX_FLOWS)
+                    max_action_repeat = limits.get("max_action_repeat", MAX_ACTION_REPEAT)
                     allow_mutating = allows_mutating(config)
                     node = run.states[fp]
                     frame = _Frame(fp=fp, path=path)

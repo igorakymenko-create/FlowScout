@@ -21,7 +21,8 @@ from .. import personas as personas_module
 from .. import project_state as project_state_module
 from ..change_detection import detect_changes
 from ..crawler import crawl, explore_combination, explore_combinations_pairwise, resume_flow, run_handoff_scenario
-from ..defaults import MAX_DEPTH
+from ..defaults import (ACTION_TIMEOUT_MS, MAX_ACTION_REPEAT, MAX_BREADTH_PER_STATE, MAX_DEPTH, MAX_FLOWS,
+                        MAX_STATES)
 from ..gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from ..models import ChangeReport, GapAnalysis, RunResult
 from ..redaction import MissingValues, shown
@@ -84,8 +85,9 @@ def create_run(config: dict, saved: str = "", baseline: str = "record", tcms_pat
         redaction.resolve_env(config)                   # an unset variable is told now, not in the run's error
         config.setdefault("project", "run")
         config.setdefault("credentials", {})
-        config.setdefault("limits", {"max_depth": MAX_DEPTH, "max_breadth_per_state": 8, "max_states": 30,
-                                     "max_flows": 50, "max_action_repeat": 2, "action_timeout_ms": 8000})
+        config.setdefault("limits", {"max_depth": MAX_DEPTH, "max_breadth_per_state": MAX_BREADTH_PER_STATE,
+                                     "max_states": MAX_STATES, "max_flows": MAX_FLOWS,
+                                     "max_action_repeat": MAX_ACTION_REPEAT, "action_timeout_ms": ACTION_TIMEOUT_MS})
         config.setdefault("allowed_domains", [])
         config.setdefault("embeddings_provider", embeddings.DEFAULT_PROVIDER)
         (embeddings.require if tcms_path else embeddings.warn_without_key)(config)

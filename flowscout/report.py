@@ -9,7 +9,7 @@ from . import scenarios as scenarios_module
 from . import embeddings, urlscrub
 from . import heat as heat_mod
 from .timing import SLOWEST_SHOWN
-from .defaults import MAX_DEPTH, allows_mutating, mutating_of, mutating_text
+from .defaults import MAX_ACTION_REPEAT, MAX_DEPTH, allows_mutating, mutating_of, mutating_text
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .link_clusters import unstable_link_pages
@@ -2016,7 +2016,7 @@ a {{ color: var(--accent); }}
     <span class="meta-item"><b>max depth</b> {_esc(limits.get('max_depth', MAX_DEPTH))}</span>
     <span class="meta-item"><b>max breadth/state</b> {_esc(limits.get('max_breadth_per_state'))}</span>
     <span class="meta-item"><b>max states</b> {_esc(limits.get('max_states'))}</span>
-    <span class="meta-item"><b>max repeats/action</b> {_esc(limits.get('max_action_repeat', 2))}</span>
+    <span class="meta-item"><b>max repeats/action</b> {_esc(limits.get('max_action_repeat', MAX_ACTION_REPEAT))}</span>
     <span class="meta-item"><b>mutating actions</b> {_esc(mutating_text(*mutating_of(run)))}</span>
   </div>
 

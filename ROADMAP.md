@@ -13293,3 +13293,11 @@ site 0/0/0 (33, 101, 651 s). The private site's locale check: 4 switcher clicks,
 - One failure during the work: `test_no_values.py::test_the_exit_code_of_a_stopped_handoff[/422-1]` got exit 6 for 1
   ("could not reach seed_url" on its own local server) in a run of ten test files, 8 workers. The file then passed three
   times, 8 workers, and alone; no Tcpip port event was logged. The cause is not established.
+
+## Web UI, part a0, second step: the default values are in one place (branch web-a0, 2026-12-29)
+
+- The limits' defaults (breadth 8, states 30, flows 50, repeats 2, click timeout 8 s, the two waits), the outside
+  services' depth and breadth, the extra pages' cap and the two thresholds are in `defaults.py`. Values unchanged: a
+  test holds them as they stood before the move, another fails when a number is written beside one of these keys again.
+- One behaviour change: a config without `max_breadth_per_state`, `max_states` or `max_flows` crawls with the defaults;
+  it failed with a KeyError.

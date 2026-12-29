@@ -5,7 +5,22 @@ from __future__ import annotations
 # A config that does not say `allow_mutating: true` sends nothing that changes data. Until 2026-12-28 the crawler and
 # the guard read a missing key as true, against what the README promised.
 ALLOW_MUTATING = False
+# limits
 MAX_DEPTH = 6
+MAX_BREADTH_PER_STATE = 8
+MAX_STATES = 30
+MAX_FLOWS = 50
+MAX_ACTION_REPEAT = 2
+ACTION_TIMEOUT_MS = 8000
+API_WAIT_MS = 1500
+STABLE_QUIET_MS = 700
+# outside services and extra pages
+EXCURSION_MAX_DEPTH = 4
+EXCURSION_MAX_BREADTH = 1
+MAX_SEED_URLS = 50
+# the older comparison by meaning
+SEMANTIC_THRESHOLD = 0.95
+GAP_THRESHOLD = 0.74
 
 
 def allows_mutating(config: dict) -> bool:

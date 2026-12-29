@@ -31,6 +31,7 @@ from pathlib import Path
 
 from types import SimpleNamespace
 
+from .defaults import ACTION_TIMEOUT_MS
 from . import blast as blast_mod
 from . import build_info
 from . import otel
@@ -307,7 +308,7 @@ def real_handoff_runner(browser):
         values: dict[str, str] = {}
         sessions: dict[str, dict] = {}
         results: dict[int, dict] = {}
-        timeout = (cfg.get("limits") or {}).get("action_timeout_ms", 8000)
+        timeout = (cfg.get("limits") or {}).get("action_timeout_ms", ACTION_TIMEOUT_MS)
         for n in range(1, upto + 1):
             step, flow = steps[n - 1], recorded[n]
             res = results[n] = {"log": [], "checkpoints": [], "error": ""}
