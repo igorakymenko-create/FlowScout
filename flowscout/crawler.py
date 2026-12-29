@@ -41,6 +41,7 @@ from .regions import Regions
 from . import locales as locales_module
 from . import urlscrub
 from . import timing
+from . import progress
 from .trace_propagation import TraceInjector, new_run_id, step_key
 from .effects import StepEffects, evidence
 from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
@@ -709,6 +710,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     error -- a Checkpoint, this call returns None -- rather than
     crashing the whole crawl or silently falling back to an
     unauthenticated context with no signal that happened at all."""
+    progress.look(run)                                 # a stop takes effect before a replay or a press
     storage_state = config.get("storage_state")
     mock_clock = config.get("mock_clock")
     in_place = False                                   # the trial starts on the page the walk already has open
@@ -885,6 +887,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     if i == 0:
                         guard.run.seen_without_a_press(earlier)              # sent by the page load: nothing was pressed
                     guard.step = t.action_label
+                progress.press(run, t)
                 if watch_step is not None:
                     watch_step("before", page, i, t)
                 looking = wizard.Watch(page, el_meta) if is_final else None
@@ -2235,6 +2238,24 @@ def _note_mutating(run: RunResult) -> None:
     print(f"[flowscout] steps that change data: {mutating_text(**run.mutating)}", file=sys.stderr)
 
 
+def _after_walk(run: RunResult, config: dict, what: str) -> None:
+    """Semantic dedup and the footprint pass. Neither is run for a run that was stopped: the operator asked for
+    it to end, and both can take long."""
+    if run.run_status == progress.STOPPED:
+        run.semantic_dedup_status = "skipped: the run was stopped"
+        return
+    progress.stage(progress.COMPARING, run)
+    sem_cfg = config.get("semantic_dedup", {})
+    if sem_cfg.get("enabled", True):
+        try:
+            apply_semantic_dedup(run, threshold=sem_cfg.get("threshold", DEFAULT_THRESHOLD))
+        except Exception as exc:  # never let a dedup-pass bug take down a completed run
+            run.semantic_dedup_status = f"error: {exc}"
+    else:
+        run.semantic_dedup_status = "skipped: disabled in config"
+    run_footprint_pass(run, config)
+
+
 def crawl(config: dict) -> RunResult:
     urlscrub.configure(config)             # a bad "query_allow" stops the run here; the allow-list of query keys
     _choice_sampling_options(config)       # a bad setting stops the run before any browser starts
@@ -2488,16 +2509,21 @@ def crawl(config: dict) -> RunResult:
 
                 states_before = len(run.states)
                 flows_before = len(run.flows)
+                progress.counting_from(states_before)
+                progress.stage(progress.WALKING)
 
                 _run_dfs(browser, config, run, credentials, persona_name, stack, next_flow_id,
                          max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
                          states_before, flows_before, len(personas) > 1,
                          seq_to_flow_id, revisit_history)
                 if second_pass:
+                    progress.stage(progress.SECOND_LOOK)
                     _second_pass(browser, config, run, credentials, persona_name, next_flow_id, seq_to_flow_id,
                                  max_depth, max_states, max_flows, max_action_repeat, allow_mutating,
                                  states_before, flows_before)
 
+        except progress.Stopped:
+            run.run_status = progress.STOPPED
         except BrowserClosed as exc:
             run.run_status = str(exc)
         except Exception:
@@ -2508,7 +2534,10 @@ def crawl(config: dict) -> RunResult:
             # The short check of the other locales (locales.py): its own result, not flows.
             try:
                 if run.run_status == "complete":
+                    progress.stage(progress.LANGUAGES)
                     locales_module.run_check(browser, config, run, locale_watch)
+            except progress.Stopped:
+                run.run_status = progress.STOPPED
             except Exception as exc:
                 locale_watch.check = {"error": f"the locale check could not run: {str(exc).splitlines()[0][:160]}",
                                       "failures": 1, "pages": [], "skipped": [], "switcher": []}
@@ -2519,16 +2548,7 @@ def crawl(config: dict) -> RunResult:
         except Exception:
             pass
 
-    sem_cfg = config.get("semantic_dedup", {})
-    if sem_cfg.get("enabled", True):
-        try:
-            apply_semantic_dedup(run, threshold=sem_cfg.get("threshold", DEFAULT_THRESHOLD))
-        except Exception as exc:  # never let a dedup-pass bug take down a completed crawl
-            run.semantic_dedup_status = f"error: {exc}"
-    else:
-        run.semantic_dedup_status = "skipped: disabled in config"
-
-    run_footprint_pass(run, config)
+    _after_walk(run, config, "crawl")
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     run.attach_fields()
     timing.finish(run, began)
@@ -3373,8 +3393,10 @@ def run_handoff_scenario(config: dict) -> RunResult:
         browser = pw.chromium.launch(headless=True)
         run.browser_version = browser.version
         try:
+            progress.stage(progress.WALKING)
             for i, step in enumerate(steps):
                 where = f"handoff step {i + 1}/{len(steps)}"
+                progress.look(run)
                 persona_name = step.get("persona", "default")
                 if persona_name not in creds_by_persona:
                     run.checkpoints.append(Checkpoint(
@@ -3544,6 +3566,9 @@ def run_handoff_scenario(config: dict) -> RunResult:
                              origin_note=f"{where}: continued exploring after the handoff")
             else:
                 run.handoff_stop = ""
+        except progress.Stopped:
+            run.run_status = progress.STOPPED
+            run.handoff_stop = progress.STOPPED
         except BrowserClosed as exc:
             run.run_status = str(exc)
         except Exception as exc:
@@ -3560,16 +3585,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
             except Exception:
                 pass
 
-    sem_cfg = config.get("semantic_dedup", {})
-    if sem_cfg.get("enabled", True):
-        try:
-            apply_semantic_dedup(run, threshold=sem_cfg.get("threshold", DEFAULT_THRESHOLD))
-        except Exception as exc:  # never let a dedup-pass bug take down an otherwise-successful scenario
-            run.semantic_dedup_status = f"error: {exc}"
-    else:
-        run.semantic_dedup_status = "skipped: disabled in config"
-
-    run_footprint_pass(run, config)
+    _after_walk(run, config, "scenario")
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     run.attach_fields()
     return run

@@ -1590,6 +1590,7 @@ def _resume_script_html() -> str:
 // Formats the {new_flows, new_unique, new_duplicate, new_blocked}
 // delta the backend now returns into one readable line.
 function flowscoutDeltaText(delta) {
+  if (delta && delta.stopped) return 'stopped by you';
   if (!delta || delta.new_flows === 0) return 'no new flows found';
   const parts = [];
   if (delta.new_unique) parts.push(`${delta.new_unique} new unique`);

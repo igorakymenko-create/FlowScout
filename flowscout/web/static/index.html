@@ -16,6 +16,7 @@ header{display:flex;flex-wrap:wrap;gap:16px;align-items:center;padding:10px 20px
 header .brand{font-size:16px;font-weight:700}
 header .where{color:var(--soft);overflow-wrap:anywhere}
 header a{margin-left:auto}
+#live-chip{border-color:var(--accent);background:var(--accent-soft);border-radius:14px;padding:3px 12px}
 a{color:var(--accent)}
 nav{display:flex;flex-wrap:wrap;gap:4px;padding:0 20px;background:var(--card);border-bottom:1px solid var(--line)}
 nav button{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:10px 14px;color:var(--soft)}
@@ -60,12 +61,34 @@ button.main{background:var(--accent);border-color:var(--accent);color:var(--acce
 .found code{background:var(--bg);border-radius:5px;padding:2px 6px}
 table{border-collapse:collapse;width:100%;max-width:900px}
 th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+h3{margin:22px 0 6px;font-size:15px}
+fieldset.modes{border:1px solid var(--line);border-radius:9px;margin:12px 0 0;max-width:720px}
+fieldset.modes p{margin:4px 0}
+.live{border:1px solid var(--line);border-radius:10px;padding:14px;margin-top:12px;max-width:820px}
+.live-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.spin{width:16px;height:16px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent)}
+.moving .spin{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.moving .spin{animation:none}}
+.bar{margin:8px 0}
+.bar label{display:block}
+.bar progress{width:100%;max-width:560px;accent-color:var(--accent)}
+button.stop{color:var(--bad);font-weight:600}
+.result{margin-top:12px}
+.headline{font-size:16px}
+details{margin:6px 0}
+summary{cursor:pointer}
+pre{white-space:pre-wrap;overflow-wrap:anywhere}
+iframe.report{width:100%;height:75vh;border:1px solid var(--line);border-radius:9px;margin-top:12px;background:#fff}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 </style>
 </head>
 <body>
-<header><span class="brand">🧭 FlowScout</span><label for="pick" id="pick-label"></label><select id="pick"></select><span class="where" id="where"></span><a id="old-link" href="/old"></a></header>
+<header><span class="brand">🧭 FlowScout</span><label for="pick" id="pick-label"></label><select id="pick"></select><span class="where" id="where"></span><button type="button" id="live-chip" hidden></button><a id="old-link" href="/old"></a></header>
+<div id="announce" class="sr" aria-live="polite"></div>
 <nav id="nav"></nav>
 <main id="main"></main>
+<script src="/static/run.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const STEPS = ['project', 'run', 'found', 'table', 'map', 'changes'];
@@ -540,16 +563,9 @@ function projectStep() {
       el('p', { class: 'hint' }, t('delete_stays', { name: loaded.name }))) : null));
 }
 
-function runStep() {
-  const ready = loaded && !dirty();
-  return el('div', { class: 'card' }, el('h2', {}, t('not_run')), el('p', {}, t('run_later')),
-    ready ? el('p', {}, el('a', { href: '/old?setup=' + encodeURIComponent(loaded.name), id: 'run-old' }, t('open_old')))
-          : el('p', {}, t('save_before_run'), ' ', button(t('go_project'), () => go('project'), { class: 'main' })));
-}
 function emptyStep() {
-  const toRun = loaded && loaded.config.start_url;
   return el('div', { class: 'card' }, el('h2', {}, t('not_run')), el('p', {}, t('after_run', { what: t('will_' + step) })),
-    button(t(toRun ? 'go_run' : 'go_project'), () => go(toRun ? 'run' : 'project'), { class: 'main' }));
+    button(t(loaded ? 'go_run' : 'go_project'), () => go(loaded ? 'run' : 'project'), { class: 'main' }));
 }
 // a project is shown by its own name; the settings file is named beside it only when the two differ
 const projectOf = c => c.config.project || c.name;
@@ -559,7 +575,7 @@ function projectsList() {
     CONFIGS.length ? el('table', {}, el('tbody', {}, el('tr', {}, el('th', {}, t('pick')), el('th', {}, t('address'))),
       ...CONFIGS.map(c => el('tr', {}, el('td', {}, button(projectOf(c), () => open(c.name), { class: 'open', 'data-file': c.name }), fileNote(c)),
         el('td', {}, c.config.start_url || ''))))) : el('p', { class: 'soft' }, t('no_projects')),
-    el('p', {}, button(t('new_project'), () => open(null), { class: 'main', id: 'new' })));
+    el('p', {}, button(t('new_project'), () => open(null), { class: 'main', id: 'new' })), otherRuns() || '');
 }
 
 function draw() {
@@ -572,12 +588,19 @@ function draw() {
   $('where').textContent = step === 'projects' ? '' : form.values.start_url;
   $('nav').replaceChildren(...(step === 'projects' ? [] : STEPS.map(s => button(t('step_' + s), () => go(s),
     { 'data-step': s, 'aria-current': s === step ? 'step' : undefined }))));
-  $('main').replaceChildren(step === 'projects' ? projectsList() : step === 'project' ? projectStep()
-    : step === 'run' ? runStep() : emptyStep());
+  const views = { projects: projectsList, project: projectStep, run: runStep, found: foundStep, changes: changesStep };
+  $('main').replaceChildren((views[step] || emptyStep)());
   if (step === 'project') marks();
   if (focused) $(focused)?.focus();
+  paintHeader();
 }
-function go(to) { step = to; problems = []; if (to !== 'project') message = null; draw(); window.scrollTo(0, 0); }
+function go(to) {
+  step = to; problems = []; runNote = null;
+  if (to !== 'project') message = null;
+  if (to !== 'found') reportOpen = false;
+  if (to === 'found' && ended?.project === currentProject()) ended = null;      // seen
+  draw(); window.scrollTo(0, 0);
+}
 
 // ---- opening and saving ---------------------------------------------------------------------------------------------
 async function readConfigs() {
@@ -588,7 +611,7 @@ function show(entry) {
   form = formOf(entry ? entry.config : {});
   loaded = entry ? { name: entry.name, rev: entry.rev, config: entry.config, before: configOf(form) } : null;
   pristine = JSON.stringify(configOf(form));
-  group = 0; problems = []; message = null; detected = null;
+  group = 0; problems = []; message = null; detected = null; selected = null; foundData = null; reportOpen = false;
 }
 async function open(name) {
   if (dirty() && !confirm(t('leave_ask'))) { draw(); return; }
@@ -665,7 +688,7 @@ $('pick').onchange = () => {
     $('old-link').textContent = t('old_page');
     $('pick-label').textContent = t('pick');
     await readConfigs();
-    draw();
+    await startWatching();
   } catch (e) {
     $('main').textContent = 'FlowScout: ' + e;
   }

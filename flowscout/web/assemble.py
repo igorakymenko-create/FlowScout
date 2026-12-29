@@ -11,14 +11,16 @@ import threading
 import time
 import traceback
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 from . import credentials
-from .. import build_info, embeddings, redaction
+from .. import build_info, embeddings, progress, redaction
 from .. import personas as personas_module
 from .. import project_state as project_state_module
+from ..actions import api_wait_ms_from
 from ..change_detection import detect_changes
 from ..crawler import crawl, explore_combination, explore_combinations_pairwise, resume_flow, run_handoff_scenario
 from ..defaults import (ACTION_TIMEOUT_MS, MAX_ACTION_REPEAT, MAX_BREADTH_PER_STATE, MAX_DEPTH, MAX_FLOWS,
@@ -95,8 +97,13 @@ def create_run(config: dict, saved: str = "", baseline: str = "record", tcms_pat
         if tcms_path:
             Path(tcms_path).unlink(missing_ok=True)
         raise ValueError(str(exc)) from None
-    return start_run(config, tcms_path=tcms_path, gap_threshold=threshold, tcms_encoding=tcms_encoding,
-                     check=baseline == "check")
+    try:
+        return start_run(config, tcms_path=tcms_path, gap_threshold=threshold, tcms_encoding=tcms_encoding,
+                         check=baseline == "check")
+    except AlreadyRunning:
+        if tcms_path:
+            Path(tcms_path).unlink(missing_ok=True)
+        raise
 
 
 RUNS_DIR = Path("runs")
@@ -121,6 +128,72 @@ _runs: dict[str, RunHandle] = {}
 
 _lock = threading.Lock()
 
+RUNNING_FILE = "running.json"      # in the run's folder while it goes on; left behind by a server that died
+FAILED_FILE = "failed.json"        # a run that raised: what it said, kept for after a restart
+
+
+class AlreadyRunning(ValueError):
+    """One thing at a time per project: two would write the same run or the same baseline."""
+
+    def __init__(self, run_id: str, project: str):
+        super().__init__(f"a run of {project} is already going: {run_id}")
+        self.run_id = run_id
+
+
+@dataclass
+class Operation:
+    """A run, or a continuation of one, that is going on now."""
+    run_id: str
+    key: str              # the project's state file: the same for everything that may touch one baseline
+    project: str
+    kind: str             # run | resume | resume all | combination | pairwise
+    config: dict
+    progress: progress.Progress
+
+
+_active: dict[str, Operation] = {}
+
+
+def _longest_wait_s(config: dict) -> float:
+    try:
+        limits = config.get("limits", {})
+        return max(api_wait_ms_from(config), limits.get("action_timeout_ms", ACTION_TIMEOUT_MS)) / 1000
+    except (ValueError, TypeError, AttributeError):
+        return 0        # a bad setting: the run itself says so
+
+
+def _claim(run_id: str, project: str, config: dict, kind: str) -> Operation:
+    key = str(project_state_module.state_path(project, project_state_module.variant_of(config)))
+    with _lock:
+        for other in _active.values():
+            if other.key == key or other.run_id == run_id:
+                raise AlreadyRunning(other.run_id, project)
+        operation = Operation(run_id, key, project, kind, config, progress.Progress(_longest_wait_s(config)))
+        _active[run_id] = operation
+    return operation
+
+
+def _release(run_id: str) -> None:
+    with _lock:
+        _active.pop(run_id, None)
+
+
+@contextmanager
+def _continuing(run_id: str, run: RunResult, kind: str):
+    operation = _claim(run_id, run.project, run.config, kind)
+    try:
+        with progress.watching(operation.progress):
+            yield operation
+    finally:
+        _release(run_id)
+
+
+def request_stop(run_id: str) -> Optional[bool]:
+    """None: nothing of that run is going on. False: it is already writing its result."""
+    with _lock:
+        operation = _active.get(run_id)
+    return None if operation is None else operation.progress.request_stop()
+
 
 def _slugify(project: str) -> str:
     safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in project.strip().lower())
@@ -143,6 +216,17 @@ def start_run(config: dict, tcms_path: Optional[str] = None, gap_threshold: floa
     project = config.get("project") or "run"
     run_id = f"{_slugify(project)}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
     handle = RunHandle(run_id=run_id, config=config)
+    _claim(run_id, project, config, "run")
+    try:
+        out_dir = RUNS_DIR / run_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        # the project and the time only: a config can hold credentials, and nothing of it is needed to say
+        # "interrupted"
+        (out_dir / RUNNING_FILE).write_text(json.dumps({"project": project, "started_at": handle.started_at}),
+                                            encoding="utf-8")
+    except OSError:
+        _release(run_id)
+        raise
     with _lock:
         _runs[run_id] = handle
     threading.Thread(target=_execute, args=(run_id, config, tcms_path, gap_threshold, tcms_encoding, check),
@@ -155,19 +239,29 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
              check: bool = False) -> None:
     handle = _runs[run_id]
     out_dir = RUNS_DIR / run_id
+    operation = _active.get(run_id) or _claim(run_id, config.get("project") or "run", config, "run")
+    watched = operation.progress
+    failed = None
     try:
         # A "handoff" config runs the scripted multi-actor orchestrator
         # instead of the ordinary autonomous crawl -- see
         # run_handoff_scenario()'s own docstring. Everything downstream
         # (to_json, gap analysis, change detection, project_state,
         # report rendering) treats the RunResult identically either way.
-        run = run_handoff_scenario(config) if config.get("handoff") else crawl(config)
+        with progress.watching(watched):
+            run = run_handoff_scenario(config) if config.get("handoff") else crawl(config)
+        # From here the result is being written: a stop is refused. One that came after the last step of the walk
+        # still counts -- a stopped run is never recorded.
+        if watched.seal() and run.run_status == "complete":
+            run.run_status = progress.STOPPED
+        with progress.watching(watched):
+            progress.stage(progress.COMPARING)
         run.built_by = build_info.describe(browser_version=getattr(run, "browser_version", ""))
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "flows.json").write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
 
         gap: Optional[GapAnalysis] = None
-        if tcms_path:
+        if tcms_path and run.run_status != progress.STOPPED:
             # A malformed TCMS file (or no GEMINI_API_KEY) must not lose an
             # otherwise-successful crawl -- same "degrade, don't fail the
             # whole run" convention as semantic dedup. analyze_gaps() itself
@@ -201,6 +295,8 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
         if changes is not None:
             (out_dir / "change_report.json").write_text(json.dumps(run.masked(changes.to_json()), indent=2), encoding="utf-8")
 
+        with progress.watching(watched):
+            progress.stage(progress.REPORT)
         (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
                                                   scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
         # A run that was not compared (another primary locale, the application never reached) is not remembered
@@ -208,14 +304,26 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
         if changes is not None and not changes.not_compared and not readonly:
             project_state_module.record_run(run, run_id=run_id)
         handle.summary = run.summary()
-        handle.status = "done"
     except Exception as exc:
-        handle.status = "error"
-        handle.error = shown(f"{exc}\n\n{traceback.format_exc()[-2000:]}", True)
+        failed = shown(f"{exc}\n\n{traceback.format_exc()[-2000:]}", True)
     finally:
         handle.finished_at = time.time()
         if tcms_path:
             Path(tcms_path).unlink(missing_ok=True)
+        if failed is None and handle.summary is None:
+            failed = "the run ended without a result"
+        try:
+            if failed is not None:
+                (out_dir / FAILED_FILE).write_text(json.dumps(
+                    {"project": config.get("project") or "run", "error": failed, "started_at": handle.started_at,
+                     "finished_at": handle.finished_at}), encoding="utf-8")
+            (out_dir / RUNNING_FILE).unlink(missing_ok=True)
+        finally:
+            # in one step: who sees it gone from what is running finds it ended, and may start the next one
+            with _lock:
+                handle.error = failed
+                handle.status = "done" if failed is None else "error"
+                _active.pop(run_id, None)
 
 
 def get_run_dir(run_id: str) -> Path:
@@ -310,12 +418,18 @@ def resume_flow_in_run(run_id: str, flow_id: int, limit_overrides: dict) -> dict
     if flow is None:
         raise ValueError(f"no flow #{flow_id} in run {run_id}")
 
-    before = run.summary()
-    credentials = _credentials_for_persona(run.config, flow.persona)
-    resume_flow(run, flow, limit_overrides, credentials)
-    delta = _flow_delta(before, run.summary())
-
-    flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
+    with _continuing(run_id, run, "resume"):
+        run = _load_run(run_id, require="resume")             # as it is now that nothing else can write it
+        flow = next(f for f in run.flows if f.id == flow_id)
+        before = run.summary()
+        credentials = _credentials_for_persona(run.config, flow.persona)
+        try:
+            resume_flow(run, flow, limit_overrides, credentials)
+        except progress.Stopped:                              # nothing is written: the run is as it was
+            return {"run": _load_run(run_id, require="resume"), "delta": _flow_delta(before, before),
+                    "stopped": True}
+        delta = _flow_delta(before, run.summary())
+        flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
 
     # Gap analysis, if this run had one, is now stale relative to the
     # flows resume_flow() just added -- the original TCMS file isn't
@@ -379,45 +493,52 @@ def resume_all_blocked_in_run(run_id: str, depth_increment: int = 5,
         raise FileNotFoundError(f"no completed run at {run_id}")
     run = _load_run(run_id, require="resume")
 
-    before = run.summary()
-    targets = [f for f in run.flows if f.resumable]
-    results: list[dict] = []
-    for flow in targets:
-        limit_overrides: dict = {"max_depth": len(flow.transitions) + depth_increment}
-        if allow_mutating is not None:
-            limit_overrides["allow_mutating"] = allow_mutating
-        credentials = _credentials_for_persona(run.config, flow.persona)
-        try:
-            # run_semantic_dedup=False: semantic dedup re-embeds EVERY
-            # currently-unique flow from scratch on each call (see
-            # semantic_dedup.py) -- doing that after each of N resumes
-            # in this loop would redundantly re-embed an ever-growing
-            # flow list up to N times for one click. Run it ONCE, after
-            # the whole batch, instead -- found directly from a live
-            # report: a 12-flow "Resume all" hit Gemini's free-tier
-            # DAILY quota (not just the per-minute one from before),
-            # and this loop's own repeat-embedding was a real, avoidable
-            # contributor to that, not just normal usage.
-            resume_flow(run, flow, limit_overrides, credentials, run_semantic_dedup=False)
-            results.append({"flow_id": flow.id, "status": "ok"})
-        except Exception as exc:
-            # One flow failing to resume (a genuine site error, not a
-            # bug in this loop) shouldn't lose whatever the rest of the
-            # batch already accomplished -- recorded per-flow instead
-            # of aborting the whole run.
-            results.append({"flow_id": flow.id, "status": "error", "detail": shown(str(exc), True)[:300]})
-        # Written after EACH flow, not only once at the end -- so a
-        # crash or timeout partway through a large batch doesn't lose
-        # whatever earlier flows in it already succeeded.
-        flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
+    with _continuing(run_id, _load_run(run_id, require="resume"), "resume all"):
+        run = _load_run(run_id, require="resume")
+        before = run.summary()
+        targets = [f for f in run.flows if f.resumable]
+        results: list[dict] = []
+        stopped = False
+        for flow in targets:
+            limit_overrides: dict = {"max_depth": len(flow.transitions) + depth_increment}
+            if allow_mutating is not None:
+                limit_overrides["allow_mutating"] = allow_mutating
+            credentials = _credentials_for_persona(run.config, flow.persona)
+            try:
+                # run_semantic_dedup=False: semantic dedup re-embeds EVERY
+                # currently-unique flow from scratch on each call (see
+                # semantic_dedup.py) -- doing that after each of N resumes
+                # in this loop would redundantly re-embed an ever-growing
+                # flow list up to N times for one click. Run it ONCE, after
+                # the whole batch, instead -- found directly from a live
+                # report: a 12-flow "Resume all" hit Gemini's free-tier
+                # DAILY quota (not just the per-minute one from before),
+                # and this loop's own repeat-embedding was a real, avoidable
+                # contributor to that, not just normal usage.
+                resume_flow(run, flow, limit_overrides, credentials, run_semantic_dedup=False)
+                results.append({"flow_id": flow.id, "status": "ok"})
+            except progress.Stopped:
+                # the flow in progress is dropped: the file holds what the finished ones added
+                run, stopped = _load_run(run_id, require="resume"), True
+                break
+            except Exception as exc:
+                # One flow failing to resume (a genuine site error, not a
+                # bug in this loop) shouldn't lose whatever the rest of the
+                # batch already accomplished -- recorded per-flow instead
+                # of aborting the whole run.
+                results.append({"flow_id": flow.id, "status": "error", "detail": shown(str(exc), True)[:300]})
+            # Written after EACH flow, not only once at the end -- so a
+            # crash or timeout partway through a large batch doesn't lose
+            # whatever earlier flows in it already succeeded.
+            flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
 
-    sem_cfg = run.config.get("semantic_dedup", {})
-    if sem_cfg.get("enabled", True):
-        try:
-            apply_semantic_dedup(run, threshold=sem_cfg.get("threshold", SEMANTIC_DEDUP_THRESHOLD))
-        except Exception as exc:  # never let a dedup-pass bug take down an otherwise-successful batch
-            run.semantic_dedup_status = f"error on resume-all: {exc}"
-        flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
+        sem_cfg = run.config.get("semantic_dedup", {})
+        if sem_cfg.get("enabled", True) and not stopped:
+            try:
+                apply_semantic_dedup(run, threshold=sem_cfg.get("threshold", SEMANTIC_DEDUP_THRESHOLD))
+            except Exception as exc:  # never let a dedup-pass bug take down an otherwise-successful batch
+                run.semantic_dedup_status = f"error on resume-all: {exc}"
+            flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
 
     gap: Optional[GapAnalysis] = None
     gap_path = out_dir / "gap_analysis.json"
@@ -429,7 +550,8 @@ def resume_all_blocked_in_run(run_id: str, depth_increment: int = 5,
     changes = _load_change_report(out_dir)
     (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
                                                   scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
-    return {"run": run, "results": results, "delta": _flow_delta(before, run.summary())}
+    return {"run": run, "results": results, "delta": _flow_delta(before, run.summary()),
+            **({"stopped": True} if stopped else {})}
 
 
 def explore_combination_in_run(run_id: str, state_fp: str, candidate_indices: list[int],
@@ -461,12 +583,17 @@ def explore_combination_in_run(run_id: str, state_fp: str, candidate_indices: li
         if owner is not None:
             persona_name = owner.persona
 
-    before = run.summary()
-    credentials = _credentials_for_persona(run.config, persona_name)
-    explore_combination(run, state_fp, candidate_indices, limit_overrides, credentials, persona_name)
-    delta = _flow_delta(before, run.summary())
-
-    flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
+    with _continuing(run_id, run, "combination"):
+        run = _load_run(run_id, require="resume")
+        before = run.summary()
+        credentials = _credentials_for_persona(run.config, persona_name)
+        try:
+            explore_combination(run, state_fp, candidate_indices, limit_overrides, credentials, persona_name)
+        except progress.Stopped:                              # nothing is written
+            return {"run": _load_run(run_id, require="resume"), "delta": _flow_delta(before, before),
+                    "stopped": True}
+        delta = _flow_delta(before, run.summary())
+        flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
 
     gap: Optional[GapAnalysis] = None
     gap_path = out_dir / "gap_analysis.json"
@@ -505,12 +632,17 @@ def explore_combinations_pairwise_in_run(run_id: str, state_fp: str, limit_overr
         if owner is not None:
             persona_name = owner.persona
 
-    before = run.summary()
-    credentials = _credentials_for_persona(run.config, persona_name)
-    pairwise_summary = explore_combinations_pairwise(run, state_fp, limit_overrides, credentials, persona_name)
-    delta = _flow_delta(before, run.summary())
-
-    flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
+    with _continuing(run_id, run, "pairwise"):
+        run = _load_run(run_id, require="resume")
+        before = run.summary()
+        credentials = _credentials_for_persona(run.config, persona_name)
+        try:
+            pairwise_summary = explore_combinations_pairwise(run, state_fp, limit_overrides, credentials, persona_name)
+        except progress.Stopped:                              # nothing is written
+            return {"run": _load_run(run_id, require="resume"), "delta": _flow_delta(before, before),
+                    "stopped": True, "pairwise": {"groups": [], "group_sizes": [], "full_factorial_size": 0, "combinations_tried": 0, "results": []}}
+        delta = _flow_delta(before, run.summary())
+        flows_path.write_text(json.dumps(run.to_json(), indent=2), encoding="utf-8")
 
     gap: Optional[GapAnalysis] = None
     gap_path = out_dir / "gap_analysis.json"

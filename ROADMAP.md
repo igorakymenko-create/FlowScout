@@ -13355,3 +13355,42 @@ Not done in this part: a run cannot be started from the new page (part b).
 ## Post-merge: code hash unchanged at merge commit dbd7197 (PR #70 web a1; 2026-12-29)
 
 code hash unchanged at merge commit dbd7197 (crawler a31cfa9df0ba, verified at 83fb613 for all four projects): no run.
+
+## Web UI, part b: run, progress, what was found, changes (2026-12-29)
+
+From the page: run (compare only, or compare and add to the baseline), a block that says how far the run is, Stop, the
+runs of the project, "What was found" with what was not opened and why, the full report, and the changes.
+
+- **How far.** `flowscout/progress.py`: before each replay and each press the crawler writes the counts, the page's title
+  and the control's own words (never a typed value, credential values masked). A command line run has no watcher and
+  does nothing more. The page asks every second while something runs. No percentage and no time left.
+- **Stop** takes effect before the next replay or press: the step in progress is finished. It works in the first walk,
+  the second pass, the check of other languages, a scripted scenario, one resume, "resume all" (the flows already
+  finished stay), a combination and pairwise combinations (nothing is written). The browser is closed. A stopped run is
+  neither compared nor recorded, semantic dedup and the footprint pass are skipped, and no case file is sent anywhere.
+- **When it is too late.** Once the walk has returned and the result is being written, Stop is refused (409). A stop
+  accepted before that still counts, also when the walk had already ended: such a run is "stopped" and is not recorded.
+- **One operation per project** (the same baseline file) at a time: a second run or a continuation gets 409 with the id
+  of the running one. This holds inside one server only: the command line is not told.
+- **A server closed or crashed** during a run leaves `runs/<id>/running.json` (project and time only); such a run is
+  listed as interrupted. A failed run leaves `failed.json`, so that it is still listed, with its reason, after a restart.
+- Baseline: tests compare `projects/` byte for byte after a stopped, a failed and an interrupted run.
+
+Limits of this part: a continuation (resume, combination) stopped during its last seconds, after its walk, is written;
+runs started by a script through the API are now refused while another of the same project is going.
+
+Found while building it, all fixed before the commit:
+
+- The server took an ended run off the list of running ones before it marked it ended. A page that asked in between
+  showed it as "Running" for ever, with no changes. First seen as one failed browser test. I ran it again before looking, against the rule, it passed, and the
+  log of the failure was not kept;
+  the cause was found by reading the code, and `test_a_run_leaves_the_running_list_and_ends_in_one_step` failed before
+  the fix.
+- The new tabs printed the word "null" under the report buttons. No test saw it; a screenshot did. The page tests now
+  refuse "null", "undefined" and "NaN" in what they read.
+- The new texts said "saved result"; the accepted list (74) has one name, "baseline". An existing test caught it.
+
+**Expected of the verification round after the merge** (written 2026-12-29, before it): the crawl hash changes
+(crawler, locales, assemble, progress). Watching a run reads nothing from the browser, so all four projects: 0 new,
+0 changed, 0 missing; flows and pages as before (the-internet 76/92, saucedemo 21/115, demo shop 12/52, private site
+33/101, pages/flows).

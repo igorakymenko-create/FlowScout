@@ -207,9 +207,39 @@ async def create_run(request: Request, saved: str = "", baseline: str = "record"
     try:
         run_id = assemble.create_run(config, saved=saved, baseline=baseline, tcms_path=tcms_path,
                                      gap_threshold=gap_threshold, tcms_encoding=tcms_encoding)
+    except assemble.AlreadyRunning:
+        raise                                # 409, below
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return {"run_id": run_id}
+
+
+@app.exception_handler(assemble.AlreadyRunning)
+async def already_running(request: Request, exc: assemble.AlreadyRunning):
+    return JSONResponse({"detail": str(exc), "run_id": exc.run_id}, status_code=409)
+
+
+@app.get("/api/active")
+def active():
+    return runs_module.active()
+
+
+@app.post("/api/runs/{run_id}/stop")
+def stop_run(run_id: str):
+    accepted = assemble.request_stop(run_id)
+    if accepted is None:
+        raise HTTPException(404, "nothing of this run is going on")
+    if not accepted:
+        raise HTTPException(409, "the run is already writing its result")
+    return {"stopping": run_id}
+
+
+@app.get("/api/runs/{run_id}/found")
+def get_found(run_id: str):
+    result = runs_module.found(run_id)
+    if result is None:
+        raise HTTPException(404, "no result for this run")
+    return result
 
 
 @app.get("/api/runs")
@@ -301,6 +331,10 @@ async def post_gap(run_id: str, tcms: UploadFile, threshold: float | None = Form
     return gap.to_json()
 
 
+def _delta(result: dict) -> dict:
+    return {**result["delta"], "stopped": True} if result.get("stopped") else result["delta"]
+
+
 @app.post("/api/runs/{run_id}/resume")
 async def resume_flow(run_id: str, body: dict):
     """Continue exploring from one specific BLOCKED (resumable) flow
@@ -319,9 +353,11 @@ async def resume_flow(run_id: str, body: dict):
         result = await asyncio.to_thread(assemble.resume_flow_in_run, run_id, int(flow_id), limit_overrides)
     except FileNotFoundError:
         raise HTTPException(404, "run not found") from None
+    except assemble.AlreadyRunning:
+        raise                                # 409, below
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    return {"summary": result["run"].summary(), "delta": result["delta"]}
+    return {"summary": result["run"].summary(), "delta": _delta(result)}
 
 
 @app.post("/api/runs/{run_id}/resume-all")
@@ -346,9 +382,11 @@ async def resume_all_endpoint(run_id: str, body: dict):
             assemble.resume_all_blocked_in_run, run_id, depth_increment, allow_mutating)
     except FileNotFoundError:
         raise HTTPException(404, "run not found") from None
+    except assemble.AlreadyRunning:
+        raise                                # 409, below
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    return {"summary": result["run"].summary(), "results": result["results"], "delta": result["delta"]}
+    return {"summary": result["run"].summary(), "results": result["results"], "delta": _delta(result)}
 
 
 @app.post("/api/runs/{run_id}/explore-combination")
@@ -375,11 +413,13 @@ async def explore_combination_endpoint(run_id: str, body: dict):
             [int(i) for i in candidate_indices], limit_overrides)
     except FileNotFoundError:
         raise HTTPException(404, "run not found") from None
+    except assemble.AlreadyRunning:
+        raise                                # 409, below
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     except RuntimeError as exc:
         raise HTTPException(422, str(exc)) from None
-    return {"summary": result["run"].summary(), "delta": result["delta"]}
+    return {"summary": result["run"].summary(), "delta": _delta(result)}
 
 
 @app.post("/api/runs/{run_id}/explore-combinations-pairwise")
@@ -401,11 +441,13 @@ async def explore_combinations_pairwise_endpoint(run_id: str, body: dict):
             assemble.explore_combinations_pairwise_in_run, run_id, state_fp, limit_overrides)
     except FileNotFoundError:
         raise HTTPException(404, "run not found") from None
+    except assemble.AlreadyRunning:
+        raise                                # 409, below
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     except RuntimeError as exc:
         raise HTTPException(422, str(exc)) from None
-    return {"summary": result["run"].summary(), "delta": result["delta"], "pairwise": result["pairwise"]}
+    return {"summary": result["run"].summary(), "delta": _delta(result), "pairwise": result["pairwise"]}
 
 
 @app.get("/api/projects/{project}/state")
