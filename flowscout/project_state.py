@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import build_info, urlscrub
-from .defaults import MAX_DEPTH
+from .defaults import MAX_BREADTH_PER_STATE, MAX_DEPTH, MAX_FLOWS, MAX_STATES
 from .identity import content_hash, flow_identity, mutating_signature_set
 from .unreached import failed_step
 from .models import RunResult
@@ -82,8 +82,8 @@ def scope_of(config: dict) -> dict:
     limits = config.get("limits") or {}
     return {
         "personas": sorted({str(p.get("name", "")) for p in config.get("personas") or []} or {"default"}),
-        "limits": {k: limits.get(k, d) for k, d in (("max_depth", MAX_DEPTH), ("max_breadth_per_state", 8),
-                                                     ("max_states", 30), ("max_flows", 50))},
+        "limits": {k: limits.get(k, d) for k, d in (("max_depth", MAX_DEPTH), ("max_breadth_per_state", MAX_BREADTH_PER_STATE),
+                                                     ("max_states", MAX_STATES), ("max_flows", MAX_FLOWS))},
         "seeds": len(config.get("seed_urls") or []) + (1 if config.get("sitemap_url") else 0),
     }
 

@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+from .defaults import ACTION_TIMEOUT_MS, API_WAIT_MS, STABLE_QUIET_MS
 from .api_calls import ApiCallRecorder, normalize_api_path
 from . import urlscrub
 from .fingerprint import normalize_signature
@@ -744,6 +745,13 @@ _DISCOVER_JS = r"""
             || style.display === 'none' || s.disabled) continue;
         const sameName = allSelects.filter(x => (x.getAttribute('name') || '') === (s.getAttribute('name') || ''));
         const selectOrdinal = allSelects.indexOf(s);
+        // What the page calls the list, in words for a reader: its <label>s without the options inside them. Kept
+        // beside `selectName` and `ariaLabel`; no key or label of a step is built from it.
+        const selectLabel = spaced(Array.from(s.labels || []).map(node => {
+            const copy = node.cloneNode(true);
+            copy.querySelectorAll('input, select, textarea, option, [contenteditable]').forEach(x => x.remove());
+            return copy.textContent;
+        }).join(' ')).slice(0, 80);
         for (const opt of s.options) {
             if (opt.disabled) continue;
             selects.push({
@@ -769,6 +777,7 @@ _DISCOVER_JS = r"""
                 // their count travel along: replay uses the position and
                 // refuses to guess when the count has changed.
                 selectName: s.getAttribute('name') || '',
+                selectLabel: selectLabel,
                 selectNameIndex: sameName.indexOf(s),
                 selectNameCount: sameName.length,
                 // The value the control already shows: choosing it again
@@ -3003,7 +3012,7 @@ def _capture_api_calls(page, recorder):
     return _remove
 
 
-DEFAULT_API_WAIT_MS = 1500        # crawl; a rerun asks for more (limits.api_wait_ms, see crawler.py)
+DEFAULT_API_WAIT_MS = API_WAIT_MS # crawl; a rerun asks for more (limits.api_wait_ms, see crawler.py)
 MAX_API_WAIT_MS = 120_000
 
 
@@ -3019,7 +3028,7 @@ def api_wait_ms_from(config: dict) -> int:
     return value
 
 
-DEFAULT_STABLE_QUIET_MS = 700     # see stable_quiet_ms_from and ROADMAP "Waiting for the page to stop changing"
+DEFAULT_STABLE_QUIET_MS = STABLE_QUIET_MS  # see stable_quiet_ms_from and ROADMAP "Waiting for the page to stop changing"
 
 
 def stable_quiet_ms_from(config: dict) -> int:
@@ -3237,7 +3246,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     a local fixture) showed it wasn't always enough -- a slower/heavier
     real deploy can genuinely take longer than any local test site to
     settle. Now threaded from crawler.py's own
-    limits.get("action_timeout_ms", 8000), so a config can raise it for
+    limits.get("action_timeout_ms", ACTION_TIMEOUT_MS), so a config can raise it for
     a known-slow site without patching code; 8000 stays the default,
     identical to every crawl run before this existed."""
     # `waits` (every walk of a site passes it) makes the step wait by the run's one rule, whether or not it records.

@@ -13257,3 +13257,57 @@ failed one was not measured: the cause of `ERR_NO_BUFFER_SPACE` is still not est
 
 - Choosing a region (never clicked, changing content) by clicking on the page, instead of typing its id or class.
 - A "let through" button beside a stopped request in the report.
+
+## Post-merge: baselines checked, no rebase, at merge commit c313c60 (PR #67 ui-defects, PR #68 the name removal; 2026-12-29)
+
+baselines checked, no rebase, at merge commit c313c60 (crawler c2c6281e37d0): the-internet 0 new / 0 changed / 0 missing
+(76 states, 92 flows, 355 s), saucedemo 0/0/0 (21, 115, 879 s), demo shop 0/0/0 (12, 52, 321 s, order accepted), private
+site 0/0/0 (33, 101, 651 s). The private site's locale check: 4 switcher clicks, no second press, click_ms 307, 321, 235,
+301. Expectations were written before the run.
+
+## Temporary ports run out on this machine (looked into 2026-12-29, not established)
+
+- Two full test runs failed one test each with `net::ERR_NO_BUFFER_SPACE` on a local test page.
+- Windows logs "all ephemeral ports are in use" for TCP and for UDP (Tcpip 4231 / 4266), at most once per boot each. The
+  first such event in the log is 2026-10-31 08:27, the morning after Docker Desktop and WSL were installed (the evening
+  of 2026-10-30). It also comes 1-3 minutes after a boot and in weeks with no commit here, so the test suite and the
+  crawls are unlikely to be the only cause. The log names no program.
+- A good run of the suite used at most 360 of 16384 temporary TCP ports. No failed run was measured.
+- No system setting was changed. When a test fails with this error, the ports per program are to be written beside the
+  log (to be added to the tests).
+
+## Web UI, part a0, first step: what assembles a run is apart from the pages (branch web-a0, 2026-12-29)
+
+- `web/assemble.py` (new, in the crawl hash): the config a page or a script sent is completed there, and there a run is
+  started, resumed, extended and recorded, and a config saved or removed. `web/app.py` (routes) and `web/runs.py`
+  (reading and removing saved runs) are view modules now. A test fails if a web view starts a crawl, changes a config or
+  writes the project's state.
+- A test runs one config from the web and from the command line and compares the records; the verification round is made
+  by the command line and cannot say this. Written before the move, it found two differences, both fixed here:
+  - the web recorded into the baseline a run that was "not compared" (another primary locale, the application never
+    reached); the command line refuses it. A baseline could take the flows of another locale through the web UI;
+  - a run from the web had no `built_by` in its `flows.json`.
+  Whether a baseline on this machine was ever written that way was not looked into.
+- The crawler needs `limits.max_breadth_per_state`, `max_states` and `max_flows` and fails without them (the web sets
+  them, a hand-written config may not); the next step gives them their defaults.
+- One failure during the work: `test_no_values.py::test_the_exit_code_of_a_stopped_handoff[/422-1]` got exit 6 for 1
+  ("could not reach seed_url" on its own local server) in a run of ten test files, 8 workers. The file then passed three
+  times, 8 workers, and alone; no Tcpip port event was logged. The cause is not established.
+
+## Web UI, part a0, second step: the default values are in one place (branch web-a0, 2026-12-29)
+
+- The limits' defaults (breadth 8, states 30, flows 50, repeats 2, click timeout 8 s, the two waits), the outside
+  services' depth and breadth, the extra pages' cap and the two thresholds are in `defaults.py`. Values unchanged: a
+  test holds them as they stood before the move, another fails when a number is written beside one of these keys again.
+- One behaviour change: a config without `max_breadth_per_state`, `max_states` or `max_flows` crawls with the defaults;
+  it failed with a KeyError.
+
+## Web UI, part a0, third step: a list's <label> is recorded; ports on a buffer failure (branch web-a0, 2026-12-29)
+
+- The plan said the run keeps only the id of a drop-down list. It already keeps `name` and `aria-label`; what was
+  missing is the `<label>` text. It is recorded as `selectLabel` (without the options inside the label). Step labels,
+  page fingerprints and flow identities are the same with and without it (a test crawls one page both ways).
+- A test that fails with `net::ERR_NO_BUFFER_SPACE` now has the temporary ports per program in its report
+  (`tests/conftest.py`).
+- Part a0 moves the crawl hash. One verification round after the merge; expected 0 new / 0 changed / 0 missing on the
+  four projects, counts as at c313c60.

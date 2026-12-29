@@ -168,9 +168,9 @@ def test_alike_flows_are_marked_and_both_stay_in_the_record(sent):
 
 def test_the_web_ui_starts_without_a_key_unless_test_cases_must_be_matched(no_browser, tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-    from flowscout.web import app, runs
+    from flowscout.web import app, assemble
     started = []
-    monkeypatch.setattr(runs, "start_run", lambda *a, **k: started.append(a) or "r1")
+    monkeypatch.setattr(assemble, "start_run", lambda *a, **k: started.append(a) or "r1")
     monkeypatch.chdir(tmp_path)             # the server reads .env.local again at each request: not the developer's one
     client = TestClient(app.app)
     assert client.post("/api/runs", json=_config()).status_code == 200 and len(started) == 1
@@ -188,13 +188,13 @@ def test_of_the_shipped_configs_only_these_turn_it_on():
 
 
 def test_a_tcms_upload_in_the_web_ui_is_part_of_the_record_of_the_run(sent, tmp_path, monkeypatch):
-    from flowscout.web import runs
-    monkeypatch.setattr(runs, "RUNS_DIR", tmp_path)
+    from flowscout.web import assemble
+    monkeypatch.setattr(assemble, "RUNS_DIR", tmp_path)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "r1").mkdir()
     (tmp_path / "r1" / "flows.json").write_text(json.dumps(make_run(dict(ON)).to_json()), encoding="utf-8")
     (tmp_path / "t.csv").write_text("ID,Title\nT1,Save the form\n", encoding="utf-8")
-    runs.run_gap_analysis("r1", str(tmp_path / "t.csv"))
+    assemble.run_gap_analysis("r1", str(tmp_path / "t.csv"))
     saved = json.loads((tmp_path / "r1" / "flows.json").read_text(encoding="utf-8"))
     assert sent and saved["embeddings"]["texts_sent"] == len(sent)
 

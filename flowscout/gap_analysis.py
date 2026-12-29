@@ -128,6 +128,7 @@ knows.
 """
 from __future__ import annotations
 
+from .defaults import GAP_THRESHOLD
 from . import embeddings
 from .embeddings import EmbeddingsUnavailable, cosine_similarity
 from .fingerprint import human_page_label
@@ -135,7 +136,7 @@ from .identity import flow_identity, mutating_signature_set
 from .models import Flow, FlowCoverage, GapAnalysis, Risk, RunResult, TcmsCoverage
 from .tcms import TcmsItem
 
-DEFAULT_THRESHOLD = 0.74
+DEFAULT_THRESHOLD = GAP_THRESHOLD
 # See module docstring for how this was measured (both pools, live).
 
 # Steps every flow shares regardless of what it's actually testing (log

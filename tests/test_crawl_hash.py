@@ -6,7 +6,9 @@ baseline "another FlowScout". The rule errs to the safe side: whatever is not na
 included. Without the guards below the list could drift: a decision module that starts to import a view would be
 verified by nothing."""
 import ast
+import importlib.util
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,7 +29,7 @@ def make_package(root: Path, files: dict[str, bytes]) -> Path:
     return root
 
 
-BASE = {"__init__.py": b"", "crawler.py": b"x = 1\n", "heat.py": b"h = 1\n", "web/app.py": b"app = 1\n",
+BASE = {"__init__.py": b"", "crawler.py": b"x = 1\n", "heat.py": b"h = 1\n", "web/assemble.py": b"a = 1\n",
         "web/static/index.html": b"<p>ui</p>\n", **{m: b"v = 1\n" for m in sorted(build_info.VIEW_MODULES)}}
 
 
@@ -41,7 +43,7 @@ def test_editing_a_view_module_moves_the_whole_hash_and_not_the_crawl_hash(tmp_p
     assert build_info.hash_code(a, crawl=True) == crawl
 
 
-@pytest.mark.parametrize("rel", ["crawler.py", "heat.py", "web/app.py", "__init__.py"])
+@pytest.mark.parametrize("rel", ["crawler.py", "heat.py", "web/assemble.py", "__init__.py"])
 def test_editing_a_crawler_module_moves_both_hashes(tmp_path, rel):
     a = make_package(tmp_path / "a", BASE)
     whole, crawl = build_info.hash_code(a), build_info.hash_code(a, crawl=True)
@@ -97,16 +99,18 @@ def test_label_names_the_crawler_hash_when_there_is_one():
 # --------------------------------------------------------------------------------------------------- the guards
 def test_the_view_list_is_the_approved_one():
     """Pinned on purpose: moving a module in or out of the list is a decision (reviewed 2026-12-20; draft_text.py added 2026-12-21, step 2c; observed.py, step 2e; scenarios.py and scenario_model.py, 2026-12-26, the
-    "what has no test" table, step 1 of the approved design), not a refactor."""
+    "what has no test" table, step 1 of the approved design; web/app.py and web/runs.py, 2026-12-29, after what they
+    assembled moved to web/assemble.py), not a refactor."""
     assert build_info.VIEW_MODULES == {"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py",
                                        "codegen.py", "testcase_draft.py", "playwright_codegen.py", "draft_text.py", "observed.py",
-                                       "scenarios.py", "scenario_model.py", "ways.py"}
+                                       "scenarios.py", "scenario_model.py", "ways.py",
+                                       "web/app.py", "web/runs.py"}
 
 
-def test_every_name_in_the_view_list_is_a_real_top_level_module():
+def test_every_name_in_the_view_list_is_a_real_module():
     """A typo would silently leave a module in the crawl hash (safe, but then the list says something untrue)."""
     for name in build_info.VIEW_MODULES:
-        assert name.endswith(".py") and "/" not in name and (PKG / name).is_file(), name
+        assert name.endswith(".py") and (PKG / name).is_file(), name
 
 
 def test_every_non_python_file_of_the_package_is_excluded_on_purpose():
@@ -151,7 +155,58 @@ def _closure(start: str) -> set[str]:
 DECISION_MODULES = ["crawler", "actions", "change_detection", "project_state", "identity", "fingerprint",
                     "state_rebase", "gap_analysis", "run_loading", "rerun", "verify", "blast", "heat", "routes",
                     "traffic_sessions", "traffic"]
-VIEWS = {m[:-3] for m in build_info.VIEW_MODULES}
+VIEWS = {m[:-3] for m in build_info.VIEW_MODULES if "/" not in m}
+WEB_VIEWS = sorted(m for m in build_info.VIEW_MODULES if m.startswith("web/"))
+
+# What a view of the web UI may not do itself; it asks web/assemble.py, which is in the crawl hash.
+STARTS_A_CRAWL = {"crawl", "resume_flow", "explore_combination", "explore_combinations_pairwise", "run_handoff_scenario",
+                  "apply_semantic_dedup", "analyze_gaps"}
+WRITES_STATE = {"record_run", "save", "confirm_tcms_link", "set_approved", "apply_plan"}
+WRITES_FILES = {"write_text", "write_bytes", "unlink", "mkdir"}
+
+
+def forbidden_in_a_view(source: str) -> list[str]:
+    """What a web view does that only the assembling module may: start a crawl, change a config, write the state."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[-1] == "crawler":
+            found.append("imports the crawler")
+        if isinstance(node, (ast.Assign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            found += [f"writes into config" for t in targets if isinstance(t, ast.Subscript)
+                      and isinstance(t.value, ast.Name) and t.value.id == "config"]
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+        owner = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else ""
+        if owner == "assemble":
+            continue
+        if name in STARTS_A_CRAWL | WRITES_STATE:
+            found.append(f"calls {name}")
+        if owner == "config" and name in {"setdefault", "update", "pop"}:
+            found.append(f"config.{name}")
+        if name in WRITES_FILES and not (name == "unlink" and "tmp_path" in ast.unparse(node) or "tcms_path" in ast.unparse(node)):
+            found.append(f"calls {ast.unparse(f)}")
+    return found
+
+
+@pytest.mark.parametrize("view", WEB_VIEWS)
+def test_a_web_view_starts_no_crawl_changes_no_config_and_writes_no_state(view):
+    assert forbidden_in_a_view((PKG / view).read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("planted", [
+    "from ..crawler import crawl", "crawl(config)", "crawler.resume_flow(run, flow)", "config['limits'] = {}",
+    "config.setdefault('project', 'run')", "project_state.record_run(run, 'r')", "state.confirm_tcms_link('a', 'b')",
+    "path.write_text('x')", "path.unlink()"])
+def test_the_view_guard_sees_what_it_forbids(planted):
+    assert forbidden_in_a_view(planted)
+
+
+def test_the_assembling_module_does_not_reach_back_into_the_web_views():
+    source = (PKG / "web" / "assemble.py").read_text(encoding="utf-8")
+    assert not re.search(r"from \. import [^\n]*\b(app|runs)\b|from \.(app|runs) import", source)
 
 
 @pytest.mark.parametrize("module", DECISION_MODULES)
@@ -275,7 +330,7 @@ def test_the_hash_that_the_file_records_is_the_crawl_hash_of_the_commit_it_names
     git. Skipped where the commit is not in the checkout."""
     import subprocess
     import tempfile
-    first = build_info.load_verified(ROOT / build_info.VERIFIED_FILE)[0]
+    first = build_info.load_verified(ROOT / build_info.VERIFIED_FILE)[-1]     # the newest: an old commit has no crawl hash of its own
     ok = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", first["commit"] + "^{commit}"], capture_output=True)
     if ok.returncode:
         pytest.skip("the commit is not in this checkout")
@@ -285,7 +340,11 @@ def test_the_hash_that_the_file_records_is_the_crawl_hash_of_the_commit_it_names
         import tarfile
         with tarfile.open(tar) as t:
             t.extractall(tmp, filter="data")
-        assert build_info.hash_code(Path(tmp) / "flowscout", crawl=True) == first["crawl_hash"]
+        # with that commit's own list of views: which modules are views is part of what a commit is
+        spec = importlib.util.spec_from_file_location("build_info_then", Path(tmp) / "flowscout" / "build_info.py")
+        then = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(then)
+        assert then.hash_code(Path(tmp) / "flowscout", crawl=True) == first["crawl_hash"]
 
 
 def test_check_says_verified_for_the_projects_of_a_matching_entry():

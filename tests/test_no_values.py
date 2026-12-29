@@ -319,7 +319,7 @@ def test_no_value_is_sent_to_the_embeddings_provider(monkeypatch):
 
 
 def test_the_web_ui_reads_a_run_back_with_the_values_it_still_has(tmp_path, monkeypatch):
-    from flowscout.web import runs
+    from flowscout.web import assemble as runs
     monkeypatch.setattr(runs, "RUNS_DIR", tmp_path)
     (tmp_path / "r1").mkdir()
     _saved(tmp_path / "r1")

@@ -129,7 +129,7 @@ def test_a_persona_with_an_empty_value_stops_before_any_browser(monkeypatch):
 
 def test_an_empty_guest_stays_a_guest_where_credentials_are_looked_up_again():
     from flowscout.rerun import _credentials
-    from flowscout.web.runs import _credentials_for_persona
+    from flowscout.web.assemble import _credentials_for_persona
     config = _named({"name": "a", "credentials": {"u": "x"}}, {"name": "v", "guest": True})
     assert _credentials(config)["v"].guest and not _credentials(config)["a"].guest
     assert _credentials_for_persona(config, "v").guest and not _credentials_for_persona(config, "a").guest

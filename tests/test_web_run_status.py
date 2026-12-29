@@ -1,7 +1,7 @@
 """The web UI must not show a run that was cut short as plain "done"."""
 import json
 
-from flowscout.web import runs
+from flowscout.web import assemble, runs
 
 
 def _write(tmp_path, run_id, **extra):
@@ -13,7 +13,7 @@ def _write(tmp_path, run_id, **extra):
 
 
 def test_an_interrupted_run_stays_done_for_scripts_and_carries_its_run_status(tmp_path, monkeypatch):
-    monkeypatch.setattr(runs, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(assemble, "RUNS_DIR", tmp_path)
     _write(tmp_path, "ok")
     _write(tmp_path, "cut", run_status="stopped: the browser closed unexpectedly while replaying 'x'; 3 flow(s) were recorded before that and the rest of the run did not happen")
     ok, cut = runs.get_run_status("ok"), runs.get_run_status("cut")

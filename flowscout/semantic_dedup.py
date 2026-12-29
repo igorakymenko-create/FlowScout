@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import re
 
+from .defaults import SEMANTIC_THRESHOLD
 from . import embeddings
 from .embeddings import EmbeddingsUnavailable, cosine_similarity
 from .fingerprint import human_page_label
@@ -63,7 +64,7 @@ from .models import Flow, FlowStatus, RunResult
 # How many fields a form step left alone says nothing about what the flow does.
 _KEPT_NOTE = re.compile(r"; \d+ fields? kept as the page had them(?=\)$)| \(\d+ fields? kept as the page had them\)$")
 
-DEFAULT_THRESHOLD = 0.95
+DEFAULT_THRESHOLD = SEMANTIC_THRESHOLD
 
 
 def _flow_text(flow: Flow, states: dict) -> str:

@@ -360,7 +360,7 @@ def test_the_command_writes_the_table_into_the_report_and_sends_nothing_when_ask
 def test_the_web_uis_re_written_report_keeps_the_table(tmp_path, monkeypatch):
     pytest.importorskip("fastapi")
     from flowscout import project_state
-    from flowscout.web import runs as web_runs
+    from flowscout.web import assemble as web_runs
     monkeypatch.setattr(project_state, "PROJECTS_DIR", tmp_path / "projects")
     monkeypatch.setattr(web_runs, "RUNS_DIR", tmp_path)
     out = tmp_path / "r1"
