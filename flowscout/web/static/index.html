@@ -196,7 +196,7 @@ button.secondary {
 
     <h2>Limits <button type="button" class="icon-btn help-trigger" data-help="limits" title="What each budget controls">?</button></h2>
     <div class="row2">
-      <div><label for="f-depth">Max depth</label><input id="f-depth" type="number" value="4" min="1"></div>
+      <div><label for="f-depth">Max depth</label><input id="f-depth" type="number" min="1"></div>
       <div><label for="f-breadth">Max breadth/state</label><input id="f-breadth" type="number" value="8" min="1"></div>
       <div><label for="f-states">Max states</label><input id="f-states" type="number" value="30" min="1"></div>
       <div><label for="f-flows">Max flows</label><input id="f-flows" type="number" value="50" min="1"></div>
@@ -866,6 +866,7 @@ async function loadStatus() {
     }
     row.appendChild(b);
   }
+  if (r.default_max_depth) document.getElementById('f-depth').placeholder = `${r.default_max_depth} (default)`;
   if (r.secret_field) {
     SECRET_FIELD = new RegExp(r.secret_field, 'i'); PLAIN_FIELD = new RegExp(r.plain_field, 'i'); KEPT_VALUE = r.kept_value;
     // the row drawn before this answer learns which kind it is
@@ -1001,7 +1002,7 @@ function resetForm() {
   document.getElementById('f-personas').innerHTML = '';
   document.getElementById('f-handoff-steps').innerHTML = '';
   updateHandoffUI();
-  document.getElementById('f-depth').value = 4;
+  document.getElementById('f-depth').value = '';          // empty: the crawler's default
   document.getElementById('f-breadth').value = 8;
   document.getElementById('f-states').value = 30;
   document.getElementById('f-flows').value = 50;
@@ -1055,7 +1056,7 @@ function fillForm(cfg) {
   hoSteps.forEach(s => addHandoffStep(s));
   updateHandoffUI();
   const limits = cfg.limits || {};
-  document.getElementById('f-depth').value = limits.max_depth ?? 4;
+  document.getElementById('f-depth').value = limits.max_depth ?? '';
   document.getElementById('f-breadth').value = limits.max_breadth_per_state ?? 8;
   document.getElementById('f-states').value = limits.max_states ?? 30;
   document.getElementById('f-flows').value = limits.max_flows ?? 50;
@@ -1148,7 +1149,7 @@ function collectForm() {
     ...(personas ? {personas} : {credentials, ...(guest && {guest})}),
     ...(handoffSteps.length ? {handoff: {steps: handoffSteps}} : {}),
     limits: {
-      max_depth: Number(document.getElementById('f-depth').value) || 4,
+      max_depth: Number(document.getElementById('f-depth').value) || undefined,
       max_breadth_per_state: Number(document.getElementById('f-breadth').value) || 8,
       max_states: Number(document.getElementById('f-states').value) || 30,
       max_flows: Number(document.getElementById('f-flows').value) || 50,

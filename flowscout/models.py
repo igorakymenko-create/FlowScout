@@ -414,6 +414,9 @@ class RunResult:
     in_place: dict = field(default_factory=dict)
     # The second pass (limits.second_pass): {"taken": n, "left": [{"state_fp", "label", "reason"}]}.
     second_pass: dict = field(default_factory=dict)
+    # Whether steps that change data were allowed, and whether by default (defaults.record_mutating). {} = a run made
+    # before this was recorded.
+    mutating: dict = field(default_factory=dict)
     # Where the run's time went (timing.py): totals and one row per step, replays included. {} = not recorded.
     timing: dict = field(default_factory=dict)
     # Requests that once reached the ceiling of a wait, [{"method", "path"}]: not waited for again in this run.
@@ -551,6 +554,7 @@ class RunResult:
             **({"noise_keys": sorted(self.noise_keys)} if self.noise_keys else {}),
             **({"failed_steps": self.failed_steps} if self.failed_steps else {}),
             **({"second_pass": self.second_pass} if self.second_pass else {}),
+            **({"mutating": self.mutating} if self.mutating else {}),
             **({"timing": self.timing} if self.timing else {}),
             **({"regions": self.regions} if self.regions else {}),
             **({"locales": self.locales} if self.locales else {}),
@@ -585,6 +589,7 @@ class RunResult:
         run.noise_keys = set(d.get("noise_keys") or [])
         run.failed_steps = d.get("failed_steps") or []
         run.second_pass = d.get("second_pass") or {}
+        run.mutating = d.get("mutating") or {}
         run.timing = d.get("timing") or {}
         run.regions = d.get("regions") or {}
         run.locales = d.get("locales") or {}

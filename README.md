@@ -791,6 +791,12 @@ page does not mark as `required` is not chosen before the press.
 
 ## `allow_mutating: false` and the network guard
 
+**`allow_mutating` is `false` unless the config says `true`.** This changed on 2026-12-28: before, a config without the
+key was run as `true`, with the guard off, although this section promised the opposite. A config that relies on the
+old behaviour has to say `"allow_mutating": true`. The console and the report say which value was used, and when it was
+the default; a run saved earlier keeps showing what was true for it. The default of `limits.max_depth` is 6, for the
+command line and the web form alike (the form used to fill in 4).
+
 With `"allow_mutating": false` nothing that can change data leaves the browser. This is enforced at the network, not
 by reading button labels (a label is in any language): every request whose method is not GET, HEAD or OPTIONS is
 aborted, to any host, whatever sent it (a form submitted by navigation, `fetch`, a beacon). Service workers are

@@ -20,7 +20,8 @@ def step(label, risk=Risk.SAFE, outcome="ok", sig=None, to="s2"):
 
 def make_run(*flows, persona="default", handoff=(), **config):
     run = RunResult(project="p", start_url="https://app.test/", run_id="ref1",
-                    config={"allowed_domains": ["app.test"], "limits": {"max_depth": 3}, "credentials": {"u": "x"}, **config})
+                    config={"allowed_domains": ["app.test"], "limits": {"max_depth": 3}, "credentials": {"u": "x"}, "allow_mutating": True,
+                            **config})
     run.states["s1"] = StateNode(fingerprint="s1", url_pattern="https://app.test/", raw_url="https://app.test/", title="h", candidates=[])
     for i, steps in enumerate(flows, 1):
         run.flows.append(Flow(id=i, status=FlowStatus.UNIQUE, duplicate_of=None, dedup_reason="", transitions=list(steps),
@@ -1078,7 +1079,7 @@ def scenario_runner(monkeypatch, urls=None, fail_at=None, browser=None, performs
 def run_scenario(runner, run, upto=None):
     steps = run.config["handoff"]["steps"]
     plan = rerun.plan_handoff(run, [run.flows[1]])
-    cfg = {"start_url": "https://app.test/", "project": "p", "limits": {}}
+    cfg = {"start_url": "https://app.test/", "project": "p", "limits": {}, "allow_mutating": True}
     return runner(cfg, steps, plan["recorded"], upto or len(steps), {"default": {"u": "x"}})
 
 

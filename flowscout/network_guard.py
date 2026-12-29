@@ -9,7 +9,7 @@ any host, unless an entry of `network_guard.allow` names it.
 One handler, one order. A browser context gets exactly ONE route handler, `ContextGuard.handle`. The guard's
 decision comes first; only a request the guard lets through reaches the `delegate` (trace injection, see
 `trace_propagation.py`). The delegate is set and removed through the guard, so a handler added later cannot get
-round the guard by the order it was registered in. With `allow_mutating` true (or unset) the guard blocks nothing
+round the guard by the order it was registered in. With `allow_mutating` true the guard blocks nothing
 and, until a delegate is wanted, installs no route at all: routing turns the HTTP cache off, which must not
 happen to a run that does not need it.
 
@@ -27,6 +27,8 @@ import json
 import re
 from collections import Counter
 from urllib.parse import parse_qsl, urlsplit
+
+from .defaults import allows_mutating
 
 from .api_calls import normalize_api_path
 
@@ -102,9 +104,8 @@ def operation_of(request) -> str:
 
 
 def blocking(config: dict) -> bool:
-    """True when the run must not send anything that changes data: `allow_mutating` is false. Unset means true,
-    as everywhere else in the crawler."""
-    return config.get("allow_mutating", True) is False
+    """True when the run must not send anything that changes data: the config does not say `allow_mutating: true`."""
+    return not allows_mutating(config)
 
 
 class RunGuard:
@@ -164,7 +165,7 @@ class RunGuard:
             return "blocking (allow_mutating is false)"
         if self.modes == {True, False}:
             return "mixed (allow_mutating was false for some steps of the run, not for others)"
-        return "off (allow_mutating is not false)"
+        return "off (allow_mutating is true)"
 
     def report_line(self) -> str:
         s = self.summary()

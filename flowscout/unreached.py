@@ -20,6 +20,7 @@ from collections import defaultdict
 from urllib.parse import urlsplit
 
 from .actions import describe_action
+from .defaults import mutating_of
 from .models import MAX_FLOWS_SKIP, MAX_STATES_SKIP, FlowStatus, Risk
 
 SUMMARY_CUT = 200      # project_state.observations() cuts last_seen_summary here
@@ -68,7 +69,7 @@ def never_pressed(run) -> list[dict]:
         c, meta = offered[(fp, label)]
         if c.is_choice or c.norm_signature in pressed or c.risk == Risk.DESTRUCTIVE:
             continue
-        if c.risk == Risk.MUTATING and not run.config.get("allow_mutating"):
+        if c.risk == Risk.MUTATING and not mutating_of(run)[0]:
             continue
         if not meta.get("submits") and (c.risk != Risk.MUTATING or _is_navigation(meta)):
             continue

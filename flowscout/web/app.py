@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from . import credentials
 from . import runs as runs_module
 from .. import project_state as project_state_module
+from ..defaults import MAX_DEPTH
 from ..dotenv import load_dotenv, reload_dotenv
 from .. import embeddings
 from .. import redaction
@@ -75,7 +76,7 @@ def status():
     providers = embeddings.provider_status()
     return {"gemini_key_configured": providers["gemini"]["configured"],
             "embeddings_providers": providers,
-            "secret_field": credentials.SECRET_FIELD, "plain_field": credentials.PLAIN_FIELD,
+            "default_max_depth": MAX_DEPTH, "secret_field": credentials.SECRET_FIELD, "plain_field": credentials.PLAIN_FIELD,
             "kept_value": credentials.KEPT,
             "gap_default_threshold": DEFAULT_THRESHOLD}
 
@@ -222,9 +223,8 @@ async def create_run(request: Request, saved: str = "", baseline: str = "record"
         raise HTTPException(400, str(exc)) from None
     config.setdefault("project", "run")
     config.setdefault("credentials", {})
-    config.setdefault("limits", {"max_depth": 4, "max_breadth_per_state": 8, "max_states": 30, "max_flows": 50,
+    config.setdefault("limits", {"max_depth": MAX_DEPTH, "max_breadth_per_state": 8, "max_states": 30, "max_flows": 50,
                                   "max_action_repeat": 2, "action_timeout_ms": 8000})
-    config.setdefault("allow_mutating", False)
     config.setdefault("allowed_domains", [])
     config.setdefault("embeddings_provider", embeddings.DEFAULT_PROVIDER)
     try:

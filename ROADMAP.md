@@ -13204,3 +13204,21 @@ baselines checked, no rebase, at merge commit 71e7edd (crawler f737a424dbf3): th
   named as a value typed into a site.
 - My own error: the commit 7e08fb4 wrote this section as one line with literal backslash-n in place of line breaks;
   seen when reading it back after the commit, fixed in the next one.
+
+## A config without `allow_mutating` changed data (branch ui-defects, 2026-12-28)
+
+- The crawler, the guard, resume, handoff and the report read a missing `allow_mutating` as true, with the guard off.
+  The README promised the opposite. The default is false now, taken from one place (`flowscout/defaults.py`); only a
+  JSON `true` turns the guard off (`"true"`, `1` and `null` do not).
+- The run records the value it used and whether it was the default; the console says it before the first click and
+  the report shows it. A run saved earlier is not rewritten and shows what was true for it (no key = allowed).
+- `limits.max_depth` has one default, 6, for the command line and the web form. The form filled in 4, the crawler
+  needed the key or failed.
+- This machine, checked by script over FlowScout, FlowScout-review and the demo shop folder: 75 config files and 386
+  saved run files all have the key; none without it was found, on a live site or a local one. A run whose files were
+  deleted cannot be checked.
+- Old tests relied on the old default: 24 failed after the change (configs without the key, expecting presses; browser
+  doubles without the guard's arguments). Each was given the key; the guard's own test now states the new rule.
+- One failure in a later full run, not the change's: `test_the_browsers_format_check_is_a_rejection_and_names_the_field`
+  got `net::ERR_NO_BUFFER_SPACE` while loading its local page (8 workers, many browsers). Looked at afterwards: 178
+  TIME_WAIT sockets of 16384 ports, 7 GB of memory free. The cause is not established.
