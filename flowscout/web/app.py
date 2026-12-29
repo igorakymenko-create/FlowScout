@@ -12,19 +12,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile, Form
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import credentials
 from . import runs as runs_module
 from .. import project_state as project_state_module
-from ..dotenv import load_dotenv
+from ..defaults import MAX_DEPTH
+from ..dotenv import load_dotenv, reload_dotenv
 from .. import embeddings
+from .. import redaction
 from ..tcms import TcmsFileError, load_tcms_csv
 from ..field_detect import detect_fields
 from ..gap_analysis import DEFAULT_THRESHOLD
@@ -32,9 +37,23 @@ from ..gap_analysis import DEFAULT_THRESHOLD
 load_dotenv(".env.local", ".env")
 
 app = FastAPI(title="FlowScout Operator UI")
-app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
-)
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "testserver"}
+
+
+@app.middleware("http")
+async def own_page_only(request: Request, call_next):
+    """Another site open in the same browser must not reach this server: it could start a crawl of its own pages with
+    the operator's variables as passwords. A request with a foreign Origin is refused, and one that came to a name
+    that is not this machine (a rebound DNS name). `serve --host` with another address lifts the second check."""
+    host = urlsplit("//" + request.headers.get("host", "")).hostname or ""
+    origin = request.headers.get("origin")
+    if origin and urlsplit(origin).netloc != request.headers.get("host"):
+        return JSONResponse({"detail": "refused: the request comes from another site"}, status_code=403)
+    if host not in _LOCAL_HOSTS and not os.environ.get("FLOWSCOUT_ANY_HOST"):
+        return JSONResponse({"detail": f"refused: open the UI as http://127.0.0.1, not {host}"}, status_code=403)
+    if request.url.path.startswith("/api/"):
+        reload_dotenv(".env.local", ".env")          # a variable added while the server runs counts from now
+    return await call_next(request)
 
 _STATIC_DIR = Path(__file__).parent / "static"
 _CONFIGS_DIR = Path("configs")
@@ -57,7 +76,17 @@ def status():
     providers = embeddings.provider_status()
     return {"gemini_key_configured": providers["gemini"]["configured"],
             "embeddings_providers": providers,
+            "default_max_depth": MAX_DEPTH, "secret_field": credentials.SECRET_FIELD, "plain_field": credentials.PLAIN_FIELD,
+            "kept_value": credentials.KEPT,
             "gap_default_threshold": DEFAULT_THRESHOLD}
+
+
+@app.get("/api/env")
+def env_set(name: str):
+    """Whether a variable is set, never its value."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise HTTPException(400, "not a variable name")
+    return {"set": bool(os.environ.get(name))}
 
 
 @app.get("/api/configs")
@@ -71,7 +100,8 @@ def list_configs():
     if _CONFIGS_DIR.exists():
         for p in sorted(_CONFIGS_DIR.glob("*.json")):
             try:
-                out.append({"name": p.stem, "config": json.loads(p.read_text(encoding="utf-8"))})
+                config, kept = credentials.for_page(json.loads(p.read_text(encoding="utf-8")))
+                out.append({"name": p.stem, "config": config, "kept": kept})
             except Exception:
                 continue
     return out
@@ -87,11 +117,24 @@ def _config_path(name: str) -> Path:
     return _CONFIGS_DIR / f"{safe}.json"
 
 
+def _stored(path: Path | None) -> dict | None:
+    if path is None or not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 @app.put("/api/configs/{name}")
 async def save_config(name: str, config: dict):
     _CONFIGS_DIR.mkdir(parents=True, exist_ok=True)
     path = _config_path(name)
-    path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    try:
+        config = credentials.from_page(config, _stored(path))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    path.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
     return {"name": path.stem}
 
 
@@ -121,7 +164,7 @@ async def post_detect_fields(body: dict):
 
 
 @app.post("/api/runs")
-async def create_run(request: Request):
+async def create_run(request: Request, saved: str = "", baseline: str = "record"):
     """Two request shapes, both supported: a plain JSON body (the
     original contract -- kept working unchanged so nothing that already
     calls this breaks), or multipart/form-data with a `config` field
@@ -169,11 +212,19 @@ async def create_run(request: Request):
 
     if not config.get("start_url"):
         raise HTTPException(400, "start_url is required")
+    if baseline not in ("check", "record"):
+        raise HTTPException(400, 'baseline must be "check" or "record"')
+    try:
+        config = credentials.from_page(config, _stored(_config_path(saved) if saved else None))
+        redaction.resolve_env(config)                   # an unset variable is told now, not in the run's error
+    except (ValueError, redaction.ConfigError) as exc:
+        if tcms_path:
+            Path(tcms_path).unlink(missing_ok=True)
+        raise HTTPException(400, str(exc)) from None
     config.setdefault("project", "run")
     config.setdefault("credentials", {})
-    config.setdefault("limits", {"max_depth": 4, "max_breadth_per_state": 8, "max_states": 30, "max_flows": 50,
+    config.setdefault("limits", {"max_depth": MAX_DEPTH, "max_breadth_per_state": 8, "max_states": 30, "max_flows": 50,
                                   "max_action_repeat": 2, "action_timeout_ms": 8000})
-    config.setdefault("allow_mutating", False)
     config.setdefault("allowed_domains", [])
     config.setdefault("embeddings_provider", embeddings.DEFAULT_PROVIDER)
     try:
@@ -181,7 +232,7 @@ async def create_run(request: Request):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     run_id = runs_module.start_run(config, tcms_path=tcms_path, gap_threshold=gap_threshold,
-                                   tcms_encoding=tcms_encoding)
+                                   tcms_encoding=tcms_encoding, check=baseline == "check")
     return {"run_id": run_id}
 
 

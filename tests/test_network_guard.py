@@ -56,11 +56,11 @@ def test_other_shapes_of_the_section_are_refused():
             parse_allow(bad)
 
 
-def test_the_guard_is_on_only_when_allow_mutating_is_false():
-    assert ng.blocking({"allow_mutating": False}) is True
+def test_the_guard_is_off_only_when_allow_mutating_is_true():
     assert ng.blocking({"allow_mutating": True}) is False
-    assert ng.blocking({}) is False                     # unset means true, as everywhere else in the crawler
-    assert ng.blocking({"allow_mutating": 0}) is False  # "false" means false, not falsy
+    for config in ({}, {"allow_mutating": False}, {"allow_mutating": None}, {"allow_mutating": 0},
+                   {"allow_mutating": "true"}, {"allow_mutating": "false"}):
+        assert ng.blocking(config) is True, config      # only a JSON true turns the guard off
 
 
 # ---------------------------------------------------------------- the decision

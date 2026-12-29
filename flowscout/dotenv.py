@@ -8,11 +8,17 @@ wins over .env. Neither file is required to exist.
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 
+_from_files: dict[str, str] = {}       # what this process took from a file, so a later read may change or drop it
+_lock = threading.Lock()
 
-def load_dotenv(*paths: str, base_dir: Path | None = None) -> None:
+
+def read(*paths: str, base_dir: Path | None = None) -> dict[str, str]:
+    """{name: value} of the files; an earlier file wins. Neither file is required to exist."""
     base = base_dir or Path.cwd()
+    found: dict[str, str] = {}
     for name in paths:
         path = base / name
         if not path.exists():
@@ -25,4 +31,23 @@ def load_dotenv(*paths: str, base_dir: Path | None = None) -> None:
             key = key.strip()
             value = value.strip().strip('"').strip("'")
             if key:
-                os.environ.setdefault(key, value)  # existing env vars / earlier files always win
+                found.setdefault(key, value)
+    return found
+
+
+def load_dotenv(*paths: str, base_dir: Path | None = None) -> None:
+    for key, value in read(*paths, base_dir=base_dir).items():
+        if key not in os.environ:                     # existing env vars always win
+            os.environ[key] = _from_files[key] = value
+
+
+def reload_dotenv(*paths: str, base_dir: Path | None = None) -> None:
+    """Read the files again, for a process that stays up (the web UI). A name set in the shell still wins; a name a
+    file gave earlier takes the file's value of now, or goes when the file no longer has it."""
+    with _lock:
+        now = read(*paths, base_dir=base_dir)
+        for key in [k for k, v in _from_files.items() if k not in now and os.environ.get(k) == v]:
+            del os.environ[key], _from_files[key]
+        for key, value in now.items():
+            if key not in os.environ or os.environ[key] == _from_files.get(key):
+                os.environ[key] = _from_files[key] = value

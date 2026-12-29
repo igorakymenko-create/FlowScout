@@ -13176,6 +13176,53 @@ a search box outside a form is not one of its fields.
 **Return to a fork: closed.** The numbers are above (22 compared, 14 match, about 11% of a run): not worth the added
 complexity. `data_regions` stays in configs/orangehrm-demo.json.
 
+## Post-merge: baselines checked, no rebase, at merge commit 71e7edd (PR #66 functions-table; 2026-12-28)
+
+baselines checked, no rebase, at merge commit 71e7edd (crawler f737a424dbf3): the-internet 0 new / 0 changed / 0 missing
+(76 states, 92 flows, 365 s), saucedemo 0/0/0 (21, 115, 882 s), demo shop 0/0/0 (12, 52, 332 s, order accepted), private site
+0/0/0 (33, 101, 636 s). The private site's locale check: 4 switcher clicks, no second press, click_ms 278, 336, 272, 336.
+
+## Web UI defects (branch ui-defects, 2026-12-28; found while drafting the UI design)
+
+- A loaded config lost every key the form has no field for, on start and on "Save as" (a language check, the second
+  pass, data regions, the network guard). Now only what was changed in the form is laid over the loaded config.
+- A password was typed into the page, written in plain text into configs/*.json by "Save as" and sent back to the page.
+  Now the page takes a variable's name (capital letters); .env.local is read again at every request; "set" / "not set"
+  is all the page learns. A value an older config holds stays in its file, is not sent to the page, and is put back on
+  the server when that file is started or saved under the same name. The API refuses a plain value in a secret field
+  from a script too.
+- A field is a secret unless its name says it names a person (user, login, e-mail, name, account, ...).
+- configs/ is now ignored by git except the five demo configs. History checked (all refs): no .env file except
+  .env.example, no config except the five, no value of a local secret, no key-shaped string. No secret was ever
+  committed.
+- A run from the UI can be a check. The page's default is the check: the baseline is cumulative and cannot be undone,
+  so changing it should be a choice. A project with no baseline takes its first run. The API's default stays "record",
+  so that existing scripts do not change their meaning.
+- Found on the way, not asked for, fixed: the server allowed every origin (CORS "*"). Any site open in the operator's
+  browser could start a crawl of its own pages with "${GEMINI_API_KEY}" as a password. Foreign origins and foreign host
+  names are refused now (`serve --host` with another address lifts the host check), and an AI provider's key cannot be
+  named as a value typed into a site.
+- My own error: the commit 7e08fb4 wrote this section as one line with literal backslash-n in place of line breaks;
+  seen when reading it back after the commit, fixed in the next one.
+
+## A config without `allow_mutating` changed data (branch ui-defects, 2026-12-28)
+
+- The crawler, the guard, resume, handoff and the report read a missing `allow_mutating` as true, with the guard off.
+  The README promised the opposite. The default is false now, taken from one place (`flowscout/defaults.py`); only a
+  JSON `true` turns the guard off (`"true"`, `1` and `null` do not).
+- The run records the value it used and whether it was the default; the console says it before the first click and
+  the report shows it. A run saved earlier is not rewritten and shows what was true for it (no key = allowed).
+- `limits.max_depth` has one default, 6, for the command line and the web form. The form filled in 4, the crawler
+  needed the key or failed.
+- This machine, checked by script over FlowScout, FlowScout-review and the demo shop folder: 75 config files and 386
+  saved run files all have the key; none without it was found, on a live site or a local one. A run whose files were
+  deleted cannot be checked.
+- Old tests relied on the old default: 24 failed after the change (configs without the key, expecting presses; browser
+  doubles without the guard's arguments). Each was given the key; the guard's own test now states the new rule.
+- One failure in a later full run, not the change's: `test_the_browsers_format_check_is_a_rejection_and_names_the_field`
+  got `net::ERR_NO_BUFFER_SPACE` while loading its local page (8 workers, many browsers). Looked at afterwards: 178
+  TIME_WAIT sockets of 16384 ports, 7 GB of memory free. The cause is not established.
+
 ### How a change of the crawler is checked (rule, from the exploration-order and breadth-budget work, 2026-12-09)
 
 Under a fixed flow cap, any change that spends the budget differently changes WHICH pages fit, not only how many (the sort-first order and the executable-only budget were both rejected partly for this). On saucedemo the standard config's baseline ends by itself at 59 flows with a cap of 60: it just fits, so anything that finds a little more loses something. So a change to the crawler is judged on two kinds of runs, each against the same baseline taken the same way:
@@ -13187,10 +13234,17 @@ A verdict from one kind alone is not a verdict; a run that hits its cap is not e
 
 ### The private site's name is out of the repository (2026-12-29)
 
-Written while `ui-defects` was not yet in `main` (`main` at 71e7edd). One verification round covers it and this change together, after both are merged.
+Written while `ui-defects` was not yet in `main` (`main` at 71e7edd); merged in as PR #67 since. One verification round covers it and this change together, after both are merged.
 
 One of the local test projects is a real private site. Its name, addresses and page texts are removed from the tracked files: the text says "the private site", its project key in `verified_builds.json` and in paths is `private-site`, its buttons and questions are replaced by invented ones, and the recorded markup of its contact form is replaced by an invented page of the same shape (`tests/fixtures/contact_form_uk.html`). So quotes and labels of that project in the entries above are not what the site showed. The config stays on the operator's machine, unchanged, ignored through `.git/info/exclude`. `tests/test_private_site_name.py` fails if the name comes back; it spells the name by character codes. Git history is not rewritten.
 
 The crawl hash moves (comments in crawler modules changed); no behaviour is meant to change, and the verification round is what says so.
 
-**The first commit of this change was refused by the hook (1 failed, 2772 passed).** `test_locales.py::test_a_switch_that_is_not_ready_at_the_first_click_is_pressed_again`: 2 switcher results instead of 4, both `ok`. The switches are checked on the start page and one more page the crawl saw, so in that run the crawl did not see `/en/about`. **The cause is not established**: the run under the hook leaves nothing of the crawl in the log, and the same run repeated 120 times, 10 in parallel, saw the page every time. Neither `locales.py` nor the test had been changed (in `flowscout/` this change touches comments only). The test now prints the pages, flows, skipped candidates and checkpoints when it fails this way. The log is kept outside the repository.
+**The first commit of this change was refused by the hook (1 failed, 2772 passed).** `test_locales.py::test_a_switch_that_is_not_ready_at_the_first_click_is_pressed_again`: 2 switcher results instead of 4, both `ok`. The switches are checked on the start page and one more page the crawl saw, so in that run the crawl did not see `/<locale>/about`. **The cause is not established**: the run under the hook leaves nothing of the crawl in the log, and the same run repeated 120 times, 10 in parallel, saw the page every time. Neither `locales.py` nor the test had been changed (in `flowscout/` this change touches comments only). The test now prints the pages, flows, skipped candidates and checkpoints when it fails this way. The log is kept outside the repository.
+
+**The merge of `main` into this branch was refused once by the hook (1 failed, 2824 passed, 2026-12-29).**
+`test_step_effect.py::test_the_pages_own_validation_is_a_rejection[/alert]`: `net::ERR_NO_BUFFER_SPACE` while loading its
+own local page, the second time this error failed a full run (the first: a format-check test on `ui-defects`). The
+Windows log of this machine has TCP and UDP "all ephemeral ports are in use" events (Tcpip 4231 / 4266) on most days
+since 2026-12-25, none inside this run's time; Windows logs them sparingly, so that neither blames nor clears the ports.
+The next commit ran with the ports sampled every two seconds.

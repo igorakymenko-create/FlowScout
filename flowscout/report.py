@@ -9,6 +9,7 @@ from . import scenarios as scenarios_module
 from . import embeddings, urlscrub
 from . import heat as heat_mod
 from .timing import SLOWEST_SHOWN
+from .defaults import MAX_DEPTH, allows_mutating, mutating_of, mutating_text
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .link_clusters import unstable_link_pages
@@ -254,7 +255,7 @@ def _resume_box_html(flow, run_id: str, default_allow_mutating: bool) -> str:
 
 
 def _flow_card_html(flow, states: dict, show_persona: bool = False,
-                     run_id: str | None = None, default_allow_mutating: bool = True) -> str:
+                     run_id: str | None = None, default_allow_mutating: bool = False) -> str:
     status_label, status_class = _STATUS_META[flow.status]
     if flow.stopped_at_depth:
         status_label = f"{status_label}: {STOPS_AT_DEPTH}"
@@ -311,7 +312,7 @@ def _resume_all_box_html(run: RunResult, run_id: str | None) -> str:
     resumable_count = sum(1 for f in run.flows if f.resumable)
     if resumable_count == 0:
         return ""
-    default_allow_mutating = bool(run.config.get("allow_mutating", True))
+    default_allow_mutating = allows_mutating(run.config)
     mutating_checked = "checked" if default_allow_mutating else ""
     plural = "s" if resumable_count != 1 else ""
     return f"""
@@ -334,7 +335,7 @@ def _flows_html(run: RunResult, run_id: str | None = None) -> str:
     lead = [f for f in run.flows if f.status in (FlowStatus.UNIQUE, FlowStatus.BLOCKED)]
     duplicates = [f for f in run.flows if f.status == FlowStatus.DUPLICATE]
     show_persona = len({f.persona for f in run.flows}) > 1
-    default_allow_mutating = bool(run.config.get("allow_mutating", True))
+    default_allow_mutating = allows_mutating(run.config)
 
     lead_html = "\n".join(_flow_card_html(f, run.states, show_persona, run_id, default_allow_mutating)
                            for f in lead)
@@ -809,7 +810,7 @@ def _combination_section_html(run: RunResult, run_id: str | None) -> str:
     # POST this to, so the UI is omitted rather than rendered dead.
     if not run_id:
         return '<p class="empty">Only available from the web UI (needs a server to apply the combination against).</p>'
-    default_allow_mutating = bool(run.config.get("allow_mutating", True))
+    default_allow_mutating = allows_mutating(run.config)
     cards = []
     for fp, node in run.states.items():
         box = _combination_box_html(fp, node, run_id, default_allow_mutating)
@@ -2012,11 +2013,11 @@ a {{ color: var(--accent); }}
   {_never_pressed_banner(run)}
   {scenarios_html}
   <div class="meta-row">
-    <span class="meta-item"><b>max depth</b> {_esc(limits.get('max_depth'))}</span>
+    <span class="meta-item"><b>max depth</b> {_esc(limits.get('max_depth', MAX_DEPTH))}</span>
     <span class="meta-item"><b>max breadth/state</b> {_esc(limits.get('max_breadth_per_state'))}</span>
     <span class="meta-item"><b>max states</b> {_esc(limits.get('max_states'))}</span>
     <span class="meta-item"><b>max repeats/action</b> {_esc(limits.get('max_action_repeat', 2))}</span>
-    <span class="meta-item"><b>mutating actions</b> {'allowed' if cfg.get('allow_mutating') else 'withheld'}</span>
+    <span class="meta-item"><b>mutating actions</b> {_esc(mutating_text(*mutating_of(run)))}</span>
   </div>
 
   <h2>Run conditions</h2>
