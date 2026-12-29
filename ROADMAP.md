@@ -12740,3 +12740,48 @@ Cloudflare's cookies counted as a change. Saved data after the fixes: saucedemo 
 
 Limits seen: saucedemo records almost no headings; "Cancel" of its first checkout step is a row of its own with no
 test; a control withheld by a keyword outside any form ("Upgrade", a FAQ question with "buy" in it) is not listed.
+
+## Scenario table: the repeat on OrangeHRM, depth-first and breadth-first (task C; 2026-12-28)
+
+Code: run-only branch run-c at b13ad3c (scenario-table 5b14ca8 + crawl-rules + the breadth-first switch), same limits,
+guard on, only the sign-in address allowed, --no-state.
+
+| | depth-first | breadth-first |
+|---|---|---|
+| time | 5878 s | 9771 s |
+| states | 94 | 151 (max_states) |
+| flows | 250: 82 unique, 55 duplicate, 113 blocked (max_flows) | 250: 81 / 62 / 107 (max_flows) |
+| page loads that failed | 23 | 5 |
+| table rows (after the fix below) | 45 | 45 |
+| Igor's cases on rows | 8 of 10 (not OH-03, OH-07) | 10 of 10 |
+
+Failed runs, kept and not counted: the first breadth-first attempt and a second depth-first attempt ended in 30 s with
+0 states, because the public demo delivered app.js and chunk-vendors.js too slowly (not within 90 s when checked). So
+there is no depth-first run on a healthy site. The crawler said "done: 0 states" and exit 0 with no warning in the
+console when the start page did not load: to be fixed.
+
+Predictions that did not hold: states (110-150 and 70-130), blocked flows (under 40), breadth-first time (1.3-2.0 h),
+and no menu rows.
+
+Found: the table listed opening a menu as a change (OrangeHRM's own statistics request stayed in the list of requests
+held on a step the crawl judged "ok", and the mark "sent without a press" never reached it on the live site). Fixed in
+the table: a request held on "ok" steps of three or more different controls is no step's doing (shared addresses such
+as /graphql excepted). Also fixed: one join over several pages was listed several times. Still listed, and not changes:
+checkbox "Select ..." rows, "View post comments/shares", "Sort Buzz posts", "Return from claim attachments".
+
+Against the bar ("if it hides gaps or misses functions the crawl has seen, the table is removed"): it does not pass.
+The page says nothing about the limits or about controls the crawl saw and did not open (breadth limit: 1693 and 3396
+times; "Add" buttons of lists among them), a control withheld by a keyword outside any form is not listed, and each run
+lists functions the other does not.
+
+One page counted as two states: the signed-in user's name in the header changes while the run goes (other visitors of
+the public demo rename the account). Estimated by leaving the name out of the control sets: 43 of 151 states in the
+breadth-first run, 13 of 111 in the earlier run, 1 of 94 in this depth-first run. The return-to-a-fork measurement did
+not save which control differed, so that it is the same cause there is likely and not shown.
+
+A red test on the way (2026-12-28, the commit of the fix above): test_step_effect.py,
+test_a_plain_handoff_exits_with_the_code_of_what_stopped_it[/ok-0], 1 of 2513. The handoff's second step could not load
+its page from the test's own local server: Page.goto: net::ERR_NO_BUFFER_SPACE, a shortage of socket buffers in Windows,
+not anything the change touches (scenarios.py only). What used them up at that moment was not found: it came after a day
+of crawls with the demo shop's containers up; no process of the runs was left afterwards. Log and flows.json kept
+outside the repository (FlowScout-review/nav-commit-red-*).

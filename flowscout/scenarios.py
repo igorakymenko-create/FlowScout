@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
@@ -22,9 +23,28 @@ def _stopped(t) -> bool:
     return t.outcome == "blocked" or any(c.get("method", "GET") != "GET" for c in (t.blocked_requests or []))
 
 
+# An address that many actions go to: what one request to it did says nothing of another (network_guard.py).
+_SHARED = re.compile(r"(^|/)(\$?rpc|graphql|gql|jsonrpc|json-rpc|trpc)(/|$)", re.I)
+
+
+_MANY = 3
+
+
 def _background(run: RunResult) -> set:
-    """(method, path) of requests the run saw the site send with nothing pressed (network_guard.py): no step's doing."""
-    return {(b["method"], b["path"]) for b in (run.network_guard or {}).get("blocked", []) if b.get("without_a_press")}
+    """(method, path) of requests that are no step's doing: the run saw the site send them with nothing pressed
+    (network_guard.py), or they were held during steps the crawl still judged "ok" on _MANY different controls
+    (statistics a site sends late carry no such mark, and go out from any press; a save goes out from one). An
+    address that many actions share (/graphql) says nothing by this."""
+    seen = {(b["method"], b["path"]) for b in (run.network_guard or {}).get("blocked", []) if b.get("without_a_press")}
+    shared = tuple(run.config.get("graphql_paths") or ())
+    from_: dict = {}
+    for f in run.flows:
+        for t in f.transitions:
+            for c in (t.blocked_requests or []) if t.outcome == "ok" else ():
+                path = c.get("path", "")
+                if not (_SHARED.search(path) or (shared and path.endswith(shared))):
+                    from_.setdefault((c.get("method", ""), path), set()).add(t.action_label)
+    return seen | {k for k, controls in from_.items() if len(controls) >= _MANY}
 
 
 # Cloudflare's own cookies, set on whatever request: no sign that a step changed anything.
@@ -314,7 +334,7 @@ def split_rows(run: RunResult, rows: list, actions: dict) -> tuple[list, list, l
             parts.append({"name": r["name"], "object": str(r.get("object") or "").strip().casefold(), "keys": [key],
                           "actions": own, "cases": cases, "cut": len(cut) > 1,
                           "last_action": last if last in own else own[-1]})
-    joins, joined = [], []
+    joined, shared_names = [], {}
     name_of = lambda p: {control_name(actions[i]["label"]) for i in p["actions"]}
     for p in parts:
         into = next((q for q in joined if p["object"] and p["object"] == q["object"] and name_of(p) & name_of(q)
@@ -322,11 +342,12 @@ def split_rows(run: RunResult, rows: list, actions: dict) -> tuple[list, list, l
         if into is None:
             joined.append(p)
             continue
-        joins.append({"row": into["name"], "control": sorted(name_of(p) & name_of(into))[0],
-                      "object": p["object"], "pages": [f"{k[0]} {k[1]}".strip() for k in into["keys"] + p["keys"]]})
+        shared_names.setdefault(id(into), sorted(name_of(p) & name_of(into))[0])
         into["keys"] += p["keys"]
         into["actions"] += p["actions"]
         into["cases"] += [c for c in p["cases"] if c not in into["cases"]]
+    joins = [{"row": p["name"], "control": shared_names[id(p)], "object": p["object"],
+              "pages": [f"{k[0]} {k[1]}".strip() for k in p["keys"]]} for p in joined if id(p) in shared_names]
     names = [p["name"] for p in joined]
     for p in joined:
         if names.count(p["name"]) > 1:                       # two rows from one of the model's: say which is which

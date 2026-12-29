@@ -727,3 +727,26 @@ def test_values_are_no_steps_of_a_value_and_nothing_is_folded_where_no_way_is_re
     run.states["item"].candidates = [button("Send", inForm=True, formKind="loose")]        # no way there is recorded
     _, rows, _, folded = cut(run, tmp_path, row("Send", "order", "A1", "A2", last="A2"))
     assert not folded and len(rows) == 2
+
+
+@pytest.mark.parametrize("path, config, controls, listed", [
+    ("/events/push", {}, ["Menu", "Tab", "Help"], 0), ("/events/push", {}, ["Menu", "Menu", "Menu", "Tab"], 3),
+    ("/graphql", {}, ["Menu", "Tab", "Help"], 4), ("/api/call", {"graphql_paths": ["/api/call"]},
+                                                  ["Menu", "Tab", "Help"], 4)])
+def test_what_was_held_on_many_controls_judged_ok_is_no_steps_doing(tmp_path, path, config, controls, listed):
+    held = [{"method": "POST", "path": path}]
+    walked = [[step(f'Open "{c}"', "list", "list", outcome="ok", blocked_requests=held, api_calls=held)]
+              for c in controls]
+    run = split_run(*walked, [step('Click "Send"', "list", "item", outcome="blocked", blocked_requests=held)])
+    run.config.update(config)
+    names = [a["label"] for a in scenarios.actions_of(run, tmp_path).values()]
+    # when the address is the site's own statistics, "Send" sent nothing else either: it is left out with the menus
+    assert len(names) == listed, names
+
+
+def test_a_row_joined_over_three_pages_is_listed_as_one_join(tmp_path):
+    run = split_run([under_heading('Click "Remove"', "Cart", "list", "list")],
+                    [under_heading('Click "Remove"', "Cart", "item", "item")],
+                    [under_heading('Click "Remove"', "Cart", "users", "users")])
+    _, rows, joins, _ = cut(run, tmp_path, row("Remove it", "line", "A1", "A2", "A3"))
+    assert len(rows) == 1 and len(joins) == 1 and len(joins[0]["pages"]) == 3, (rows, joins)
