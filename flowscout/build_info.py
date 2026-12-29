@@ -20,8 +20,9 @@ from typing import NamedTuple
 
 # What is NOT part of the hash: only what cannot change the result of a crawl (the review's principle: not a folder by
 # its name). The web UI's static page builds a config that is recorded in the run anyway, and `web/__main__.py` only
-# starts the server. `web/app.py` (defaults of the config it takes) and `web/runs.py` (how a run from the UI is
-# assembled: crawl, change detection, dedup, resume) DO change what a run produces and stay in.
+# starts the server. `web/assemble.py` (the config's defaults and how a run from the UI is started, resumed and
+# recorded) DOES change what a run produces and stays in; the routes (`web/app.py`) and the reading of saved runs
+# (`web/runs.py`) are views, named below.
 _EXCLUDED_DIRS = {"__pycache__"}
 _EXCLUDED_SUFFIXES = {".pyc", ".pyo"}
 _EXCLUDED_PATHS = {"web/__main__.py"}
@@ -34,7 +35,8 @@ _EXCLUDED_PREFIXES = ("web/static/",)
 # list honest: no decision module may import one of these, and every name must be a real file.
 VIEW_MODULES = frozenset({"flow_map.py", "map_views.py", "map_load.py", "cascade.py", "report.py", "codegen.py",
                           "testcase_draft.py", "playwright_codegen.py", "draft_text.py",
-                          "observed.py", "scenarios.py", "scenario_model.py", "ways.py"})
+                          "observed.py", "scenarios.py", "scenario_model.py", "ways.py",
+                          "web/app.py", "web/runs.py"})
 VERIFIED_FILE = "verified_builds.json"
 
 

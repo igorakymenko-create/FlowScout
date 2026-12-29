@@ -13275,3 +13275,21 @@ site 0/0/0 (33, 101, 651 s). The private site's locale check: 4 switcher clicks,
 - A good run of the suite used at most 360 of 16384 temporary TCP ports. No failed run was measured.
 - No system setting was changed. When a test fails with this error, the ports per program are to be written beside the
   log (to be added to the tests).
+
+## Web UI, part a0, first step: what assembles a run is apart from the pages (branch web-a0, 2026-12-29)
+
+- `web/assemble.py` (new, in the crawl hash): the config a page or a script sent is completed there, and there a run is
+  started, resumed, extended and recorded, and a config saved or removed. `web/app.py` (routes) and `web/runs.py`
+  (reading and removing saved runs) are view modules now. A test fails if a web view starts a crawl, changes a config or
+  writes the project's state.
+- A test runs one config from the web and from the command line and compares the records; the verification round is made
+  by the command line and cannot say this. Written before the move, it found two differences, both fixed here:
+  - the web recorded into the baseline a run that was "not compared" (another primary locale, the application never
+    reached); the command line refuses it. A baseline could take the flows of another locale through the web UI;
+  - a run from the web had no `built_by` in its `flows.json`.
+  Whether a baseline on this machine was ever written that way was not looked into.
+- The crawler needs `limits.max_breadth_per_state`, `max_states` and `max_flows` and fails without them (the web sets
+  them, a hand-written config may not); the next step gives them their defaults.
+- One failure during the work: `test_no_values.py::test_the_exit_code_of_a_stopped_handoff[/422-1]` got exit 6 for 1
+  ("could not reach seed_url" on its own local server) in a run of ten test files, 8 workers. The file then passed three
+  times, 8 workers, and alone; no Tcpip port event was logged. The cause is not established.

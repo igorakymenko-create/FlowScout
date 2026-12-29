@@ -11,7 +11,7 @@ from flowscout.cli import main
 from flowscout.crawler import crawl
 from flowscout.models import INCOMPLETE_RUN, ChangeReport, RunResult
 from flowscout.report import render_html
-from flowscout.web.runs import _load_change_report
+from flowscout.web.assemble import _load_change_report
 
 PHRASE = "incomplete run — missing flows were not checked"
 

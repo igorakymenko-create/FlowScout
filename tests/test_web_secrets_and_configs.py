@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from flowscout import dotenv, project_state
-from flowscout.web import app, credentials, runs
+from flowscout.web import app, assemble, credentials, runs
 
 ROOT = Path(__file__).parent.parent
 SECRET = "Pa55-only-in-the-file"
@@ -95,7 +95,7 @@ def server(tmp_path, monkeypatch):
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs" / "old.json").write_text(json.dumps(OLD), encoding="utf-8")
     started = []
-    monkeypatch.setattr(runs, "start_run", lambda config, **kw: started.append((config, kw)) or "r1")
+    monkeypatch.setattr(assemble, "start_run", lambda config, **kw: started.append((config, kw)) or "r1")
     monkeypatch.setattr(runs, "list_runs", lambda: [])
     monkeypatch.setattr(dotenv, "_from_files", {})
     monkeypatch.delenv("SITE_PASSWORD", raising=False)
@@ -183,15 +183,15 @@ def test_serve_with_another_address_is_answered_by_that_name(server, monkeypatch
 def test_a_check_run_leaves_the_baseline_alone(tmp_path, monkeypatch, check, had_baseline, recorded):
     from tests.test_scenarios import make_run
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(runs, "RUNS_DIR", tmp_path / "runs")
-    monkeypatch.setattr(runs, "crawl", lambda config: make_run())
+    monkeypatch.setattr(assemble, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(assemble, "crawl", lambda config: make_run())
     if had_baseline:
         project_state.record_run(make_run(), run_id="earlier")
     path = project_state.state_path(make_run().project, project_state.variant_of(make_run().config))
     before = path.read_bytes() if path.exists() else None
-    runs._runs["x"] = runs.RunHandle(run_id="x", config={})
-    runs._execute("x", {}, check=check)
-    assert runs._runs["x"].status == "done", runs._runs["x"].error
+    assemble._runs["x"] = assemble.RunHandle(run_id="x", config={})
+    assemble._execute("x", {}, check=check)
+    assert assemble._runs["x"].status == "done", assemble._runs["x"].error
     assert (path.read_bytes() != before) is recorded
 
 

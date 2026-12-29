@@ -23,13 +23,12 @@ from fastapi import FastAPI, HTTPException, Request, UploadFile, Form
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import credentials
+from . import assemble, credentials
 from . import runs as runs_module
 from .. import project_state as project_state_module
 from ..defaults import MAX_DEPTH
 from ..dotenv import load_dotenv, reload_dotenv
 from .. import embeddings
-from .. import redaction
 from ..tcms import TcmsFileError, load_tcms_csv
 from ..field_detect import detect_fields
 from ..gap_analysis import DEFAULT_THRESHOLD
@@ -56,7 +55,6 @@ async def own_page_only(request: Request, call_next):
     return await call_next(request)
 
 _STATIC_DIR = Path(__file__).parent / "static"
-_CONFIGS_DIR = Path("configs")
 
 
 @app.get("/api/status")
@@ -97,8 +95,8 @@ def list_configs():
     directory; a long list is a UI-polish problem to revisit if it ever
     actually happens, not something worth pre-solving."""
     out = []
-    if _CONFIGS_DIR.exists():
-        for p in sorted(_CONFIGS_DIR.glob("*.json")):
+    if assemble.CONFIGS_DIR.exists():
+        for p in sorted(assemble.CONFIGS_DIR.glob("*.json")):
             try:
                 config, kept = credentials.for_page(json.loads(p.read_text(encoding="utf-8")))
                 out.append({"name": p.stem, "config": config, "kept": kept})
@@ -107,44 +105,22 @@ def list_configs():
     return out
 
 
-def _config_path(name: str) -> Path:
-    # Strip anything that isn't alnum/-/_ rather than rejecting the
-    # request -- neutralizes path traversal ("../../etc") by construction
-    # instead of trying to enumerate bad inputs.
-    safe = "".join(c for c in name.strip() if c.isalnum() or c in "-_")
-    if not safe:
-        raise HTTPException(400, "invalid config name")
-    return _CONFIGS_DIR / f"{safe}.json"
-
-
-def _stored(path: Path | None) -> dict | None:
-    if path is None or not path.exists():
-        return None
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 @app.put("/api/configs/{name}")
 async def save_config(name: str, config: dict):
-    _CONFIGS_DIR.mkdir(parents=True, exist_ok=True)
-    path = _config_path(name)
     try:
-        config = credentials.from_page(config, _stored(path))
+        return {"name": assemble.save_config(name, config)}
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    path.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
-    return {"name": path.stem}
 
 
 @app.delete("/api/configs/{name}")
 def delete_config(name: str):
-    path = _config_path(name)
-    if not path.exists():
-        raise HTTPException(404, "config not found")
-    path.unlink()
-    return {"deleted": path.stem}
+    try:
+        return {"deleted": assemble.delete_config(name)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except FileNotFoundError:
+        raise HTTPException(404, "config not found") from None
 
 
 @app.post("/api/detect-fields")
@@ -178,7 +154,7 @@ async def create_run(request: Request, saved: str = "", baseline: str = "record"
     run that didn't have a TCMS attached up front)."""
     content_type = request.headers.get("content-type", "")
     tcms_path = None
-    gap_threshold = DEFAULT_THRESHOLD
+    gap_threshold = None
     tcms_encoding = None
 
     if content_type.startswith("multipart/form-data"):
@@ -190,12 +166,7 @@ async def create_run(request: Request, saved: str = "", baseline: str = "record"
             config = json.loads(raw_config)
         except json.JSONDecodeError as exc:
             raise HTTPException(400, f"config must be valid JSON: {exc}") from None
-        raw_threshold = form.get("gap_threshold")
-        if raw_threshold:
-            try:
-                gap_threshold = float(raw_threshold)
-            except ValueError:
-                raise HTTPException(400, "gap_threshold must be a number") from None
+        gap_threshold = form.get("gap_threshold")
         tcms_encoding = str(form.get("tcms_encoding") or "").strip() or None
         tcms_file = form.get("tcms")
         if tcms_file is not None and getattr(tcms_file, "filename", ""):
@@ -210,29 +181,11 @@ async def create_run(request: Request, saved: str = "", baseline: str = "record"
     else:
         config = await request.json()
 
-    if not config.get("start_url"):
-        raise HTTPException(400, "start_url is required")
-    if baseline not in ("check", "record"):
-        raise HTTPException(400, 'baseline must be "check" or "record"')
     try:
-        config = credentials.from_page(config, _stored(_config_path(saved) if saved else None))
-        redaction.resolve_env(config)                   # an unset variable is told now, not in the run's error
-    except (ValueError, redaction.ConfigError) as exc:
-        if tcms_path:
-            Path(tcms_path).unlink(missing_ok=True)
-        raise HTTPException(400, str(exc)) from None
-    config.setdefault("project", "run")
-    config.setdefault("credentials", {})
-    config.setdefault("limits", {"max_depth": MAX_DEPTH, "max_breadth_per_state": 8, "max_states": 30, "max_flows": 50,
-                                  "max_action_repeat": 2, "action_timeout_ms": 8000})
-    config.setdefault("allowed_domains", [])
-    config.setdefault("embeddings_provider", embeddings.DEFAULT_PROVIDER)
-    try:
-        (embeddings.require if tcms_path else embeddings.warn_without_key)(config)
+        run_id = assemble.create_run(config, saved=saved, baseline=baseline, tcms_path=tcms_path,
+                                     gap_threshold=gap_threshold, tcms_encoding=tcms_encoding)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    run_id = runs_module.start_run(config, tcms_path=tcms_path, gap_threshold=gap_threshold,
-                                   tcms_encoding=tcms_encoding, check=baseline == "check")
     return {"run_id": run_id}
 
 
@@ -308,7 +261,7 @@ def get_changes(run_id: str):
 
 
 @app.post("/api/runs/{run_id}/gap")
-async def post_gap(run_id: str, tcms: UploadFile, threshold: float = Form(DEFAULT_THRESHOLD),
+async def post_gap(run_id: str, tcms: UploadFile, threshold: float | None = Form(None),
                    tcms_encoding: str = Form("")):
     if not (runs_module.get_run_dir(run_id) / "flows.json").exists():
         raise HTTPException(404, "run not found or not completed yet")
@@ -316,7 +269,8 @@ async def post_gap(run_id: str, tcms: UploadFile, threshold: float = Form(DEFAUL
         shutil.copyfileobj(tcms.file, tmp)
         tmp_path = tmp.name
     try:
-        gap = runs_module.run_gap_analysis(run_id, tmp_path, threshold=threshold, tcms_encoding=tcms_encoding or None)
+        gap = assemble.run_gap_analysis(run_id, tmp_path, threshold=DEFAULT_THRESHOLD if threshold is None else threshold,
+                                        tcms_encoding=tcms_encoding or None)
     except Exception as exc:
         raise HTTPException(400, f"gap analysis failed: {exc}") from None
     finally:
@@ -339,7 +293,7 @@ async def resume_flow(run_id: str, body: dict):
         raise HTTPException(400, "flow_id is required")
     limit_overrides = body.get("limits") or {}
     try:
-        result = await asyncio.to_thread(runs_module.resume_flow_in_run, run_id, int(flow_id), limit_overrides)
+        result = await asyncio.to_thread(assemble.resume_flow_in_run, run_id, int(flow_id), limit_overrides)
     except FileNotFoundError:
         raise HTTPException(404, "run not found") from None
     except ValueError as exc:
@@ -350,7 +304,7 @@ async def resume_flow(run_id: str, body: dict):
 @app.post("/api/runs/{run_id}/resume-all")
 async def resume_all_endpoint(run_id: str, body: dict):
     """Resumes EVERY currently-resumable flow in this run, one at a
-    time (see runs_module.resume_all_blocked_in_run's own docstring for
+    time (see assemble.resume_all_blocked_in_run's own docstring for
     why this can't be parallel) -- automates clicking "Resume this
     flow" once per blocked flow. `body`: {"depth_increment": int,
     "allow_mutating": bool | null} -- depth_increment (default 5) is
@@ -366,7 +320,7 @@ async def resume_all_endpoint(run_id: str, body: dict):
         allow_mutating = bool(allow_mutating)
     try:
         result = await asyncio.to_thread(
-            runs_module.resume_all_blocked_in_run, run_id, depth_increment, allow_mutating)
+            assemble.resume_all_blocked_in_run, run_id, depth_increment, allow_mutating)
     except FileNotFoundError:
         raise HTTPException(404, "run not found") from None
     except ValueError as exc:
@@ -394,7 +348,7 @@ async def explore_combination_endpoint(run_id: str, body: dict):
     limit_overrides = body.get("limits") or {}
     try:
         result = await asyncio.to_thread(
-            runs_module.explore_combination_in_run, run_id, state_fp,
+            assemble.explore_combination_in_run, run_id, state_fp,
             [int(i) for i in candidate_indices], limit_overrides)
     except FileNotFoundError:
         raise HTTPException(404, "run not found") from None
@@ -421,7 +375,7 @@ async def explore_combinations_pairwise_endpoint(run_id: str, body: dict):
     limit_overrides = body.get("limits") or {}
     try:
         result = await asyncio.to_thread(
-            runs_module.explore_combinations_pairwise_in_run, run_id, state_fp, limit_overrides)
+            assemble.explore_combinations_pairwise_in_run, run_id, state_fp, limit_overrides)
     except FileNotFoundError:
         raise HTTPException(404, "run not found") from None
     except ValueError as exc:
@@ -453,7 +407,7 @@ async def confirm_link(project: str, body: dict):
     tcms_id = body.get("tcms_id")
     if not identity or not tcms_id:
         raise HTTPException(400, "identity and tcms_id are required")
-    runs_module.confirm_tcms_link(project, identity, tcms_id, str(body.get("variant") or "").strip())
+    assemble.confirm_tcms_link(project, identity, tcms_id, str(body.get("variant") or "").strip())
     return {"ok": True}
 
 
@@ -462,7 +416,7 @@ async def approve_flow(project: str, body: dict):
     identity = body.get("identity")
     if not identity:
         raise HTTPException(400, "identity is required")
-    runs_module.set_approved(project, identity, bool(body.get("approved", True)),
+    assemble.set_approved(project, identity, bool(body.get("approved", True)),
                               str(body.get("variant") or "").strip())
     return {"ok": True}
 

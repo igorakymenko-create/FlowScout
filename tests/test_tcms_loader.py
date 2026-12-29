@@ -53,9 +53,9 @@ def test_the_web_run_refuses_the_file_before_it_starts(monkeypatch):
     pytest.importorskip("fastapi")
     pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
-    from flowscout.web import app, runs
+    from flowscout.web import app, assemble
     started = []
-    monkeypatch.setattr(runs, "start_run", lambda *a, **k: started.append(a) or "r1")
+    monkeypatch.setattr(assemble, "start_run", lambda *a, **k: started.append(a) or "r1")
     answer = TestClient(app.app).post("/api/runs", data={"config": '{"start_url": "http://x/"}'},
                                       files={"tcms": ("plan.csv", (FIXTURES / "tcms_cp1251.csv").read_bytes())})
     assert answer.status_code == 400 and "plan.csv is not UTF-8" in answer.json()["detail"] and started == []
