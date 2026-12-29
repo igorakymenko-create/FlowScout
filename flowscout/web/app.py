@@ -11,6 +11,7 @@ hosted multi-tenant product (see ROADMAP.md).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -26,7 +27,8 @@ from fastapi.staticfiles import StaticFiles
 from . import assemble, credentials
 from . import runs as runs_module
 from .. import project_state as project_state_module
-from ..defaults import MAX_DEPTH
+from .. import defaults
+from ..api_calls import DEFAULT_IGNORED_CONTENT_TYPES
 from ..dotenv import load_dotenv, reload_dotenv
 from .. import embeddings
 from ..tcms import TcmsFileError, load_tcms_csv
@@ -57,6 +59,17 @@ async def own_page_only(request: Request, call_next):
 _STATIC_DIR = Path(__file__).parent / "static"
 
 
+def form_defaults() -> dict:
+    """What the page's fields hold when a config does not say: from the code, never typed into the page."""
+    return {"max_depth": defaults.MAX_DEPTH, "max_states": defaults.MAX_STATES, "max_flows": defaults.MAX_FLOWS,
+            "max_breadth_per_state": defaults.MAX_BREADTH_PER_STATE, "max_action_repeat": defaults.MAX_ACTION_REPEAT,
+            "action_timeout": defaults.ACTION_TIMEOUT_MS / 1000, "api_wait": defaults.API_WAIT_MS / 1000,
+            "stable_quiet": defaults.STABLE_QUIET_MS / 1000, "max_seed_urls": defaults.MAX_SEED_URLS,
+            "excursion_depth": defaults.EXCURSION_MAX_DEPTH, "excursion_breadth": defaults.EXCURSION_MAX_BREADTH,
+            "similar_level": defaults.SEMANTIC_THRESHOLD, "record_api_calls": True, "otel_kind": "tempo",
+            "ignore_types": list(DEFAULT_IGNORED_CONTENT_TYPES)}
+
+
 @app.get("/api/status")
 def status():
     # gap_default_threshold is served rather than duplicated in the UI:
@@ -74,7 +87,7 @@ def status():
     providers = embeddings.provider_status()
     return {"gemini_key_configured": providers["gemini"]["configured"],
             "embeddings_providers": providers,
-            "default_max_depth": MAX_DEPTH, "secret_field": credentials.SECRET_FIELD, "plain_field": credentials.PLAIN_FIELD,
+            "default_max_depth": defaults.MAX_DEPTH, "defaults": form_defaults(), "secret_field": credentials.SECRET_FIELD, "plain_field": credentials.PLAIN_FIELD,
             "kept_value": credentials.KEPT,
             "gap_default_threshold": DEFAULT_THRESHOLD}
 
@@ -99,18 +112,28 @@ def list_configs():
         for p in sorted(assemble.CONFIGS_DIR.glob("*.json")):
             try:
                 config, kept = credentials.for_page(json.loads(p.read_text(encoding="utf-8")))
-                out.append({"name": p.stem, "config": config, "kept": kept})
+                out.append({"name": p.stem, "config": config, "kept": kept, "rev": _revision(p)})
             except Exception:
                 continue
     return out
 
 
+def _revision(path: Path) -> str:
+    """Which text of a settings file a page was given; "" when there is no file."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16] if path.exists() else ""
+
+
 @app.put("/api/configs/{name}")
-async def save_config(name: str, config: dict):
+async def save_config(name: str, config: dict, rev: str | None = None):
+    """`rev` is what the page opened ("" for a new name): another tab or an editor that has written the file since is
+    never overwritten unnoticed. Without `rev` (a script, the previous page) the file is written as before."""
     try:
-        return {"name": assemble.save_config(name, config)}
+        if rev is not None and rev != _revision(assemble.config_path(name)):
+            raise HTTPException(409, "the settings file is not the one this page opened")
+        saved = assemble.save_config(name, config)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    return {"name": saved, "rev": _revision(assemble.config_path(saved))}
 
 
 @app.delete("/api/configs/{name}")
@@ -424,6 +447,12 @@ async def approve_flow(project: str, body: dict):
 @app.get("/", response_class=HTMLResponse)
 def index():
     return (_STATIC_DIR / "index.html").read_text(encoding="utf-8")
+
+
+@app.get("/old", response_class=HTMLResponse)
+def previous_page():
+    """The page before this one: what is not yet on the new page is done here."""
+    return (_STATIC_DIR / "old.html").read_text(encoding="utf-8")
 
 
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")

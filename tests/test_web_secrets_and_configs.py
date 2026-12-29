@@ -219,7 +219,7 @@ def test_load_save_compare_in_the_browser(server, tmp_path, monkeypatch):
             page.on("response", lambda r: seen.append(r.text()) if "/api/configs" in r.url and r.request.method == "GET" else None)
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("dialog", lambda d: d.accept("old") if d.type == "prompt" else d.accept())
-            page.goto(f"http://127.0.0.1:{port}/")
+            page.goto(f"http://127.0.0.1:{port}/old")
             page.wait_for_selector("#f-load option[value=old]", state="attached")
             page.select_option("#f-load", "old")
             assert "plain text" in page.inner_text("#f-creds") and SECRET not in page.content()

@@ -13311,3 +13311,44 @@ site 0/0/0 (33, 101, 651 s). The private site's locale check: 4 switcher clicks,
   (`tests/conftest.py`).
 - Part a0 moves the crawl hash. One verification round after the merge; expected 0 new / 0 changed / 0 missing on the
   four projects, counts as at c313c60.
+
+## Post-merge: baselines checked, no rebase, at merge commit 83fb613 (PR #69 web-a0; 2026-12-29)
+
+baselines checked, no rebase, at merge commit 83fb613 (crawler a31cfa9df0ba): the-internet 0 new / 0 changed / 0 missing
+(76 states, 92 flows, 345 s), saucedemo 0/0/0 (21, 115, 1010 s; 879 s in the round before, the reason was not measured),
+demo shop 0/0/0 (12, 52, 311 s, order accepted), private site 0/0/0 (33, 101, 631 s). The private site's locale check: 4
+switcher clicks, no second press, click_ms 319, 320, 283, 270. Its network guard stopped 1 request (the site's own form,
+as before); the round before also stopped 3 requests of third-party scripts, which vary from run to run. Expectations
+were written before the run. A list's <label> is in the saved runs and moved no key.
+
+## The private site's name in what is public (2026-12-29)
+
+- The current files of `main` do not hold it; merged remote branches and `tcms-stage-a` are deleted on GitHub.
+- The history, the tags, and the titles, descriptions and branch names of public pull requests still hold it. Igor edits
+  the three titles by hand; the descriptions stay as they are (decided 2026-12-29). The edit logs of the pull requests
+  keep the old titles. No comment or review text holds it.
+- A public launch from a fresh repository would carry none of this.
+
+## Web UI, part a1: the new page (2026-12-29)
+
+`/` is the new page: saved projects, six steps as tabs, and every setting of a project in eleven named groups with the
+reviewed hints. The previous page is `/old`, unchanged but for two things: it links to the new page and opens a saved
+setup named in the address. Running, reports and the older comparison are still done there. The crawl hash does not
+change (a31cfa9df0ba): the page, its texts and the report are views.
+
+- All interface texts are in `web/static/form.json`; defaults in hints come from the code (`/api/status`).
+- A saved file is changed only where the operator changed it. Checked on copies of every config on this machine: what
+  the page sends is what the file says, and a save leaves the content as it was.
+- A save names the revision of the file it opened. Another tab or an editor is not overwritten unnoticed; a new name
+  that exists is refused. A script that sends no revision writes as before.
+- The report lists stopped requests as "METHOD host /path" lines, which is what "Requests let through" takes.
+- What the long "?" texts said and neither a hint nor the README did is in the README, "Settings: what the page's
+  hints do not say".
+
+45 fields: the accepted list of 49, less five, plus one. Not on the page: the test cases file and its encoding (not
+settings of a config; part c keeps the file with the project), cases set by hand and the table's AI switch (part c),
+the level of the older path comparison (not brought to the new page, Igor's decision). Added: which tracing system
+(Tempo or Jaeger), without which an address of a Jaeger backend could not be saved.
+
+Not done in this part: a run cannot be started from the new page (part b).
+

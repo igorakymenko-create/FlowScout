@@ -1,0 +1,462 @@
+{
+ "groups": [
+  {
+   "id": "site",
+   "name": "Site",
+   "about": "Where FlowScout goes.",
+   "fields": [
+    {
+     "id": "project",
+     "label": "Project name",
+     "kind": "text",
+     "hint": "A short name you choose; runs are listed under it. Example: web-shop. No default.",
+     "required": true
+    },
+    {
+     "id": "start_url",
+     "label": "Address of the site",
+     "kind": "text",
+     "hint": "The page FlowScout opens first; it explores from there. Example: https://shop.example.com/. No default.",
+     "required": true
+    },
+    {
+     "id": "variant",
+     "label": "Setup name",
+     "kind": "text",
+     "hint": "Needed only when the same address is tested in different setups (another customer, another set of switched-on features): each is compared with its own earlier runs. Example: staging-eu. Default: empty."
+    },
+    {
+     "id": "allowed_domains",
+     "label": "Other addresses it may visit",
+     "kind": "list",
+     "hint": "FlowScout stays on the site's own address. Add an address if a part of your site lives elsewhere. Example: pay.example.com. Default: empty."
+    },
+    {
+     "id": "seed_urls",
+     "label": "Extra pages to start from",
+     "kind": "list",
+     "hint": "Needed for pages that no link leads to. Example: https://shop.example.com/promo. Default: empty."
+    },
+    {
+     "id": "sitemap_url",
+     "label": "Sitemap of the site",
+     "kind": "text",
+     "hint": "The list of pages some sites publish for search engines; its pages are explored too. Example: https://shop.example.com/sitemap.xml. Default: empty."
+    },
+    {
+     "id": "max_seed_urls",
+     "label": "Most extra pages taken",
+     "kind": "number",
+     "hint": "A sitemap can list thousands of pages; only this many are taken. Example: 200. Default: {default}."
+    }
+   ]
+  },
+  {
+   "id": "users",
+   "name": "Users",
+   "about": "Who FlowScout acts as.",
+   "note": "Passwords are not typed here. Write them in the file .env.local, in the folder FlowScout is started from, one per line, for example SITE_PASSWORD=your-password. Below, give only the name: SITE_PASSWORD.",
+   "fields": [
+    {
+     "id": "users",
+     "label": "Users",
+     "kind": "users",
+     "hint": "A second user shows what only an administrator can do. Default: no sign-in."
+    },
+    {
+     "id": "form_values",
+     "label": "Values typed into other form fields",
+     "kind": "list",
+     "hint": "For forms on your own site that accept only certain values, such as a promo code. Each line is the field's name and the NAME of an entry in .env.local. Example: promoCode=PROMO_CODE. Default: none."
+    },
+    {
+     "id": "guest",
+     "label": "Visit without signing in",
+     "kind": "check",
+     "hint": "For a site you have no account on. Sign-in and sign-up forms may then be filled with made-up values. Default: off."
+    },
+    {
+     "id": "storage_state",
+     "label": "Saved sign-in",
+     "kind": "text",
+     "hint": "A file with a sign-in you made yourself, for a site that asks for a code from a phone or a picture test. Example: my-sign-in.json. Default: empty."
+    },
+    {
+     "id": "handoff",
+     "label": "Steps passed between users",
+     "kind": "handoff",
+     "hint": "For a task that one user starts and another finishes, such as a request and its approval. Each step says who, where and which button. Default: none."
+    }
+   ]
+  },
+  {
+   "id": "cases",
+   "name": "Test cases",
+   "about": "What your functions are compared with.",
+   "note_key": "cases_later",
+   "fields": []
+  },
+  {
+   "id": "languages",
+   "name": "Languages",
+   "about": "For a site in several languages.",
+   "fields": [
+    {
+     "id": "locales",
+     "label": "Language addresses",
+     "kind": "list",
+     "hint": "How the address shows the language. FlowScout then explores one language fully and checks the others lightly. Example: en=/en, uk=/uk. Default: empty (one language)."
+    },
+    {
+     "id": "locale_primary",
+     "label": "Main language",
+     "kind": "text",
+     "hint": "The language explored fully. Example: en. Default: the one the site opens in."
+    },
+    {
+     "id": "locale_switch",
+     "label": "Words on the language switch",
+     "kind": "list",
+     "hint": "Needed only if the switch shows something other than the language's short name. Example: uk=UA. Default: empty."
+    }
+   ]
+  },
+  {
+   "id": "press",
+   "name": "What not to press",
+   "about": "Keep FlowScout away from things.",
+   "fields": [
+    {
+     "id": "allow_mutating",
+     "label": "Press buttons that change data",
+     "kind": "check",
+     "hint": "Such as Add, Save or Place order. Turn on only for a test copy of a site. When off, FlowScout stops requests that would send data. It cannot stop live connections (WebSockets). Default: off.",
+     "warning": "mutating_warning"
+    },
+    {
+     "id": "exclude_patterns",
+     "label": "Never open these pages",
+     "kind": "list",
+     "hint": "Addresses to leave alone; * stands for any text. Example: */terms*, */admin/delete*. Default: empty."
+    },
+    {
+     "id": "no_click_regions",
+     "label": "Regions never clicked",
+     "kind": "list",
+     "hint": "Parts of the page FlowScout must not press, such as a chat or an ad. In the browser, right-click the part of the page, choose Inspect, and copy its id with # in front, or its class with a dot. Example: #chat-widget. Default: empty."
+    },
+    {
+     "id": "data_regions",
+     "label": "Regions with changing content",
+     "kind": "list",
+     "hint": "Parts of the page that differ from visit to visit, such as a news feed. Without this, one page may be counted many times. In the browser, right-click the part, choose Inspect, and copy its id with # in front, or its class with a dot. Example: #feed. Default: empty."
+    }
+   ]
+  },
+  {
+   "id": "limits",
+   "name": "Limits",
+   "about": "How far FlowScout goes and how long it waits. The defaults suit a small site.",
+   "fields": [
+    {
+     "id": "max_depth",
+     "label": "Clicks deep",
+     "kind": "number",
+     "hint": "How many clicks away from the first page it goes. Raise it if functions deep in menus are missed. Default: {default}."
+    },
+    {
+     "id": "max_states",
+     "label": "Pages, at most",
+     "kind": "number",
+     "hint": "The run stops looking for new pages after this many. Example: 150 for a large site. Default: {default}."
+    },
+    {
+     "id": "max_flows",
+     "label": "Paths, at most",
+     "kind": "number",
+     "hint": "The run stops after walking this many click paths. Example: 250. Default: {default}."
+    },
+    {
+     "id": "max_breadth_per_state",
+     "label": "Buttons and links tried per page",
+     "kind": "number",
+     "hint": "Raise it for pages with many different buttons. A higher number means a longer run. Default: {default}."
+    },
+    {
+     "id": "max_action_repeat",
+     "label": "Same button, times",
+     "kind": "number",
+     "hint": "How often a button of the same kind may be pressed on one path, such as Add to cart on several products. Default: {default}."
+    },
+    {
+     "id": "second_pass",
+     "label": "Look again at what was left out",
+     "kind": "check",
+     "hint": "After the first walk, go back to buttons the limits left untried. Longer run, fewer gaps. Default: off."
+    },
+    {
+     "id": "collapse_link_clusters",
+     "label": "Open only a few of many similar links",
+     "kind": "check",
+     "hint": "For lists such as hundreds of products: a couple are opened, the rest are noted. Default: off."
+    },
+    {
+     "id": "action_timeout",
+     "label": "Seconds to wait for a click",
+     "kind": "number",
+     "hint": "Raise it for a slow site. Example: 20. Default: {default}.",
+     "step": "0.5"
+    },
+    {
+     "id": "api_wait",
+     "label": "Seconds to wait for the server after a click",
+     "kind": "number",
+     "hint": "Raise it if results of a click appear late. Example: 15. Default: {default}.",
+     "step": "0.1"
+    },
+    {
+     "id": "stable_quiet",
+     "label": "Seconds of calm that mean a page is ready",
+     "kind": "number",
+     "hint": "Raise it for a page that keeps redrawing itself. Default: {default}.",
+     "step": "0.1"
+    }
+   ]
+  },
+  {
+   "id": "outside",
+   "name": "Payment and outside services",
+   "about": "For a site that sends people to another service and back.",
+   "fields": [
+    {
+     "id": "excursion_domains",
+     "label": "Outside services to walk through",
+     "kind": "list",
+     "hint": "A payment or sign-in service your site sends people to, so that FlowScout follows it and comes back. Example: checkout.stripe.com. Default: empty."
+    },
+    {
+     "id": "excursion_depth",
+     "label": "Clicks deep on an outside service",
+     "kind": "number",
+     "hint": "How far FlowScout goes inside such a service before coming back. Default: {default}."
+    },
+    {
+     "id": "excursion_breadth",
+     "label": "Buttons tried per outside page",
+     "kind": "number",
+     "hint": "How many ways forward it tries on each page of such a service. Default: {default}."
+    },
+    {
+     "id": "sandbox",
+     "label": "Test card details",
+     "kind": "list",
+     "hint": "For the page of an outside payment service (test cards only): the card fields, each given as the NAME of an entry in .env.local. Example: cardNumber=TEST_CARD. Default: none."
+    }
+   ]
+  },
+  {
+   "id": "time",
+   "name": "Time on the site",
+   "about": "For pages that wait for a date or a countdown.",
+   "fields": [
+    {
+     "id": "clock_start",
+     "label": "Pretend today is",
+     "kind": "text",
+     "hint": "For a site that hides something until a date. Example: 2027-01-01. Default: the real date."
+    },
+    {
+     "id": "clock_forward",
+     "label": "Skip ahead on countdowns",
+     "kind": "text",
+     "hint": "For a button that unlocks after a wait, such as \"resend code in 00:30\". Example: 00:30. Default: empty."
+    }
+   ]
+  },
+  {
+   "id": "safety",
+   "name": "Network safety",
+   "about": "What may be sent while buttons that change data are off.",
+   "fields": [
+    {
+     "id": "guard_allow",
+     "label": "Requests let through",
+     "kind": "list",
+     "hint": "Needed when signing in is stopped as \"sending data\". Each entry is one kind of request and its address. The report lists what was stopped; copy the line from there. Example: POST shop.example.com /auth/sign-in. Default: nothing is let through."
+    }
+   ]
+  },
+  {
+   "id": "arch",
+   "name": "Architecture data",
+   "about": "What the server did behind each click. Optional; needs tracing on your side.",
+   "fields": [
+    {
+     "id": "record_api_calls",
+     "label": "Note the requests each click makes",
+     "kind": "check",
+     "hint": "Shows which server requests stand behind a step. Values you typed are never kept. Default: on."
+    },
+    {
+     "id": "otel_propagation",
+     "label": "Mark requests for your tracing system",
+     "kind": "check",
+     "hint": "Lets your tracing system tell which click caused which work. Turn on only if you have such a system. Default: off."
+    },
+    {
+     "id": "otel_backend",
+     "label": "Address of your tracing system",
+     "kind": "text",
+     "hint": "Then the map shows the services behind each step. Example: http://localhost:3200 (Tempo). Default: empty."
+    },
+    {
+     "id": "otel_kind",
+     "label": "Which tracing system",
+     "kind": "select",
+     "hint": "Needed with the address above. Default: {default}.",
+     "options": [
+      "tempo",
+      "jaeger"
+     ]
+    },
+    {
+     "id": "graphql_paths",
+     "label": "Addresses that take all requests",
+     "kind": "list",
+     "hint": "For sites that send everything to one address. Example: /api/query. Default: empty."
+    },
+    {
+     "id": "telemetry_paths",
+     "label": "Requests that are only statistics",
+     "kind": "list",
+     "hint": "Left out of the lists. Example: */collect*. Default: empty."
+    },
+    {
+     "id": "ignore_types",
+     "label": "Kinds of file not listed",
+     "kind": "list",
+     "hint": "Pictures and the like are not server work. Default: images, fonts, audio, video."
+    }
+   ]
+  },
+  {
+   "id": "ai",
+   "name": "AI",
+   "about": "Optional.",
+   "fields": [
+    {
+     "id": "similar",
+     "label": "Mark paths that mean the same",
+     "kind": "check",
+     "hint": "Paths with different steps and the same purpose are marked as similar; nothing is removed. Sent to Google Gemini: the page names and control names of each path; with a test cases file also your cases, names of controls not pressed with the reason, and the run's error messages. The AI service may charge for it. Default: off."
+    },
+    {
+     "id": "similar_level",
+     "label": "How alike counts as the same",
+     "kind": "number",
+     "hint": "From 0 to 1; lower marks more. Default: {default}.",
+     "step": "0.01"
+    }
+   ]
+  }
+ ],
+ "texts": {
+  "title": "FlowScout",
+  "old_page": "Previous page: runs and reports",
+  "pick": "Project",
+  "new_project": "New project…",
+  "projects": "Projects",
+  "no_projects": "No saved project yet.",
+  "address": "Address",
+  "step_project": "1 · Project",
+  "step_run": "2 · Run",
+  "step_found": "3 · What was found",
+  "step_table": "4 · Functions and tests",
+  "step_map": "5 · Map",
+  "step_changes": "6 · Changes",
+  "required_legend": "* required",
+  "differs": "differs from default",
+  "changed_count": "{n} changed",
+  "one_per_line": "one per line",
+  "on": "on",
+  "off": "off",
+  "save": "Save",
+  "continue": "Save and continue",
+  "save_as": "Save as…",
+  "delete": "Delete project settings",
+  "save_as_ask": "Save these settings under which name? Letters, numbers, - and _.",
+  "delete_ask": "Delete the saved settings \"{name}\"? Runs and baselines are kept.",
+  "saved": "Saved as \"{name}\".",
+  "unsaved": "Not saved yet.",
+  "leave_ask": "The changes are not saved. Leave them?",
+  "save_failed": "Not saved: {why}",
+  "conflict": "These settings were changed elsewhere (another tab or an editor) since they were opened here. Nothing was written. Load them again, or save under another name.",
+  "exists": "A project with the name \"{name}\" already exists. Nothing was written. Use \"Save as…\" with another name, or open that project.",
+  "reload": "Load them again",
+  "fill_first": "Fill in first: {names}",
+  "user_name_of": "User name of user {n}",
+  "password_of": "Password entry of user {n}",
+  "bad_number": "{label}: a number above 0",
+  "bad_guard": "Requests let through: each line is METHOD host /path",
+  "bad_pair": "{label}: each line is name=value",
+  "bad_locales": "Language addresses: name at least two languages",
+  "card_needs_service": "Test card details: name the payment service in \"Outside services to walk through\"",
+  "mutating_warning": "FlowScout will send forms and may create, change or delete data on this site.",
+  "cases_later": "The test cases file is added with the functions table. Until then attach it on the previous page, before a run.",
+  "add_user": "+ Add a user",
+  "remove": "Remove",
+  "user_name": "User name",
+  "password_entry": "Name of the password entry in .env.local",
+  "user_hint": "The name this user signs in with. Needed when the site has a sign-in. Example: standard_user. Default: no sign-in.",
+  "password_hint": "The name of the line in .env.local that holds the password, not the password itself. Example: SITE_PASSWORD.",
+  "no_users": "No sign-in: the site is visited as anyone sees it.",
+  "persona_name": "Name of this user in the steps",
+  "persona_guest": "Visits without signing in",
+  "field_user": "Field on the site for the user name",
+  "field_password": "Field on the site for the password",
+  "field_on_site_hint": "Leave as they are. Change them only if signing in does not work: this is the name of the field in the site's own form, for example user-name or email. To find it, press \"Find the fields on the page\", or right-click the field on the site, choose Inspect, and read its name or id.",
+  "plain_password": "The password is written in the config file. It is not shown here and a run still uses it. To move it: add a line NAME=password to .env.local and write NAME here.",
+  "not_a_name": "This is not the name of an entry. Write the name, not the value.",
+  "env_set": "{name}: set",
+  "env_not_set": "{name}: not set. Add {name}=… to .env.local",
+  "other_values": "Other values of this user",
+  "find_fields": "Find the fields on the page",
+  "finding": "Looking…",
+  "no_address": "Fill in the address of the site first.",
+  "found_none": "No form fields are visible on the first page.",
+  "find_failed": "Could not load the page: {why}",
+  "use_as_user": "Use for the user name",
+  "use_as_password": "Use for the password",
+  "use_as_value": "Add to other values",
+  "add_step": "+ Add a step",
+  "step_n": "Step {n}",
+  "h_persona": "Who (a user's name, or default)",
+  "h_mode": "Where the step happens",
+  "h_url_mode": "At an address",
+  "h_find_mode": "Search for a page",
+  "h_url": "Address",
+  "h_contains": "Text to search for",
+  "h_from": "Search from (default: the address of the site)",
+  "h_storage": "Resume a session saved by an earlier step",
+  "h_action": "Button to press",
+  "h_pattern": "Take a value from the page's address (pattern)",
+  "h_as": "…and call it",
+  "h_session": "Save this session as",
+  "h_explore": "Explore normally from here",
+  "key_set": "GEMINI_API_KEY: set",
+  "key_not_set": "GEMINI_API_KEY: not set. Add GEMINI_API_KEY=… to .env.local",
+  "value_kept": "(kept in the file)",
+  "run_later": "Running from this page comes next. Until then start the run on the previous page: it opens with these saved settings.",
+  "open_old": "Run on the previous page",
+  "save_before_run": "Save the settings first: the previous page runs what is saved.",
+  "not_run": "Not run yet",
+  "after_run": "After the first run you will see here {what}.",
+  "will_found": "how many pages and click paths FlowScout walked, the functions it found and the full report",
+  "will_table": "one row for each function of the site, the page it is on and the test cases that cover it",
+  "will_map": "the routes through the site and, with tracing connected, the services behind each step",
+  "will_changes": "what is new, missing or different since the baseline",
+  "go_run": "Go to Run",
+  "go_project": "Fill in the project first",
+  "load_failed": "The page could not load its data: {why}"
+ }
+}
