@@ -61,7 +61,7 @@ def _slugify(project: str) -> str:
 
 
 def start_run(config: dict, tcms_path: Optional[str] = None, gap_threshold: float = DEFAULT_THRESHOLD,
-              tcms_encoding: Optional[str] = None) -> str:
+              tcms_encoding: Optional[str] = None, check: bool = False) -> str:
     """`tcms_path` (Aug 2026): attach a TCMS export at crawl-creation time
     so a single API call produces a complete report -- flows AND gap
     analysis -- with nothing left for a human to do afterward. The step
@@ -69,19 +69,23 @@ def start_run(config: dict, tcms_path: Optional[str] = None, gap_threshold: floa
     post-hoc `/api/runs/{id}/gap` upload still exists for a run that
     didn't have one attached, but CI wants one request with one response
     it can check, not "start a crawl, poll for it, then make a second
-    call and poll for THAT.\""""
+    call and poll for THAT.\"
+
+    `check`: compare with the project's baseline and record nothing into it. A project that has no baseline yet takes
+    this run as its first one: there is nothing to lose, and without it no later run has anything to compare with."""
     project = config.get("project") or "run"
     run_id = f"{_slugify(project)}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
     handle = RunHandle(run_id=run_id, config=config)
     with _lock:
         _runs[run_id] = handle
-    threading.Thread(target=_execute, args=(run_id, config, tcms_path, gap_threshold, tcms_encoding),
+    threading.Thread(target=_execute, args=(run_id, config, tcms_path, gap_threshold, tcms_encoding, check),
                      daemon=True).start()
     return run_id
 
 
 def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
-             gap_threshold: float = DEFAULT_THRESHOLD, tcms_encoding: Optional[str] = None) -> None:
+             gap_threshold: float = DEFAULT_THRESHOLD, tcms_encoding: Optional[str] = None,
+             check: bool = False) -> None:
     handle = _runs[run_id]
     out_dir = RUNS_DIR / run_id
     try:
@@ -122,12 +126,16 @@ def _execute(run_id: str, config: dict, tcms_path: Optional[str] = None,
         # is neither compared with earlier runs nor remembered by the project.
         stopped = run.run_status != "complete"
         changes = None if stopped else detect_changes(run, gap)
+        readonly = check and project_state_module.state_path(
+            run.project, project_state_module.variant_of(run.config)).exists()
+        if changes is not None and readonly:
+            changes.state_recorded = False
         if changes is not None:
             (out_dir / "change_report.json").write_text(json.dumps(run.masked(changes.to_json()), indent=2), encoding="utf-8")
 
         (out_dir / "report.html").write_text(render_html(run, gap, changes, run_id=run_id,
                                                   scenarios=scenarios_module.stored(run, out_dir)), encoding="utf-8")
-        if not stopped:
+        if not stopped and not readonly:
             project_state_module.record_run(run, run_id=run_id)
         handle.summary = run.summary()
         handle.status = "done"

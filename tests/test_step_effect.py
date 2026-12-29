@@ -122,7 +122,7 @@ def browser(url):
 def _config(url, **kw):
     limits = {"api_wait_ms": 5000, "max_depth": 3, "max_breadth_per_state": 6, "max_states": 10, "max_flows": 10, **kw.pop("limits", {})}
     return {"project": "it", "start_url": url + "/", "allowed_domains": ["127.0.0.1"], "limits": limits,
-            "semantic_dedup": {"enabled": False}, **kw}
+            "semantic_dedup": {"enabled": False}, "allow_mutating": True, **kw}
 
 
 def _nav(url, path):

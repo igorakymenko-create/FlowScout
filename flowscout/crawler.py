@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -46,6 +47,7 @@ from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_fr
                       _wait_for_render, step_meta)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import normalize_url, state_fingerprint
+from .defaults import MAX_DEPTH, allows_mutating, mutating_text, record_mutating
 from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for, key_of as _blocked_key
 from .models import (
     MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, SHORTER_ROUTE_NOTE, Checkpoint, ElementCandidate, Flow, FlowStatus,
@@ -1321,7 +1323,7 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
     idxs = list(range(len(node.candidates)))
     effective_breadth = max_breadth
     if allow_mutating is None:                       # a resumed walk may override what the run's config says
-        allow_mutating = run.config.get("allow_mutating", True)
+        allow_mutating = allows_mutating(run.config)
     if node.external_domain and excursion_max_breadth is not None:
         eligible = [i for i in idxs if _excursion_eligible(node.candidates[i])]
         for i in idxs:
@@ -1344,7 +1346,7 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
     if len(idxs) > effective_breadth:
         if not node.external_domain:
             idxs = _promoted_first(node, idxs, effective_breadth, revisit_history,
-                                   bool(run.config.get("allow_mutating")), allow_mutating)
+                                   allows_mutating(run.config), allow_mutating)
         overflow = idxs[effective_breadth:]
         run.cut_controls[node.fingerprint] = [i for i in overflow if i not in tail]
         for i in overflow:
@@ -2225,6 +2227,12 @@ class StartPageNotLoaded(Exception):
     """Nothing was crawled because the start page did not load. No run comes of it."""
 
 
+def _note_mutating(run: RunResult) -> None:
+    """Said before the first click, and kept with the run."""
+    run.mutating = record_mutating(run.config)
+    print(f"[flowscout] steps that change data: {mutating_text(**run.mutating)}", file=sys.stderr)
+
+
 def crawl(config: dict) -> RunResult:
     urlscrub.configure(config)             # a bad "query_allow" stops the run here; the allow-list of query keys
     _choice_sampling_options(config)       # a bad setting stops the run before any browser starts
@@ -2241,7 +2249,7 @@ def crawl(config: dict) -> RunResult:
     from playwright.sync_api import sync_playwright
 
     limits = config["limits"]
-    max_depth = limits["max_depth"]
+    max_depth = limits.get("max_depth", MAX_DEPTH)
     max_breadth = limits["max_breadth_per_state"]
     max_states = limits["max_states"]
     max_flows = limits["max_flows"]
@@ -2256,7 +2264,7 @@ def crawl(config: dict) -> RunResult:
     # already show, so 2 is the default: enough to see "one item" and
     # "two items" behavior, not enough to keep multiplying.
     max_action_repeat = limits.get("max_action_repeat", 2)
-    allow_mutating = config.get("allow_mutating", True)
+    allow_mutating = allows_mutating(config)
     allowed_domains = config.get("allowed_domains", [])
     # Same default as _run_dfs's own read of this -- root/seed states are
     # never actually off-domain by construction (start_url and every
@@ -2290,6 +2298,7 @@ def crawl(config: dict) -> RunResult:
     personas = personas_module.of(config)
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
+    _note_mutating(run)
     began = time.monotonic()
     timing.start(run)
     run.masker = redaction.from_config(config, env_refs)
@@ -2571,12 +2580,12 @@ def resume_flow(run: RunResult, flow: Flow, limit_overrides: dict, credentials: 
     from playwright.sync_api import sync_playwright
 
     limits = {**run.config.get("limits", {}), **{k: v for k, v in limit_overrides.items() if k != "allow_mutating"}}
-    max_depth = limits["max_depth"]
+    max_depth = limits.get("max_depth", MAX_DEPTH)
     max_breadth = limits["max_breadth_per_state"]
     max_states = limits["max_states"]
     max_flows = limits["max_flows"]
     max_action_repeat = limits.get("max_action_repeat", 2)
-    allow_mutating = limit_overrides.get("allow_mutating", run.config.get("allow_mutating", True))
+    allow_mutating = limit_overrides.get("allow_mutating", allows_mutating(run.config))
     excursion_max_breadth = run.config.get("excursion_max_breadth", 1)
 
     # Local only -- run.config stays an honest record of how the
@@ -2873,12 +2882,12 @@ def explore_combination(run: RunResult, state_fp: str, candidate_indices: list[i
     from playwright.sync_api import sync_playwright
 
     limits = {**run.config.get("limits", {}), **{k: v for k, v in limit_overrides.items() if k != "allow_mutating"}}
-    max_depth = limits["max_depth"]
+    max_depth = limits.get("max_depth", MAX_DEPTH)
     max_breadth = limits["max_breadth_per_state"]
     max_states = limits["max_states"]
     max_flows = limits["max_flows"]
     max_action_repeat = limits.get("max_action_repeat", 2)
-    allow_mutating = limit_overrides.get("allow_mutating", run.config.get("allow_mutating", True))
+    allow_mutating = limit_overrides.get("allow_mutating", allows_mutating(run.config))
     excursion_max_breadth = run.config.get("excursion_max_breadth", 1)
 
     # Local only -- run.config stays an honest record of how the
@@ -2979,12 +2988,12 @@ def explore_combinations_pairwise(run: RunResult, state_fp: str, limit_overrides
     from playwright.sync_api import sync_playwright
 
     limits = {**run.config.get("limits", {}), **{k: v for k, v in limit_overrides.items() if k != "allow_mutating"}}
-    max_depth = limits["max_depth"]
+    max_depth = limits.get("max_depth", MAX_DEPTH)
     max_breadth = limits["max_breadth_per_state"]
     max_states = limits["max_states"]
     max_flows = limits["max_flows"]
     max_action_repeat = limits.get("max_action_repeat", 2)
-    allow_mutating = limit_overrides.get("allow_mutating", run.config.get("allow_mutating", True))
+    allow_mutating = limit_overrides.get("allow_mutating", allows_mutating(run.config))
     excursion_max_breadth = run.config.get("excursion_max_breadth", 1)
     config = {**run.config, "limits": limits, "allow_mutating": allow_mutating}
 
@@ -3162,9 +3171,9 @@ def _handoff_find_step(browser, config: dict, credentials: dict, persona_name: s
         flows_before = len(run.flows)
         found_fp = _run_dfs(
             browser, config, run, credentials, persona_name, stack, next_flow_id,
-            limits.get("max_depth", 6), limits.get("max_breadth_per_state", 8),
+            limits.get("max_depth", MAX_DEPTH), limits.get("max_breadth_per_state", 8),
             limits.get("max_states", 30), limits.get("max_flows", 50),
-            limits.get("max_action_repeat", 2), config.get("allow_mutating", True),
+            limits.get("max_action_repeat", 2), allows_mutating(config),
             states_before, flows_before, False, {}, set(),
             origin_note=f"Handoff: searching for a state matching '{contains}'",
             stop_when=matches,
@@ -3345,6 +3354,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     creds_by_persona = {p["name"]: p["credentials"] for p in personas_module.of(config)}
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
+    _note_mutating(run)
     run.masker = redaction.from_config(config, env_refs)
     run.embeddings = embeddings.record(config)
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -3514,12 +3524,12 @@ def run_handoff_scenario(config: dict) -> RunResult:
 
                 if step.get("explore"):
                     limits = config.get("limits", {})
-                    max_depth = limits.get("max_depth", 6)
+                    max_depth = limits.get("max_depth", MAX_DEPTH)
                     max_breadth = limits.get("max_breadth_per_state", 8)
                     max_states = limits.get("max_states", 30)
                     max_flows = limits.get("max_flows", 50)
                     max_action_repeat = limits.get("max_action_repeat", 2)
-                    allow_mutating = config.get("allow_mutating", True)
+                    allow_mutating = allows_mutating(config)
                     node = run.states[fp]
                     frame = _Frame(fp=fp, path=path)
                     frame.order = _order_for(node, max_breadth, run, set())

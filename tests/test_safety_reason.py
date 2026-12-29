@@ -48,7 +48,7 @@ def test_a_spent_flow_budget_does_not_hide_it(site):
 
 def test_with_mutating_allowed_the_limit_is_the_reason(site):
     _Site.pages = {"/": _links("Contact"), "/contact": FORM}
-    run = crawl(_config(site, second_pass=False, max_depth=1, max_breadth_per_state=20))
+    run = crawl({**_config(site, second_pass=False, max_depth=1, max_breadth_per_state=20), "allow_mutating": True})
     assert _reasons(run, "Send Message") == {"max_depth limit reached"}
 
 
@@ -83,6 +83,7 @@ def test_at_the_excursion_depth_limit_safety_is_named(site):
                    "/partner": '<form><input placeholder="Email"><button type="submit">Delete account</button></form>'
                                '<form><input placeholder="Name"><button type="submit">Continue</button></form>'}
     run = crawl({**_config(site, second_pass=False, max_breadth_per_state=20), "excursion_domains": ["localhost*"],
+                 "allow_mutating": True,
                  "excursion_max_depth": 1, "excursion_max_breadth": 5})
     said = {s["label"]: s["reason"] for s in run.skipped_candidates}
     assert [r for label, r in said.items() if "Continue" in label][0].startswith("excursion depth limit reached")

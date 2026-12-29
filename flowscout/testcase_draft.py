@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from . import draft_text, observed, paths as paths_module
+from .defaults import mutating_of
 from .fingerprint import human_page_label
 from .identity import flow_identity
 from .keys import flow_key
@@ -487,7 +488,7 @@ def _withheld_submits(run: RunResult) -> dict:
     """{(page path, norm_signature): (candidate, [state fps])} for every button that would send a form and was never
     pressed because `allow_mutating` is false: a form that does not say method=get, or a form-like block a script
     sends. Not a choice in a form, and not a control outside any form that only a keyword names."""
-    if run.config.get("allow_mutating"):
+    if mutating_of(run)[0]:
         return {}
     pressed = {(_page_path(run, t.from_fp), t.action_norm_signature, _control_of(draft_text.meta(t)))
                for f in run.flows for t in f.transitions}

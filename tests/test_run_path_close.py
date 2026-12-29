@@ -49,7 +49,8 @@ class Browser:
 
 def go(browser):
     run = RunResult(project="p", start_url="http://x.test/", config={})
-    return _run_path(browser, {"start_url": "http://x.test/", "allowed_domains": ["x.test"]}, [], run, {}), run
+    config = {"start_url": "http://x.test/", "allowed_domains": ["x.test"], "allow_mutating": True}
+    return _run_path(browser, config, [], run, {}), run
 
 
 def test_a_dead_browser_whose_context_will_not_close_is_still_browser_closed():

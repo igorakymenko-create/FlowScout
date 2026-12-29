@@ -170,6 +170,7 @@ def test_the_web_ui_starts_without_a_key_unless_test_cases_must_be_matched(no_br
     from flowscout.web import app, runs
     started = []
     monkeypatch.setattr(runs, "start_run", lambda *a, **k: started.append(a) or "r1")
+    monkeypatch.chdir(tmp_path)             # the server reads .env.local again at each request: not the developer's one
     client = TestClient(app.app)
     assert client.post("/api/runs", json=_config()).status_code == 200 and len(started) == 1
     answer = client.post("/api/runs", data={"config": json.dumps(_config())},

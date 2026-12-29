@@ -546,6 +546,15 @@ flowscout serve
 # http://127.0.0.1:8787
 ```
 
+In the UI a password is never typed: the field takes the **name** of a variable (`SITE_PASSWORD`), and the value goes
+into `.env.local`, which is read again at each run. A saved config that still holds a plain value keeps it in the file;
+it is not sent to the page. A setting the form has no field for is kept when a config is loaded, started and saved.
+"Saved baseline" decides whether a run only compares with the project's baseline (the default on the page) or replaces
+what later runs are compared with; a project with no baseline takes its first run. The server answers only its own page;
+a script sends no `Origin` header and is answered as before, but it too gives variable names, not passwords, and
+records its run unless it asks for `?baseline=check`. Everything in `configs/` is ignored by git except the public demo
+configs.
+
 The UI is a **local, single-operator tool by design** — no auth, no
 multi-tenant isolation, reads/writes files on the machine it runs on.
 It is not meant to be exposed on a public network; see `ROADMAP.md`.
@@ -781,6 +790,12 @@ Limits: steps that differ only in plain text are still one state; a required cho
 page does not mark as `required` is not chosen before the press.
 
 ## `allow_mutating: false` and the network guard
+
+**`allow_mutating` is `false` unless the config says `true`.** This changed on 2026-12-28: before, a config without the
+key was run as `true`, with the guard off, although this section promised the opposite. A config that relies on the
+old behaviour has to say `"allow_mutating": true`. The console and the report say which value was used, and when it was
+the default; a run saved earlier keeps showing what was true for it. The default of `limits.max_depth` is 6, for the
+command line and the web form alike (the form used to fill in 4).
 
 With `"allow_mutating": false` nothing that can change data leaves the browser. This is enforced at the network, not
 by reading button labels (a label is in any language): every request whose method is not GET, HEAD or OPTIONS is

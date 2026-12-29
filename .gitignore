@@ -24,10 +24,10 @@ accepted-maps/**
 .env*
 !.env.example
 
-# This filename points at a real, unaffiliated third-party site
-# ("Site B" throughout ROADMAP.md) used during development for live
-# verification against a non-demo target -- kept locally, not
-# committed. configs/saucedemo*.json (a public practice/demo site
-# built for exactly this kind of testing) stay tracked as the example
-# config.
-configs/amfit.json
+# A config may hold a password or a private site's address: local, except the public demo configs shipped as examples.
+configs/*.json
+!configs/orangehrm-demo.json
+!configs/otel-demo-shop.json
+!configs/saucedemo.json
+!configs/saucedemo_wide.json
+!configs/the-internet.json
