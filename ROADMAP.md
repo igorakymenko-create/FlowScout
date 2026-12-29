@@ -13257,3 +13257,21 @@ failed one was not measured: the cause of `ERR_NO_BUFFER_SPACE` is still not est
 
 - Choosing a region (never clicked, changing content) by clicking on the page, instead of typing its id or class.
 - A "let through" button beside a stopped request in the report.
+
+## Post-merge: baselines checked, no rebase, at merge commit c313c60 (PR #67 ui-defects, PR #68 the name removal; 2026-12-29)
+
+baselines checked, no rebase, at merge commit c313c60 (crawler c2c6281e37d0): the-internet 0 new / 0 changed / 0 missing
+(76 states, 92 flows, 355 s), saucedemo 0/0/0 (21, 115, 879 s), demo shop 0/0/0 (12, 52, 321 s, order accepted), private
+site 0/0/0 (33, 101, 651 s). The private site's locale check: 4 switcher clicks, no second press, click_ms 307, 321, 235,
+301. Expectations were written before the run.
+
+## Temporary ports run out on this machine (looked into 2026-12-29, not established)
+
+- Two full test runs failed one test each with `net::ERR_NO_BUFFER_SPACE` on a local test page.
+- Windows logs "all ephemeral ports are in use" for TCP and for UDP (Tcpip 4231 / 4266), at most once per boot each. The
+  first such event in the log is 2026-10-31 08:27, the morning after Docker Desktop and WSL were installed (the evening
+  of 2026-10-30). It also comes 1-3 minutes after a boot and in weeks with no commit here, so the test suite and the
+  crawls are unlikely to be the only cause. The log names no program.
+- A good run of the suite used at most 360 of 16384 temporary TCP ports. No failed run was measured.
+- No system setting was changed. When a test fails with this error, the ports per program are to be written beside the
+  log (to be added to the tests).
