@@ -13146,3 +13146,10 @@ controls saved this time: 5 forks are a menu opened on a page (an address does n
 widgets that the replay had not loaded yet and the direct load had, 1 is an open confirmation dialog (Purge Records). On
 the matches a replay took 29.7 s on average and a load 10.4 s. Carried over to a whole run: about 1036 s of 9769 (11%),
 an extrapolation from 30 forks on a public demo, not a measurement of a run.
+
+**Routes on the final pages** (commit 2c6e5d9, live demos): saucedemo 4 of 5 verified (287 s), amfit 4 of 4 (56 s),
+OrangeHRM **12 of 30** (3836 s; 30 is the cap). On OrangeHRM the column is not fit to show: most rows say "route not
+verified" (why was not recorded), some routes go through other visitors' data ("Rebecca Harmony", "(1) Candidate to
+Interview"), and the menu's search box is listed among the fields of a form ("fill in: Search, ..."). That is more than
+a small fix, so it was not patched. The console shows "Admin" in a route as "${credentials.username}" (the user name is
+also a menu item); the files and the page keep "Admin".
