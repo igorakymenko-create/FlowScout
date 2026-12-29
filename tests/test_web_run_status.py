@@ -25,6 +25,6 @@ def test_an_interrupted_run_stays_done_for_scripts_and_carries_its_run_status(tm
 
 
 def test_the_page_has_a_style_and_a_hint_for_the_stopped_status():
-    html = (__import__("pathlib").Path(runs.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    html = (__import__("pathlib").Path(runs.__file__).parent / "static" / "old.html").read_text(encoding="utf-8")
     assert ".status-stopped" in html and "'stopped'" in html and "did not finish" in html
     assert "statusPillHtml(r.status, r.run_status)" in html

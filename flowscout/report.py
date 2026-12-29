@@ -1539,6 +1539,18 @@ def _run_envelope_html(run: RunResult) -> str:
             f'{_unstable_pages_note(run)}{_choice_sampling_conditions_note(run)}{_api_calls_conditions_note(run)}{_trace_conditions_note(run)}{_footprint_conditions_note(run)}')
 
 
+def _stopped_requests_html(run: RunResult) -> str:
+    """What the network guard stopped, one line per endpoint in the words "Requests let through" takes. A line holds
+    the method, the host and the path template: no query values and no body are recorded."""
+    guard = run.guard.summary() if run.guard is not None else (run.network_guard or {})
+    lines = sorted({f"{b['method']} {b['host']} {b['path']}" for b in guard.get("blocked") or []})
+    if not lines:
+        return ""
+    return ('<h2>Stopped requests</h2><p class="subhead">Requests that would have sent data, stopped because buttons '
+            'that change data are off. If signing in or another needed step was stopped, copy its line into "Requests '
+            'let through".</p><pre class="stopped-requests">' + _esc("\n".join(lines)) + "</pre>")
+
+
 def _checkpoints_html(run: RunResult) -> str:
     if not any(cp.kind != "warning" for cp in run.checkpoints):
         if not run.checkpoints:
@@ -2055,6 +2067,7 @@ a {{ color: var(--accent); }}
   <h2>Safety register</h2>
   <p class="subhead">Actions the crawler discovered but never clicked, and why. This is the audit trail proving the risk policy held for the whole run.</p>
   <div class="table-scroll">{skipped_html}</div>
+  {_stopped_requests_html(run)}
   {_anchor_clicks_html(run)}
   {_in_place_html(run)}
   {_left_untried_html(run)}

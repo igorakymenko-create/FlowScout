@@ -885,6 +885,26 @@ went to it (`codegen --tcms` and `state rebase` do not rewrite the run; they
 say so on the console). `semantic_dedup.enabled: false` still turns off dedup
 alone.
 
+## Settings: what the page's hints do not say
+
+The web page gives every setting a short hint. These are the details behind some of them.
+
+- **`allowed_domains`**: an entry without a port (`localhost`, `example.com`) allows that host on any port; an entry
+  with one (`localhost:8080`) allows exactly that. `exclude_patterns` are matched against page addresses, not against
+  anchors inside a page (`#faq`).
+- **Filling forms**: a name under `credentials` matches a field whose `name`, `id`, `placeholder`, `data-test` or
+  `data-testid` contains it, whatever the letter case. `user` matches `user-name`, but `user-name` does not match
+  `username`. A field nothing matches gets a made-up value (not in a sign-in form, see "Who signs in").
+- **"breadth limit exceeded"** in a report: the page had more buttons and links than
+  `limits.max_breadth_per_state`. A header that repeats on every page can use the budget before the page's own content.
+- **Users**: each persona has the page and path budget to itself; one does not use up another's.
+- **Handoff steps**: a value captured from an address (`capture`, for example `/requests/(\d+)/done`) is written as
+  `{name}` in a later step's address or search text; `storage_state: "{name}"` resumes the session an earlier step
+  saved with `capture_session`. `action` is the exact label of the control to press.
+- **`mock_clock.fast_forward`** takes `90s`, `30m`, `2h`, `30d`, a number of milliseconds or `HH:MM:SS`.
+- **Outside services** (`excursion_domains`): wildcards are allowed (`*.stripe.com`). There only form controls and
+  buttons that move a flow on (pay, continue, confirm) are pressed, not plain links.
+
 ## The map: two views in one file
 
 `flowscout map` writes one HTML file with two tabs. **Routes** (opens first) answers "what paths does the application have":
