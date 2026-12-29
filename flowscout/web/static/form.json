@@ -123,7 +123,7 @@
   },
   {
    "id": "press",
-   "name": "What not to press",
+   "name": "What to press and what not",
    "about": "Keep FlowScout away from things.",
    "fields": [
     {
@@ -384,8 +384,8 @@
   "continue": "Save and continue",
   "save_as": "Save as…",
   "delete": "Delete project settings",
-  "save_as_ask": "Save these settings under which name? Letters, numbers, - and _.",
-  "delete_ask": "Delete the saved settings \"{name}\"? Runs and baselines are kept.",
+  "save_as_ask": "Save these settings under which FILE name? It names the settings file, not the project: the project stays \"{project}\". Letters, numbers, - and _.",
+  "delete_ask": "Delete the settings file \"{name}\"? Its runs and the baseline stay.",
   "saved": "Saved as \"{name}\".",
   "unsaved": "Not saved yet.",
   "leave_ask": "The changes are not saved. Leave them?",
@@ -457,6 +457,8 @@
   "will_changes": "what is new, missing or different since the baseline",
   "go_run": "Go to Run",
   "go_project": "Fill in the project first",
-  "load_failed": "The page could not load its data: {why}"
+  "load_failed": "The page could not load its data: {why}",
+  "delete_stays": "Removes only the settings file {name}. Runs and the baseline stay.",
+  "file_is": "file {name}"
  }
 }

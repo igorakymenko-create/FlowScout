@@ -54,6 +54,8 @@ button.main{background:var(--accent);border-color:var(--accent);color:var(--acce
 .pair label{display:block;font-weight:600;margin-bottom:3px}
 .actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:22px}
 .status{color:var(--soft)}
+.danger{margin-top:36px;padding-top:14px;border-top:1px solid var(--line)}
+.danger button{color:var(--bad)}
 .found{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
 .found code{background:var(--bg);border-radius:5px;padding:2px 6px}
 table{border-collapse:collapse;width:100%;max-width:900px}
@@ -512,7 +514,9 @@ function marks() {
 
 function projectStep() {
   const g = GROUPS[group];
-  const needsStar = x => x.fields.some(f => f.required || f.kind === 'users');
+  // users are required only once one is there: a site without sign-in needs none
+  const needsStar = x => x.fields.some(f => f.required
+    || (f.kind === 'users' && form.users.some((u, i) => !(i ? u.guest : form.values.guest))));
   const side = el('div', { class: 'card side' }, ...GROUPS.map((x, i) => button(
     el('span', {}, x.name, needsStar(x) ? star() : null),
     () => { group = i; detected = null; draw(); },
@@ -531,8 +535,9 @@ function projectStep() {
       button(t('continue'), async () => { if (await save()) go('run'); }, { class: 'main', id: 'continue' }),
       button(t('save'), () => save(), { id: 'save' }),
       button(t('save_as'), saveAs, { id: 'save-as' }),
-      loaded ? button(t('delete'), remove, { id: 'delete' }) : null,
-      el('span', { class: 'status', role: 'status' }, message && message.kind === 'ok' ? message.text : (loaded ? '' : t('unsaved'))))));
+      el('span', { class: 'status', role: 'status' }, message && message.kind === 'ok' ? message.text : (loaded ? '' : t('unsaved')))),
+    loaded ? el('div', { class: 'danger' }, button(t('delete'), remove, { id: 'delete' }),
+      el('p', { class: 'hint' }, t('delete_stays', { name: loaded.name }))) : null));
 }
 
 function runStep() {
@@ -546,10 +551,13 @@ function emptyStep() {
   return el('div', { class: 'card' }, el('h2', {}, t('not_run')), el('p', {}, t('after_run', { what: t('will_' + step) })),
     button(t(toRun ? 'go_run' : 'go_project'), () => go(toRun ? 'run' : 'project'), { class: 'main' }));
 }
+// a project is shown by its own name; the settings file is named beside it only when the two differ
+const projectOf = c => c.config.project || c.name;
+const fileNote = c => projectOf(c) === c.name ? null : el('small', { class: 'soft file' }, ' ' + t('file_is', { name: c.name }));
 function projectsList() {
   return el('div', { class: 'card' }, el('h2', {}, t('projects')),
     CONFIGS.length ? el('table', {}, el('tbody', {}, el('tr', {}, el('th', {}, t('pick')), el('th', {}, t('address'))),
-      ...CONFIGS.map(c => el('tr', {}, el('td', {}, button(c.name, () => open(c.name), { class: 'open' })),
+      ...CONFIGS.map(c => el('tr', {}, el('td', {}, button(projectOf(c), () => open(c.name), { class: 'open', 'data-file': c.name }), fileNote(c)),
         el('td', {}, c.config.start_url || ''))))) : el('p', { class: 'soft' }, t('no_projects')),
     el('p', {}, button(t('new_project'), () => open(null), { class: 'main', id: 'new' })));
 }
@@ -558,7 +566,8 @@ function draw() {
   const focused = document.activeElement?.id;
   const pick = $('pick');
   pick.replaceChildren(el('option', { value: '' }, t('projects')), el('option', { value: '+' }, t('new_project')),
-    ...CONFIGS.map(c => el('option', { value: 'c:' + c.name }, c.name)));
+    ...CONFIGS.map(c => el('option', { value: 'c:' + c.name },
+      projectOf(c) === c.name ? c.name : projectOf(c) + ' (' + t('file_is', { name: c.name }) + ')')));
   pick.value = step === 'projects' ? '' : loaded ? 'c:' + loaded.name : '+';
   $('where').textContent = step === 'projects' ? '' : form.values.start_url;
   $('nav').replaceChildren(...(step === 'projects' ? [] : STEPS.map(s => button(t('step_' + s), () => go(s),
@@ -624,7 +633,7 @@ async function save() {
 }
 async function saveAs() {
   if (!ready()) return;
-  const name = prompt(t('save_as_ask'), loaded ? loaded.name : slug(form.values.project));
+  const name = prompt(t('save_as_ask', { project: form.values.project.trim() }), loaded ? loaded.name : slug(form.values.project));
   if (!name) return;
   const safe = name.replace(/[^A-Za-z0-9_-]/g, '');
   // its own name is a plain save; another name is written only if no file has it, never silently over one

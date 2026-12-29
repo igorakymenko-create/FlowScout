@@ -125,7 +125,7 @@ def stored(configs, name):
 def open_project(pg, name):
     pg.reload()
     pg.wait_for_selector("#new")
-    pg.locator("button.open", has_text=re.compile(f"^{re.escape(name)}$")).click()
+    pg.locator(f'button.open[data-file="{name}"]').click()
     pg.wait_for_selector("#save")
 
 
@@ -397,7 +397,7 @@ def test_delete_asks_and_leaving_unsaved_changes_asks(web):
     pg.wait_for_selector("#delete")
     pg.locator("#delete").click()
     pg.wait_for_selector("#new")
-    assert "Runs and baselines are kept" in pg.asked[-1] and not (configs / "p.json").exists()
+    assert "Its runs and the baseline stay" in pg.asked[-1] and not (configs / "p.json").exists()
 
 
 def test_a_script_may_still_save_without_a_revision(server):
@@ -584,3 +584,29 @@ def test_the_module_starts_no_server_when_asked_for_help_or_given_something_it_d
     done = subprocess.run([sys.executable, "-B", "-m", "flowscout.web", option], cwd=tmp_path, capture_output=True,
                           text=True, timeout=30, env={**os.environ, "PYTHONPATH": str(ROOT)})   # a server would time out
     assert done.returncode == code and said in done.stdout + done.stderr
+
+
+def test_users_have_a_star_only_when_one_is_there(web):
+    page, configs = web
+    pg = page()
+    pg.locator("#new").click()
+    group(pg, "users")
+    tab = pg.locator('[aria-current="true"]')
+    assert tab.locator(".req").count() == 0 and "* required" not in pg.locator("main").inner_text()
+    pg.locator("#add-user").click()
+    assert tab.locator(".req").count() == 1 and "* required" in pg.locator("main").inner_text()
+
+
+def test_a_project_is_shown_by_its_name_and_the_file_where_it_differs(web):
+    page, configs = web
+    put(configs, "shop", {"project": "shop-regions", "start_url": "http://127.0.0.1:1/"})
+    put(configs, "same", {"project": "same", "start_url": "http://127.0.0.1:1/"})
+    pg = page()
+    cells = pg.locator("tbody tr td:first-child").all_inner_texts()
+    assert [" ".join(c.split()) for c in cells] == ["same", "shop-regions file shop"]
+    assert pg.locator("#pick option").all_inner_texts()[2:] == ["same", "shop-regions (file shop)"]
+    open_project(pg, "shop")
+    pg.answer = ""
+    pg.locator("#save-as").click()
+    assert "FILE name" in pg.asked[-1] and '"shop-regions"' in pg.asked[-1]
+    assert "Removes only the settings file shop. Runs and the baseline stay." in pg.locator(".danger").inner_text()

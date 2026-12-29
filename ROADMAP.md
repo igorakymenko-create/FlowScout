@@ -13352,3 +13352,6 @@ the level of the older path comparison (not brought to the new page, Igor's deci
 
 Not done in this part: a run cannot be started from the new page (part b).
 
+## Post-merge: code hash unchanged at merge commit dbd7197 (PR #70 web a1; 2026-12-29)
+
+code hash unchanged at merge commit dbd7197 (crawler a31cfa9df0ba, verified at 83fb613 for all four projects): no run.
