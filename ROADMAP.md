@@ -13175,3 +13175,9 @@ a search box outside a form is not one of its fields.
 
 **Return to a fork: closed.** The numbers are above (22 compared, 14 match, about 11% of a run): not worth the added
 complexity. `data_regions` stays in configs/orangehrm-demo.json.
+
+## Post-merge: baselines checked, no rebase, at merge commit 71e7edd (PR #66 functions-table; 2026-12-28)
+
+baselines checked, no rebase, at merge commit 71e7edd (crawler f737a424dbf3): the-internet 0 new / 0 changed / 0 missing
+(76 states, 92 flows, 365 s), saucedemo 0/0/0 (21, 115, 882 s), demo shop 0/0/0 (12, 52, 332 s, order accepted), amfit
+0/0/0 (33, 101, 636 s). amfit's locale check: 4 switcher clicks, no second press, click_ms 278, 336, 272, 336.
