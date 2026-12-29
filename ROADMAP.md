@@ -13324,9 +13324,9 @@ were written before the run. A list's <label> is in the saved runs and moved no 
 ## The private site's name in what is public (2026-12-29)
 
 - The current files of `main` do not hold it; merged remote branches and `tcms-stage-a` are deleted on GitHub.
-- The history, the tags, and the titles, descriptions and branch names of public pull requests still hold it. Titles and
-  descriptions are not edited yet (no access to edit pull requests from the agent's machine); after an edit, the edit
-  logs of the pull requests will still hold the old texts. No comment or review text holds it.
+- The history, the tags, and the titles, descriptions and branch names of public pull requests still hold it. Igor edits
+  the three titles by hand; the descriptions stay as they are (decided 2026-12-29). The edit logs of the pull requests
+  keep the old titles. No comment or review text holds it.
 - A public launch from a fresh repository would carry none of this.
 
 ## Web UI, part a1: the new page (2026-12-29)

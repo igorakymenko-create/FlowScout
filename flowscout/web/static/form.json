@@ -414,7 +414,7 @@
   "persona_guest": "Visits without signing in",
   "field_user": "Field on the site for the user name",
   "field_password": "Field on the site for the password",
-  "field_on_site_hint": "Change it only if the sign-in form is not filled: the name of the field on the site. \"Find the fields\" shows the names.",
+  "field_on_site_hint": "Leave as they are. Change them only if signing in does not work: this is the name of the field in the site's own form, for example user-name or email. To find it, press \"Find the fields on the page\", or right-click the field on the site, choose Inspect, and read its name or id.",
   "plain_password": "The password is written in the config file. It is not shown here and a run still uses it. To move it: add a line NAME=password to .env.local and write NAME here.",
   "not_a_name": "This is not the name of an entry. Write the name, not the value.",
   "env_set": "{name}: set",

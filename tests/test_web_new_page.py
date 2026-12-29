@@ -574,3 +574,13 @@ def test_a_second_user_does_not_lose_the_first_ones_kept_values(web):
     assert people[0]["credentials"] == {"user": "a", "password": "first-in-file", "apiToken": "token-in-file"}
     assert people[1] == {"name": "persona-2", "credentials": {"user": "root", "password": "${ADMIN_PASSWORD}"}}
     assert "credentials" not in stored(configs, "p")
+
+
+@pytest.mark.parametrize("option, code, said", [("--help", 0, "usage: python -m flowscout.web"),
+                                                ("--nope", 2, "unrecognized arguments: --nope"),
+                                                ("--hel", 2, "unrecognized arguments: --hel"),
+                                                ("serve", 2, "unrecognized arguments: serve")])
+def test_the_module_starts_no_server_when_asked_for_help_or_given_something_it_does_not_know(tmp_path, option, code, said):
+    done = subprocess.run([sys.executable, "-B", "-m", "flowscout.web", option], cwd=tmp_path, capture_output=True,
+                          text=True, timeout=30, env={**os.environ, "PYTHONPATH": str(ROOT)})   # a server would time out
+    assert done.returncode == code and said in done.stdout + done.stderr
