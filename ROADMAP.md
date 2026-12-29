@@ -13248,3 +13248,12 @@ own local page, the second time this error failed a full run (the first: a forma
 Windows log of this machine has TCP and UDP "all ephemeral ports are in use" events (Tcpip 4231 / 4266) on most days
 since 2026-12-25, none inside this run's time; Windows logs them sparingly, so that neither blames nor clears the ports.
 The next commit ran with the ports sampled every two seconds.
+
+Result of the sampled run (merge commit b92d33e, 2825 passed): at most 360 of 16384 temporary TCP ports and 69 UDP ports in use,
+1448 TCP connections, non-paged pool steady at 1.1 GB; no new Tcpip event. This run did not come near the limit, and the
+failed one was not measured: the cause of `ERR_NO_BUFFER_SPACE` is still not established.
+
+### Later, from the review of the setting hints (2026-12-29; not planned yet)
+
+- Choosing a region (never clicked, changing content) by clicking on the page, instead of typing its id or class.
+- A "let through" button beside a stopped request in the report.
