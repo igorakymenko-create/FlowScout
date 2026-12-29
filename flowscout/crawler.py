@@ -41,6 +41,7 @@ from . import locales as locales_module
 from . import urlscrub
 from . import timing
 from .trace_propagation import TraceInjector, new_run_id, step_key
+from .effects import StepEffects, evidence
 from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
                       _wait_for_render, step_meta)
 from .combinatorics import generate_pairwise_combinations
@@ -418,6 +419,9 @@ class PathResult(NamedTuple):
     focused_first: bool = False
     click_ms: int | None = None
     place: dict | None = None          # of the final step's pressed element (actions._PLACE_FN_JS)
+    storage_changed: list | None = None  # of the final step (effects.py): key names, a download, a choice
+    download: dict | None = None
+    selection: dict | None = None
     made_up: list | None = None        # of the final step (ActionOutcome.made_up)
 
 
@@ -458,6 +462,7 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     field can't be forgotten at one of the several call sites."""
     t.located, t.focused_first, t.ms = result.located, result.focused_first, result.click_ms
     t.place = result.place
+    t.storage_changed, t.download, t.selection = result.storage_changed, result.download, result.selection
     t.api_calls, t.api_calls_truncated = result.api_calls, result.api_calls_truncated
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
     t.injected_trace_id = result.injected_trace_id
@@ -768,6 +773,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     block_now = ""                             # what the block of the last pressed control shows (wizard.py)
     last_fields_kept = 0
     last_outcome = None                        # perform_action's answer for the final step
+    last_effects = None                        # what the final step left behind (effects.py)
     last_choice_state: dict = {}
     last_response_status: int | None = None
     last_dialog_message = ""
@@ -879,12 +885,13 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     watch_step("before", page, i, t)
                 looking = wizard.Watch(page, el_meta) if is_final else None
                 step_began = time.monotonic()
+                effects = StepEffects(choice=bool(t.is_choice)) if is_final or watch_step is not None else None
                 try:
                     outcome = perform_action(page, el_meta, credentials, timeout_ms=action_timeout_ms, api_wait_ms=api_wait_ms,
                                              api_recorder=recorder, trace_injector=injector,
                                              stable_quiet_ms=stable_quiet_ms, settle=run.settle if stable_quiet_ms else None,
                                              watch=SubmitWatch(config, guard.run.is_background) if observe else None,
-                                             waits=Waits(config, run))
+                                             waits=Waits(config, run), effects=effects)
                 except Exception:
                     timing.step(run, t, el_meta, step_began, None, failed=True)
                     raise
@@ -898,7 +905,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     t.block_before = wizard.signature(shown[1], run.masker) if shown else ""
                     block_now = wizard.signature(shown[2], run.masker) if shown else ""
                 if watch_step is not None:
-                    watch_step("after", page, i, t, outcome)
+                    watch_step("after", page, i, t, outcome._replace(left=effects))
                 if step_log is not None:
                     seen = StepObservation(
                         label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
@@ -925,6 +932,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                         last_api_calls = outcome.api_calls
                         last_api_calls_truncated = outcome.api_calls_truncated
                     last_outcome = outcome
+                    last_effects = effects
                     last_fill_summary = outcome.fill_summary
                     last_choice_state = outcome.choice_state
                     last_response_status = outcome.response_status
@@ -983,6 +991,11 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             validation_signals = _kept_redacted(validation_signals, last_outcome)
         validation_errors = "; ".join(validation_signals)
         captcha_detected = "; ".join(captcha_signals)
+        storage = download = selection = None
+        looked_apart = False
+        if last_effects is not None and last_effects.storage is not None:
+            storage, looked_apart = evidence(browser, context, page, config, run, last_effects.storage)
+            download, selection = last_effects.download or {}, last_effects.selection
         ended_well = True
         return PathResult(
             fp=fp, url_pattern=url_pattern, raw_url=raw_url, title=title, candidates=candidates,
@@ -998,12 +1011,17 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             focused_first=last_outcome.focused_first if last_outcome is not None else False,
             click_ms=last_outcome.click_ms if last_outcome is not None else None,
             place=last_outcome.place if last_outcome is not None else None,
-            made_up=last_outcome.made_up if last_outcome is not None else None)
+            made_up=last_outcome.made_up if last_outcome is not None else None,
+            storage_changed=storage, download=download, selection=selection)
     finally:
         try:
-            if open_page is not None and ended_well:
+            # after an extra look at this page the server has been asked for it again with the walk's own session:
+            # nothing is pressed on the page that is open, the next trial replays from a session of its own
+            if open_page is not None and ended_well and not looked_apart:
                 open_page.keep(context, page, path)
             else:
+                if open_page is not None and ended_well:
+                    run.plain_loads["pages_not_kept"] = run.plain_loads.get("pages_not_kept", 0) + 1
                 context.close()
         except Exception:
             # A context that cannot be closed because the BROWSER is gone must not replace what this call was doing

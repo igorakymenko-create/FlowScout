@@ -12812,3 +12812,286 @@ pricing page, "Blog > At Home", and the six muscle-group choices of the workout 
 the names; they were read from a copy of the state the plan was first applied to. amfit's locale check: 4 switcher
 clicks, no second press, click_ms 375, 300, 292, 333 (the rebase run) and 295, 348, 330, 282 (the run after).
 The three other projects' runs started while nothing else was crawling.
+
+## What has no test: step 1, the table (branch `scenario-table`, 2026-12-26)
+
+`flowscout scenarios --run DIR [--cases CSV]`: the list of what a user can do is made in code from the saved run; the
+model groups it and places the cases, with the two prompts of the approved page copied unchanged (one grouping request,
+one second-reading request). The result is `scenarios.json` and the first section of `report.html`. No key or no model:
+the plain list. A spent daily limit, or any other failure of either request: a message and the plain list, never a table
+with half of its reading; answered requests are cached in the run directory.
+
+**What the approved page had and this does not**, because the runs do not record it (step 3): the PDF download; finishing
+an order (saucedemo "Finish") and "Reset App State", marked by hand for that page; which values are preselected, so the
+"could also be tested" line is left out. On the saved runs: amfit lists the same 26 things as the page, saucedemo 10 of
+its 12.
+
+**Not measured:** no model request was made by this code; the three repeats are still to come. The rows shown in the
+check came from the saved answers.
+
+**Correction to the design:** it said step 1 leaves the crawl hash unchanged. `cli.py` and `web/runs.py` are part of
+that hash, so it changes; a verification round is needed, no rebase expected. `scenarios.py` and `scenario_model.py` are
+view modules.
+
+The first commit attempt was refused (1 failed, 2419 passed): `test_the_view_list_is_the_approved_one` pins the view
+list, and I had run `test_build_hash.py` but not `test_crawl_hash.py`. The two new modules were added to the pinned list:
+they only read a saved run, and no decision module imports them. Log: `.hook-logs/pytest-20261226-125334-446.log`.
+
+
+The reviewer confirmed both points: step 1 moves the hash (one round, no rebase expected), and `scenarios.py` and
+`scenario_model.py` are view modules.
+
+### Merging main into the branch: one red test (2026-12-26)
+
+The commit of the merge was refused: 1 failed, 2442 passed.
+`test_record_steps.py::test_every_step_is_observed_with_its_own_calls_and_trace`: the second step's `POST /api/ping` to
+the test's own local server ended `failed`, with no status. The error text is not kept by the product. The System log
+has Tcpip event 4231 ("all such ports being in use") at 14:09:17, inside that suite run (started 14:07:32), so the
+ephemeral port range (16,384 ports) had run out: the same machine limit that most likely stood behind the
+`ERR_NO_BUFFER_SPACE` cases recorded earlier as unknown. The link is by time, not by an error text. Outside that moment
+240 replays of the same flow, six at a time, had no failed request. Events 4231 are in the log on many earlier days too.
+Log: `.hook-logs/pytest-20261226-140732-629.log`. The code was not changed; the commit was made again.
+
+## Verification of the shared-address link merge (2026-12-26)
+
+**Baselines checked, no rebase, at merge commit 39b054b** (crawl hash 4810156bbbde). One `--state-readonly` run per
+project from a clean worktree: the-internet 76/92, saucedemo 21/115, amfit 28/86, demo shop 12/52, each 0 new / 0
+changed / 0 missing, no failed step, no "several links" failure, exit 0; `projects/` byte-identical; the shop's order
+accepted. Times 326, 787, 574, 270 s (predicted about 350, 800, 575, 280). amfit locale check: one `click_ms` per click
+(344, 329, 284, 275), no second press.
+
+## What has no test: step 3, what a step leaves behind (branch `scenario-table`, 2026-12-26)
+
+Moved before the report: without it saucedemo lacked three of the approved page's rows and amfit its preselected values.
+Recorded on the final step of a replay (`effects.py`, part of the crawler): `storage_changed` (cookie and storage key
+names), `download` (name pattern, type; the file is cancelled), `selection` (preselected, the group's texts); on fields
+`prefilled` and `required_by`. Read by no identity. A key that two plain loads of the same address change is dropped,
+with no list of names. A card is "preselected" only when pressing it changes no mark in its group and the group marks it
+apart; otherwise unknown. In the table: a storage change (not a link that moves to another page) or a download counts as
+changing something, a download is what to check, "Could also be tested" is back.
+
+The test that crawls took the module's Playwright thread and failed on first run (the same mistake as with the link
+tests); it now crawls in its own thread. 36 mutations of the new branches: 34 caught at once, 2 after two more checks
+(a group of one value; a known address is not loaded again).
+
+The hook refused the first commit after it (2 failed, 2465 passed; log `.hook-logs/pytest-20261226-145407-917.log`),
+both from this step: the noise load called `load_and_wait` without `run=`, so it did not follow the run's wait rule
+(`test_every_walk_of_a_site_passes_the_rule` is there for that), and a test's hand-made replay result lacked the three
+new fields.
+
+A second refusal (1 failed, 2466 passed; log `.hook-logs/pytest-20261226-150616-1050.log`):
+`test_a_page_that_cannot_be_read_before_the_click_is_not_clicked`, `KeyError: 'shorter'` (the second pass had nothing to
+try by a shorter route). The same code had passed the whole suite ten minutes before. **Cause not found**: 64 repeats of
+the scenario, eight at a time, all had the attempt; nothing in the System log; no earlier failure of this test in the
+kept logs. That run took 388 s against about 300 s, so the machine was slower, and the test gives a step 2 s; that a
+step timed out is a guess, not shown. The fixture's shop keeps its basket in a cookie and this step adds two loads of a
+page after a storage change, so the new code is not ruled out. The assertion now prints the run's checkpoints.
+
+### The extra load had to leave the walked flow alone (2026-12-26, reviewer's question)
+
+It did not: it was a new tab of the walk's own context, with the same cookies and storage. Now it runs in a second
+context with a copy of the session (cookies, localStorage, sessionStorage), sends GET, HEAD and OPTIONS only, and keeps
+its own waits and guard counts. The server session is shared by cookie, so after such a look the open page is not
+reused: the next trial replays in a context of its own. `plain_loads` in flows.json counts addresses, loads, time and
+pages not kept. Limits: the server still sees two more GETs of the page with the walk's session; a key written only by
+the answer to a POST made on load is no longer seen as noise; IndexedDB is not copied.
+
+Tests: the walked context is unchanged by a look, and a walk over pages that count their loads (cookie, localStorage,
+on the server) is the same with the look on and off. 8 mutations caught, the old tab in the walk's context among them.
+
+The four runs started on 206c303 were stopped unfinished and are not a result.
+
+The unexplained `KeyError: 'shorter'` happened with the old, shared-context look. That it caused the failure could not
+be shown (64 repeats without one): **cause unknown**.
+
+### The four runs of step 3 at 5be9936 (2026-12-26)
+
+`--state-readonly`, clean worktree. 0 new / 0 changed / 0 missing on all four, the same action sequences as the runs of
+39b054b, 76/92, 21/115, 28/86, 12/52, no failed step, `projects/` byte-identical, the shop's order accepted, amfit locale
+check one `click_ms` per click (338, 285, 331, 264). State fingerprints equal on three; 2 of the-internet's 76 differ.
+
+| | run time, s (before) | addresses looked at | extra loads | time in them | pages not kept |
+|---|---|---|---|---|---|
+| the-internet | 619 (326) | 84 | 168 | 263 s | 18 |
+| saucedemo | 821 (787) | 3 | 6 | 9 s | 3 |
+| amfit | 577 (574) | 0 | 0 | 0 | 0 |
+| demo shop | 292 (270) | 3 | 6 | 8 s | 3 |
+
+**Expectations missed.** Time: "up to a fifth more" was wrong for the-internet (+90 %): analytics keys change on nearly
+every page there, so nearly every address is looked at. amfit: of the preselected values only "Strength" and "General
+Inquiry" are recorded; "30" is below the depth of this config (the approved page used a depth-6 run), "5$" is never
+pressed (`allow_mutating` false), and a value that is not pressed has no record. saucedemo: **"Finish" carries no
+change** and is not listed: the crawl finishes an order with an empty cart, so nothing is left to remove. 12 of the 13
+things of the approved page (its 12 and the PDF). A rule "a risk word and the page changes" would also list "Checkout"
+and "Continue Shopping", so it was not added.
+
+On the-internet some analytics keys survive the look (`optimizelyPendingLogEvents`): they add no row to the table (29
+actions before and after), because a link that opens another page does not count.
+
+## What has no test: the gap at "Finish", the noise rule, preselected values (2026-12-26, reviewer's answer)
+
+- "Finish" is closed with what exists, no risk-word rule: `paths` records storage and downloads on every step of its
+  replays, and the table reads the confirmed paths. An action only they saw change is marked in the data (`confirmed`:
+  stitched / replayed); the page says "confirmed by a repeat run". A purchase that also goes through without the step
+  that added the item is a finding, not a scenario. Without `paths.json` the report names the command.
+- The extra load is skipped when every changed key was already seen as noise in the run (`noise_keys`, kept in
+  flows.json and applied to earlier steps in the table).
+- `preselected` is recorded on every candidate when the page is read: ARIA marks of its group, else the one of three or
+  more marked apart by class. Unknown for groups of two and for groups with no mark. A "featured" card styled apart
+  would read as preselected.
+- The deeper amfit crawl started on 5be9936 was stopped unfinished (it would not have had these values).
+
+Checked on the saved saucedemo run with the new `paths` (written before: 13 actions, "Finish" from a stitched path,
+one finding): as predicted. Mutations of the new branches: 10 missed at first. One showed a bug: the step that adds the
+item was not looked for in the first step of a path, so a site without sign-in would never get the finding, and two
+"no finding" tests passed for that reason alone. One check in the preselected reading was redundant and is removed. The
+rest got tests; all caught.
+
+
+### The runs at fd45a84 (2026-12-26)
+
+`--state-readonly`, clean worktree, expectations written before. 0 new / 0 changed / 0 missing on all four, 76/92,
+21/115, 28/86, 12/52, `projects/` byte-identical, the shop's `/api/checkout` answered 200. amfit locale check: 4
+switcher clicks, one `click_ms` each (286, 326, 331, 245), 0 second presses. Run times 347, 823, 577, 299 s.
+
+- the-internet: 3 addresses looked at instead of 84, 6 loads, 10 s, 2 pages not kept; 347 s (was 619; 326 before step 3).
+- amfit, depth 6, `--no-state`: 34 states, 138 flows, 946 s. `paths` on a copy: 14 flows replayed, 0 failed, no
+  stitched path, the same 26 actions with and without it.
+- saucedemo after `paths` (39 flows replayed, 0 failed, 2 stitched confirmed, 1341 s): 13 actions, "Finish" from a
+  stitched path, the empty-cart finding. As predicted.
+
+**Expectation missed:** amfit "30" is not marked as preselected when the page is read. Its group has three looks, not
+two: the selected card, a plain one and the locked "60 Minutes". The rule says "unknown". The press of "30" does record
+it as preselected, so the table has it; a preselected card next to a locked one that is never pressed would not.
+
+### Noted for later (2026-12-26, reviewer)
+
+- `paths` took 1341 s on saucedemo, longer than the crawl itself (823 s). Say where the time goes, and whether replays
+  can run in parallel, each in its own context, and when they must not (sites that share state between sessions).
+- A choice that is locked for this user (amfit "60 Minutes") is worth its own mark, if it can be seen from behaviour or
+  a standard attribute. Never guessed from class names. The missed "30" stays "unknown": accepted.
+
+## The table cut to one question (2026-12-27)
+
+Verdict on the page: too much generated text, no value in it. A row is now function, page (link), test ids or NO TEST,
+"needs sign-in". Gone from the report and from the code: the steps, "does not check", "could also be tested", "what to
+check", "how far", the second reading and its doubts, and the hint to run `flowscout paths`. The request no longer asks
+for the texts that fed them; one request per site. Kept: the findings and everything the crawl records. The repeat
+measurements above were made with the longer prompt and do not carry over.
+
+**A red test on the way to that commit, cause not found:**
+`test_a_crawl_with_allow_mutating_false_sends_nothing_and_says_what_it_withheld_and_blocked`, log
+`.hook-logs/pytest-20261227-103057-2029.log`: `/api/read/{id}` was not among the blocked requests (the server received
+nothing; the other two were recorded). The change committed is a view and its docs, which no crawl reads. 12 crawls of
+the same site under 16 busy processes all counted it. Open: either the button was not pressed, or its request reached
+the guard after the context was closed, which would be a blocked request that is not reported. The assertion now prints
+the presses and checkpoints.
+
+## The table: two lines under it, and "part" (2026-12-27)
+
+- Reviewer: the table's base stays placement by text, one request per site. Running the cases changed no verdict on 19
+  cases (amfit and saucedemo), so it stays a throwaway script until OrangeHRM shows whether it does on a larger app.
+  The route to a page is not shown (designed, not built): the page link only.
+- **A case that stops before the completing step is no longer a test.** TC-05 (fills the shipping form, never presses
+  "Finish") counted for "Complete an order": the request said "performs the function or its first part". Now there is a
+  role "part", which does not count.
+- Under the table: "Not signed in: functions behind sign-in are not listed" when the run was not signed in (no saved
+  session, and no configured password that a step sent and the page moved on; a sign-in that stays at its address is
+  not seen), and one line with the cases of no function and why (only opens pages / behind sign-in / about something
+  not found here; the model marks the second, code words all three).
+- Predicted before the two live requests, and all of it held: amfit 4 of 7 without a test, saucedemo 2 of 8, TC-05
+  "part", AM-03 "behind sign-in", the line on amfit only. 17 mutations of the new branches; one passed the first time
+  (a config with a user name and no password) and got a test.
+
+## Every case on the page, and "signed in" only when seen (2026-12-27)
+
+- Every test case is now on the page once: in the test column, or under the table with why ("only part of / only leads
+  to / only checks <function>", "only opens pages", "behind sign-in", "about something not found here"). The code
+  compares the ids it shows with the ids of the file and names a missing one, and one that stands in two rows. Before,
+  a case whose role was not "test" was in neither place (AM-05, AM-06, AM-07, TC-04, TC-05).
+- "Signed in" is decided by what the crawl did: a password form was sent and the page that followed has none. No form
+  sent and no saved session: "Not signed in". Anything else: "Sign-in not confirmed". The address no longer counts.
+- 18 mutations of the new branches, all caught. No new model request: the two pages were rebuilt from kept answers.
+
+## The table on a larger app: the OrangeHRM demo (2026-12-27, throwaway run of the cases; the cases are not in the repository)
+
+- One run on scenario-table at cb76bc5: depth 6, 150 states, 250 flows, breadth 12, second pass; the guard lets only the
+  sign-in POST through. 114 minutes (predicted 60-90), 111 states, stopped at `max_flows`: incomplete.
+- The table by text has 29 rows, 6 with a test; running 12 cases through the site gives 5: one case the text placed on a
+  function never got past a tab that the word "submit" withholds. 69 model requests, $0.44.
+- **Why the table is not good on this site:**
+  - At least 7 of the 29 rows are navigation, not functions. The site sends `POST /web/index.php/events/push` on every
+    page; the guard blocks it, and a click with a blocked POST counts as "changes something".
+  - Functions are missing altogether: a page read while its loading spinner covered "Save" lists no action, and "Add"
+    buttons inside a form that a script sends are withheld, so most creation forms are never opened.
+  - A configured user name that is also a menu name is masked in row names (`${credentials.username}`).
+- Fixed here: under the table "behind sign-in" was given as the reason also when the run was signed in.
+- Faults of the throwaway runner, found in its first run and fixed before the figures above: the blocked background POST
+  stopped 10 of 12 cases at their first press; a route offered as help began at the sign-in page; a made-up full name
+  was typed into a pick-from-list field.
+
+## The table: one row, one object (2026-12-28, branch scenario-table)
+
+Approved design. An entry is one control on one page under one heading; the model names and groups and says what object
+a function acts on. The program cuts a model row by page and heading, and joins two cuts only for a control of the same
+name, the same object and headings that do not contradict ("also on: ..." in the row). Rows are grouped by the first
+part of the path after the part all pages share. A control seen and not pressed is marked. Two rules added while
+building, for the reviewer to judge: a step is not a row (a value chosen on the page of the action, or a step every
+recorded way to it takes), and a case names the action it performs, so a cut row does not hand it to both halves.
+
+Found on the saved runs and fixed before C: a menu marked as a choice was listed as a change (a choice in the frame of
+the page is none); a heading of the header split "Sign out" by page title; a request to another site's statistics and
+Cloudflare's cookies counted as a change. Saved data after the fixes: saucedemo 9 rows, amfit 7, OrangeHRM 52.
+
+Limits seen: saucedemo records almost no headings; "Cancel" of its first checkout step is a row of its own with no
+test; a control withheld by a keyword outside any form ("Upgrade", a FAQ question with "buy" in it) is not listed.
+
+## Scenario table: the repeat on OrangeHRM, depth-first and breadth-first (task C; 2026-12-28)
+
+Code: run-only branch run-c at b13ad3c (scenario-table 5b14ca8 + crawl-rules + the breadth-first switch), same limits,
+guard on, only the sign-in address allowed, --no-state.
+
+| | depth-first | breadth-first |
+|---|---|---|
+| time | 5878 s | 9771 s |
+| states | 94 | 151 (max_states) |
+| flows | 250: 82 unique, 55 duplicate, 113 blocked (max_flows) | 250: 81 / 62 / 107 (max_flows) |
+| page loads that failed | 23 | 5 |
+| table rows (after the fix below) | 45 | 45 |
+| Igor's cases on rows | 8 of 10 (not OH-03, OH-07) | 10 of 10 |
+
+Failed runs, kept and not counted: the first breadth-first attempt and a second depth-first attempt ended in 30 s with
+0 states, because the public demo delivered app.js and chunk-vendors.js too slowly (not within 90 s when checked). So
+there is no depth-first run on a healthy site. The crawler said "done: 0 states" and exit 0 with no warning in the
+console when the start page did not load: to be fixed.
+
+Predictions that did not hold: states (110-150 and 70-130), blocked flows (under 40), breadth-first time (1.3-2.0 h),
+and no menu rows.
+
+Found: the table listed opening a menu as a change (OrangeHRM's own statistics request stayed in the list of requests
+held on a step the crawl judged "ok", and the mark "sent without a press" never reached it on the live site). Fixed in
+the table: a request held on "ok" steps of three or more different controls is no step's doing (shared addresses such
+as /graphql excepted). Also fixed: one join over several pages was listed several times. Still listed, and not changes:
+checkbox "Select ..." rows, "View post comments/shares", "Sort Buzz posts", "Return from claim attachments".
+
+Against the bar ("if it hides gaps or misses functions the crawl has seen, the table is removed"): it does not pass.
+The page says nothing about the limits or about controls the crawl saw and did not open (breadth limit: 1693 and 3396
+times; "Add" buttons of lists among them), a control withheld by a keyword outside any form is not listed, and each run
+lists functions the other does not.
+
+One page counted as two states: the signed-in user's name in the header changes while the run goes (other visitors of
+the public demo rename the account). Estimated by leaving the name out of the control sets: 43 of 151 states in the
+breadth-first run, 13 of 111 in the earlier run, 1 of 94 in this depth-first run. The return-to-a-fork measurement did
+not save which control differed, so that it is the same cause there is likely and not shown.
+
+A red test on the way (2026-12-28, the commit of the fix above): test_step_effect.py,
+test_a_plain_handoff_exits_with_the_code_of_what_stopped_it[/ok-0], 1 of 2513. The handoff's second step could not load
+its page from the test's own local server: Page.goto: net::ERR_NO_BUFFER_SPACE, a shortage of socket buffers in Windows,
+not anything the change touches (scenarios.py only). What used them up at that moment was not found: it came after a day
+of crawls with the demo shop's containers up; no process of the runs was left afterwards. Log and flows.json kept
+outside the repository (FlowScout-review/nav-commit-red-*).
+
+A wrong join found on the breadth-first table: claim/assignClaim (assign a claim to an employee) and claim/submitClaim
+(submit one's own) are one row, because the control ("Create"), the model's object ("claim") and the heading ("Create
+Claim Request") all agree. They are two functions; the case on the row covers one, and the other shows no NO TEST. The
+three conditions for a join are not enough.

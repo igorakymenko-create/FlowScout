@@ -546,6 +546,7 @@ _DISCOVER_JS = r"""
         ].find(([, v]) => v) || ['text', ''];
         return {
             ...regionFlags(n),
+            preselected: pickedOnRead(n),
             tag: n.tagName.toLowerCase(),
             dataTest: n.getAttribute('data-test') || n.getAttribute('data-testid') || '',
             id: n.id || '',
@@ -603,6 +604,18 @@ _DISCOVER_JS = r"""
     // This pass only GATHERS the pool and stashes live references for the
     // CDP follow-up (see actions.py's _verify_pool) -- nothing here decides
     // what's real.
+    // Whether the page shows this control as already picked: what ARIA says of its group, else the one member of
+    // three or more that is marked apart from all the others. null: it cannot be told.
+    function pickedOnRead(el) {
+        const group = el.parentElement ? [...el.parentElement.children].filter(x => x.tagName === el.tagName) : [el];
+        const on = x => ['aria-checked', 'aria-pressed', 'aria-selected'].some(a => x.getAttribute(a) === 'true');
+        if (group.some(on)) return on(el);
+        const marks = group.map(x => x.getAttribute('class') || '');
+        const kinds = [...new Set(marks)];
+        if (kinds.length !== 2) return null;
+        const alone = kinds.filter(k => marks.filter(m => m === k).length === 1);
+        return alone.length === 1 ? (el.getAttribute('class') || '') === alone[0] : null;
+    }
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const SKIP_TAGS = new Set(['SCRIPT','STYLE','HEAD','META','LINK','TITLE','NOSCRIPT']);
     const poolEls = [];
@@ -654,6 +667,7 @@ _DISCOVER_JS = r"""
             || DISABLED_RE.test(cls) || style.pointerEvents === 'none';
         return {
             ...regionFlags(el),
+            preselected: pickedOnRead(el),
             role: replayRole(el),
             textIndex: textIndex(el, fullFirstBlockText(el.innerText || '') || firstBlockText(el.innerText || '')),
             tag: el.tagName.toLowerCase(),
@@ -743,6 +757,7 @@ _DISCOVER_JS = r"""
                 inForm: !!closestFormLike(s), formKind: formKindOf(s), formTarget: formTargetOf(s),
                 occluded: false, occludedBy: '',
                 ...regionFlags(s),
+                preselected: opt.defaultSelected || (opt.index === 0 && ![...s.options].some(o => o.defaultSelected)),
                 className: (s.className || '').toString().slice(0, 120),
                 ariaLabel: s.getAttribute('aria-label') || '',
                 ariaHasPopup: '', ariaExpandedSet: false,
@@ -834,6 +849,7 @@ _DISCOVER_JS = r"""
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
+            preselected: el.defaultChecked,
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -864,6 +880,7 @@ _DISCOVER_JS = r"""
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
+            preselected: el.defaultChecked,
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -921,6 +938,7 @@ _DISCOVER_JS = r"""
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
+            preselected: checked,
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -967,6 +985,7 @@ _DISCOVER_JS = r"""
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
             occluded: false, occludedBy: '',
             ...regionFlags(el),
+            preselected: selected,
             className: (el.className || '').toString().slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
             ariaHasPopup: '', ariaExpandedSet: false,
@@ -1111,6 +1130,11 @@ _DISCOVER_JS = r"""
         if (isFixedPositioned(el) && !(r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw)) continue;
         if (dataSel.some(s => s && el.closest(s))) continue;          // a field inside a data region is data
         const out = {tag, type, ...fieldLabel(el), required: !!(el.required || el.getAttribute('aria-required') === 'true')};
+        const starred = Array.from(el.labels || []).some(l => /\*/.test(l.textContent || ''));
+        out.required_by = el.required ? 'attribute' : el.getAttribute('aria-required') === 'true' ? 'aria'
+            : starred ? 'label mark' : '';
+        // as the page gave it, not as it was typed into since
+        out.prefilled = tag === 'select' ? true : ['checkbox', 'radio'].includes(type) ? el.defaultChecked : !!el.defaultValue;
         const box = fieldForm(el);
         if (box) {
             if (!fieldForms.includes(box)) fieldForms.push(box);
@@ -1881,6 +1905,7 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     places: dict = {}                 # signature -> every place an element of that signature was found at
     for el, via, is_choice in formal + promoted:
         place = el.pop("place", None)             # out of the element's description: it goes into its selector
+        picked = el.pop("preselected", None)      # as the page was read; data only
         seen.asked = None
         cand, occ = _build_candidate(el, via, current_domain, allowed_domains, exclude_patterns, seen,
                                       is_choice=is_choice, excursion_domains=excursion_domains)
@@ -1890,6 +1915,8 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                 at.append(place)
             if cand is not None:
                 cand.places = at
+        if cand is not None:
+            cand.preselected = picked
         if regions is not None and (cand is not None or occ is not None):
             regions.note_control(el)
         # A control that is listed but not clicked has its place too: "the one in that block" must be tellable.
@@ -2840,6 +2867,7 @@ class ActionOutcome(NamedTuple):
     focused_first: bool = False     # it was out of reach of scrolling and got focus before the click
     click_ms: int | None = None     # click (or selection, or direct navigation) until the page stopped changing
     place: dict | None = None           # where the pressed element sits (_PLACE_FN_JS); None: not read
+    left: object = None                 # a watched replay only: what the step left behind (effects.StepEffects)
     made_up: list | None = None         # a guest's sign-in form: the fields that got made-up values
 
 
@@ -3178,7 +3206,7 @@ def _place_of_pressed(loc, waits: "Waits | None", timeout_ms: int) -> dict | Non
 def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 8000,
                    api_recorder=None, trace_injector=None, api_wait_ms: int = DEFAULT_API_WAIT_MS,
                    stable_quiet_ms: int = 0, settle: dict | None = None,
-                   watch: SubmitWatch | None = None, waits: Waits | None = None) -> ActionOutcome:
+                   watch: SubmitWatch | None = None, waits: Waits | None = None, effects=None) -> ActionOutcome:
     """Returns an ActionOutcome(fill_summary, choice_state,
     response_status, dialog_message, opened_new_page, api_calls,
     api_calls_truncated). `api_recorder` (api_calls.ApiCallRecorder or
@@ -3281,6 +3309,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             trace_remove = _capture_trace_context(page, trace_injector)
             if watch is not None:
                 watch.listen(page)
+            if effects is not None:
+                effects.before(page, loc, el_meta)
             clicked_at = time.monotonic()
             _click_with_occlusion_retry(
                 lambda t: loc.select_option(value=el_meta["selectValue"], timeout=t), timeout_ms)
@@ -3293,7 +3323,11 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
                                 also_pending=getattr(trace_remove, "pending", None),
                                 stable_ms=stable_quiet_ms, settle=settle)
             click_ms = int((time.monotonic() - clicked_at) * 1000)
+            if effects is not None:
+                effects.after()
         finally:
+            if effects is not None:
+                effects.stop()
             if watch is not None:
                 watch.stop()
             api_remove()
@@ -3342,6 +3376,8 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
             watch.start(page, loc)
         elif listener is not None:
             listener.listen(page)
+        if effects is not None:
+            effects.before(page, loc, el_meta)
         clicked_at = time.monotonic()
         _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
         try:
@@ -3360,7 +3396,11 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         if listener is not None:
             effect = listener.effect
         click_ms = int((time.monotonic() - clicked_at) * 1000)
+        if effects is not None:
+            effects.after()
     finally:
+        if effects is not None:
+            effects.stop()
         if watch is not None:
             watch.stop()
         if listener is not None:
@@ -3375,7 +3415,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     return ActionOutcome(fill_summary, choice_state, holder["status"],
                          "; ".join(dlg_holder["messages"]), page_holder["url"], api_calls, api_truncated, trace_ids, trace_note,
                          own_trace_id, kept or None, effect, validation_before, located,
-                         focused_first, click_ms, place, made_up or None)
+                         focused_first, click_ms, place, made_up=made_up or None)
 
 
 _OCCLUSION_CHECK_JS = """(el) => {

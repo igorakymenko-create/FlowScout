@@ -5,6 +5,7 @@ import html
 import json
 from collections import Counter
 
+from . import scenarios as scenarios_module
 from . import embeddings, urlscrub
 from . import heat as heat_mod
 from .timing import SLOWEST_SHOWN
@@ -1780,14 +1781,14 @@ def _without_credentials(cfg: dict) -> dict:
 
 
 def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
-                 run_id: str | None = None, order: str = "heat") -> str:
+                 run_id: str | None = None, order: str = "heat", scenarios: dict | None = None) -> str:
     """The report as written: query values of every URL in it replaced (urlscrub.py). `order` is how the gap section
     lists its flows: "heat" (production traffic, when the run has it) or "crawl"."""
-    return urlscrub.scrub_text(_render_html(run, gap, changes, run_id, order))
+    return urlscrub.scrub_text(_render_html(run, gap, changes, run_id, order, scenarios))
 
 
 def _render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
-                  run_id: str | None = None, order: str = "heat") -> str:
+                  run_id: str | None = None, order: str = "heat", scenarios: dict | None = None) -> str:
     # run_id (Aug 2026): only known when this report is being served by
     # the web UI (web/runs.py always passes it) -- a standalone report
     # written by the CLI (`flowscout crawl --out ...`, no server behind
@@ -1799,6 +1800,7 @@ def _render_html(run: RunResult, gap: GapAnalysis | None = None, changes: Change
         changes = changes and ChangeReport.from_json(run.masked(changes.to_json()))
         run = RunResult.from_json(run.to_json())
     s = run.summary()
+    scenarios_html = scenarios_module.section(run, scenarios)
     flows_html = _flows_html(run, run_id)
     resume_all_html = _resume_all_box_html(run, run_id)
     gap_html = _gap_section_html(gap, run, order)
@@ -2008,6 +2010,7 @@ a {{ color: var(--accent); }}
   {_run_status_banner(run)}
   {_incomplete_banner(run)}
   {_never_pressed_banner(run)}
+  {scenarios_html}
   <div class="meta-row">
     <span class="meta-item"><b>max depth</b> {_esc(limits.get('max_depth'))}</span>
     <span class="meta-item"><b>max breadth/state</b> {_esc(limits.get('max_breadth_per_state'))}</span>

@@ -310,7 +310,9 @@ def test_a_page_that_cannot_be_read_before_the_click_is_not_clicked(shop, monkey
     monkeypatch.setattr(crawler, "_discover_state", unreadable)
     monkeypatch.setattr(crawler, "_second_pass", watched)
     run = crawl(_config(shop))
-    assert _Shop.hits["POST /done"] == 0 and run.second_pass["shorter"]["elsewhere"] == 1
+    assert _Shop.hits["POST /done"] == 0
+    assert "shorter" in run.second_pass, [(c.message, c.detail[:300]) for c in run.checkpoints]      # why it had none
+    assert run.second_pass["shorter"]["elsewhere"] == 1
 
 
 def test_another_page_offering_the_control_gets_its_turn_and_only_a_control_no_page_got_is_listed(monkeypatch):
