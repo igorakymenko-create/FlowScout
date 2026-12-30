@@ -14,7 +14,8 @@ from . import assemble
 from .. import personas as personas_module
 from .. import progress
 from ..defaults import MAX_FLOWS, MAX_STATES
-from ..unreached import limit_of_reason
+from ..models import MAX_FLOWS_STOP
+from ..unreached import MAX_STATES_SKIP, limit_of_reason
 
 
 def get_run_dir(run_id: str) -> Path:
@@ -292,6 +293,23 @@ def _group_of(skip: dict) -> str:
     return "other"
 
 
+def _limit_stops(data: dict) -> list[dict]:
+    """Which limit on the whole run cut it, with what was used of it: the two that make a run incomplete
+    (RunResult.budget_stops). A cut of one page (breadth, depth) is listed with what was not opened."""
+    stops = []
+    config = data.get("config", {})
+    persons = len(personas_module.of(config))
+    for field, cut, default, used in (
+            ("max_flows", any(str(c.get("message", "")).startswith(MAX_FLOWS_STOP) for c in data.get("checkpoints", [])),
+             MAX_FLOWS, len(data.get("flows", []))),
+            ("max_states", any(s.get("reason") == MAX_STATES_SKIP for s in data.get("skipped_candidates", [])),
+             MAX_STATES, len(data.get("states", {})))):
+        if cut:
+            most = int(config.get("limits", {}).get(field, default)) * persons
+            stops.append({"field": field, "used": min(used, most), "max": most})
+    return stops
+
+
 def found(run_id: str) -> Optional[dict]:
     """What one run found and what it did not open, grouped by why. None when the run has no result."""
     d = assemble.RUNS_DIR / run_id
@@ -327,6 +345,7 @@ def found(run_id: str) -> Optional[dict]:
             "run_status": None if status == "complete" else status,
             "changed_data": bool((data.get("mutating") or {}).get("allowed", data.get("config", {}).get("allow_mutating"))),
             "duration_s": end - start if start is not None and end is not None else None,
+            "limit_stops": _limit_stops(data),
             "errors": [{"message": c.get("message"), "detail": str(c.get("detail", "")).split("\n")[0][:200]}
                        for c in data.get("checkpoints", []) if c.get("kind") == "error"][:_SHOWN_PER_GROUP],
             "not_opened": sorted(groups.values(), key=lambda g: -g["count"]), "changes": changes}

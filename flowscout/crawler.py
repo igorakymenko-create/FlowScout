@@ -800,7 +800,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     record_api_calls = config.get("record_api_calls", True)
     # Not a required config key -- existing configs/*.json written before
     # this existed don't have it, same reasoning as max_action_repeat
-    # above. Found necessary on a real production site (alternateqa.com,
+    # above. Found necessary on a real production site (a live app,
     # not a local fixture): the previous hard-coded 8000ms wasn't always
     # enough, and there was no way to raise it short of patching code.
     action_timeout_ms = config.get("limits", {}).get("action_timeout_ms", ACTION_TIMEOUT_MS)

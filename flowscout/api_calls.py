@@ -162,6 +162,17 @@ def graphql_operation_names(method: str, url: str, post_data) -> str:
         return ANONYMOUS_OPERATION
 
 
+# What a browser or a framework puts on a request it makes before anyone asked for the page (Next.js, the Speculation
+# Rules API, `<link rel=prefetch>`). Recognised by the request, never by a list of addresses.
+_PREFETCH_HEADERS = ("next-router-prefetch", "next-router-segment-prefetch", "x-middleware-prefetch")
+_PURPOSE_HEADERS = ("purpose", "sec-purpose", "x-purpose", "x-moz")
+
+
+def is_prefetch(headers) -> bool:
+    return (any(headers.get(name) for name in _PREFETCH_HEADERS)
+            or any("prefetch" in str(headers.get(name, "")).lower() for name in _PURPOSE_HEADERS))
+
+
 class ApiCallRecorder:
     """Collects the XHR/fetch requests one action causes. Attribution is
     by request OBJECT, not by time: a request is only ever tracked if its
@@ -210,7 +221,8 @@ class ApiCallRecorder:
             method = (request.method or "GET").upper()
             record = {"method": method, "path": normalize_api_path(url), "request": request,
                       "status": None, "failed": False, "operation": None, "repeat": False,
-                      "carries_choice": carries_choice(parts.query, self.choice)}
+                      "carries_choice": carries_choice(parts.query, self.choice),
+                      "prefetch": is_prefetch(getattr(request, "headers", None) or {})}
             if is_graphql_path(parts.path, self.graphql_paths):
                 post_data = None
                 if method != "GET":
@@ -307,7 +319,7 @@ class ApiCallRecorder:
 
     def result(self, trace_of=None) -> tuple[list[dict], bool]:
         """(entries, truncated). Entries are deduplicated on
-        (method, path, operation, status, failed, pending), in order of
+        (method, path, operation, status, failed, pending, prefetch), in order of
         first appearance, each with a `count`. `truncated` is True if the
         entry cap or the raw-request cap dropped anything. `trace_of` (request -> trace id or None): when given,
         each entry lists the trace ids of the requests it stands for (`trace_ids`, at most
@@ -317,7 +329,7 @@ class ApiCallRecorder:
         for r in self._records:
             pending = r["status"] is None and not r["failed"]
             aborted = bool(r.get("aborted"))
-            key = (r["method"], r["path"], r["operation"], r["status"], r["failed"], pending, aborted)
+            key = (r["method"], r["path"], r["operation"], r["status"], r["failed"], pending, aborted, r["prefetch"])
             entry = entries.get(key)
             tid = trace_of(r.get("request")) if trace_of is not None else None
             if entry is not None:
@@ -341,6 +353,8 @@ class ApiCallRecorder:
                 entry["pending"] = True
             if tid:
                 entry["trace_ids"] = [tid]
+            if r["prefetch"]:
+                entry["prefetch"] = True                   # a page loaded ahead; only when true, as below
             if r.get("carries_choice"):
                 entry["carries_choice"] = True             # only when true: an entry of any other action stays as it was
             entries[key] = entry

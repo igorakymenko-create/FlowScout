@@ -563,10 +563,6 @@ function projectStep() {
       el('p', { class: 'hint' }, t('delete_stays', { name: loaded.name }))) : null));
 }
 
-function emptyStep() {
-  return el('div', { class: 'card' }, el('h2', {}, t('not_run')), el('p', {}, t('after_run', { what: t('will_' + step) })),
-    button(t(loaded ? 'go_run' : 'go_project'), () => go(loaded ? 'run' : 'project'), { class: 'main' }));
-}
 // a project is shown by its own name; the settings file is named beside it only when the two differ
 const projectOf = c => c.config.project || c.name;
 const fileNote = c => projectOf(c) === c.name ? null : el('small', { class: 'soft file' }, ' ' + t('file_is', { name: c.name }));
@@ -588,8 +584,9 @@ function draw() {
   $('where').textContent = step === 'projects' ? '' : form.values.start_url;
   $('nav').replaceChildren(...(step === 'projects' ? [] : STEPS.map(s => button(t('step_' + s), () => go(s),
     { 'data-step': s, 'aria-current': s === step ? 'step' : undefined }))));
-  const views = { projects: projectsList, project: projectStep, run: runStep, found: foundStep, changes: changesStep };
-  $('main').replaceChildren((views[step] || emptyStep)());
+  const views = { projects: projectsList, project: projectStep, run: runStep, found: foundStep, table: notBuiltStep,
+    map: notBuiltStep, changes: changesStep };
+  $('main').replaceChildren(views[step]());
   if (step === 'project') marks();
   if (focused) $(focused)?.focus();
   paintHeader();

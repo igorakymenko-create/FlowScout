@@ -140,7 +140,7 @@ async function readRuns() {
 }
 
 // the open report's own buttons continue a run and then reload it: the page is not drawn again under them
-const mayRedraw = () => step === 'run' || step === 'projects' || (['found', 'changes'].includes(step) && !reportOpen);
+const mayRedraw = () => step === 'run' || step === 'projects' || ['table', 'map'].includes(step) || (['found', 'changes'].includes(step) && !reportOpen);
 
 async function tick() {
   if (ticking) return;
@@ -316,9 +316,46 @@ function runPicker(run) {
   return el('p', {}, el('label', { for: 'run-pick' }, t('which_run') + ' '), pick);
 }
 
+// what a tab holds, from the real run: no_run | running | stopped (or incomplete) | done | not_built
+function tabState(name) {
+  if (name === 'table' || name === 'map') return 'not_built';
+  if (liveOf(currentProject())) return 'running';
+  const run = chosenRun();
+  if (!run) return 'no_run';
+  return run.why || (foundData?.run_id === run.run_id && foundData.data?.limit_stops?.length) ? 'stopped' : 'done';
+}
+const tabCard = (...parts) => el('div', { class: 'card', 'data-state': tabState(step) }, ...parts.filter(Boolean));
+const runningNote = () => liveOf(currentProject())
+  ? el('p', { class: 'note', id: 'running-note' }, t('running_shows_earlier')) : null;
+
+// one line for a run that a limit on the whole run cut, with the way to that limit
+function incompleteNotes(data) {
+  return (data?.limit_stops || []).map(s => el('div', { class: 'warn incomplete' },
+    el('span', {}, t(s.field === 'max_flows' ? 'not_all_paths' : 'not_all_pages', { used: s.used, max: s.max })), ' ',
+    button(t('go_field', { label: field(s.field).label }), () => goField(s.field), { class: 'to-field' })));
+}
+
+// a tab whose part is not built: it says so, and leads to what there is today
+function notBuiltStep() {
+  const run = resultsOf(currentProject()).find(r => r.has_report);
+  const link = (href, text, id) => el('p', {}, el('a', { href, id, target: '_blank' }, text));
+  const card = tabCard(el('h2', {}, t('step_' + step).replace(/^.*·\s*/, '')), el('p', { class: 'headline' }, t('not_built')),
+    el('p', {}, t('will_show', { what: t('will_' + step) })),
+    liveOf(currentProject()) ? el('p', { class: 'note', id: 'running-note' }, t('after_this_run')) : null);
+  if (run) {
+    const base = `/api/runs/${encodeURIComponent(run.run_id)}/`;
+    add(card, el('p', { class: 'soft' }, t('exists_today', { when: when(run) })),
+      step === 'map' ? link(base + 'map', t('map_of_run'), 'exists-map') : null,
+      link(base + 'report', t('open_tab'), 'exists-report'));
+  }
+  add(card, el('p', {}, el('a', { href: '/old', id: 'exists-old' }, t('old_page'))),
+    run ? null : button(t(loaded ? 'go_run' : 'go_project'), () => go(loaded ? 'run' : 'project'), { class: 'main' }));
+  return card;
+}
+
 function noRunCard() {
   const running = liveOf(currentProject());
-  return el('div', { class: 'card' }, settingNote() || '', el('h2', {}, t(running ? 'out_running' : 'not_run')),
+  return tabCard(settingNote(), el('h2', {}, t(running ? 'out_running' : 'not_run')),
     el('p', {}, running ? t('after_this_run') : t('after_run', { what: t('will_' + step) })),
     button(t(loaded ? 'go_run' : 'go_project'), () => go(loaded ? 'run' : 'project'), { class: 'main' }));
 }
@@ -326,8 +363,8 @@ function noRunCard() {
 function foundStep() {
   const run = chosenRun();
   if (!run) return noRunCard();
-  const card = el('div', { class: 'card' }, el('h2', {}, t('step_found').replace(/^.*·\s*/, '')), settingNote() || '', runPicker(run));
-  const state = readFound(run);
+  const state = readFound(run);                        // first: what it holds decides the tab's state
+  const card = tabCard(el('h2', {}, t('step_found').replace(/^.*·\s*/, '')), settingNote(), runningNote(), runPicker(run));
   if (state.loading) { add(card, el('p', { class: 'soft' }, t('reading'))); return card; }
   const data = state.data;
   if (!data) {                                          // it raised, or its server went away: there is no result
@@ -339,7 +376,7 @@ function foundStep() {
   add(card, el('p', { class: 'headline', id: 'headline' }, t('headline', { pages: s.states_discovered, paths: s.flows_total,
     unique: s.flows_unique, time: data.duration_s === null ? '—' : duration(data.duration_s) })
     + (s.flows_blocked ? ' ' + t('headline_blocked', { n: s.flows_blocked }) : '')
-    + (data.errors.length ? ' ' + t('headline_errors', { n: data.errors.length }) : '')));
+    + (data.errors.length ? ' ' + t('headline_errors', { n: data.errors.length }) : '')), ...incompleteNotes(data));
   if (data.why) {
     add(card, el('div', { class: 'warn', id: 'why' }, el('p', {}, t('why_' + data.why)),
       data.changed_data ? el('p', {}, t('data_stays')) : null,
@@ -359,7 +396,9 @@ function foundStep() {
   const url = `/api/runs/${encodeURIComponent(run.run_id)}/report`;
   add(card, el('div', { class: 'actions' },
     button(t(reportOpen ? 'hide_report' : 'show_report'), () => { reportOpen = !reportOpen; draw(); }, { id: 'report' }),
-    el('a', { href: url, target: '_blank' }, t('open_tab'))),
+    el('a', { href: url, target: '_blank' }, t('open_tab')),
+    el('a', { href: url + '/download', id: 'download', download: '' }, t('download_report'))),
+    el('p', { class: 'hint' }, t('download_note')),
     reportOpen ? el('iframe', { class: 'report', src: url, title: t('report_title') }) : null);
   return card;
 }
@@ -368,10 +407,11 @@ const KINDS = ['new', 'changed', 'missing', 'failed', 'not_reached'];
 function changesStep() {
   const run = chosenRun();
   if (!run) return noRunCard();
-  const card = el('div', { class: 'card' }, el('h2', {}, t('step_changes').replace(/^.*·\s*/, '')), settingNote() || '', runPicker(run));
   const state = readFound(run);
+  const card = tabCard(el('h2', {}, t('step_changes').replace(/^.*·\s*/, '')), settingNote(), runningNote(), runPicker(run));
   if (state.loading) { add(card, el('p', { class: 'soft' }, t('reading'))); return card; }
-  const c = state.data?.changes;
+  const c = state.data?.changes, stops = incompleteNotes(state.data);
+  add(card, ...stops);
   const say = key => { add(card, el('p', { class: 'headline', id: 'headline' }, t(key))); return card; };
   if (!c) return say('not_compared_unfinished');
   if (c.not_compared) { add(card, el('p', { class: 'warn' }, c.not_compared)); return card; }
@@ -384,7 +424,7 @@ function changesStep() {
   add(card, el('p', { class: 'headline', id: 'headline' },
     KINDS.some(count) ? KINDS.filter(count).map(k => t('n_' + k, { n: count(k) })).join(', ') + '.' : t('nothing_changed')),
     el('p', { class: 'soft' }, t(c.recorded ? 'added_to_saved' : 'compared_only')),
-    c.incomplete ? el('p', { class: 'warn' }, c.incomplete) : null);
+    c.incomplete && !stops.length ? el('p', { class: 'warn' }, c.incomplete) : null);
   for (const kind of KINDS.filter(count)) {
     add(card, el('h3', {}, t('h_' + kind)), el('ul', {}, ...c.events.filter(e => e.kind === kind).map(e =>
       el('li', {}, e.summary, e.tcms_id ? el('b', {}, ' [' + e.tcms_id + ']') : null,

@@ -2854,10 +2854,10 @@ verified gap until there's a concrete site/scenario to justify the
 investment.
 
 
-## Real production crawl (alternateqa.com) surfaced three real bugs (done, Aug 2026)
+## A real production site crawl surfaced three real bugs (done, Aug 2026)
 
 The user reported a real crawl of their own site
-(https://alternateqa.com/, a live production app, not a local fixture)
+(a live production app, not a local fixture)
 where many flows failed with `Locator.click: Timeout 8000ms exceeded`
 against `a[href="/academy"]` and `get_by_text("Get Team License",
 exact=True)`, and separately that clicking "Resume this flow" after
@@ -2865,7 +2865,7 @@ raising `max_depth` showed "Resuming…" indefinitely with no visible
 result. Investigated by reproducing directly against the live site --
 not by reasoning about the error text alone.
 
-**Reproduced live**, a small real crawl of alternateqa.com
+**Reproduced live**, a small real crawl of a real production site
 (`max_depth: 3, max_breadth_per_state: 8, max_states: 15, max_flows:
 15`, `allow_mutating: false`): 3 checkpoints, all genuine, in 90
 seconds against a 15-flow crawl -- confirming the site itself is
@@ -2934,7 +2934,7 @@ real timeout, not just a config field nobody reads.
 
 **Investigated separately (not a bug) -- `resume_flow()` isn't stuck,
 it's just genuinely slow on a slow site.** Loaded the real
-alternateqa.com run above and called `resume_flow()` directly
+a real production site run above and called `resume_flow()` directly
 (bypassing the browser/web UI entirely) on its own `"Get Team
 License"` flow (matching the user's second reported error) with
 `max_depth: 6`: **it completed successfully in 168.4 seconds**,
@@ -2977,7 +2977,7 @@ that appears 900ms later (mimicking a first-visit onboarding
 modal/toast -- exactly the kind of thing that would appear fresh on
 EVERY replay, since FlowScout's own fresh-context-per-path design
 guarantees "first visit" every single time). Result, reproduced
-on-demand and exactly matching alternateqa.com's own diagnosis:
+on-demand and exactly matching that site's own diagnosis:
 
 ```
 - element is visible, enabled and stable
@@ -3037,7 +3037,7 @@ after any of the live verification runs.
 ## Occlusion desync, continued: the pre-check and retry weren't enough -- the real bug was at discovery time (done, Aug 2026)
 
 Restarted the server with the bounded-recheck fix above and re-crawled
-alternateqa.com again: **both original errors were still there**,
+a real production site again: **both original errors were still there**,
 byte-for-byte identical to before -- a real Playwright
 `Locator.click: Timeout 8000ms exceeded`, not the new custom message.
 The bounded pre-check wasn't even firing its own message, which meant
@@ -3104,7 +3104,7 @@ modal's own `"Close"` button remains clickable, exactly as a real user
 would experience the page.
 
 **Verified against the live site, discovery-level, not a saved replay:**
-re-crawled alternateqa.com fresh. **Both original errors are gone.**
+re-crawled a real production site fresh. **Both original errors are gone.**
 A different, previously-unseen error surfaced instead (`Toggle "on"`,
 an unnamed checkbox -- `input[type="checkbox"][name=""][value="on"]`,
 likely ambiguous the same way the very first empty-locator bug was) --
@@ -3214,7 +3214,7 @@ one directly.
 
 ## The "Toggle 'on'" checkbox bug: role="checkbox"/"radio" custom controls (done, Aug 2026)
 
-The `alternateqa.com` re-crawl above surfaced a fourth real error,
+The production-site re-crawl above surfaced a fourth real error,
 noted but not chased at the time: `Toggle "on"`, an ambiguous locator
 (`input[type="checkbox"][name=""][value="on"]`) that could match any
 unnamed checkbox on the page. Investigated on request, live, rather
@@ -3276,7 +3276,7 @@ shape.
   `"Show password"` (not a generic/empty label). `perform_action()`
   clicked it for real -- `data-state` went from `"unchecked"` to
   `"checked"`.
-- **Full re-crawl of alternateqa.com: zero errors.** All three
+- **Full re-crawl of a real production site: zero errors.** All three
   originally-reported failures (`/academy`, `"Get Team License"`, and
   this checkbox) are gone in the same run -- 11 states, 15 flows, only
   the expected `max_flows` budget checkpoint, nothing else.
@@ -7187,7 +7187,7 @@ Known limit: in a wrapper form (WebForms) a submit LINK (`href="javascript:__doP
 
 **Consequences, decisions needed.**
 - Change detection against an existing baseline will report most flows of such a site as changed or new: step labels differ and states differ. The local baselines under `projects/` (the private site, fixture, flowscout-test, handoff-fixture, orangehrm-demo, otel-demo-*, saucedemo, ...) are NOT touched by this change. Recommended: after merging, run each project you track once as a new baseline and write "baselines re-based at commit X because of the form-detection fix" here. Better still, change detection should itself say "the baseline was made by an older FlowScout" instead of "everything is new": a small separate task, not done.
-- Any earlier result measured on a site with a select in its header/body (saucedemo, the demo, probably alternateqa) carries this artifact. Footprints, heat, blast sets and reference runs made before this commit should be regenerated before the acceptance run.
+- Any earlier result measured on a site with a select in its header/body (saucedemo, the demo, probably the real production site) carries this artifact. Footprints, heat, blast sets and reference runs made before this commit should be regenerated before the acceptance run.
 - The image filter (`api_ignore_content_types`) is applied while recording, not when a saved run is displayed: old `flows.json` keep their image entries.
 
 ### After the form-detection fix: what it means outside the code (Dec 2026)
@@ -13425,3 +13425,33 @@ tested with the messages the real functions raise.
 
 Verification round: the four projects' configs already name their host and have `limits`, so their lists and limits are
 unchanged (checked by script); the expectation above stands, 0 new / 0 changed / 0 missing.
+
+## Part b, before its PR: what the report and the tabs say (2026-12-29)
+
+From the reviewer's reading of the second run of a real production site (45 pages, 50 paths, cut by the limit of paths).
+
+- A first run that saved no baseline no longer says "this crawl is the new baseline".
+- The limits shown are the ones used (8 per page and 30 pages when the file says nothing), with max flows.
+- Pages the framework loads ahead are listed apart from API calls, recognised by the request's own headers
+  (`next-router-prefetch`, `next-router-segment-prefetch`, `x-middleware-prefetch`, `purpose` / `sec-purpose`), not by
+  addresses. Checked on the site itself by loading its start page once, nothing pressed: every such request carries the
+  Next.js headers. Runs made before carry no mark. Only the report separates them: the recorder still waits for them,
+  and the map and the step's "did anything happen" still count them (left as it was; for the crawler branch).
+- Every tab takes its state from the real run (`no_run`, `running`, `stopped`, `done`, `not_built`). Functions and
+  tests and Map say "Not on this page yet" and lead to the map of the run, its report and the previous page. A run cut
+  by a limit shows its results and one line with what was used, leading to the limit.
+- "Download report": one file, no buttons and nothing fetched from the network. The map link draws the map on request.
+- In the report only: "Main path" and "Same result", the reason in plain words, and the pages a path showed first.
+  The statuses in the data are unchanged.
+
+Mutation check: 36 new branches broken one at a time, 35 caught at once; "a page already named is named again"
+survived and got a test. `crawl_hash` changes with `api_calls.py` and `web/assemble.py`; the one verification round
+after the merge of part b covers it, expected 0 new / 0 changed / 0 missing (none of the four apps sends these headers).
+
+The site's name is gone from the current `ROADMAP.md`, `actions.py` and `crawler.py`, and a test guards it; the git
+history keeps it.
+
+The first commit attempt was refused by the hook: 1 failed, 2967 passed
+(`test_without_heat_the_gap_section_is_what_it_was`; log kept at `FlowScout-review/b/part1-hook-red.log`). Cause: its
+golden HTML still said "Unique". I had looked for the old words in the test `.py` files only and run a subset. The
+golden file now differs in that label alone.

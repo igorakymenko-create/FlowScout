@@ -1,6 +1,8 @@
 """The Run, What was found and Changes tabs (part b), in a real browser against a real server and a local site."""
 import json
 import re
+import urllib.error
+import urllib.request
 
 import pytest
 from playwright.sync_api import sync_playwright
@@ -289,3 +291,99 @@ def test_runs_no_settings_file_names_stay_listed_and_can_be_deleted(web, site):
     row.locator("button.del").click()
     pg.wait_for_function(f"!document.querySelector('tr[data-run=\"{answer['run_id']}\"]')")
     assert _call(web["base"] + "/api/runs")[1] == []
+
+
+# ---- what each tab holds ---------------------------------------------------------------------------------------------
+TABS = ("found", "table", "map", "changes")
+
+
+def tab(pg, name, state):
+    pg.locator(f'[data-step="{name}"]').click()
+    pg.wait_for_selector(f'main .card[data-state="{state}"]')
+    return text(pg)
+
+
+def states(pg, built):
+    for name in TABS:
+        tab(pg, name, "not_built" if name in ("table", "map") else built)
+
+
+def test_the_tabs_before_a_run_and_while_it_goes_on(web, site):
+    web["put"]("t", _config(site))
+    pg = web["page"]()
+    open_run_tab(pg, "t")
+    states(pg, "no_run")
+    said = tab(pg, "map", "not_built")
+    assert TEXTS["not_built"] in said and TEXTS["not_run"] not in said
+    assert pg.locator("#exists-old").count() == 1 and pg.locator("#exists-map").count() == 0
+    site["slow"]["s"] = 1.0
+    pg.locator('[data-step="run"]').click()
+    pg.locator("#run").click()
+    pg.wait_for_selector("#live-block")
+    states(pg, "running")
+    assert TEXTS["after_this_run"] in tab(pg, "map", "not_built")
+    assert pg.locator("#exists-map").count() == 0
+
+
+def test_after_a_run_the_tabs_hold_it_and_the_report_is_one_file_to_keep(web, site):
+    web["put"]("t", _config(site))
+    status, answer = _call(web["base"] + "/api/runs?baseline=check", _config(site))
+    assert status == 200
+    _until(lambda: _call(web["base"] + f"/api/runs/{answer['run_id']}")[1].get("status") == "done")
+    pg = web["page"]()
+    open_run_tab(pg, "t")
+    states(pg, "done")
+    for name, link in (("table", "#exists-report"), ("map", "#exists-map")):
+        said = tab(pg, name, "not_built")
+        assert TEXTS["not_built"] in said and TEXTS["not_run"] not in said
+        href = pg.locator(link).get_attribute("href")
+        with urllib.request.urlopen(web["base"] + href, timeout=20) as there:
+            assert there.status == 200 and b"<html" in there.read()[:200].lower()
+    said = tab(pg, "found", "done")
+    assert TEXTS["download_note"] in said and pg.locator(".incomplete").count() == 0
+    with pg.expect_download() as got:
+        pg.locator("#download").click()
+    assert re.fullmatch(r"t-\d{4}-\d{2}-\d{2}-report\.html", got.value.suggested_filename)
+    saved = open(got.value.path(), encoding="utf-8").read()
+    assert "<h1>t</h1>" in saved and "<button" not in saved and "<script" not in saved
+    assert not re.search(r'<link|<img|@import|\ssrc=', saved)
+    pg.locator('[data-step="run"]').click()                       # a run in progress over an earlier result
+    site["slow"]["s"] = 1.0
+    pg.locator("#run").click()
+    pg.wait_for_selector("#live-block")
+    states(pg, "running")
+    assert TEXTS["running_shows_earlier"] in tab(pg, "found", "running") and pg.locator("#headline").count() == 1
+    pg.locator('[data-step="run"]').click()
+    pg.locator("#stop").click()
+    pg.wait_for_selector("#see-found", timeout=60000)
+    states(pg, "stopped")
+
+
+@pytest.mark.parametrize("field,limit,line", [
+    ("max_flows", 2, "Not everything was opened: 2 of at most 2 paths were used."),
+    ("max_states", 2, "Not everything was opened: 2 of at most 2 pages were used."),
+])
+def test_an_incomplete_run_shows_its_results_and_the_limit_that_cut_it(web, site, field, limit, line):
+    config = _config(site, limits={field: limit})
+    web["put"]("t", config)
+    status, answer = _call(web["base"] + "/api/runs?baseline=check", config)
+    assert status == 200
+    _until(lambda: _call(web["base"] + f"/api/runs/{answer['run_id']}")[1].get("status") == "done")
+    pg = web["page"]()
+    open_run_tab(pg, "t")
+    for name in ("found", "changes"):
+        pg.locator(f'[data-step="{name}"]').click()
+        pg.wait_for_selector(".incomplete")
+        assert pg.locator('main .card[data-state="stopped"]').count() == 1
+        assert line in text(pg, ".incomplete") and pg.locator(".incomplete").count() == 1
+    assert pg.locator("#headline").count() == 1
+    pg.locator(".incomplete button.to-field").click()
+    pg.wait_for_selector(f"#f-{field}")
+    assert pg.evaluate("document.activeElement.id") == f"f-{field}"
+
+
+def test_a_download_of_a_run_that_is_not_there_is_refused(web):
+    for path in ("/api/runs/nothing/report/download", "/api/runs/nothing/map"):
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(web["base"] + path, timeout=20)
+        assert refused.value.code == 404

@@ -297,6 +297,26 @@ def get_report(run_id: str):
                          headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/runs/{run_id}/report/download")
+def download_report(run_id: str):
+    try:
+        name, html = assemble.download_report(run_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "report not ready yet") from None
+    return HTMLResponse(content=html, headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                               "Cache-Control": "no-store"})
+
+
+@app.get("/api/runs/{run_id}/map", response_class=HTMLResponse)
+def get_map(run_id: str):
+    try:
+        return HTMLResponse(content=assemble.map_page(run_id), headers={"Cache-Control": "no-store"})
+    except FileNotFoundError:
+        raise HTTPException(404, "run not found") from None
+    except ValueError as exc:                  # flow_map.MapError: nothing to draw
+        raise HTTPException(400, str(exc)) from None
+
+
 @app.get("/api/runs/{run_id}/flows")
 def get_flows(run_id: str):
     path = runs_module.get_run_dir(run_id) / "flows.json"

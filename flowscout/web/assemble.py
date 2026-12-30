@@ -7,6 +7,8 @@ A run is a background thread: crawler.crawl() is synchronous (sync Playwright) a
 from __future__ import annotations
 
 import json
+import re
+import tempfile
 import threading
 import time
 import traceback
@@ -17,7 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import credentials
-from .. import build_info, embeddings, progress, redaction
+from .. import build_info, embeddings, flow_map, progress, redaction
 from .. import personas as personas_module
 from .. import project_state as project_state_module
 from ..actions import api_wait_ms_from
@@ -350,6 +352,32 @@ def _load_change_report(out_dir: Path) -> Optional[ChangeReport]:
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
     return ChangeReport.from_json(data)     # every field: a report drawn again must say what the first one said
+
+
+def download_report(run_id: str) -> tuple[str, str]:
+    """(file name, HTML) of a report to keep or send: one file that needs neither FlowScout nor the network, so
+    nothing in it calls back. Drawn from the run's saved, masked files."""
+    out_dir = get_run_dir(run_id)
+    if not (out_dir / "flows.json").exists():
+        raise FileNotFoundError(f"no completed run at {run_id}")
+    run = _load_run(run_id)
+    gap_path = out_dir / "gap_analysis.json"
+    gap = GapAnalysis.from_json(json.loads(gap_path.read_text(encoding="utf-8"))) if gap_path.exists() else None
+    html = render_html(run, gap, _load_change_report(out_dir), scenarios=scenarios_module.stored(run, out_dir))
+    project = re.sub(r"[^A-Za-z0-9_-]+", "-", run.project).strip("-") or "project"
+    return f"{project}-{str(run.started_at)[:10]}-report.html", html
+
+
+def map_page(run_id: str) -> str:
+    """The map of one run, as `flowscout map` draws it."""
+    out_dir = get_run_dir(run_id)
+    if not (out_dir / "flows.json").exists():
+        raise FileNotFoundError(f"no completed run at {run_id}")
+    run = flow_map.load_run(out_dir)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "map.html"
+        flow_map.write(out, [(flow_map.default_label(run), run, out_dir)], name=run.project)
+        return out.read_text(encoding="utf-8")
 
 
 def run_gap_analysis(run_id: str, tcms_path: str, threshold: float = DEFAULT_THRESHOLD,
