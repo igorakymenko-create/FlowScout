@@ -27,6 +27,8 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit, urlunsplit
 
+from . import progress
+
 ROLES = ("button", "link")
 CHECK_TIMEOUT_MS = 20000
 URL_CHANGE_WINDOW_MS = 700      # = actions.DEFAULT_STABLE_QUIET_MS: how long a press may take to show in the URL before it counts as 'did nothing'
@@ -259,6 +261,7 @@ def run_check(browser, config: dict, run, locales: Locales) -> None:
         page = context.new_page()
         pages = pages_to_check(run, locales)
         for url in pages:
+            progress.look(run)
             first = _visit(page, url)
             if not first["ok"] or locales.locale_of(first["final"]) != locales.primary:
                 result["skipped"].append({"url": url, "why": "not reachable without signing in "
@@ -286,6 +289,7 @@ def run_check(browser, config: dict, run, locales: Locales) -> None:
         chosen = [start] + [u for u in pages if u != start][:1]
         for url in chosen:
             for name in others:
+                progress.look(run)
                 outcome = _switch(page, locales, url, name)
                 result["switcher"].append({"page": url, "locale": name, **outcome})
                 result["failures"] += outcome["verdict"] == "fail"

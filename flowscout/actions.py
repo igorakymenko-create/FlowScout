@@ -918,7 +918,7 @@ _DISCOVER_JS = r"""
     // computation here. Verified live: Playwright's own accessible-name
     // resolution reached a sibling <label> with no formal
     // aria-labelledby/for wiring at all on a real Radix Checkbox
-    // (alternateqa.com's "Show password" toggle) -- inputLabelText's
+    // (that site's "Show password" toggle) -- inputLabelText's
     // sibling-<label> fallback mirrors that specifically so the label
     // captured here has a good chance of matching what get_by_role
     // will actually find.
@@ -1603,7 +1603,7 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
     if not locatable:
         # build_locator()'s only remaining option for THIS element would be
         # page.get_by_text(el["text"], exact=True) with an EMPTY string --
-        # found on a real crawl (alternateqa.com, an icon-only button with
+        # found on a real crawl (a real production site, an icon-only button with
         # no aria-label/data-test/id) to resolve to a completely unrelated,
         # hidden <div>, then hang for the entire click timeout waiting for
         # it to become visible. An element with no data-test, no id, no
@@ -3242,7 +3242,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
     None if it didn't (see _capture_new_page -- observed, not followed).
 
     timeout_ms (Aug 2026): was a hard-coded 8000 in four places here
-    until a real crawl of a live production site (alternateqa.com, not
+    until a real crawl of a live production site (a live app, not
     a local fixture) showed it wasn't always enough -- a slower/heavier
     real deploy can genuinely take longer than any local test site to
     settle. Now threaded from crawler.py's own
@@ -3540,7 +3540,7 @@ def _click_with_occlusion_retry(action_fn, timeout_ms: int) -> None:
 
     Exists because `_wait_until_unoccluded`'s pre-click snapshot,
     above, isn't enough on its own -- confirmed live, re-crawling
-    alternateqa.com a second time with that fix already in place: the
+    a real production site a second time with that fix already in place: the
     exact same failure recurred, unchanged, because the covering
     element (a button inside what reads like an onboarding/API-key
     prompt) appeared as a direct RESULT of the click's own

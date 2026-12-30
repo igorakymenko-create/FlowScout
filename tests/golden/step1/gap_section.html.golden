@@ -17,7 +17,7 @@
         <article class="flow-card">
           <header class="flow-head">
             <span class="flow-id">#1</span>
-            <span class="pill pill-unique">Unique</span>
+            <span class="pill pill-unique">Main path</span>
             
             
             
@@ -31,7 +31,7 @@
         <article class="flow-card">
           <header class="flow-head">
             <span class="flow-id">#2</span>
-            <span class="pill pill-unique">Unique</span>
+            <span class="pill pill-unique">Main path</span>
             
             
             
@@ -45,7 +45,7 @@
         <article class="flow-card">
           <header class="flow-head">
             <span class="flow-id">#3</span>
-            <span class="pill pill-unique">Unique</span>
+            <span class="pill pill-unique">Main path</span>
             
             
             

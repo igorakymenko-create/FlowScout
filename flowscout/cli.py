@@ -250,7 +250,11 @@ def _handoff(args) -> None:
     _one_state_mode(args)
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     print(f"[flowscout] running handoff scenario ({len(config['handoff']['steps'])} step(s)) ...", file=sys.stderr)
-    run = run_handoff_scenario(config)
+    try:
+        run = run_handoff_scenario(config)
+    except StartPageNotLoaded as exc:
+        print(f"[flowscout] error: {exc}. Nothing was crawled and nothing was written.", file=sys.stderr)
+        sys.exit(COULD_NOT_RUN)
     run.config_file = args.config
     _finish_run(run, args)
     if run.handoff_stop:

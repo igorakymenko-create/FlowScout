@@ -41,6 +41,7 @@ from .regions import Regions
 from . import locales as locales_module
 from . import urlscrub
 from . import timing
+from . import progress
 from .trace_propagation import TraceInjector, new_run_id, step_key
 from .effects import StepEffects, evidence
 from .actions import (Waits, api_wait_ms_from, load_and_wait, stable_quiet_ms_from, discover_candidates, perform_action, current_domain, describe_action,
@@ -709,6 +710,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     error -- a Checkpoint, this call returns None -- rather than
     crashing the whole crawl or silently falling back to an
     unauthenticated context with no signal that happened at all."""
+    progress.look(run)                                 # a stop takes effect before a replay or a press
     storage_state = config.get("storage_state")
     mock_clock = config.get("mock_clock")
     in_place = False                                   # the trial starts on the page the walk already has open
@@ -798,7 +800,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
     record_api_calls = config.get("record_api_calls", True)
     # Not a required config key -- existing configs/*.json written before
     # this existed don't have it, same reasoning as max_action_repeat
-    # above. Found necessary on a real production site (alternateqa.com,
+    # above. Found necessary on a real production site (a live app,
     # not a local fixture): the previous hard-coded 8000ms wasn't always
     # enough, and there was no way to raise it short of patching code.
     action_timeout_ms = config.get("limits", {}).get("action_timeout_ms", ACTION_TIMEOUT_MS)
@@ -833,6 +835,9 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             return None
         if not in_place:
             timing.add(run, "load_ms", "loads", load_began)
+            if run.start_unchecked:
+                run.start_unchecked = False
+                _check_where_the_start_page_is(page, config, run)
         if mock_clock and mock_clock.get("fast_forward"):
             try:
                 page.clock.fast_forward(_parse_clock_duration(mock_clock["fast_forward"]))
@@ -885,6 +890,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                     if i == 0:
                         guard.run.seen_without_a_press(earlier)              # sent by the page load: nothing was pressed
                     guard.step = t.action_label
+                progress.press(run, t)
                 if watch_step is not None:
                     watch_step("before", page, i, t)
                 looking = wizard.Watch(page, el_meta) if is_final else None
@@ -2184,30 +2190,6 @@ def _apply_payment_sandbox(config: dict) -> dict:
     return new_config
 
 
-def _warn_if_start_url_not_allowed(run: RunResult, config: dict) -> None:
-    """A start_url whose own domain isn't in allowed_domains (a typo, a
-    forgotten port on a config written before ports were matched
-    strictly) makes the ENTIRE app read as an external excursion, and
-    the crawl quietly collapses to a state or two with nothing saying
-    why -- reported by a user whose `["localhost"]` config stopped
-    matching an app on localhost:8080. Surfaced as a checkpoint at the
-    top of the report; the crawl itself proceeds unchanged. Silent when
-    the domain is also an approved excursion domain (deliberate)."""
-    domain = current_domain(config["start_url"])
-    allowed = config.get("allowed_domains", [])
-    if not domain or domain_allowed(domain, allowed):
-        return
-    if any(fnmatch(domain, pattern) for pattern in config.get("excursion_domains", [])):
-        return
-    run.checkpoints.append(Checkpoint(
-        kind="error", flow_id=None, state_fp=None,
-        message=f"start_url's domain '{domain}' is not in allowed_domains -- the whole app will read as external",
-        detail=f"allowed_domains is {allowed!r}. Add '{domain}' (or just the host, which matches any port) "
-               f"to allowed_domains; until then every page counts as an off-app excursion and the crawl "
-               f"will stop after a state or two.",
-    ))
-
-
 def run_footprint_pass(run: RunResult, config: dict) -> None:
     """Post-crawl: ask the configured trace backend what each traced step
     touched (otel.read_footprints). Never fails a crawl: a bad config, an
@@ -2229,10 +2211,69 @@ class StartPageNotLoaded(Exception):
     """Nothing was crawled because the start page did not load. No run comes of it."""
 
 
+class StartElsewhere(StartPageNotLoaded):
+    """The start page sent the browser to a site nobody named. Nothing is crawled: every page would read as external."""
+
+
+def _entry(url: str) -> str:
+    """The `allowed_domains` entry for this address: its host, with the port only when it is not the usual one."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    usual = {"http": 80, "https": 443}.get(parts.scheme)
+    return f"{host}:{parts.port}" if host and parts.port not in (None, usual) else host
+
+
+def _completed(config: dict) -> dict:
+    """The config as the run uses and records it: the start page's own host is always allowed, and a config that says
+    nothing about limits or other addresses has none. Called once, before anything reads them. `config`: a copy of the
+    caller's (redaction.resolve_env), so neither the caller's nor the saved file is changed."""
+    config.setdefault("limits", {})
+    allowed = config["allowed_domains"] = list(config.get("allowed_domains") or [])
+    start = config.get("start_url") or ""
+    if urlsplit(start).hostname and not domain_allowed(current_domain(start), allowed):
+        allowed.append(_entry(start))
+    return config
+
+
+def _check_where_the_start_page_is(page, config: dict, run: RunResult) -> None:
+    """After the first load of the start page. A redirect between a host and its "www." form allows both; to any other
+    host that was not named, the run ends here."""
+    landed = urlsplit(page.url)
+    if landed.scheme not in ("http", "https") or domain_allowed(landed.netloc, config["allowed_domains"]):
+        return
+    if any(fnmatch(landed.netloc, pattern) for pattern in config.get("excursion_domains") or []):
+        return
+    if _entry(page.url).removeprefix("www.") == _entry(config["start_url"]).removeprefix("www."):
+        config["allowed_domains"].append(_entry(page.url))          # the same list the run records
+        return
+    raise StartElsewhere(f"The address opens another site: {run.masked(landed.netloc.rpartition('@')[2])}. If it is "
+                         "yours, add it under Other addresses it may visit")
+
+
 def _note_mutating(run: RunResult) -> None:
     """Said before the first click, and kept with the run."""
     run.mutating = record_mutating(run.config)
     print(f"[flowscout] steps that change data: {mutating_text(**run.mutating)}", file=sys.stderr)
+
+
+def _after_walk(run: RunResult, config: dict, what: str) -> None:
+    """Semantic dedup and the footprint pass. Neither is run for a run that was stopped: the operator asked for
+    it to end, and both can take long."""
+    if run.run_status == progress.STOPPED:
+        run.semantic_dedup_status = "skipped: the run was stopped"
+        return
+    progress.stage(progress.COMPARING, run)
+    sem_cfg = config.get("semantic_dedup", {})
+    if sem_cfg.get("enabled", True):
+        try:
+            apply_semantic_dedup(run, threshold=sem_cfg.get("threshold", DEFAULT_THRESHOLD))
+        except Exception as exc:  # never let a dedup-pass bug take down a completed run
+            run.semantic_dedup_status = f"error: {exc}"
+    else:
+        run.semantic_dedup_status = "skipped: disabled in config"
+    run_footprint_pass(run, config)
 
 
 def crawl(config: dict) -> RunResult:
@@ -2246,6 +2287,7 @@ def crawl(config: dict) -> RunResult:
     locale_watch = locales_module.Locales.from_config(config)        # a bad "locales" stops the run before any browser
     embeddings.warn_without_key(config)             # on without a key: said now, not after the crawl
     config, env_refs = redaction.resolve_env(config)
+    config = _completed(config)
     personas_module.check(config)                          # before the sandbox's card fields are added to anyone
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
@@ -2306,7 +2348,7 @@ def crawl(config: dict) -> RunResult:
     run.masker = redaction.from_config(config, env_refs)
     run.locale_watch = locale_watch
     run.embeddings = embeddings.record(config)
-    _warn_if_start_url_not_allowed(run, config)
+    run.start_unchecked = True
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     # Direct-URL seeding (see _resolve_seed_urls's own docstring) --
@@ -2488,18 +2530,26 @@ def crawl(config: dict) -> RunResult:
 
                 states_before = len(run.states)
                 flows_before = len(run.flows)
+                progress.counting_from(states_before)
+                progress.stage(progress.WALKING)
 
                 _run_dfs(browser, config, run, credentials, persona_name, stack, next_flow_id,
                          max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
                          states_before, flows_before, len(personas) > 1,
                          seq_to_flow_id, revisit_history)
                 if second_pass:
+                    progress.stage(progress.SECOND_LOOK)
                     _second_pass(browser, config, run, credentials, persona_name, next_flow_id, seq_to_flow_id,
                                  max_depth, max_states, max_flows, max_action_repeat, allow_mutating,
                                  states_before, flows_before)
 
+        except progress.Stopped:
+            run.run_status = progress.STOPPED
         except BrowserClosed as exc:
             run.run_status = str(exc)
+        except StartPageNotLoaded:
+            _close_quietly(browser)             # nothing is crawled: the error goes up
+            raise
         except Exception:
             if browser.is_connected():
                 raise
@@ -2508,7 +2558,10 @@ def crawl(config: dict) -> RunResult:
             # The short check of the other locales (locales.py): its own result, not flows.
             try:
                 if run.run_status == "complete":
+                    progress.stage(progress.LANGUAGES)
                     locales_module.run_check(browser, config, run, locale_watch)
+            except progress.Stopped:
+                run.run_status = progress.STOPPED
             except Exception as exc:
                 locale_watch.check = {"error": f"the locale check could not run: {str(exc).splitlines()[0][:160]}",
                                       "failures": 1, "pages": [], "skipped": [], "switcher": []}
@@ -2519,16 +2572,7 @@ def crawl(config: dict) -> RunResult:
         except Exception:
             pass
 
-    sem_cfg = config.get("semantic_dedup", {})
-    if sem_cfg.get("enabled", True):
-        try:
-            apply_semantic_dedup(run, threshold=sem_cfg.get("threshold", DEFAULT_THRESHOLD))
-        except Exception as exc:  # never let a dedup-pass bug take down a completed crawl
-            run.semantic_dedup_status = f"error: {exc}"
-    else:
-        run.semantic_dedup_status = "skipped: disabled in config"
-
-    run_footprint_pass(run, config)
+    _after_walk(run, config, "crawl")
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     run.attach_fields()
     timing.finish(run, began)
@@ -3345,6 +3389,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
     cluster_options(config)
     embeddings.warn_without_key(config)
     config, env_refs = redaction.resolve_env(config)
+    config = _completed(config)
     personas_module.check(config)                          # before the sandbox's card fields are added to anyone
     config = _apply_payment_sandbox(config)
     from playwright.sync_api import sync_playwright
@@ -3357,6 +3402,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
 
     run = RunResult(project=config["project"], start_url=config["start_url"], config=config)
     _note_mutating(run)
+    run.start_unchecked = True
     run.masker = redaction.from_config(config, env_refs)
     run.embeddings = embeddings.record(config)
     run.started_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -3373,8 +3419,10 @@ def run_handoff_scenario(config: dict) -> RunResult:
         browser = pw.chromium.launch(headless=True)
         run.browser_version = browser.version
         try:
+            progress.stage(progress.WALKING)
             for i, step in enumerate(steps):
                 where = f"handoff step {i + 1}/{len(steps)}"
+                progress.look(run)
                 persona_name = step.get("persona", "default")
                 if persona_name not in creds_by_persona:
                     run.checkpoints.append(Checkpoint(
@@ -3544,6 +3592,11 @@ def run_handoff_scenario(config: dict) -> RunResult:
                              origin_note=f"{where}: continued exploring after the handoff")
             else:
                 run.handoff_stop = ""
+        except progress.Stopped:
+            run.run_status = progress.STOPPED
+            run.handoff_stop = progress.STOPPED
+        except StartElsewhere:
+            raise                                   # not a step that failed: nothing to report on
         except BrowserClosed as exc:
             run.run_status = str(exc)
         except Exception as exc:
@@ -3560,16 +3613,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
             except Exception:
                 pass
 
-    sem_cfg = config.get("semantic_dedup", {})
-    if sem_cfg.get("enabled", True):
-        try:
-            apply_semantic_dedup(run, threshold=sem_cfg.get("threshold", DEFAULT_THRESHOLD))
-        except Exception as exc:  # never let a dedup-pass bug take down an otherwise-successful scenario
-            run.semantic_dedup_status = f"error: {exc}"
-    else:
-        run.semantic_dedup_status = "skipped: disabled in config"
-
-    run_footprint_pass(run, config)
+    _after_walk(run, config, "scenario")
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     run.attach_fields()
     return run

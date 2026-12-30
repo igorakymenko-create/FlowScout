@@ -546,6 +546,10 @@ flowscout serve
 # http://127.0.0.1:8787
 ```
 
+The page runs what is saved, shows how far the run is, and has a Stop button. Closing the page stops nothing. A run
+that was stopped, failed or was interrupted by the server closing is never recorded into the baseline. One run of a
+project goes on at a time (the command line is not part of this: do not run the same project there meanwhile).
+
 In the UI a password is never typed: the field takes the **name** of a variable (`SITE_PASSWORD`), and the value goes
 into `.env.local`, which is read again at each run. A saved config that still holds a plain value keeps it in the file;
 it is not sent to the page. A setting the form has no field for is kept when a config is loaded, started and saved.

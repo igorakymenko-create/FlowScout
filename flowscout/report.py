@@ -9,17 +9,19 @@ from . import scenarios as scenarios_module
 from . import embeddings, urlscrub
 from . import heat as heat_mod
 from .timing import SLOWEST_SHOWN
-from .defaults import MAX_ACTION_REPEAT, MAX_DEPTH, allows_mutating, mutating_of, mutating_text
+from .defaults import (MAX_ACTION_REPEAT, MAX_BREADTH_PER_STATE, MAX_DEPTH, MAX_FLOWS, MAX_STATES, allows_mutating,
+                       mutating_of, mutating_text)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
+from .identity import mutating_signature_set
 from .link_clusters import unstable_link_pages
 from .models import INCOMPLETE_RUN, STOPS_AT_DEPTH, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
 from .otel import unfinished_calls
 from .unreached import never_pressed
 
 _STATUS_META = {
-    FlowStatus.UNIQUE: ("Unique", "pill-unique"),
-    FlowStatus.DUPLICATE: ("Duplicate", "pill-duplicate"),
+    FlowStatus.UNIQUE: ("Main path", "pill-unique"),
+    FlowStatus.DUPLICATE: ("Same result", "pill-duplicate"),
     FlowStatus.BLOCKED: ("Blocked", "pill-blocked"),
 }
 _RISK_META = {
@@ -62,11 +64,18 @@ def _api_calls_step_html(t) -> tuple[str, str]:
     empty recording says so plainly ("no API calls"), since that is a
     claim, unlike "not recorded". 4xx/5xx/failed calls are highlighted
     the same way as the step-error notes, but never change the outcome."""
-    calls = getattr(t, "api_calls", None)
-    if calls is None:
+    recorded = getattr(t, "api_calls", None)
+    if recorded is None:
         return "", ""
+    calls = [c for c in recorded if not c.get("prefetch")]
+    ahead = [c for c in recorded if c.get("prefetch")]
+    loaded_ahead = ""
+    if ahead:
+        loaded_ahead = (f'<details class="api-calls loaded-ahead"><summary class="step-note">pages loaded ahead '
+                        f'({sum(int(c.get("count", 1)) for c in ahead)})</summary>'
+                        f'<ul>{"".join(_api_call_line(c) for c in ahead)}</ul></details>')
     if not calls:
-        return ' <span class="step-note">→ no same-domain API calls observed</span>', ""
+        return ' <span class="step-note">→ no same-domain API calls observed</span>', loaded_ahead
     total = sum(int(c.get("count", 1)) for c in calls)
     bad = sum(int(c.get("count", 1)) for c in calls if _api_call_is_error(c))
     label = f"API calls ({total}" + (f", {bad} failed or 4xx/5xx" if bad else "") + ")"
@@ -76,7 +85,7 @@ def _api_calls_step_html(t) -> tuple[str, str]:
     summary_cls = "step-error" if bad else "step-note"
     items = "".join(_api_call_line(c) for c in calls)
     return "", (f'<details class="api-calls"><summary class="{summary_cls}">{_esc(label)}</summary>'
-                f'{note}<ul>{items}</ul></details>')
+                f'{note}<ul>{items}</ul></details>') + loaded_ahead
 
 
 _TRACE_SOURCE_TEXT = {
@@ -255,7 +264,8 @@ def _resume_box_html(flow, run_id: str, default_allow_mutating: bool) -> str:
 
 
 def _flow_card_html(flow, states: dict, show_persona: bool = False,
-                     run_id: str | None = None, default_allow_mutating: bool = False) -> str:
+                     run_id: str | None = None, default_allow_mutating: bool = False,
+                     reason: str | None = None) -> str:
     status_label, status_class = _STATUS_META[flow.status]
     if flow.stopped_at_depth:
         status_label = f"{status_label}: {STOPS_AT_DEPTH}"
@@ -297,7 +307,7 @@ def _flow_card_html(flow, states: dict, show_persona: bool = False,
             <span class="flow-len">{len(flow.transitions)} step{'s' if len(flow.transitions) != 1 else ''}</span>
           </header>
           {_flow_steps_html(flow, states)}
-          <p class="flow-reason">{_esc(" ".join(x for x in (flow.dedup_reason, flow.similar_note) if x))}</p>
+          <p class="flow-reason">{_esc(" ".join(x for x in (reason or flow.dedup_reason, flow.similar_note) if x))}</p>
           {resume_html}
         </article>"""
 
@@ -325,6 +335,41 @@ def _resume_all_box_html(run: RunResult, run_id: str | None) -> str:
       </div>"""
 
 
+def _same_result_reason(flow, run: RunResult, by_id: dict) -> str | None:
+    """Why a path has the same result as another, in plain words; the run's own reason stays in its data. None keeps
+    that reason (a continued or scripted path says something else)."""
+    other = by_id.get(flow.duplicate_of)
+    if other is None:
+        return None
+    if flow.dedup_reason.startswith("State convergence"):
+        changes = "makes the same data-changing steps" if mutating_signature_set(flow) else "changes nothing"
+        text = f"Ends on the same page as path #{other.id} and {changes} on the way."
+        if len(other.transitions) < len(flow.transitions):
+            text += f" Path #{other.id} is shorter."
+        return text
+    if flow.dedup_reason.startswith("Same normalized action sequence"):
+        return f"Takes the same steps as path #{other.id}, with other data."
+    return None
+
+
+def _first_seen(run: RunResult) -> dict:
+    """Path id -> the names of the pages that path was the first to show."""
+    seen: set = set()
+    named: set = set()
+    found: dict = {}
+    for flow in run.flows:
+        for fp in [fp for t in flow.transitions for fp in (t.from_fp, t.to_fp)] + [flow.end_state_fp]:
+            node = run.states.get(fp)
+            if node is None or fp in seen:
+                continue
+            seen.add(fp)
+            name = human_page_label(node.url_pattern)
+            if name not in named:
+                named.add(name)
+                found.setdefault(flow.id, []).append(name)
+    return found
+
+
 def _flows_html(run: RunResult, run_id: str | None = None) -> str:
     # Unique (and blocked -- these need a look too, they're not redundant,
     # they're incomplete) lead the list, fully visible. Duplicates are real
@@ -336,6 +381,14 @@ def _flows_html(run: RunResult, run_id: str | None = None) -> str:
     duplicates = [f for f in run.flows if f.status == FlowStatus.DUPLICATE]
     show_persona = len({f.persona for f in run.flows}) > 1
     default_allow_mutating = allows_mutating(run.config)
+    by_id = {f.id: f for f in run.flows}
+    first_seen = _first_seen(run)
+
+    def same_reason(flow) -> str | None:
+        text = _same_result_reason(flow, run, by_id)
+        if first_seen.get(flow.id):
+            text = f"{text or flow.dedup_reason} First seen on this path: {', '.join(first_seen[flow.id])}."
+        return text
 
     lead_html = "\n".join(_flow_card_html(f, run.states, show_persona, run_id, default_allow_mutating)
                            for f in lead)
@@ -343,11 +396,11 @@ def _flows_html(run: RunResult, run_id: str | None = None) -> str:
         return lead_html
 
     n = len(duplicates)
-    dup_cards = "\n".join(_flow_card_html(f, run.states, show_persona, run_id, default_allow_mutating)
-                           for f in duplicates)
+    dup_cards = "\n".join(_flow_card_html(f, run.states, show_persona, run_id, default_allow_mutating,
+                                          same_reason(f)) for f in duplicates)
     return f"""{lead_html}
         <details class="dup-details">
-          <summary class="dup-summary">Show {n} duplicate flow{'s' if n != 1 else ''} — each still shows its own dedup reasoning</summary>
+          <summary class="dup-summary">Show {n} path{'s' if n != 1 else ''} with the same result as another — each says why</summary>
           <div class="dup-body">{dup_cards}</div>
         </details>"""
 
@@ -369,9 +422,12 @@ def _change_report_html(changes: ChangeReport | None) -> str:
   <h2>Change detection</h2>
   <p class="flow-reason" style="color:var(--sem-destructive)">Not compared: {_esc(changes.not_compared)}.</p>"""
     if changes.baseline:
-        return """
+        outcome = ("this crawl is the new baseline. Re-crawl later and this section will show what moved."
+                   if changes.state_recorded else
+                   "so nothing was compared, and this run did not save a baseline.")
+        return f"""
   <h2>Change detection</h2>
-  <p class="subhead">No prior run of this project to compare against — this crawl is the new baseline. Re-crawl later and this section will show what moved.</p>"""
+  <p class="subhead">No prior run of this project to compare against — {outcome}</p>"""
 
     s = changes.summary()
     env_html = (f'<p class="flow-reason" style="color:var(--sem-destructive)">{_esc(changes.environment_mismatch)}</p>'
@@ -824,6 +880,17 @@ def _combination_section_html(run: RunResult, run_id: str | None) -> str:
     return "\n".join(cards)
 
 
+def _combination_block(combination_html: str, run_id: str | None) -> str:
+    """The section is buttons only: a report with no server behind it (the CLI's, a downloaded one) has none."""
+    if not run_id:
+        return ""
+    return ("<h2>Test a parameter combination</h2>\n  "
+            '<p class="subhead">The crawler only ever changes one checkbox/radio/select at a time on its own — a section '
+            "gated behind SEVERAL of these set together is invisible to it (see ROADMAP.md's own documented limitation). "
+            "Pick a value per control below and submit them together; if that combination reveals something new, "
+            f"exploration continues automatically from there.</p>\n  {combination_html}")
+
+
 def _handler_discovered_html(run: RunResult) -> str:
     """Candidates that weren't a/button/[role=button]-style markup at
     all -- div-as-button elements promoted after CDP's
@@ -1207,6 +1274,7 @@ def _api_endpoints_html(run: RunResult) -> str:
     nothing was recorded (recording off, or an older flows.json)."""
     endpoints: dict[tuple, dict] = {}
     recorded_steps: set[tuple] = set()
+    ahead: set[str] = set()
     for flow in run.flows:
         for t in flow.transitions:
             calls = getattr(t, "api_calls", None)
@@ -1219,6 +1287,9 @@ def _api_endpoints_html(run: RunResult) -> str:
             new_step = step_key not in recorded_steps
             recorded_steps.add(step_key)
             for c in calls:
+                if c.get("prefetch"):
+                    ahead.add(str(c.get("path", "")))
+                    continue
                 key = (c.get("method", ""), c.get("path", ""), c.get("operation") or "")
                 e = endpoints.setdefault(key, {"steps": set(), "flows": set(), "calls": 0, "errors": 0, "statuses": set()})
                 e["steps"].add(step_key)
@@ -1231,9 +1302,11 @@ def _api_endpoints_html(run: RunResult) -> str:
                                   else ("pending" if c.get("pending") else c.get("status")))
     if not recorded_steps:
         return ""
+    ahead_note = (f'<p class="subhead"><b>Pages loaded ahead</b> by the site\'s framework, not counted as API calls: '
+                  f'<span class="mono">{_esc(", ".join(sorted(ahead)))}</span></p>') if ahead else ""
     if not endpoints:
         return (f'<p class="empty">{len(recorded_steps)} step(s) were recorded and none caused a same-domain '
-                f'XHR/fetch call.</p>')
+                f'XHR/fetch call.</p>') + ahead_note
     rows = []
     for (method, path, op), e in sorted(endpoints.items(), key=lambda kv: (-len(kv[1]["flows"]), kv[0])):
         flow_ids = sorted(e["flows"])
@@ -1251,7 +1324,7 @@ def _api_endpoints_html(run: RunResult) -> str:
     return ('<div class="table-scroll"><table class="data-table"><thead><tr><th>Endpoint</th>'
             '<th class="num">UI steps</th><th class="num">Flows</th><th class="num">Calls</th>'
             '<th>Statuses</th><th>Flows (ids)</th></tr></thead>'
-            f'<tbody>{"".join(rows)}</tbody></table></div>')
+            f'<tbody>{"".join(rows)}</tbody></table></div>') + ahead_note
 
 
 def _run_status_banner(run: RunResult) -> str:
@@ -1590,6 +1663,7 @@ def _resume_script_html() -> str:
 // Formats the {new_flows, new_unique, new_duplicate, new_blocked}
 // delta the backend now returns into one readable line.
 function flowscoutDeltaText(delta) {
+  if (delta && delta.stopped) return 'stopped by you';
   if (!delta || delta.new_flows === 0) return 'no new flows found';
   const parts = [];
   if (delta.new_unique) parts.push(`${delta.new_unique} new unique`);
@@ -2026,8 +2100,9 @@ a {{ color: var(--accent); }}
   {scenarios_html}
   <div class="meta-row">
     <span class="meta-item"><b>max depth</b> {_esc(limits.get('max_depth', MAX_DEPTH))}</span>
-    <span class="meta-item"><b>max breadth/state</b> {_esc(limits.get('max_breadth_per_state'))}</span>
-    <span class="meta-item"><b>max states</b> {_esc(limits.get('max_states'))}</span>
+    <span class="meta-item"><b>max breadth/state</b> {_esc(limits.get('max_breadth_per_state', MAX_BREADTH_PER_STATE))}</span>
+    <span class="meta-item"><b>max states</b> {_esc(limits.get('max_states', MAX_STATES))}</span>
+    <span class="meta-item"><b>max flows</b> {_esc(limits.get('max_flows', MAX_FLOWS))}</span>
     <span class="meta-item"><b>max repeats/action</b> {_esc(limits.get('max_action_repeat', MAX_ACTION_REPEAT))}</span>
     <span class="meta-item"><b>mutating actions</b> {_esc(mutating_text(*mutating_of(run)))}</span>
   </div>
@@ -2038,8 +2113,8 @@ a {{ color: var(--accent); }}
   <div class="metrics">
     <div class="metric"><div class="num">{s['states_discovered']}</div><div class="lbl">states discovered</div></div>
     <div class="metric"><div class="num">{s['flows_total']}</div><div class="lbl">flows walked</div></div>
-    <div class="metric"><div class="num">{s['flows_unique']}</div><div class="lbl">unique flows</div></div>
-    <div class="metric"><div class="num">{s['flows_duplicate']}</div><div class="lbl">duplicates found</div></div>
+    <div class="metric"><div class="num">{s['flows_unique']}</div><div class="lbl">main paths</div></div>
+    <div class="metric"><div class="num">{s['flows_duplicate']}</div><div class="lbl">paths with the same result</div></div>
     <div class="metric"><div class="num">{s['flows_blocked']}</div><div class="lbl">blocked flows</div></div>
     <div class="metric"><div class="num">{s['checkpoints']}</div><div class="lbl">checkpoints raised</div></div>
     <div class="metric"><div class="num">{s['convergence_merges']}</div><div class="lbl">state-convergence merges</div></div>
@@ -2051,7 +2126,7 @@ a {{ color: var(--accent); }}
   {change_html}
 
   <h2>Flows</h2>
-  <p class="subhead">Every root-to-leaf path the crawler walked, in discovery order. <b style="color:var(--sem-safe)">Unique</b> flows introduce a new sequence of action types; <b style="color:var(--sem-mutating)">duplicates</b> repeat a known sequence — via an identical normalized action sequence, an identical resulting application state reached by a different path (exact, verified — see the note below each card), (flows that only read alike, by embeddings, are marked as similar and stay unique); <b style="color:var(--sem-destructive)">blocked</b> flows dead-ended because the risk policy withheld the only remaining actions, or an error occurred.</p>
+  <p class="subhead">Every root-to-leaf path the crawler walked, in discovery order. <b style="color:var(--sem-safe)">Main path</b>: a flow that shows something no other does. <b style="color:var(--sem-mutating)">Same result</b>: it takes the same steps as another with other data, or ends on the same page as another (the note below each card says which; flows that only read alike, by embeddings, are marked as similar and stay main paths). <b style="color:var(--sem-destructive)">Blocked</b> flows dead-ended because the risk policy withheld the only remaining actions, or an error occurred.</p>
   <p class="subhead">Dedup beyond exact-sequence match: {_esc(run.semantic_dedup_status)}</p>
   {_settle_note(run)}
   {resume_all_html}
@@ -2086,9 +2161,7 @@ a {{ color: var(--accent); }}
     </table>
   </div>
 
-  <h2>Test a parameter combination</h2>
-  <p class="subhead">The crawler only ever changes one checkbox/radio/select at a time on its own — a section gated behind SEVERAL of these set together is invisible to it (see ROADMAP.md's own documented limitation). Pick a value per control below and submit them together; if that combination reveals something new, exploration continues automatically from there.</p>
-  {combination_html}
+  {_combination_block(combination_html, run_id)}
 
   <h2>Handler-discovered controls</h2>
   <p class="subhead">Div-as-button elements (no semantic markup our discovery selector matches) that CDP confirmed have a real click listener attached, and were clicked like any other candidate. Framework-agnostic — this works the same whether the click handler is a raw addEventListener or a React onClick prop.</p>
