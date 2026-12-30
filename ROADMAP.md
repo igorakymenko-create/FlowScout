@@ -13596,3 +13596,25 @@ The demo shop's missing identity is the one of "Cart icon > Go to Shopping Cart 
 longer counts as changing data, so the path now has the identity of the start page with nothing changed, which the
 baseline already holds. The control is still pressed. Expected was "one identity changes"; it changes into one that
 exists. Nothing is rebased here: one rebase comes after items 14 and 16.
+
+## Part 2, item 14: prototype measured, not merged (2026-12-30, 694323f plus a throwaway patch)
+
+Variant A is the approved design; variant B is A without "a control of the frame takes none of the page's places".
+"Before" is the runs of items 8-11 and 15. `--state-readonly`; the prototype never entered a commit.
+
+| site | paths before / A / B | same result before / A / B | seconds before / A / B |
+|---|---|---|---|
+| test site with sitemap | 183 / 80 / not run | - | 574 / 311 / - |
+| saucedemo | 115 / 132 / not run | 64 / 79 / - | 862 / 987 / - |
+| demo shop | 52 / 63 / 55 | 3 / 5 / 3 | 300 / 377 / 302 |
+| private site | 101 / 121 / 81 | 48 / 67 / 29 | 629 / 709 / 508 |
+| the-internet | 95 / 95 / not run | 4 / 4 / - | 348 / 343 / - |
+
+- A: no control stopped being pressed anywhere (by name) on the four projects. Identities: saucedemo 1 new; demo shop
+  4 new and 1 gone ("Eclipsmart > Add To Cart > Eclipsmart": Add To Cart is no longer pressed on that product, it is on
+  another one); private site and the-internet the same set. Routes: private site 16 shorter; demo shop 10 LONGER,
+  against "routes stay shortest".
+- B: on the private site a page and its 10 question buttons were not reached at all: a stop.
+- saucedemo's menu is links to "#", that is buttons: they are pressed on every page, so the once-only rule left out
+  nothing there. All of saucedemo's difference comes from the places rule.
+- Times of A on the private site and the test site were taken with both crawls running at once.
