@@ -56,6 +56,21 @@ def _split_netloc(netloc: str) -> tuple[str, str]:
     return hostport, ""
 
 
+def _address_words(href: str) -> tuple[set[str], bool]:
+    """(the segments of an address, its page extension off and "-"/"_" read as spaces; whether it has a query)."""
+    try:
+        parts = urlsplit(href)
+    except ValueError:
+        return set(), False
+    if parts.scheme.lower() not in ("", "http", "https"):
+        return set(), False
+    words = set()
+    for segment in f"{parts.path}/{parts.fragment}".split("/"):
+        word = segment.lower().rsplit(".", 1)[0]
+        words.add(word.replace("-", " ").replace("_", " ").strip())
+    return words - {""}, bool(parts.query)
+
+
 def domain_allowed(netloc: str, allowed_domains: list[str]) -> bool:
     """Whether `netloc` (a URL's host[:port]) falls inside
     `allowed_domains`. An entry WITHOUT a port ("localhost",
@@ -84,7 +99,8 @@ def _domain_matches_excursion(domain: str, patterns: list[str]) -> bool:
 
 def classify(label: str, href: str | None, current_domain: str,
              allowed_domains: list[str], exclude_patterns: list[str] | None = None,
-             excursion_domains: list[str] | None = None, plain_link: bool = False, one_of_group: bool = False) -> tuple[Risk, str]:
+             excursion_domains: list[str] | None = None, plain_link: bool = False,
+             word_alone: bool = False) -> tuple[Risk, str]:
     """`excursion_domains` (Sep 2026): an explicit, operator-named
     allowlist for third-party integrations worth actually walking
     through -- a payment processor, an OAuth/SSO provider -- as
@@ -104,9 +120,18 @@ def classify(label: str, href: str | None, current_domain: str,
     "checkout"/"pay" already are unless allow_mutating=true) --
     matched below, not returned immediately here, since a genuinely
     destructive-looking label on the excursion domain itself (a
-    logout-like keyword, an exclude_pattern) must still win."""
+    logout-like keyword, an exclude_pattern) must still win.
+
+    A word of acting on data in the label does not hold by itself
+    - a plain link, unless its address carries the act too: a query, or a segment that is one of the words (the words
+      for getting something, _OPENS_A_PAGE, never hold a link). "submit" is the exception and holds a link as before: a
+      single "Submit ..." link is not followed (one among sibling links is, actions.only_navigates);
+    - what `word_alone` marks: a choice, an option among several buttons, a question that opens its answer.
+    The destructive words hold all of these, and are read from a link's address as well. The network guard
+    (network_guard.py) judges what is sent, whatever was pressed."""
     text = (label or "").strip().lower()
     excursion_match = ""
+    words, query = _address_words(href) if href else (set(), False)
 
     if href:
         try:
@@ -155,8 +180,15 @@ def classify(label: str, href: str | None, current_domain: str,
         if kw in text:
             return Risk.DESTRUCTIVE, f"matches destructive keyword '{kw}'"
 
+    squashed = {w.replace(" ", "") for w in words}
+    for kw in _DESTRUCTIVE_KEYWORDS:
+        if kw.replace(" ", "") in squashed:
+            return Risk.DESTRUCTIVE, f"its address says '{kw}'"
+
+    acting_address = query or not words.isdisjoint(_MUTATING_KEYWORDS)
     for kw in _MUTATING_KEYWORDS:
-        if kw in text and not (plain_link and kw in _OPENS_A_PAGE) and not one_of_group:
+        follows = plain_link and kw != "submit" and (kw in _OPENS_A_PAGE or not acting_address)
+        if kw in text and not follows and not word_alone:
             reason = f"matches mutating keyword '{kw}'"
             if excursion_match:
                 reason += f" (approved external excursion to {excursion_match})"

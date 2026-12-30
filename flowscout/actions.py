@@ -500,6 +500,25 @@ _DISCOVER_JS = r"""
     // The frame of the page, the part every page repeats: told by structure, never by words.
     const FRAME = 'header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]';
     const inFrame = n => n.closest(FRAME) ? {frame: true} : {};
+    // What can take the hold of a word off a control (risk.classify, `word_alone`): it opens a text of its own, or it
+    // is one of three or more buttons side by side; and whether ARIA says which of those is picked.
+    const BUTTONS = 'button, [role=button], input[type=button]';
+    function wordMarks(n) {
+        const marks = {};
+        if (n.hasAttribute('aria-expanded') || n.closest('summary, h1, h2, h3, h4, h5, h6, [role=heading]'))
+            marks.opensText = true;
+        let box = n.parentElement;
+        if (box && box.tagName === 'LI') box = box.parentElement;
+        if (!box) return marks;
+        const beside = Array.from(box.children).map(c => c.tagName === 'LI' ? c.firstElementChild : c).filter(Boolean);
+        const alike = n.matches(BUTTONS) ? beside.filter(c => c.matches(BUTTONS))
+            : beside.filter(c => c.tagName === n.tagName && c.getAttribute('class') === n.getAttribute('class'));
+        if (alike.length >= 3) {
+            marks.optionOf = alike.length;
+            if (['aria-pressed', 'aria-checked', 'aria-selected'].some(a => n.hasAttribute(a))) marks.picks = true;
+        }
+        return marks;
+    }
     // A tab is read once, as one choice of its tab list (below), not as a button as well. A tab that is a link to
     // an address stays a link.
     const isTabLink = n => n.tagName === 'A' && !(n.getAttribute('href') || '#').startsWith('#');
@@ -575,6 +594,7 @@ _DISCOVER_JS = r"""
         return {
             ...regionFlags(n),
             ...inFrame(n),
+            ...wordMarks(n),
             preselected: pickedOnRead(n),
             tag: n.tagName.toLowerCase(),
             dataTest: n.getAttribute('data-test') || n.getAttribute('data-testid') || '',
@@ -697,6 +717,7 @@ _DISCOVER_JS = r"""
         return {
             ...regionFlags(el),
             ...inFrame(el),
+            ...wordMarks(el),
             preselected: pickedOnRead(el),
             role: replayRole(el),
             textIndex: textIndex(el, fullFirstBlockText(el.innerText || '') || firstBlockText(el.innerText || '')),
@@ -1487,7 +1508,7 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         # one without the same live check.
         norm_signature = normalize_signature(f"choice-{base}-{el['radioValue']}")
         risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
-                                one_of_group=True)      # choosing it submits nothing: its words name a value
+                                word_alone=True)         # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1570,7 +1591,7 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         label = name or el["dataTest"] or el["id"] or "option"
         norm_signature = normalize_signature(f"choice-{base}-{value_key}")
         risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
-                                one_of_group=True)      # choosing it submits nothing: its words name a value
+                                word_alone=True)         # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1606,7 +1627,7 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         label = name or el["dataTest"] or el["id"] or "tab"
         norm_signature = normalize_signature(f"choice-{group}-{value_key}")
         risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
-                                one_of_group=True)      # choosing it submits nothing: its words name a value
+                                word_alone=True)         # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1659,12 +1680,25 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         }
     norm_signature = normalize_signature(el["dataTest"] or stable_id or el["text"] or el["tag"])
     risk, reason = classify(label, el["href"] or None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
-                            plain_link=_is_plain_link(el))
+                            plain_link=_is_plain_link(el), word_alone=_word_is_not_enough(el, label))
     return ElementCandidate(
         signature=signature, norm_signature=norm_signature, label=label,
         selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
         is_choice=is_choice, anchor_target_missing=bool(el.get("anchorTargetMissing", False)),
     ), None
+
+
+OPTION_WORDS = 5          # an option among buttons with no ARIA state is a sentence, not a command
+
+
+def _word_is_not_enough(el: dict, label: str) -> bool:
+    """The control's shape says its words name a thing, not an act: a question that opens its answer, or one option of
+    a group. A control that submits a form is neither."""
+    if el.get("submits"):
+        return False
+    if el.get("opensText") and label.rstrip().endswith("?"):
+        return True
+    return bool(el.get("optionOf")) and (bool(el.get("picks")) or len(label.split()) >= OPTION_WORDS)
 
 
 def _is_plain_link(el: dict) -> bool:

@@ -13548,3 +13548,25 @@ result with an object that lists every field by hand, and `_record_observations`
 stand-in got the field; the product was not at fault. The same slip as with item 10, twice in a row: I changed an
 internal signature and ran only my own tests before committing. From here I search the tests for stand-ins of what I
 change first.
+
+## Part 2, item 15: a word alone does not hold (2026-12-30)
+
+A word of acting on data in a label no longer withholds by itself:
+- a plain link, unless its address carries the act too: a query, or a segment equal to one of the words (the words for
+  getting something never held a link);
+- a question ("?") that opens a text of its own (aria-expanded, a summary, a heading);
+- one of three or more buttons side by side, with an ARIA state, or with a label of five words or more.
+A control that submits a form stays held. Destructive words still hold everything, and are now read from a link's
+address as well: a link to /logout was NOT held before when its label said something else. The network guard is as it
+was. One older test said the opposite of the approved design (a "Delete" or "Save" link is held whatever its address)
+and now states the new rule. One thing the design lets through: a link to /delete_item with no query is released,
+because the segment is not the word itself.
+
+Mutation check: 20 branches, one survived at first (two buttons counted as a group) and got a case. Released controls
+on the four projects: listed below after the runs.
+
+The commit of item 15 was refused once: 1 failed, 3055 passed (`test_a_single_submit_link_is_not_followed`). This one
+is a real conflict, not a stand-in: the approved design releases a plain link named "Submit Claim" (its address does
+not carry the act), and an earlier decision (the OrangeHRM fixes) keeps a single such link unpressed. I kept the earlier
+behaviour for "submit" only; the other words follow the design. For the reviewer to decide: release "submit" too, or
+leave it. Again I had not searched the existing tests for the rule I was changing before committing.
