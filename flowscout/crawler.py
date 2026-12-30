@@ -2686,6 +2686,7 @@ def crawl(config: dict) -> RunResult:
             pass
 
     _after_walk(run, config, "crawl")
+    run.sign_in_pages = personas_module.sign_in_pages(run)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     run.attach_fields()
     timing.finish(run, began)
@@ -3727,6 +3728,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
                 pass
 
     _after_walk(run, config, "scenario")
+    run.sign_in_pages = personas_module.sign_in_pages(run)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     run.attach_fields()
     return run

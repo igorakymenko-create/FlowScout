@@ -8,7 +8,7 @@ import re
 from collections import Counter
 
 from . import scenarios as scenarios_module
-from . import embeddings, urlscrub
+from . import embeddings, personas as personas_module, urlscrub
 from . import heat as heat_mod
 from .timing import SLOWEST_SHOWN
 from .defaults import (MAX_ACTION_REPEAT, MAX_BREADTH_PER_STATE, MAX_DEPTH, MAX_FLOWS, MAX_STATES, allows_mutating,
@@ -265,7 +265,7 @@ def _resume_box_html(flow, run_id: str, default_allow_mutating: bool) -> str:
           </div>"""
 
 
-def _flow_card_html(flow, states: dict, show_persona: bool = False,
+def _flow_card_html(flow, states: dict, who: dict | None = None,
                      run_id: str | None = None, default_allow_mutating: bool = False,
                      reason: str | None = None) -> str:
     status_label, status_class = _STATUS_META[flow.status]
@@ -273,10 +273,9 @@ def _flow_card_html(flow, states: dict, show_persona: bool = False,
         status_label = f"{status_label}: {STOPS_AT_DEPTH}"
     end_state = states.get(flow.end_state_fp)
     end_url = _esc(end_state.url_pattern) if end_state else "?"
-    # Only shown when a run actually crawled more than one persona --
-    # a single-persona run's every card would otherwise say "default",
-    # noise with nothing to distinguish it from.
-    persona_html = f'<span class="risk-chip risk-neutral">{_esc(flow.persona)}</span>' if show_persona else ""
+    # Only where there is more than one user (_who_on_paths): with one, the header's line says it for every path.
+    persona_html = (f'<span class="risk-chip risk-neutral">{_esc(who.get(flow.persona, flow.persona))}</span>'
+                    if who else "")
     resume_html = (_resume_box_html(flow, run_id, default_allow_mutating)
                    if run_id and flow.resumable else "")
     # origin_note (Aug 2026): only ever set on a flow an operator action
@@ -449,12 +448,18 @@ def _numbered(run: RunResult, gap: GapAnalysis | None, changes: ChangeReport | N
     return shown, gap, changes
 
 
+def _who_on_paths(run: RunResult) -> dict | None:
+    """Who walked, to be said on every path: None where one user walked them all."""
+    said = personas_module.who(run)
+    return said if len(said) > 1 else None
+
+
 def _flows_html(run: RunResult, run_id: str | None = None) -> str:
     # The main paths first (and the blocked ones: they are incomplete, not redundant). A path with the same result as
     # one of them is folded under it: kept, with its own reason, and read by whoever asks about that page.
     lead = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
     lead += [f for f in run.flows if f.status == FlowStatus.BLOCKED]
-    show_persona = len({f.persona for f in run.flows}) > 1
+    who = _who_on_paths(run)
     default_allow_mutating = allows_mutating(run.config)
     by_id = {f.id: f for f in run.flows}
     first_seen = _first_seen(run)
@@ -471,7 +476,7 @@ def _flows_html(run: RunResult, run_id: str | None = None) -> str:
         return text
 
     def card(flow, reason=None) -> str:
-        return _flow_card_html(flow, run.states, show_persona, run_id, default_allow_mutating, reason)
+        return _flow_card_html(flow, run.states, who, run_id, default_allow_mutating, reason)
 
     def folded(flows: list, title: str) -> str:
         if not flows:
@@ -670,7 +675,7 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
     nav_flows = [x for x in gap.flow_coverage if x.status == "navigation"]
     not_found = [x for x in gap.tcms_coverage if x.status == "not_found"]
     covered_tcms = [x for x in gap.tcms_coverage if x.status == "covered"]
-    show_persona = len({f.persona for f in run.flows}) > 1
+    who = _who_on_paths(run)
 
     # Production traffic (step 1): the gap and similar flows are SHOWN in the order of the calls their last step gets,
     # when the run has it and `order` is "heat"; nothing is decided by it (the analysis above is done). One legend, one
@@ -695,7 +700,7 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
 
     gap_flows_parts = []
     for x in gap_flows:
-        gap_flows_parts.append(_flow_card_html(flows_by_id[x.flow_id], run.states, show_persona))
+        gap_flows_parts.append(_flow_card_html(flows_by_id[x.flow_id], run.states, who))
         gap_flows_parts.append(production_html(x.flow_id))
         gap_flows_parts.append(
             f'<p class="flow-reason">Flow identity: <span class="mono">{_esc(x.identity)}</span> — '
@@ -1654,17 +1659,8 @@ def _run_envelope_html(run: RunResult) -> str:
     if variant:
         items.append(f'<span class="meta-item"><b>configuration</b> {_esc(variant)}</span>')
 
-    personas = cfg.get("personas")
-    if personas:
-        names = ", ".join(str(p.get("name", "default")) for p in personas)
-        items.append(f'<span class="meta-item"><b>personas</b> {_esc(names)}</span>')
-    else:
-        creds = cfg.get("credentials") or {}
-        items.append(
-            '<span class="meta-item"><b>identity</b> '
-            + ("single persona, credentials supplied" if creds else "anonymous (no credentials)")
-            + "</span>"
-        )
+    said = " · ".join(personas_module.who(run).values())
+    items.append(f'<span class="meta-item"><b>run by</b> {_esc(said)}</span>')
 
     if cfg.get("storage_state"):
         items.append('<span class="meta-item"><b>session</b> pre-authenticated (storage_state)</span>')

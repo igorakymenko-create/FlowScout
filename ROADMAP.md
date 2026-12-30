@@ -13630,3 +13630,19 @@ something still hold no link.
 Item 11, accepted: one record per identity. The consequence: when two main paths of a run have one identity and one of
 them disappears, the comparison does not notice. To propose later: the record keeps the number of its main paths and
 the comparison says "one of 2 ways is gone".
+
+## Part 2: the report says who made the run (2026-12-30)
+
+The header says "run by" for each user: "Signed in as: <the name the user gave>" or "Guest (not signed in)", never a
+login or a password. It replaces "single persona, credentials supplied", which was also printed for a run whose only
+credential was a card number. With more than one user the same words stand on every path.
+
+- "Signed in" is said only if a sign-in form (on a page with a password field) was sent with the user's own values and
+  led to a page without one. Otherwise: "signing in failed", "no sign-in form was sent", or, if the form came back on a
+  later step, the path on which it did ("signed out, or the session was lost": the run cannot tell which).
+- The run records the states that show a password field (`sign_in_pages`). A run saved before this reads
+  "Credentials given; signing in was not recorded".
+- A user with no name (the web form asks for a name only when there is more than one user) reads "Signed in (the user
+  was given no name)". So does a name that equals one of the credential values.
+- Limits: a sign-up form filled with the user's values also counts as signing in; a site that signs in without a
+  password field (a link sent by mail, another provider's page) is not seen as signed in.

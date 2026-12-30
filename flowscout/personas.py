@@ -40,6 +40,60 @@ def of(config: dict) -> list[dict]:
              "credentials": Credentials(p.get("credentials"), p.get("guest") is True)} for p in _entries(config)]
 
 
+def sign_in_pages(run) -> list[str]:
+    """The states of the run that show a password field."""
+    return sorted(fp for fp in run.states if (run.seen_facts.get(fp) or {}).get("passwords"))
+
+
+def who(run) -> dict[str, str]:
+    """{persona: who walked, for the report}: the name the user gave, never a login or a password. "Signed in" is said
+    only where a sign-in form was sent and the page it led to asks for no password: a card number is a credential and
+    signs nobody in."""
+    return {person["name"]: _who(run, person) for person in of(run.config)}
+
+
+def _who(run, person: dict) -> str:
+    name, values = str(person["name"]), person["credentials"]
+    if name == "default" or "${" in name:          # no name was given, or the name is one of the values
+        name = ""
+    signed = "Signed in as: " + name if name else "Signed in (the user was given no name)"
+    named = f" as {name}" if name else ""
+    if not values:
+        saved = run.config.get("storage_state") and not values.guest
+        return "Signed in with a saved session" if saved else "Guest (not signed in)"
+    asks = any("pass" in str(key).lower() or "pwd" in str(key).lower() for key in values)
+    if run.sign_in_pages is None:
+        return f"Credentials given{named}; signing in was not recorded" if asks else "Guest (not signed in)"
+    worked, refused, lost = _sign_ins(run, person["name"])
+    if worked:
+        return signed + (f". The sign-in form came back on path #{lost}: signed out, or the session was lost"
+                         if lost else "")
+    if refused:
+        return f"Guest (not signed in): signing in{named} failed"
+    return f"Guest (not signed in): no sign-in form was sent{named}" if asks else "Guest (not signed in)"
+
+
+def _sign_ins(run, persona: str) -> tuple[bool, bool, int | None]:
+    """(a sign-in worked, one was refused, the first path on which the form came back after it had worked)."""
+    pages, worked, refused, lost = set(run.sign_in_pages or []), False, False, None
+    for flow in run.flows:
+        if flow.persona != persona:
+            continue
+        forms: set = set()                      # the sign-in forms this path got through
+        for t in flow.transitions:
+            if t.to_fp is None:
+                continue
+            if t.from_fp in pages and t.form_fields and not t.made_up_fields:
+                if t.to_fp in pages:
+                    refused = True
+                else:
+                    worked = True
+                    forms.add(t.from_fp)
+            elif t.to_fp in forms and lost is None:
+                lost = flow.id
+    return worked, refused, lost
+
+
 def check(config: dict) -> None:
     """Raises redaction.ConfigError before a browser starts. `config`: with `${NAME}` already filled in."""
     named = bool(config.get("personas"))

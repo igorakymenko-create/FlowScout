@@ -416,6 +416,9 @@ class RunResult:
     anchor_clicks: list[dict] = field(default_factory=list)
     # Clicks that only showed or hid a password: no path of their own ({"state_fp", "label"}).
     password_reveals: list[dict] = field(default_factory=list)
+    # The states that show a password field: what tells a sign-in that worked from one that did not (personas.py).
+    # None: the run did not record it, which is not "no such page".
+    sign_in_pages: Optional[list] = None
     # The walk's trials that started on the page already open: {"reused", "steps_not_replayed", "differed"}
     # ("differed": the open page no longer matched the fork, and the path was replayed).
     in_place: dict = field(default_factory=dict)
@@ -565,6 +568,7 @@ class RunResult:
             "skipped_candidates": self.skipped_candidates,
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
             **({"password_reveals": self.password_reveals} if self.password_reveals else {}),
+            **({"sign_in_pages": self.sign_in_pages} if self.sign_in_pages is not None else {}),
             **({"in_place": self.in_place} if self.in_place else {}),
             **({"plain_loads": self.plain_loads} if self.plain_loads else {}),
             **({"noise_keys": sorted(self.noise_keys)} if self.noise_keys else {}),
@@ -602,6 +606,7 @@ class RunResult:
         run.skipped_candidates = d.get("skipped_candidates", [])
         run.anchor_clicks = d.get("anchor_clicks", [])
         run.password_reveals = d.get("password_reveals", [])
+        run.sign_in_pages = d.get("sign_in_pages")
         run.in_place = d.get("in_place") or {}
         run.plain_loads = d.get("plain_loads") or {}
         run.noise_keys = set(d.get("noise_keys") or [])
