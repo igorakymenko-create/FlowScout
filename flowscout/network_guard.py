@@ -256,7 +256,8 @@ class ContextGuard:
     # -- WebSockets --------------------------------------------------------
     def watch_page(self, page) -> None:
         try:
-            page.on("websocket", self._on_websocket)
+            opened = page._flowscout_sockets = []            # the page's own, for actions.release_step_through
+            page.on("websocket", lambda ws: (opened.append(ws), self._on_websocket(ws)))
         except Exception:
             pass
 

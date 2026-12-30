@@ -2017,8 +2017,12 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                     for i in remaining:
                         c = node.candidates[i]
                         run.skipped_candidates.append(_skip(c, frame.fp, "max_depth limit reached", allow_mutating))
+                    steps = len(_steps(frame.path))
+                    limit = (f"the questionnaire was walked for {steps} steps, the limit of one (max_wizard_steps),"
+                             if steps >= config.get("limits", {}).get("max_wizard_steps", wizard.MAX_STEPS)
+                             else "max_depth limit reached")
                     emit_flow(frame.path, frame.fp, forced_status=FlowStatus.BLOCKED,
-                              extra_reason=f"Truncated: max_depth limit reached with "
+                              extra_reason=f"Truncated: {limit} with "
                                            f"{len(remaining)} further action(s) available from here, "
                                            f"never tried",
                               resumable=True)
@@ -2171,6 +2175,9 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                 if entry not in run.menu_seen:
                     run.menu_seen.append(entry)
                 continue
+        if el_meta.get("released") and candidate.norm_signature in run.tried_to_send:
+            not_pressed("tried to send when it was pressed: not pressed again")
+            continue
         gaps: list = []
         failed_before = len(run.failed_steps)
         try:
@@ -2203,6 +2210,8 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                 run.skipped_candidates.append(entry)
             continue
         run.tried_signatures.add(candidate.norm_signature)
+        if result is not None and el_meta.get("released") and result.blocked_requests:
+            run.tried_to_send.add(candidate.norm_signature)              # the guard stopped it
         if result is not None and once is not None:
             run.frame_done[once] = min(len(frame.path), run.frame_done.get(once, len(frame.path)))
         if result is not None and _anchor_changed_nothing(trial, result, node.raw_url):

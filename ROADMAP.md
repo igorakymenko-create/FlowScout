@@ -13709,3 +13709,52 @@ the whole of part 2.
   site (`net::ERR_NO_BUFFER_SPACE`); 3 runs of its file passed. Windows on this machine logs Tcpip event 4231 (no free
   ephemeral port) on each of the last seven days, the first of them before this work. A test run opens many
   connections, so a test can meet it. Likely also what the two failures above were; their messages do not show it.
+
+## Part 2, item 16: the buttons of a step-through page (2026-12-30)
+
+With `allow_mutating` off, a button of a form that a script sends was held. It is now pressed where all of this holds:
+the guard is on; it is not the submit of a real `<form>`; the fields beside it are empty, with no file, password or
+payment field; no word holds it; the page has no open WebSocket (a page that was not watched is taken to have one); the
+page is a step-through (two buttons named next / previous / back, or a progress mark and at least two such buttons; one
+button beside text fields stays held). Nothing is typed. A press that tried to send is aborted by the guard, listed, and
+not made again. A questionnaire is left after `max_wizard_steps` (12), and the path says so.
+
+**Released controls, listed before the commit:**
+
+- the-internet: none (16 buttons stay held on 8 pages; no page is a step-through).
+- The private site: none, as expected.
+- saucedemo and the demo shop: the rule does not apply (`allow_mutating` is on).
+- The repository's test site: 5, all on its Audit page (three section buttons, Next Question, Previous Section). No
+  request was attempted.
+
+Limits: "next / previous / back" are English words, so a questionnaire in another language is released only with a
+progress mark. A button beside an editable block with no input at all was never held, before or now. Igor's own audit
+page was not walked here.
+
+### the-internet and the private site with items 14 and 16 (`--state-readonly`, `projects/` identical, no failed step)
+
+| | the-internet before | now | private before | now |
+|---|---|---|---|---|
+| states / paths | 79 / 95 | 79 / 95 | 33 / 101 | 47 / 175 |
+| identities (lost / new) | 80 | 80 (0 / 0) | 32 | 33 (0 / 1) |
+| blocked paths | 2 | 2 | 14 | 10 |
+| seconds | 348 | 420 | 629 | 1113 |
+
+The commit hook refused this change once: 3 tests failed. One was real (`test_repeats` lists the facts of a page, which
+now include the progress mark). `test_step3c ...[add-did-nothing]` (an element was not found on replay) and
+`test_a_redirect_to_the_www_form_allows_both` (a page counted as external) passed 3 runs of their files; their messages
+name no network error and the cause is not known. Both now print more when they fail.
+It refused it a second time on another: `test_web_run_page::test_silence_long_waits...` (the project list did not show
+within 30 s of a reload; 3 runs of the file passed; this change does not touch the web page). Ports were sampled during
+that run: at most 742 of 16384 in use, so **port exhaustion does not explain it**, and my note above that it likely
+explains the earlier two is not supported. A game (Cyberpunk 2077, 4.5 GB) has been running on this machine since 09:08
+on 2026-12-30, through all of that day's test runs and measurements: a likely reason for single timeouts, not proven.
+**The seconds measured that day are not to be compared with earlier ones.**
+A third refusal: `test_second_pass::test_a_page_that_cannot_be_reached_again...`, a test that counts loads of the start
+page. 48 runs under load, with and without this change, passed; it now prints the load counts when it fails. Whether
+the game was still running during that hook run is not known.
+
+The private site: no control lost, one newly pressed, 17 pages in the other-language check, no second press. It is
+**77 % slower**, with the same 19 addresses in 47 states instead of 33. The prototype (without "start page first") took
+709 s for 121 paths. The likely cause is that every page of the menu is now first reached one press from the start and
+walked with the whole depth, instead of deep in a branch where it was cut; checked separately below.

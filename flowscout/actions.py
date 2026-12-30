@@ -92,6 +92,27 @@ _CLOSEST_FORM_LIKE_FN_JS = r"""
         }
         return false;
     }
+    // Whether every field beside a formless sender is empty: nothing written, no file chosen, and no password or
+    // payment field at all. A block too large to look through is not called empty.
+    function quietBeside(el) {
+        const f = closestFormLike(el);
+        if (!f || f.querySelectorAll('*').length > 200) return false;
+        for (let n = f; n && n !== document.body && !isPageChrome(n) && n.querySelectorAll('*').length <= 200;
+             n = n.parentElement) {
+            for (const x of n.querySelectorAll('input, textarea, select, [contenteditable=""], [contenteditable=true]')) {
+                const type = (x.getAttribute('type') || '').toLowerCase();
+                const named = [x.name, x.id, x.getAttribute('aria-label'), x.getAttribute('placeholder')].join(' ');
+                if (type === 'password' || /^cc-/.test(x.getAttribute('autocomplete') || '')
+                        || /card|cvv|cvc|iban|payment/i.test(named)) return false;
+                if (type === 'file') { if (x.files.length) return false; continue; }
+                if (['checkbox', 'radio', 'button', 'submit', 'reset', 'hidden', 'image', 'range', 'color'].includes(type)
+                        || x.tagName === 'SELECT') continue;
+                const written = x.tagName === 'INPUT' || x.tagName === 'TEXTAREA' ? x.value : x.textContent;
+                if ((written || '').trim()) return false;
+            }
+        }
+        return true;
+    }
     function formKindOf(el) {
         const f = closestFormLike(el);
         if (!f) return '';
@@ -619,6 +640,7 @@ _DISCOVER_JS = r"""
             type: (n.getAttribute('type') || '').toLowerCase(),
             ...submitFlag(n),
             inForm: !!closestFormLike(n), formKind: formKindOf(n), formTarget: formTargetOf(n),
+            ...(formKindOf(n) === 'loose' ? {quiet: quietBeside(n)} : {}),
             ...(linkGroup ? {linkGroup: true} : {}),
             occluded: occluded,
             behindOverlay: behindOverlay,
@@ -736,6 +758,7 @@ _DISCOVER_JS = r"""
             type: (el.getAttribute('type') || '').toLowerCase(),
             ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
+            ...(formKindOf(el) === 'loose' ? {quiet: quietBeside(el)} : {}),
             // Same full-page-overlay reasoning as the main candidates
             // above -- a div-as-button element behind an open modal is
             // just as unreachable as an <a>/<button> would be.
@@ -1212,6 +1235,9 @@ _DISCOVER_JS = r"""
             || queryAllDeep(document, '[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open]').some(shown),
         passwords: queryAllDeep(document, 'input[type=password]').filter(shown).length,
         inputs: queryAllDeep(document, 'input:not([type=hidden])').filter(shown).length,
+        // a mark of how far one is: a progress bar, or "Question 3 of 40"
+        progress: queryAllDeep(document, 'progress, [role=progressbar]').filter(shown).length
+            + (/\b(question|step|page|section|part)\s+\d+\s*(of|\/)\s*\d+/i.test(document.body.innerText) ? 1 : 0),
     };
 
     return {
@@ -1746,6 +1772,26 @@ _OPENS_A_FORM = re.compile(r"\b(add|new|create)\b", re.I)
 _NEVER_AN_OPENER = re.compile(r"\b(delete|pay|send|confirm|remove)", re.I)
 
 
+_MOVES_BETWEEN_PARTS = re.compile(r"^\W*(next|previous|prev|back)\b", re.I)
+
+
+def release_step_through(held: list, progress: int, open_socket: bool) -> None:
+    """Presses the buttons of a step-through page although a script sends their form (a questionnaire that stays in
+    the browser until its end). `held`: [(candidate, element)] withheld for that and nothing else.
+
+    A page is a step-through when two of them move between parts (next, previous), or it shows how far one is and has
+    two of them. One button beside text fields stays held: it is most likely a contact form without <form>. Each must
+    stand beside empty fields only, with no password or payment field, and the page must have no open WebSocket: what
+    goes through one is not stopped by the guard. The guard stays on and nothing is typed."""
+    movers = {name for _c, el in held if _MOVES_BETWEEN_PARTS.match(name := (el.get("text") or "").strip().lower())}
+    if open_socket or not (len(movers) >= 2 or (progress and len(held) >= 2)):
+        return
+    for cand, el in held:
+        if el.get("quiet"):
+            cand.risk, cand.risk_reason = Risk.SAFE, ""
+            cand.selector = json.dumps({**el, "released": True})
+
+
 def opens_a_form(el: dict) -> bool:
     """A button of a page-built form that is not its submit and whose name says it opens a form ("Add", "+ New")."""
     tag, type_ = el.get("tag"), (el.get("type") or "").lower()
@@ -1921,6 +1967,8 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
             scrolled_to = page.evaluate("() => [window.scrollX, window.scrollY]")
         except Exception:
             pass
+    held: list = []             # withheld only because a script sends their form
+    progress = 0
     for frame in page.frames:
         try:
             frame.evaluate(_ALERTS_APPEARED_JS, ALERT_APPEAR_MS)
@@ -1941,6 +1989,7 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
         if facts is not None:
             for key, value in payload.get("facts", {}).items():
                 facts[key] = facts.get(key, 0) + value         # a dialog in any frame, the fields of all of them
+        progress += payload.get("facts", {}).get("progress", 0)
         for key in ("candidates", "selects", "radios", "checkboxes", "roleControls"):
             for el in payload.get(key, []):
                 if frame_url:
@@ -2040,9 +2089,15 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                     cand.selector = json.dumps({**el, "opensForm": True})
                 elif why:
                     cand.risk, cand.risk_reason = Risk.MUTATING, f"{why} (structure, allow_mutating is false)"
+                    if el.get("formKind") == "loose":
+                        held.append((cand, el))
             candidates.append(cand)
         elif occ is not None:
             occluded.append({**occ, **where})
+    if held:
+        opened = getattr(page, "_flowscout_sockets", None)
+        # a page nobody watched for sockets is taken to have one
+        release_step_through(held, progress, opened is None or any(not ws.is_closed() for ws in opened))
     # priority order for exploration: safe, then mutating, then destructive.
     # Within a tier, handler-discovered candidates sort before markup ones --
     # found necessary on a real crawl: Site B's wizard cards, positioned
@@ -2594,6 +2649,8 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
     container = _closest_form_like_handle(page, el_meta)
     if container is None:
         return {}
+    if el_meta.get("released"):
+        return None                        # pressed as it stands: nothing is typed (release_step_through)
     if _is_non_submit_control_in_loose_container(container, el_meta) or _is_beside_the_send_control(container, el_meta):
         return None
     if el_meta.get("type") == "button":

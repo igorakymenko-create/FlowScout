@@ -149,7 +149,8 @@ def test_a_page_that_cannot_be_reached_again_is_said_so(site):
     _Site.pages = {"/": lambda n: _links("Alpha") if n <= 3 else "<p>gone</p>",
                    "/alpha": _links("One", "Two", "Three")}
     run = crawl(_config(site))
-    assert _left(run) == {"Three": "the page could not be reached again"}
+    assert _left(run) == {"Three": "the page could not be reached again"}, (
+        dict(_Site.hits), [(f.status.value, [t.action_label for t in f.transitions]) for f in run.flows])
 
 
 def test_a_control_that_fails_is_a_blocked_flow_as_in_the_walk(site):

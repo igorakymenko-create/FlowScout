@@ -145,7 +145,7 @@ def test_a_tab_is_read_once_and_frame_and_dialog_are_told():
             page.goto(f"http://{host}/")
             facts: dict = {}
             found = discover_candidates(page, host, [host], facts=facts)[0]
-            assert facts == {"dialog": 0, "passwords": 1, "inputs": 2}
+            assert facts == {"dialog": 0, "passwords": 1, "inputs": 2, "progress": 0}
             page.evaluate("() => document.body.insertAdjacentHTML('beforeend', '<div role=\"dialog\">x</div>')")
             facts = {}
             discover_candidates(page, host, [host], facts=facts)

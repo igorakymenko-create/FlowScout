@@ -902,6 +902,10 @@ The web page gives every setting a short hint. These are the details behind some
 - **"breadth limit exceeded"** in a report: the page had more buttons and links than
   `limits.max_breadth_per_state`. Links and buttons of the header, navigation and footer that neither change data nor
   choose a value are not counted against it.
+- **Questionnaires without a form** (`allow_mutating` off): a button whose form is sent by a script is normally held.
+  It is pressed on a step-through page: two buttons that move between parts (next, previous), or a progress mark and two
+  such buttons; the fields beside it empty, no file chosen, no password or payment field, no open WebSocket. Nothing is
+  typed, the guard stops whatever tries to send, and the report lists these buttons.
 - **Header, navigation and footer**: a link there with an address is pressed once, and once more after a step that
   changed data (again if the walk later meets it on a shorter way); a link to the page it stands on is not pressed. A
   button there is pressed on each page, and what it opens is walked once per set of controls. Everything the start page

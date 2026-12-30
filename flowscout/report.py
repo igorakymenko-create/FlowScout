@@ -1144,6 +1144,20 @@ def _menu_seen_html(run: RunResult) -> str:
             f'control was seen on the page and had been pressed elsewhere. {_esc(labels)}</p>')
 
 
+def _released_html(run: RunResult) -> str:
+    found = sorted({(c.label, s.url_pattern) for s in run.states.values() for c in s.candidates
+                    if '"released": true' in c.selector})
+    if not found:
+        return ""
+    listed = ", ".join(f"{label} ({url})" for label, url in found)
+    sent = sorted({t.action_label for f in run.flows for t in f.transitions
+                   if t.blocked_requests and '"released": true' in (t.replay_meta or "")})
+    if sent:
+        listed += f". Tried to send, was stopped and was not pressed again: {', '.join(sent)}"
+    return (f'<p class="subhead"><b>Step-through pages:</b> {len(found)} button(s) were pressed although a script sends '
+            f'their form. Nothing was typed, and the guard stopped what tried to send. {_esc(listed)}</p>')
+
+
 def _password_reveals_html(run: RunResult) -> str:
     if not run.password_reveals:
         return ""
@@ -2245,6 +2259,7 @@ a {{ color: var(--accent); }}
   {_anchor_clicks_html(run)}
   {_password_reveals_html(run)}
   {_menu_seen_html(run)}
+  {_released_html(run)}
   {_in_place_html(run)}
   {_left_untried_html(run)}
   {_timing_html(run)}

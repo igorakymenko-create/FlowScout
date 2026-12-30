@@ -56,7 +56,8 @@ def test_a_redirect_to_the_www_form_allows_both(site):
     port = site["host"].split(":")[1]
     run = crawler.crawl(_bare(site, "/to-www", host="localhost"))
     assert run.config["allowed_domains"] == [f"localhost:{port}", f"www.localhost:{port}"]
-    assert len(run.states) > 1 and not any(s.external_domain for s in run.states.values())
+    assert len(run.states) > 1 and not any(s.external_domain for s in run.states.values()), (
+        [(s.url_pattern, s.external_domain) for s in run.states.values()], [c.detail for c in run.checkpoints])
 
 
 def test_a_redirect_to_another_site_ends_the_run_and_names_it(site, browsers):
