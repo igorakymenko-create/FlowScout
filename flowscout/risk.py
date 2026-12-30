@@ -8,6 +8,7 @@ delete/cancel actions destroy state) without being told to.
 """
 from __future__ import annotations
 
+import re
 from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
@@ -56,19 +57,30 @@ def _split_netloc(netloc: str) -> tuple[str, str]:
     return hostport, ""
 
 
-def _address_words(href: str) -> tuple[set[str], bool]:
-    """(the segments of an address, its page extension off and "-"/"_" read as spaces; whether it has a query)."""
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def _address_words(href: str) -> tuple[list[list[str]], bool]:
+    """(the words of each segment of an address: its page extension off, split at "-", "_" and where camelCase
+    turns; whether the address has a query)."""
     try:
         parts = urlsplit(href)
     except ValueError:
-        return set(), False
+        return [], False
     if parts.scheme.lower() not in ("", "http", "https"):
-        return set(), False
-    words = set()
+        return [], False
+    segments = []
     for segment in f"{parts.path}/{parts.fragment}".split("/"):
-        word = segment.lower().rsplit(".", 1)[0]
-        words.add(word.replace("-", " ").replace("_", " ").strip())
-    return words - {""}, bool(parts.query)
+        words = [w.lower() for w in re.split(r"[-_+\s]+", _CAMEL.sub(" ", segment.rsplit(".", 1)[0])) if w]
+        if words:
+            segments.append(words)
+    return segments, bool(parts.query)
+
+
+def _begins(segments: list[list[str]], keyword: str) -> bool:
+    """Some segment begins with the word (or words) of `keyword`, however they are written together."""
+    wanted = keyword.replace(" ", "")
+    return any("".join(words[:n]) == wanted for words in segments for n in range(1, len(words) + 1))
 
 
 def domain_allowed(netloc: str, allowed_domains: list[str]) -> bool:
@@ -122,16 +134,17 @@ def classify(label: str, href: str | None, current_domain: str,
     destructive-looking label on the excursion domain itself (a
     logout-like keyword, an exclude_pattern) must still win.
 
+    A link's address holds by itself, whatever the link says ("X", an icon): a segment of it that begins with a
+    held word (/delete_item, /deleteItem, /remove-user, /logout). A GET link is not stopped by the network guard.
     A word of acting on data in the label does not hold by itself
-    - a plain link, unless its address carries the act too: a query, or a segment that is one of the words (the words
-      for getting something, _OPENS_A_PAGE, never hold a link). "submit" is the exception and holds a link as before: a
-      single "Submit ..." link is not followed (one among sibling links is, actions.only_navigates);
+    - a plain link, unless its address carries the act too: a query, or such a segment (the words for getting
+      something, _OPENS_A_PAGE, never hold a link);
     - what `word_alone` marks: a choice, an option among several buttons, a question that opens its answer.
     The destructive words hold all of these, and are read from a link's address as well. The network guard
     (network_guard.py) judges what is sent, whatever was pressed."""
     text = (label or "").strip().lower()
     excursion_match = ""
-    words, query = _address_words(href) if href else (set(), False)
+    segments, query = _address_words(href) if href else ([], False)
 
     if href:
         try:
@@ -180,14 +193,16 @@ def classify(label: str, href: str | None, current_domain: str,
         if kw in text:
             return Risk.DESTRUCTIVE, f"matches destructive keyword '{kw}'"
 
-    squashed = {w.replace(" ", "") for w in words}
     for kw in _DESTRUCTIVE_KEYWORDS:
-        if kw.replace(" ", "") in squashed:
+        if _begins(segments, kw):
             return Risk.DESTRUCTIVE, f"its address says '{kw}'"
-
-    acting_address = query or not words.isdisjoint(_MUTATING_KEYWORDS)
     for kw in _MUTATING_KEYWORDS:
-        follows = plain_link and kw != "submit" and (kw in _OPENS_A_PAGE or not acting_address)
+        if kw not in _OPENS_A_PAGE and _begins(segments, kw):
+            return Risk.MUTATING, f"its address says '{kw}'"
+
+    acting_address = query or any(_begins(segments, kw) for kw in _MUTATING_KEYWORDS)
+    for kw in _MUTATING_KEYWORDS:
+        follows = plain_link and (kw in _OPENS_A_PAGE or not acting_address)
         if kw in text and not follows and not word_alone:
             reason = f"matches mutating keyword '{kw}'"
             if excursion_match:

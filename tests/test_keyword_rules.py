@@ -226,5 +226,19 @@ def test_the_shapes_are_read_from_the_page(page):
         assert risk[held] == Risk.MUTATING, (held, risk)
 
 
-def test_submit_holds_a_link_whatever_its_address():
-    assert risk_of("Submit Claim", href="/new") == Risk.MUTATING
+def test_a_single_submit_link_follows_the_rule_of_the_others():
+    assert risk_of("Submit Claim", href="/new") == Risk.SAFE
+    assert risk_of("Submit Claim", href="/submit-claim") == Risk.MUTATING
+    assert risk_of("Submit Claim", href="#", plain_link=False) == Risk.MUTATING
+
+
+@pytest.mark.parametrize("label", ["X", "", "a", "Open"])
+@pytest.mark.parametrize("href,risk", [
+    ("/delete_item", Risk.MUTATING), ("/deleteItem", Risk.MUTATING), ("/remove-user", Risk.MUTATING),
+    ("/items/DeleteAll.php", Risk.MUTATING), ("/logout", Risk.DESTRUCTIVE), ("/logOut", Risk.DESTRUCTIVE),
+    ("/user/sign-out", Risk.DESTRUCTIVE), ("/deleteAccount", Risk.DESTRUCTIVE),
+    ("/blog/how-to-delete-an-account", Risk.SAFE), ("/add_remove_elements/", Risk.SAFE), ("/live_updates", Risk.SAFE),
+    ("/guides/deleted-files", Risk.SAFE), ("/checkout", Risk.SAFE), ("/buy-now", Risk.SAFE), ("/", Risk.SAFE),
+])
+def test_an_address_holds_by_itself_when_a_segment_begins_with_a_held_word(label, href, risk):
+    assert risk_of(label, href=href) == risk

@@ -13618,3 +13618,15 @@ Variant A is the approved design; variant B is A without "a control of the frame
 - saucedemo's menu is links to "#", that is buttons: they are pressed on every page, so the once-only rule left out
   nothing there. All of saucedemo's difference comes from the places rule.
 - Times of A on the private site and the test site were taken with both crawls running at once.
+
+## Part 2, items 15 and 11 after the decisions (2026-12-30)
+
+Item 15. A single "Submit ..." link with a real address is released like the others; a "#" link stays held (the
+earlier test was split in two). A link's address now holds by itself, whatever the label: a segment that begins with a
+held word, split at "-", "_" and camelCase (/delete_item, /deleteItem, /remove-user, /logout; a GET link is not stopped
+by the guard). /blog/how-to-delete-an-account and /deleted-files are free; checkout, buy and the other words for getting
+something still hold no link.
+
+Item 11, accepted: one record per identity. The consequence: when two main paths of a run have one identity and one of
+them disappears, the comparison does not notice. To propose later: the record keeps the number of its main paths and
+the comparison says "one of 2 ways is gone".
