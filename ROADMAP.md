@@ -13455,3 +13455,6 @@ The first commit attempt was refused by the hook: 1 failed, 2967 passed
 (`test_without_heat_the_gap_section_is_what_it_was`; log kept at `FlowScout-review/b/part1-hook-red.log`). Cause: its
 golden HTML still said "Unique". I had looked for the old words in the test `.py` files only and run a subset. The
 golden file now differs in that label alone.
+
+Accepted by the operator after a repeat run on this branch: 54 states, 187 of at most 250 paths, ended by itself, no
+baseline saved.
