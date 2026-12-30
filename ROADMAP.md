@@ -13570,3 +13570,29 @@ is a real conflict, not a stand-in: the approved design releases a plain link na
 not carry the act), and an earlier decision (the OrangeHRM fixes) keeps a single such link unpressed. I kept the earlier
 behaviour for "submit" only; the other words follow the design. For the reviewer to decide: release "submit" too, or
 leave it. Again I had not searched the existing tests for the rule I was changing before committing.
+
+## Part 2, item 17: main paths first, numbered 1 to N (2026-12-30)
+
+The report numbers the main paths 1 to N in the order they were walked, then the blocked ones, then the other ways.
+Under each path a closed block holds "Other ways to the same page (n)", with their reasons. Every part of the report
+(coverage, traffic, API, changes, checkpoints) uses the same numbers; the run's data (`flows.json`, the command line,
+the map) keeps the old ones, shown on the card's number as a tooltip, and "Resume" still sends the data's number.
+Mutation check: 15 branches, all caught. Two tests that named cards by the old numbers were updated.
+
+## Part 2, runs of the four projects after items 8-11 and 15 (2026-12-30, 84b4b93 with a logging line, `--state-readonly`)
+
+All exit 0, no failed step, `projects/` byte-identical after. The demo had been restarted the same morning (Tempo store
+checked); the shop's order was accepted by the server (3 calls with 200). Private site: locale check 17 pages, 4 clicks
+310/298/254/264 ms, no second press, one blocked step (the guard, as before).
+
+| project | states / paths (before part 2) | against the baseline | seconds | released by item 15 |
+|---|---|---|---|---|
+| the-internet | 79 / 95 (76 / 92) | 2 new, 0 changed, 0 missing | 348 | links "Add/Remove Elements", "Live Updates" |
+| saucedemo | 21 / 115 (21 / 115) | 0 / 0 / 0 | 862 | none |
+| demo shop | 12 / 52 (12 / 52) | 0 new, 0 changed, 1 missing | 300 | link "Continue Shopping" |
+| private site | 33 / 101 (33 / 101) | 0 / 0 / 0 | 629 | none |
+
+The demo shop's missing identity is the one of "Cart icon > Go to Shopping Cart > Continue Shopping": the link no
+longer counts as changing data, so the path now has the identity of the start page with nothing changed, which the
+baseline already holds. The control is still pressed. Expected was "one identity changes"; it changes into one that
+exists. Nothing is rebased here: one rebase comes after items 14 and 16.

@@ -1,8 +1,10 @@
 """Render a RunResult into a single self-contained HTML report."""
 from __future__ import annotations
 
+import copy
 import html
 import json
+import re
 from collections import Counter
 
 from . import scenarios as scenarios_module
@@ -258,7 +260,7 @@ def _resume_box_html(flow, run_id: str, default_allow_mutating: bool) -> str:
           <div class="resume-box">
             <label>Max depth <input type="number" class="resume-depth" value="{suggested_depth}" min="{len(flow.transitions) + 1}" style="width:64px"></label>
             <label><input type="checkbox" class="resume-mutating" {mutating_checked}> Allow mutating</label>
-            <button type="button" onclick="flowscoutResume('{_esc(run_id)}', {flow.id}, this)">Resume this flow</button>
+            <button type="button" onclick="flowscoutResume('{_esc(run_id)}', {getattr(flow, "data_id", flow.id)}, this)">Resume this flow</button>
             <span class="resume-status"></span>
           </div>"""
 
@@ -298,7 +300,7 @@ def _flow_card_html(flow, states: dict, show_persona: bool = False,
     return f"""
         <article class="flow-card">
           <header class="flow-head">
-            <span class="flow-id">#{flow.id}</span>
+            <span class="flow-id"{_data_number(flow)}>#{flow.id}</span>
             <span class="pill {status_class}">{status_label}</span>
             {persona_html}
             {origin_html}
@@ -310,6 +312,12 @@ def _flow_card_html(flow, states: dict, show_persona: bool = False,
           <p class="flow-reason">{_esc(" ".join(x for x in (reason or flow.dedup_reason, flow.similar_note) if x))}</p>
           {resume_html}
         </article>"""
+
+
+def _data_number(flow) -> str:
+    """The path's number in the run's data (flows.json, the command line), where the report names it otherwise."""
+    old = getattr(flow, "data_id", flow.id)
+    return "" if old == flow.id else f' title="Path {old} in the run data"'
 
 
 def _resume_all_box_html(run: RunResult, run_id: str | None) -> str:
@@ -372,19 +380,89 @@ def _first_seen(run: RunResult) -> dict:
     return found
 
 
+_PATH_NAMED = re.compile(r"\bflow #(\d+)")
+
+
+def _roots(flows: list) -> dict:
+    """Path id -> the id of the path it has the same result as, at the end of the chain; only for such paths."""
+    by_id = {f.id: f for f in flows}
+    found = {}
+    for flow in flows:
+        root, seen = flow, {flow.id}
+        while (root.status == FlowStatus.DUPLICATE and root.duplicate_of in by_id
+               and root.duplicate_of not in seen):
+            root = by_id[root.duplicate_of]
+            seen.add(root.id)
+        if root is not flow:
+            found[flow.id] = root.id
+    return found
+
+
+def _report_numbers(flows: list) -> dict:
+    """Path id in the run's data -> its number in the report: the main paths 1 to N in the order they were walked,
+    then the blocked ones, then the other ways, those of one path together."""
+    roots = _roots(flows)
+    lead = [f.id for f in flows if f.status == FlowStatus.UNIQUE]
+    lead += [f.id for f in flows if f.status == FlowStatus.BLOCKED]
+    place = {old: i for i, old in enumerate(lead)}
+    rest = sorted((f.id for f in flows if f.id not in place),
+                  key=lambda old: (place.get(roots.get(old), len(lead)), old))
+    return {old: new for new, old in enumerate(lead + rest, 1)}
+
+
+def _numbered(run: RunResult, gap: GapAnalysis | None, changes: ChangeReport | None):
+    """The run, the gap analysis and the change report as the page names their paths: copies with the report's numbers
+    wherever a path is referred to. The data is untouched; a flow keeps its number there as `data_id`."""
+    numbers = _report_numbers(run.flows)
+    number = lambda old: numbers.get(old, old)
+    said = lambda text: _PATH_NAMED.sub(lambda m: f"flow #{number(int(m.group(1)))}", text) if text else text
+
+    def renamed(thing, **more):
+        out = copy.copy(thing)
+        for name, value in more.items():
+            setattr(out, name, value)
+        return out
+
+    shown = renamed(
+        run,
+        flows=[renamed(f, id=number(f.id), data_id=f.id, duplicate_of=number(f.duplicate_of),
+                       dedup_reason=said(f.dedup_reason), similar_note=said(f.similar_note),
+                       origin_note=said(f.origin_note)) for f in run.flows],
+        checkpoints=[renamed(c, flow_id=number(c.flow_id), message=said(c.message), detail=said(c.detail))
+                     for c in run.checkpoints])
+    heat = run.production_heat
+    if heat:
+        shown.production_heat = {
+            **heat,
+            **({"flows": sorted(({**r, "flow_id": number(r["flow_id"])} for r in heat["flows"]),
+                                key=lambda r: (r.get("rank") is None, r.get("rank") or 0, r["flow_id"]))}
+               if heat.get("flows") else {}),
+            **({"steps": [{**s, "flows": sorted(number(i) for i in s.get("flows", []))} for s in heat["steps"]]}
+               if heat.get("steps") else {}),
+        }
+    if gap is not None:
+        gap = renamed(gap,
+                      flow_coverage=[renamed(c, flow_id=number(c.flow_id)) for c in gap.flow_coverage],
+                      tcms_coverage=[renamed(c, matched_flow_id=number(c.matched_flow_id)) for c in gap.tcms_coverage])
+    if changes is not None:
+        changes = renamed(changes, events=[renamed(e, flow_id=number(e.flow_id)) for e in changes.events])
+    return shown, gap, changes
+
+
 def _flows_html(run: RunResult, run_id: str | None = None) -> str:
-    # Unique (and blocked -- these need a look too, they're not redundant,
-    # they're incomplete) lead the list, fully visible. Duplicates are real
-    # findings worth keeping -- each still carries its own reasoning -- but
-    # they're not what a reader scans first, so they're tucked into a
-    # closed-by-default <details>: no JS needed, and a collapsed summary
-    # is more honest than a huge wall of cards no one reads past #3.
-    lead = [f for f in run.flows if f.status in (FlowStatus.UNIQUE, FlowStatus.BLOCKED)]
-    duplicates = [f for f in run.flows if f.status == FlowStatus.DUPLICATE]
+    # The main paths first (and the blocked ones: they are incomplete, not redundant). A path with the same result as
+    # one of them is folded under it: kept, with its own reason, and read by whoever asks about that page.
+    lead = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
+    lead += [f for f in run.flows if f.status == FlowStatus.BLOCKED]
     show_persona = len({f.persona for f in run.flows}) > 1
     default_allow_mutating = allows_mutating(run.config)
     by_id = {f.id: f for f in run.flows}
     first_seen = _first_seen(run)
+    roots = _roots(run.flows)
+    others: dict = {}
+    for flow in run.flows:
+        if flow.status == FlowStatus.DUPLICATE:
+            others.setdefault(roots.get(flow.id), []).append(flow)
 
     def same_reason(flow) -> str | None:
         text = _same_result_reason(flow, run, by_id)
@@ -392,19 +470,19 @@ def _flows_html(run: RunResult, run_id: str | None = None) -> str:
             text = f"{text or flow.dedup_reason} First seen on this path: {', '.join(first_seen[flow.id])}."
         return text
 
-    lead_html = "\n".join(_flow_card_html(f, run.states, show_persona, run_id, default_allow_mutating)
-                           for f in lead)
-    if not duplicates:
-        return lead_html
+    def card(flow, reason=None) -> str:
+        return _flow_card_html(flow, run.states, show_persona, run_id, default_allow_mutating, reason)
 
-    n = len(duplicates)
-    dup_cards = "\n".join(_flow_card_html(f, run.states, show_persona, run_id, default_allow_mutating,
-                                          same_reason(f)) for f in duplicates)
-    return f"""{lead_html}
-        <details class="dup-details">
-          <summary class="dup-summary">Show {n} path{'s' if n != 1 else ''} with the same result as another — each says why</summary>
-          <div class="dup-body">{dup_cards}</div>
-        </details>"""
+    def folded(flows: list, title: str) -> str:
+        if not flows:
+            return ""
+        cards = "\n".join(card(f, same_reason(f)) for f in sorted(flows, key=lambda f: f.id))
+        return (f'<details class="dup-details"><summary class="dup-summary">{title} ({len(flows)})</summary>'
+                f'<div class="dup-body">{cards}</div></details>')
+
+    parts = [card(f) + folded(others.pop(f.id, []), "Other ways to the same page") for f in lead]
+    parts.append(folded([f for flows in others.values() for f in flows], "Other paths with the same result"))
+    return "\n".join(p for p in parts if p)
 
 
 def _change_report_html(changes: ChangeReport | None) -> str:
@@ -1900,6 +1978,7 @@ def _render_html(run: RunResult, gap: GapAnalysis | None = None, changes: Change
         gap = gap and GapAnalysis.from_json(run.masked(gap.to_json()))
         changes = changes and ChangeReport.from_json(run.masked(changes.to_json()))
         run = RunResult.from_json(run.to_json())
+    run, gap, changes = _numbered(run, gap, changes)
     s = run.summary()
     scenarios_html = scenarios_module.section(run, scenarios)
     flows_html = _flows_html(run, run_id)
@@ -2140,7 +2219,7 @@ a {{ color: var(--accent); }}
   {change_html}
 
   <h2>Flows</h2>
-  <p class="subhead">Every root-to-leaf path the crawler walked, in discovery order. <b style="color:var(--sem-safe)">Main path</b>: a flow that shows something no other does. <b style="color:var(--sem-mutating)">Same result</b>: it takes the same steps as another with other data, or ends on the same page as another (the note below each card says which; flows that only read alike, by embeddings, are marked as similar and stay main paths). <b style="color:var(--sem-destructive)">Blocked</b> flows dead-ended because the risk policy withheld the only remaining actions, or an error occurred.</p>
+  <p class="subhead">Every root-to-leaf path the crawler walked: the main paths first, numbered in the order they were walked, each with the other ways to the same page folded under it. <b style="color:var(--sem-safe)">Main path</b>: a flow that shows something no other does. <b style="color:var(--sem-mutating)">Same result</b>: it takes the same steps as another with other data, or ends on the same page as another (the note below each card says which; flows that only read alike, by embeddings, are marked as similar and stay main paths). <b style="color:var(--sem-destructive)">Blocked</b> flows dead-ended because the risk policy withheld the only remaining actions, or an error occurred.</p>
   <p class="subhead">Dedup beyond exact-sequence match: {_esc(run.semantic_dedup_status)}</p>
   {_settle_note(run)}
   {resume_all_html}
