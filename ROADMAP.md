@@ -13465,3 +13465,26 @@ One `--state-readonly` run per project from a clean worktree, `projects/` byte-c
 the-internet 76 states / 92 flows, saucedemo 21 / 115, private site 33 / 101, demo shop 12 / 52 (order accepted):
 0 new / 0 changed / 0 missing on each, as written down before the runs. Private site locale check: 17 pages, 4 switcher
 clicks (273, 301, 297, 331 ms), no second press.
+
+## Part 2, item 8: the buttons of a dialog (2026-12-29)
+
+A control is "behind the overlay" only if it is outside the overlay AND not on top at its own point. Component
+libraries put the backdrop beside the dialog, so the dialog's own buttons were outside it and read as obstructed by
+themselves. A part of a fixed window or `role=dialog` scrolled out of sight is brought into view first; a styled
+checkbox drawn by its `<label>` counts as on top. An SVG element's class is shown as text.
+
+One step beyond the approved design, found by its own test (two dialogs, one over the other): selects, radios,
+checkboxes and tabs were never checked against an overlay, so the lower dialog's tabs stayed offered. They are now
+left out and listed as hidden. The count made before coding did not measure this; the private site has overlays, so a
+difference there is possible and the run after the merge will show it. Still open: a tab is read both as a button
+and as a tab choice (older; item 10).
+
+Test site like a modern product page: `tests/modern_site.py`. Mutation check: 8 branches, 2 survived at first and got
+a test.
+
+The commit of item 8 was refused once: 1 failed, 2976 passed
+(`test_a_redirect_that_answers_after_the_click_returned_is_still_caught`; log kept at
+`FlowScout-review/b/part2-item8-hook-red.log`). Cause, reproduced by starting the request 100 ms after the click: the
+test asked "is anything pending" before the request had been tagged, and the wait ended at once. The test now waits
+until the request has left the page. Item 8 does not touch this wait. The same gap exists in the product for a request
+that starts after the wait's first check; it is older and not changed here.

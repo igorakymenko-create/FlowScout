@@ -480,6 +480,23 @@ _DISCOVER_JS = r"""
         return found;
     }
 
+    // Outside the overlay is not the same as behind it: component libraries put the backdrop BESIDE the dialog, so the
+    // dialog's own buttons are outside it and above it. Behind is what is not on top at its own point. A part of a
+    // fixed window (or of a role=dialog) that is scrolled out of sight is brought into view first; anything else off
+    // screen stays behind. With one dialog over another only the upper one is on top.
+    function isBehindOverlay(n) {
+        if (!blockingOverlay || blockingOverlay.contains(n)) return false;
+        let cover = coverAt(n);
+        if ((!cover || cover.covered) && (n.closest('[role=dialog],[role=alertdialog],dialog') || isFixedPositioned(n))) {
+            cover = coverAtCentre(n) || cover;
+        }
+        // a styled radio or checkbox is drawn by its own <label>, which is what is on top
+        if (cover && cover.covered && n.labels && [...n.labels].some(l => l.contains(cover.atPoint))) return false;
+        return !cover || cover.covered;
+    }
+    // an SVG element's className is an object, not text
+    const classOf = e => (e.getAttribute('class') || e.tagName || '').slice(0, 60);
+
     const candidates = nodes.filter(n => {
         const r = n.getBoundingClientRect();
         const style = getComputedStyle(n);
@@ -512,7 +529,7 @@ _DISCOVER_JS = r"""
         // to the middle (a sticky header over it, or a part of a scrolling
         // box out of view, is no obstacle to a click) -- so the answer does
         // not follow where the page happens to be scrolled.
-        const behindOverlay = !!(blockingOverlay && !blockingOverlay.contains(n));
+        const behindOverlay = isBehindOverlay(n);
         let cover = coverAt(n);
         if (!behindOverlay && (!cover || cover.covered)) cover = coverAtCentre(n) || cover;
         const atPoint = cover ? cover.atPoint : null;
@@ -575,7 +592,7 @@ _DISCOVER_JS = r"""
             occluded: occluded,
             behindOverlay: behindOverlay,
             occludedBy: occluded
-                ? (atPoint ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60)
+                ? (atPoint ? classOf(atPoint)
                             : (blockingOverlay ? 'a full-page overlay/modal (' + blockingOverlay.tagName + ')' : ''))
                 : '',
             className: (n.className || '').toString().slice(0, 120),
@@ -689,9 +706,9 @@ _DISCOVER_JS = r"""
             // Same full-page-overlay reasoning as the main candidates
             // above -- a div-as-button element behind an open modal is
             // just as unreachable as an <a>/<button> would be.
-            occluded: !!(blockingOverlay && !blockingOverlay.contains(el)),
-            behindOverlay: !!(blockingOverlay && !blockingOverlay.contains(el)),
-            occludedBy: (blockingOverlay && !blockingOverlay.contains(el))
+            occluded: isBehindOverlay(el),
+            behindOverlay: isBehindOverlay(el),
+            occludedBy: isBehindOverlay(el)
                 ? ('a full-page overlay/modal (' + blockingOverlay.tagName + ')') : '',
             className: cls.slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
@@ -763,7 +780,7 @@ _DISCOVER_JS = r"""
                 type: 'select-option',
                 ...submitFlag(s),
                 inForm: !!closestFormLike(s), formKind: formKindOf(s), formTarget: formTargetOf(s),
-                occluded: false, occludedBy: '',
+                occluded: false, occludedBy: '', behindOverlay: isBehindOverlay(s),
                 ...regionFlags(s),
                 preselected: opt.defaultSelected || (opt.index === 0 && ![...s.options].some(o => o.defaultSelected)),
                 className: (s.className || '').toString().slice(0, 120),
@@ -856,7 +873,7 @@ _DISCOVER_JS = r"""
             type: 'radio-choice',
             ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
-            occluded: false, occludedBy: '',
+            occluded: false, occludedBy: '', behindOverlay: isBehindOverlay(el),
             ...regionFlags(el),
             preselected: el.defaultChecked,
             className: (el.className || '').toString().slice(0, 120),
@@ -887,7 +904,7 @@ _DISCOVER_JS = r"""
             type: 'checkbox-toggle',
             ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
-            occluded: false, occludedBy: '',
+            occluded: false, occludedBy: '', behindOverlay: isBehindOverlay(el),
             ...regionFlags(el),
             preselected: el.defaultChecked,
             className: (el.className || '').toString().slice(0, 120),
@@ -945,7 +962,7 @@ _DISCOVER_JS = r"""
             type: role === 'radio' ? 'role-radio-choice' : 'role-checkbox-toggle',
             ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
-            occluded: false, occludedBy: '',
+            occluded: false, occludedBy: '', behindOverlay: isBehindOverlay(el),
             ...regionFlags(el),
             preselected: checked,
             className: (el.className || '').toString().slice(0, 120),
@@ -992,7 +1009,7 @@ _DISCOVER_JS = r"""
             type: 'role-tab-choice',
             ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
-            occluded: false, occludedBy: '',
+            occluded: false, occludedBy: '', behindOverlay: isBehindOverlay(el),
             ...regionFlags(el),
             preselected: selected,
             className: (el.className || '').toString().slice(0, 120),
@@ -1838,6 +1855,7 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     this existed.
     """
     formal: list[tuple[dict, str, bool]] = []
+    under: list[dict] = []
     pool: list[dict] = []
     legacy_unclassified_raw: list[dict] = []
     validation_signals: list[str] = []
@@ -1869,6 +1887,9 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
             for el in payload.get(key, []):
                 if frame_url:
                     el["frameUrl"] = frame_url
+                if key != "candidates" and el.get("behindOverlay"):
+                    under.append(el)                # a choice behind a dialog is as unreachable as a button there
+                    continue
                 formal.append((el, "markup", False))
         # Gathered from every frame, not just main -- an error banner or
         # invalid field inside an iframe (a payment widget, say) is a
@@ -1978,6 +1999,9 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     candidates.sort(key=lambda c: (order[c.risk], via_order.get(c.discovered_via, 1)))
     disabled = _aggregate_unclassified(disabled_raw)
     _mark_after_choices(page, candidates)
+    for el in under:
+        occluded.append({"label": describe_action(el, None),
+                         "reason": "obstructed by another element (a full-page overlay/modal) at click point"})
     return candidates, occluded, unclassified, disabled, validation_signals, captcha_signals
 
 
@@ -3454,7 +3478,7 @@ _OCCLUSION_CHECK_JS = """(el) => {
         const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, vh);
         const atPoint = deepElementFromPoint((left + right) / 2, (top + bottom) / 2);
         const occluded = !atPoint || !(el.contains(atPoint) || atPoint.contains(el));
-        return {occluded, blocker: (occluded && atPoint) ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60) : ''};
+        return {occluded, blocker: (occluded && atPoint) ? (atPoint.getAttribute('class') || atPoint.tagName || '').slice(0, 60) : ''};
     }
     const first = look();
     if (!first.occluded) return first;

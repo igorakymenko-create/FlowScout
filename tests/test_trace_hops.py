@@ -246,7 +246,13 @@ def test_a_redirect_that_answers_after_the_click_returned_is_still_caught(page, 
     remove = _capture_trace_context(page, injector)
     page.context.remove_listener("request", injector.on_request)
     page.goto(f"http://127.0.0.1:{servers['app']}/")
-    page.click("#b")                                   # no wait at all: the chain is in flight
+    page.click("#b")                                   # no wait for the chain: it is in flight
+    for _ in range(400):
+        # only until the request has left the page: on a loaded machine the click returns before it has, and a wait
+        # that finds nothing tagged yet ends at once (seen once, under the full suite)
+        if any(url.endswith("/api/bounce") for url in injector.tagged_urls()):
+            break
+        page.wait_for_timeout(5)
     _wait_for_api_calls(page, None, also_pending=remove.pending)
     remove()
     assert injector.redirect_leak_hosts == [f"127.0.0.1:{servers['ext']}"]
