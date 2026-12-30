@@ -13758,3 +13758,45 @@ The private site: no control lost, one newly pressed, 17 pages in the other-lang
 **77 % slower**, with the same 19 addresses in 47 states instead of 33. The prototype (without "start page first") took
 709 s for 121 paths. The likely cause is that every page of the menu is now first reached one press from the start and
 walked with the whole depth, instead of deep in a branch where it was cut; checked separately below.
+
+## Part 2 measured whole (2026-12-30, commit 7f0baa8, `--state-readonly`, `projects/` identical)
+
+The game was closed. "Before" is 84b4b93, run on the same day before the game was started. No step failed on any of the
+five sites, the demo shop answered and accepted the order, and no button was released on the four projects. Nothing
+was recorded into a state.
+
+| | states | paths | identities (lost / new) | routes longer / shorter | seconds |
+|---|---|---|---|---|---|
+| test site | 42 | 183 -> 84 | 25 main paths, all 21 pages | | 574 -> 317 |
+| the-internet | 79 | 95 -> 95 | 80 -> 80 (0 / 0) | | 348 -> 372 |
+| saucedemo | 21 | 115 -> 132 | 38 -> 39 (0 / 1) | 1 / 26 | 862 -> 1178 |
+| private site | 33 -> 47 | 101 -> 175 | 32 -> 33 (0 / 1) | 0 / 25 | 629 -> 1090 |
+| demo shop | 12 -> 14 | 52 -> 73 | 30 -> 35 (2 / 7) | 0 / 10 | 300 -> 442 |
+
+- saucedemo: no control lost, 3 newly pressed. The one longer route, `Select "Name (A to Z)"`, now goes through Open
+  Menu. This breaks the condition "no identity may get a longer route".
+- Demo shop: the 2 lost identities are "add to cart, then open a product". Of the 7 new, 3 are currency choices and 4
+  are the same steps on other products, probably because the recommendations are random (not verified). The 10 routes
+  the prototype had made longer are back to their length; 5 of them now add the Color Imager instead of the Telescope.
+- The released controls of the test site are the 5 listed under item 16.
+- Against the state: the-internet 2 new; saucedemo 27 changed, 1 new; private site 27 changed, 1 new; demo shop 7 new,
+  16 changed, 2 missing, 1 not reached. The dry run of the rebase names each one (kept outside the repository).
+
+### What "the start page is pressed whole first" costs
+
+Control runs with that condition switched off in a copy of the code, the rest unchanged (`--no-state`):
+
+| | states | paths | identities | seconds |
+|---|---|---|---|---|
+| private site, without / with | 33 / 47 | 121 / 175 | 32 / 33 | 720 / 1090 |
+| demo shop, without / with | 13 / 14 | 63 / 73 | 33 / 35 | 482 / 442 |
+| test site, without / with | 42 / 42 | 85 / 84 | 25 / 25 main paths | 329 / 317 |
+
+saucedemo was not measured without it.
+
+- The private site: the condition is the cause of the growth from 121 paths on. It buys 14 states, one identity, one
+  newly pressed control ("Payment Issue"), 4 fewer blocked paths and 17 shorter routes, for 370 seconds. Without it no
+  route is longer than before either.
+- The demo shop: its longer run time is **not** caused by the condition (482 s without it, 442 s with it). Single runs
+  of a live shop differ by that much; the cause of 300 -> 442 s is not established.
+- The test site: no difference. Its gain comes from pressing a frame control once.
