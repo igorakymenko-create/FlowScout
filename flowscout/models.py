@@ -374,6 +374,7 @@ class Flow:
 # back, also from a run saved before the two were named here.
 MAX_FLOWS_STOP = "Crawl stopped early: max_flows limit"
 MAX_STATES_SKIP = "max_states limit reached"
+SAME_DIALOG = "Same dialog"          # a path that only opens a dialog already walked from another page
 INCOMPLETE_RUN = "incomplete run — missing flows were not checked"
 MAX_FLOWS_SKIP = "max_flows limit reached"        # a control still queued when max_flows ended the walk
 DEPTH_STOP = "Truncated: max_depth limit reached"   # the start of the reason of a flow max_depth cut
@@ -409,6 +410,8 @@ class RunResult:
     skipped_candidates: list[dict] = field(default_factory=list)
     # Clicks on same-page anchors that changed nothing: no flow of their own ({"state_fp", "label"}).
     anchor_clicks: list[dict] = field(default_factory=list)
+    # Clicks that only showed or hid a password: no path of their own ({"state_fp", "label"}).
+    password_reveals: list[dict] = field(default_factory=list)
     # The walk's trials that started on the page already open: {"reused", "steps_not_replayed", "differed"}
     # ("differed": the open page no longer matched the fork, and the path was replayed).
     in_place: dict = field(default_factory=dict)
@@ -441,6 +444,11 @@ class RunResult:
     # The names of the keys a plain load changed, anywhere in the run: no evidence of any step.
     noise_keys: set = field(default_factory=set)
     depth_controls: dict = field(default_factory=dict)      # state -> controls max_depth kept the walk from
+    # Runtime only: what each state's first reading said beyond its controls, what the latest reading said, and the
+    # dialogs already walked ({(persona, control, their controls): path number}).
+    seen_facts: dict = field(default_factory=dict, repr=False, compare=False)
+    last_facts: dict = field(default_factory=dict, repr=False, compare=False)
+    walked_dialogs: dict = field(default_factory=dict, repr=False, compare=False)
     started_at: str = ""
     finished_at: str = ""
     semantic_dedup_status: str = "not run"
@@ -552,6 +560,7 @@ class RunResult:
             "checkpoints": [asdict(c) for c in self.checkpoints],
             "skipped_candidates": self.skipped_candidates,
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
+            **({"password_reveals": self.password_reveals} if self.password_reveals else {}),
             **({"in_place": self.in_place} if self.in_place else {}),
             **({"plain_loads": self.plain_loads} if self.plain_loads else {}),
             **({"noise_keys": sorted(self.noise_keys)} if self.noise_keys else {}),
@@ -588,6 +597,7 @@ class RunResult:
         run.browser_version = d.get("browser_version") or ""
         run.skipped_candidates = d.get("skipped_candidates", [])
         run.anchor_clicks = d.get("anchor_clicks", [])
+        run.password_reveals = d.get("password_reveals", [])
         run.in_place = d.get("in_place") or {}
         run.plain_loads = d.get("plain_loads") or {}
         run.noise_keys = set(d.get("noise_keys") or [])

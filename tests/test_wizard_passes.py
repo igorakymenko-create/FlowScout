@@ -109,8 +109,8 @@ draw();</script>""")
 def test_a_value_safety_withholds_is_not_chosen_and_a_step_back_gets_no_passes(site, monkeypatch):
     histories: list = []
     real = crawler._order_for
-    monkeypatch.setattr(crawler, "_order_for", lambda node, breadth, run, history, *a:
-                        histories.append(history) or real(node, breadth, run, history, *a))
+    monkeypatch.setattr(crawler, "_order_for", lambda node, breadth, run, history, *a, **kw:
+                        histories.append(history) or real(node, breadth, run, history, *a, **kw))
     run, paths = walked(site + "/back")
     assert not any("Delete" in p or "everything" in p for p in paths), paths
     assert not any(p.endswith("> Back") and p.split(" > ")[-2] in ("Short", "Long") for p in paths), paths

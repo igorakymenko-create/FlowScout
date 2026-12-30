@@ -53,7 +53,7 @@ from .defaults import (ACTION_TIMEOUT_MS, EXCURSION_MAX_BREADTH, EXCURSION_MAX_D
                        mutating_text, record_mutating)
 from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for, key_of as _blocked_key
 from .models import (
-    MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, SHORTER_ROUTE_NOTE, Checkpoint, ElementCandidate, Flow, FlowStatus,
+    MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, SAME_DIALOG, SHORTER_ROUTE_NOTE, Checkpoint, ElementCandidate, Flow, FlowStatus,
     Risk, RunResult, StateNode, Transition,
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
@@ -233,6 +233,10 @@ class _Frame:
     excursion_depth: int = 0
     # (choice, button) indices still to press one after the other, once `order` is done: see _pairs_after.
     pairs: list = field(default_factory=list)
+    # Tabs already opened on the way here: each is opened once, not again after the others (_tabs_beside).
+    closed: frozenset = frozenset()
+    # Keys of the dialogs of the page's frame this frame is inside of (_dialog_key): given up if a limit cuts it.
+    dialogs: tuple = ()
 
 
 def _is_same_page_anchor(href: str, page_url: str) -> bool:
@@ -251,6 +255,35 @@ def _anchor_changed_nothing(t: Transition, result: "PathResult", page_url: str) 
             and _is_same_page_anchor(json.loads(t.replay_meta).get("href", ""), page_url)
             and result.response_status is None and not result.api_calls and not result.blocked_requests
             and not result.dialog_message and not result.opened_new_page and not result.captcha_detected)
+
+
+def _dialog_key(persona: str, trial: Transition, el_meta: dict, before: dict, after: dict, candidates: list):
+    """What makes two dialogs one: a control of the page's frame that opens, over a page without a dialog, a dialog
+    with the same controls. None: not such a press."""
+    if not el_meta.get("frame") or not after.get("dialog") or before.get("dialog"):
+        return None
+    return persona, trial.action_norm_signature, frozenset((c.norm_signature, c.label) for c in candidates)
+
+
+def _password_shown(t: Transition, result: "PathResult", before: dict, node: StateNode) -> bool:
+    """The press only showed (or hid) what a password field holds: the same page and fields, the number of them that
+    hide their text changed, at most one control renamed, and nothing sent or answered."""
+    after = result.facts or {}
+    if (after.get("passwords") == before.get("passwords") or after.get("inputs") != before.get("inputs")
+            or result.url_pattern != node.url_pattern):
+        return False
+    was, now = sorted(c.norm_signature for c in node.candidates), sorted(c.norm_signature for c in result.candidates)
+    return (len(was) == len(now) and sum((Counter(was) - Counter(now)).values()) <= 1
+            and result.response_status is None and not result.api_calls and not result.blocked_requests
+            and not result.dialog_message and not result.opened_new_page and not result.captcha_detected)
+
+
+def _tabs_beside(node: StateNode, pressed: ElementCandidate) -> frozenset:
+    """The signatures of the tabs of the tab list `pressed` is a tab of, itself included; empty for another control."""
+    if not pressed.is_choice or json.loads(pressed.selector).get("tag") != "role-tab":
+        return frozenset()
+    return frozenset(c.norm_signature for c in node.candidates
+                     if c.choice_group == pressed.choice_group and json.loads(c.selector).get("tag") == "role-tab")
 
 
 COVERED = "obstructed by another element"
@@ -281,18 +314,20 @@ def _discover_state(page, allowed_domains, run: RunResult
     if watch is not None:
         watch.begin()
     fields: list = []
+    facts: dict = {}
 
     def read():
         if watch is not None:
             watch.begin()
         fields.clear()
+        facts.clear()
         return discover_candidates(page, domain, allowed_domains, exclude_patterns, excursion_domains,
                                    block_forms=block_forms, form_allowed=form_allowed, regions=watch,
-                                   locales=run.locale_watch, fields=fields)
+                                   locales=run.locale_watch, fields=fields, facts=facts)
 
     candidates, occluded, unclassified, disabled, validation_signals, captcha_signals = discover_candidates(
         page, domain, allowed_domains, exclude_patterns, excursion_domains, block_forms=block_forms, form_allowed=form_allowed,
-        regions=watch, locales=run.locale_watch, fields=fields)
+        regions=watch, locales=run.locale_watch, fields=fields, facts=facts)
     if not candidates and not occluded and not unclassified:
         # Found literally nothing at all -- could be a genuinely empty
         # page, or a modern SPA whose own async data-fetch-then-render
@@ -349,6 +384,8 @@ def _discover_state(page, allowed_domains, run: RunResult
     fp = state_fingerprint(url_pattern, fingerprint_signatures(candidates, run.config, occluded),
                            run.masker, validation_signals)
     run.seen_fields.setdefault(fp, fields)
+    run.seen_facts.setdefault(fp, dict(facts))
+    run.last_facts = dict(facts)
     for o in occluded:
         run.skipped_candidates.append({
             "state_fp": fp, "label": o["label"], "reason": o["reason"], "risk": "n/a",
@@ -429,6 +466,7 @@ class PathResult(NamedTuple):
     download: dict | None = None
     selection: dict | None = None
     made_up: list | None = None        # of the final step (ActionOutcome.made_up)
+    facts: dict | None = None          # of the page reached (actions: a dialog over it, its password fields)
 
 
 @dataclass
@@ -1010,6 +1048,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
         ended_well = True
         return PathResult(
             fp=fp, url_pattern=url_pattern, raw_url=raw_url, title=title, candidates=candidates,
+            facts=dict(run.last_facts),
             fill_summary=last_fill_summary, unclassified=unclassified, disabled=disabled,
             choice_state=last_choice_state, response_status=last_response_status,
             dialog_message=last_dialog_message, opened_new_page=last_opened_new_page,
@@ -1271,7 +1310,8 @@ def _skip(candidate, fp: str, limit_reason: str, allow_mutating: bool) -> dict:
 
 
 def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_history: set[str],
-                excursion_max_breadth: int | None = None, allow_mutating: bool | None = None) -> list[int]:
+                excursion_max_breadth: int | None = None, allow_mutating: bool | None = None,
+                closed: frozenset = frozenset()) -> list[int]:
     """`excursion_max_breadth` (Sep 2026): when `node.external_domain`
     is set (this state was reached on an operator-approved third-party
     integration domain -- see StateNode.external_domain), candidates
@@ -1329,7 +1369,7 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
     like a revisit; "this exact option is present on nearly every page"
     is a structural count and has no such problem, and a currency
     switcher repeated on every page is exactly global chrome."""
-    idxs = list(range(len(node.candidates)))
+    idxs = [i for i, c in enumerate(node.candidates) if c.norm_signature not in closed]
     effective_breadth = max_breadth
     if allow_mutating is None:                       # a resumed walk may override what the run's config says
         allow_mutating = allows_mutating(run.config)
@@ -1819,6 +1859,9 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                     or len(_steps(frame.path)) >= config.get("limits", {}).get("max_wizard_steps", wizard.MAX_STEPS))
         finished = frame.pos >= len(frame.order) and not frame.pairs
         if finished or too_deep or frame.excursion_depth >= excursion_max_depth:
+            if not finished:                          # cut by a limit: another page may still walk the dialog whole
+                for key in frame.dialogs:
+                    run.walked_dialogs.pop(key, None)
             # Two genuinely different situations used to collapse into
             # one -- "ran out of things to try" (frame.pos exhausted,
             # a real dead end) and "there were more candidates, but
@@ -2025,6 +2068,9 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             run.anchor_clicks.append({"state_fp": frame.fp, "label": trial.action_label})
             revisit_history.add(candidate.norm_signature)        # as any click that showed nothing new
             continue
+        if result is not None and _password_shown(trial, result, run.seen_facts.get(frame.fp, {}), node):
+            run.password_reveals.append({"state_fp": frame.fp, "label": trial.action_label})
+            continue
         frame.any_followed = True
 
         if result is None:
@@ -2141,13 +2187,26 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         if stop_when is not None and stop_when(new_node):
             emit_flow(new_path, end_fp=new_fp)
             return new_fp
+        dialog = _dialog_key(persona_name, trial, el_meta, run.seen_facts.get(frame.fp, {}), result.facts or {},
+                             new_candidates)
+        if dialog in run.walked_dialogs:
+            first = run.walked_dialogs[dialog]
+            emit_flow(new_path, end_fp=new_fp, forced_status=FlowStatus.DUPLICATE,
+                      extra_reason=f"{SAME_DIALOG} as flow #{first}: walked there").duplicate_of = first
+            continue
         child = _Frame(fp=new_fp, path=new_path)
+        child.closed = frame.closed | _tabs_beside(node, candidate)
+        child.dialogs = frame.dialogs
+        if dialog is not None:
+            run.walked_dialogs[dialog] = next_flow_id[0]         # the path this frame will end as, or lead to
+            child.dialogs += (dialog,)
         # Consecutive, not cumulative -- resets to 0 the moment a step
         # lands back in allowed_domains, so returning from a completed
         # integration resumes ordinary exploration with the ordinary
         # budget, exactly as if the excursion never happened.
         child.excursion_depth = frame.excursion_depth + 1 if external_domain else 0
-        child.order = _order_for(new_node, max_breadth, run, revisit_history, excursion_max_breadth, allow_mutating)
+        child.order = _order_for(new_node, max_breadth, run, revisit_history, excursion_max_breadth, allow_mutating,
+                                 closed=child.closed)
         if getattr(trial, "wizard", False):            # the wizard's way forward is not cut by breadth
             child.order += [i for i, c in enumerate(new_node.candidates)
                             if c.norm_signature == trial.action_norm_signature and i not in child.order][:1]

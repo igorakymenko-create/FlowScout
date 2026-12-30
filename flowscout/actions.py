@@ -497,11 +497,21 @@ _DISCOVER_JS = r"""
     // an SVG element's className is an object, not text
     const classOf = e => (e.getAttribute('class') || e.tagName || '').slice(0, 60);
 
+    // The frame of the page, the part every page repeats: told by structure, never by words.
+    const FRAME = 'header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]';
+    const inFrame = n => n.closest(FRAME) ? {frame: true} : {};
+    // A tab is read once, as one choice of its tab list (below), not as a button as well. A tab that is a link to
+    // an address stays a link.
+    const isTabLink = n => n.tagName === 'A' && !(n.getAttribute('href') || '#').startsWith('#');
+    const readAsTab = n => n.getAttribute('role') === 'tab' && n.tagName !== 'INPUT' && !isTabLink(n)
+        && isUsableInput(n) && !!(firstBlockText(n.innerText || '') || n.getAttribute('aria-label')
+                                  || n.getAttribute('title') || n.id || n.getAttribute('data-testid'));
+
     const candidates = nodes.filter(n => {
         const r = n.getBoundingClientRect();
         const style = getComputedStyle(n);
         if (r.width <= 0 || r.height <= 0 || style.visibility === 'hidden'
-            || style.display === 'none' || n.disabled) {
+            || style.display === 'none' || n.disabled || readAsTab(n)) {
             return false;
         }
         // Only a fixed-positioned element being outside the current
@@ -564,6 +574,7 @@ _DISCOVER_JS = r"""
         ].find(([, v]) => v) || ['text', ''];
         return {
             ...regionFlags(n),
+            ...inFrame(n),
             preselected: pickedOnRead(n),
             tag: n.tagName.toLowerCase(),
             dataTest: n.getAttribute('data-test') || n.getAttribute('data-testid') || '',
@@ -685,6 +696,7 @@ _DISCOVER_JS = r"""
             || DISABLED_RE.test(cls) || style.pointerEvents === 'none';
         return {
             ...regionFlags(el),
+            ...inFrame(el),
             preselected: pickedOnRead(el),
             role: replayRole(el),
             textIndex: textIndex(el, fullFirstBlockText(el.innerText || '') || firstBlockText(el.innerText || '')),
@@ -983,8 +995,7 @@ _DISCOVER_JS = r"""
     // distinct alternative the way a radio/select pick already is (see
     // identity.py's own anchor-widening for is_choice actions).
     for (const el of queryAllDeep(document, '[role="tab"]')) {
-        if (el.tagName === 'INPUT') continue;
-        if (!isUsableInput(el)) continue;
+        if (!readAsTab(el)) continue;
         const selected = el.getAttribute('aria-selected') === 'true';
         // NOT inputLabelText() -- that's built for a form control whose
         // own text is typically empty and whose real label lives on a
@@ -1172,8 +1183,18 @@ _DISCOVER_JS = r"""
         fields.push(out);
     }
 
+    // What tells one reading of a page from another, beyond its controls: a dialog open over it, and how many of
+    // its fields hide what is typed (a "show password" control changes that and nothing else).
+    const shown = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+    const facts = {
+        dialog: !!blockingOverlay
+            || queryAllDeep(document, '[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open]').some(shown),
+        passwords: queryAllDeep(document, 'input[type=password]').filter(shown).length,
+        inputs: queryAllDeep(document, 'input:not([type=hidden])').filter(shown).length,
+    };
+
     return {
-        candidates, pool, legacyUnclassified, selects, radios, checkboxes, roleControls, fields,
+        candidates, pool, legacyUnclassified, selects, radios, checkboxes, roleControls, fields, facts,
         validationSignals, captchaSignals: Array.from(captchaSignals),
         regionStats: {data: dataSel.map(regionStat), noClick: noClickSel.map(regionStat)},
     };
@@ -1792,7 +1813,7 @@ def _mark_after_choices(page, candidates: list[ElementCandidate]) -> None:
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                          exclude_patterns: list[str] | None = None,
                          excursion_domains: list[str] | None = None, block_forms: bool = False, form_allowed=None,
-                         regions=None, locales=None, fields: list | None = None
+                         regions=None, locales=None, fields: list | None = None, facts: dict | None = None
                          ) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
     """Returns (candidates, occluded, unclassified, disabled, validation_signals,
     captcha_signals). `excursion_domains` is passed straight through to
@@ -1883,6 +1904,9 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
             regions.note_matches(payload.get("regionStats"))
         if fields is not None:
             fields.extend(payload.get("fields", []))
+        if facts is not None:
+            for key, value in payload.get("facts", {}).items():
+                facts[key] = facts.get(key, 0) + value         # a dialog in any frame, the fields of all of them
         for key in ("candidates", "selects", "radios", "checkboxes", "roleControls"):
             for el in payload.get(key, []):
                 if frame_url:

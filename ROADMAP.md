@@ -13500,3 +13500,27 @@ sitemap or seed addresses the walk is as before. On the test site with default l
 page, audit, academy, tools and blog (the blog's 10 spread over its 11 pages; the last article got none).
 
 Mutation check: 13 branches, one survived at first ("only one round") and got a test.
+
+## Part 2, item 10: a dialog of the header once, a password shown is no branch, tabs once each (2026-12-29)
+
+- A press on a control of the page's frame (header, nav, footer, told by structure) that opens, over a page without a
+  dialog, a dialog with the same controls as one already walked is not walked again: that path is "same result" and
+  names the path where the dialog is walked. Per persona. A walk that a limit cut gives the dialog up, so another way
+  may walk it whole (10a). A dialog opened by the page's own control is walked on every page, as before.
+- A press after which only the number of password fields shown differs (same address, same fields, at most one control
+  renamed, nothing sent or answered) makes no path; the report names these presses (10b).
+- A tab is read once, as a choice of its tab list, not as a button too (a tab that is a link stays a link). After one
+  tab is opened, its neighbours are not opened on the same way: each is opened from where the list first stood (10c).
+
+On the test site, with "change data" off, the paths that only press "Sign In" from the other pages are now "same
+result" and the dialog is walked from the start page. Not measured on the four projects before coding beyond the
+count of item 10a (no frame press opens a dialog on any of them; none has tabs).
+
+Mutation check: 28 branches. Four survived at first and one pattern matched twice; all are caught now. My own mistake on
+the way: the tests gave `max_depth` at the top of the config, where it is not read (it belongs under `limits`), so the
+test "a walk a limit cut gives the dialog up" passed without any cut. The mutation check showed it.
+
+The commit of item 10 was refused once: 1 failed, 3009 passed
+(`test_a_value_safety_withholds_is_not_chosen_and_a_step_back_gets_no_passes`). Cause: the test stands in for
+`_order_for` with a function that passed on positional arguments only, and `_order_for` now gets `closed` by name. The
+stand-in was widened; the product was not at fault. I had run only the new tests and the mutations before committing.
