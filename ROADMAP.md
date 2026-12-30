@@ -13524,3 +13524,27 @@ The commit of item 10 was refused once: 1 failed, 3009 passed
 (`test_a_value_safety_withholds_is_not_chosen_and_a_step_back_gets_no_passes`). Cause: the test stands in for
 `_order_for` with a function that passed on positional arguments only, and `_order_for` now gets `closed` by name. The
 stand-in was widened; the product was not at fault. I had run only the new tests and the mutations before committing.
+
+## Part 2, item 11: "same result" compares what was done, in order (2026-12-29)
+
+Two paths to one page were "same result" when the SET of their data-changing and choosing steps was equal. Now the
+sequence is compared, in order and with repeats, and a step that sent data or tried to (blocked too) counts whatever
+its name says. Background requests are left out; so are requests to other hosts, which in my reading are the page's
+analytics rather than the application's data. A step that only reads by POST (GraphQL) counts as sending. The identity
+stays on the set.
+
+One point of the brief could not be met as worded: "two main paths with one identity are both kept in the baseline".
+The baseline holds one record per identity (`project_state.representatives`), and the identity did not change. Both
+paths stay main paths of the run, the baseline records their identity once, and two equal runs give 0/0/0. Left for
+the reviewer to decide whether that is enough.
+
+The count on a scratch copy before coding found no converged pair whose sequences differ (36 pairs on saucedemo, 47 on
+the private site); that count did not include steps marked only by what they sent. Mutation check: 10 branches, all
+caught.
+
+The commit of item 11 was refused once: 1 failed, 3022 passed
+(`test_the_report_puts_flowscouts_own_id_first_and_observations_carry_it`). Cause: the test stands in for a step's
+result with an object that lists every field by hand, and `_record_observations` now copies `sent_data` too. The
+stand-in got the field; the product was not at fault. The same slip as with item 10, twice in a row: I changed an
+internal signature and ran only my own tests before committing. From here I search the tests for stand-ins of what I
+change first.

@@ -58,7 +58,7 @@ from .defaults import SEMANTIC_THRESHOLD
 from . import embeddings
 from .embeddings import EmbeddingsUnavailable, cosine_similarity
 from .fingerprint import human_page_label
-from .identity import mutating_signature_set
+from .identity import doing_sequence, mutating_signature_set
 from .models import Flow, FlowStatus, RunResult
 
 # How many fields a form step left alone says nothing about what the flow does.
@@ -80,13 +80,13 @@ def _flow_text(flow: Flow, states: dict) -> str:
 
 
 def _apply_state_convergence(run: RunResult) -> int:
-    """Merge UNIQUE flows that share an end_state_fp AND performed the
-    same set of mutating actions to get there. Representative = the
+    """Merge UNIQUE flows that share an end_state_fp AND did the same
+    on the way (identity.doing_sequence: in order, with repeats). Representative = the
     shortest path to that state (simplest reproduction) among flows
     with that mutating set; a flow found by a shorter path never
     takes the place of one that was not (Flow.by_shorter_path).
 
-    Keyed on (persona, end_state_fp, mutating_signature_set) rather than
+    Keyed on (persona, end_state_fp, doing_sequence) rather than
     end_state_fp alone -- two flows landing on the same page having
     taken different state-changing actions along the way (one removed
     a cart item, one didn't) are not the same flow just because the
@@ -96,10 +96,10 @@ def _apply_state_convergence(run: RunResult) -> int:
     reaching an identical-looking state must never merge into one flow,
     since which persona got there is exactly what's under test -- see
     identity.py's flow_identity for the same reasoning."""
-    by_key: dict[tuple[str, str, frozenset[str]], Flow] = {}
+    by_key: dict[tuple[str, str, tuple[str, ...]], Flow] = {}
     merged = 0
     for flow in [f for f in run.flows if f.status == FlowStatus.UNIQUE]:
-        key = (flow.persona, flow.end_state_fp, mutating_signature_set(flow))
+        key = (flow.persona, flow.end_state_fp, doing_sequence(flow))
         rep = by_key.get(key)
         if rep is None:
             by_key[key] = flow
@@ -111,7 +111,7 @@ def _apply_state_convergence(run: RunResult) -> int:
         demote.duplicate_of = keep.id
         demote.dedup_reason = (
             f"State convergence: reaches the exact same application state as flow #{keep.id} "
-            f"having performed the same mutating actions (fingerprint match) via a different "
+            f"having performed the same mutating actions, in the same order (fingerprint match), via a different "
             f"path — verified from the state graph, not inferred"
         )
         merged += 1

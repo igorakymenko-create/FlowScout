@@ -13,7 +13,7 @@ from .defaults import (MAX_ACTION_REPEAT, MAX_BREADTH_PER_STATE, MAX_DEPTH, MAX_
                        mutating_of, mutating_text)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
-from .identity import mutating_signature_set
+from .identity import doing_sequence
 from .link_clusters import unstable_link_pages
 from .models import INCOMPLETE_RUN, SAME_DIALOG, STOPS_AT_DEPTH, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
 from .otel import unfinished_calls
@@ -342,7 +342,7 @@ def _same_result_reason(flow, run: RunResult, by_id: dict) -> str | None:
     if other is None:
         return None
     if flow.dedup_reason.startswith("State convergence"):
-        changes = "makes the same data-changing steps" if mutating_signature_set(flow) else "changes nothing"
+        changes = "makes the same data-changing steps" if doing_sequence(flow) else "changes nothing"
         text = f"Ends on the same page as path #{other.id} and {changes} on the way."
         if len(other.transitions) < len(flow.transitions):
             text += f" Path #{other.id} is shorter."

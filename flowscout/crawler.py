@@ -467,6 +467,7 @@ class PathResult(NamedTuple):
     selection: dict | None = None
     made_up: list | None = None        # of the final step (ActionOutcome.made_up)
     facts: dict | None = None          # of the page reached (actions: a dialog over it, its password fields)
+    sent_data: bool = False            # the final step sent data or tried to (step_effect.Effect.data)
 
 
 @dataclass
@@ -511,6 +512,7 @@ def _record_observations(t: Transition, result: "PathResult") -> None:
     t.trace_ids, t.trace_note = result.trace_ids, result.trace_note
     t.injected_trace_id = result.injected_trace_id
     t.blocked_requests = result.blocked_requests
+    t.sent_data = result.sent_data
 
 
 def _apply_verdict(t: Transition, result: "PathResult") -> None:
@@ -1033,6 +1035,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             if last_outcome is not None and last_outcome.effect is not None:
                 effect = last_outcome.effect
                 effect.blocked = [b for b in effect.blocked if b.get("key") not in guard.run.background]
+                effect.data = [k for k in effect.data if k not in guard.run.background]
         verdict, verdict_detail = "", ""
         if last_outcome is not None:
             verdict, verdict_detail = _judge(last_outcome, validation_signals, fp, path[-1])
@@ -1062,7 +1065,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
             click_ms=last_outcome.click_ms if last_outcome is not None else None,
             place=last_outcome.place if last_outcome is not None else None,
             made_up=last_outcome.made_up if last_outcome is not None else None,
-            storage_changed=storage, download=download, selection=selection)
+            storage_changed=storage, download=download, selection=selection,
+            sent_data=bool(last_outcome is not None and last_outcome.effect is not None and last_outcome.effect.data))
     finally:
         try:
             # after an extra look at this page the server has been asked for it again with the walk's own session:

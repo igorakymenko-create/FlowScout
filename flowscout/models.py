@@ -306,6 +306,8 @@ class Transition:
     # (normalized), "count"}. Never a query string, header or body. None = not recorded (an older flows.json, a
     # step that was not the observed one); [] = observed, nothing was blocked.
     blocked_requests: Optional[list] = None
+    # The step sent data to the application, or tried to, whatever its name says (background requests left out).
+    sent_data: bool = False
 
 
 @dataclass
@@ -396,6 +398,8 @@ def _written(flow: dict) -> dict:
     """A flow as run.json holds it: without the marks a wizard's steps carry during the walk."""
     for transition in flow["transitions"]:
         del transition["wizard"], transition["block_before"], transition["before_forward"]
+        if not transition["sent_data"]:
+            del transition["sent_data"]
     return flow
 
 
