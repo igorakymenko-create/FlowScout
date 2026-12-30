@@ -58,6 +58,7 @@ from .models import (
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
 from . import choice_proof
+from . import sections
 from . import wizard
 from . import personas as personas_module
 from .step_effect import SubmitWatch, classify, redact
@@ -1642,6 +1643,44 @@ def _note_stopped_wizard(run: RunResult, fp: str, label: str, steps: int) -> Non
         ))
 
 
+def _walk_by_sections(walk, run: RunResult, root: _Frame, seeded: list[tuple[str, _Frame]], max_states: int,
+                      max_flows: int, states_before: int, flows_before: int) -> None:
+    """One walk per start page instead of one stack for all of them (where the last address of a sitemap was walked
+    first and could use up the whole budget). The start page is walked first, then the sections in their listed order,
+    the pages of a section in theirs. Each gets an equal share of what is left, so every section has at least one
+    turn before any has a second; what one does not use goes to the next, and pages that were set aside are taken up
+    again. `walk(stack, until)` is the DFS over one stack."""
+    order: dict[str, list[list[_Frame]]] = {"": [[root]]}
+    for name, (_, frame) in zip(sections.names([url for url, _ in seeded]), seeded):
+        order.setdefault(name, []).append([frame])
+    begun: set[str] = set()
+    while len(run.flows) - flows_before < max_flows:
+        live = [(name, [s for s in stacks if s]) for name, stacks in order.items()]
+        live = [(name, stacks) for name, stacks in live if stacks]
+        if not live:
+            break
+        for i, (name, stacks) in enumerate(live):
+            flows_left = max_flows - (len(run.flows) - flows_before)
+            if flows_left <= 0:
+                break
+            states_left = max_states - (len(run.states) - states_before)
+            flows_end = len(run.flows) + max(1, flows_left // (len(live) - i))
+            # with no new page left to find, a walk goes on pressing what leads to known ones
+            states_end = len(run.states) + max(1, states_left // (len(live) - i)) if states_left > 0 else 10 ** 9
+            begun.add(name)
+            for j, stack in enumerate(stacks):
+                room = flows_end - len(run.flows)
+                if room <= 0 or len(run.states) >= states_end:
+                    break
+                walk(stack, (len(run.flows) + max(1, room // (len(stacks) - j)), states_end))
+    left = [frame for stacks in order.values() for stack in stacks for frame in stack]
+    if left:
+        walk(left, None)                        # the budget is spent: this names what was never pressed
+    for name in order:
+        if name not in begun and name not in run.sections_left_out:
+            run.sections_left_out.append(name)
+
+
 def _page_of(url_pattern: str) -> str:
     """The page an address is, without what its query says."""
     return url_pattern.split("?")[0]
@@ -1662,7 +1701,8 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
              max_action_repeat: int, allow_mutating: bool,
              states_before: int, flows_before: int, show_persona_suffix: bool,
              seq_to_flow_id: dict[tuple, int], revisit_history: set[str],
-             origin_note: str = "", stop_when=None, open_page: "_OpenPage | None" = None) -> "str | None":
+             origin_note: str = "", stop_when=None, open_page: "_OpenPage | None" = None,
+             until: "tuple[int, int] | None" = None) -> "str | None":
     """The DFS loop itself -- extracted (Aug 2026) so crawl()'s own
     per-persona pass and resume_flow()'s targeted continuation from a
     single already-BLOCKED flow can share it instead of duplicating the
@@ -1741,6 +1781,8 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
     excursion_max_breadth = config.get("excursion_max_breadth", EXCURSION_MAX_BREADTH)
 
     while stack:
+        if until is not None and (len(run.flows) >= until[0] or len(run.states) >= until[1]):
+            return None                 # this start page's share is used: its stack is set aside, not cut
         if len(run.flows) - flows_before >= max_flows:
             # Silent truncation, until Aug 2026: this used to just
             # `break`, abandoning every remaining stack frame with no
@@ -2448,6 +2490,7 @@ def crawl(config: dict) -> RunResult:
                 root_frame = _Frame(fp=root_fp)
                 root_frame.order = _order_for(root_node, max_breadth, run, revisit_history, excursion_max_breadth)
                 stack: list[_Frame] = [root_frame]
+                seeded: list[tuple[str, _Frame]] = []
 
                 # One additional root-like frame per seed URL -- each starts
                 # its own full DFS exploration from wherever that URL lands,
@@ -2526,17 +2569,24 @@ def crawl(config: dict) -> RunResult:
                     seed_node = run.states[seed_fp]
                     seed_frame = _Frame(fp=seed_fp, path=[seed_trial])
                     seed_frame.order = _order_for(seed_node, max_breadth, run, revisit_history, excursion_max_breadth)
-                    stack.append(seed_frame)
+                    seeded.append((seed_url, seed_frame))
 
                 states_before = len(run.states)
                 flows_before = len(run.flows)
                 progress.counting_from(states_before)
                 progress.stage(progress.WALKING)
 
-                _run_dfs(browser, config, run, credentials, persona_name, stack, next_flow_id,
-                         max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
-                         states_before, flows_before, len(personas) > 1,
-                         seq_to_flow_id, revisit_history)
+                def walk(stack, until=None):
+                    _run_dfs(browser, config, run, credentials, persona_name, stack, next_flow_id,
+                             max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
+                             states_before, flows_before, len(personas) > 1,
+                             seq_to_flow_id, revisit_history, until=until)
+
+                if seeded:
+                    _walk_by_sections(walk, run, root_frame, seeded, max_states, max_flows, states_before,
+                                      flows_before)
+                else:
+                    walk(stack)
                 if second_pass:
                     progress.stage(progress.SECOND_LOOK)
                     _second_pass(browser, config, run, credentials, persona_name, next_flow_id, seq_to_flow_id,

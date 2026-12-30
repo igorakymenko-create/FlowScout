@@ -1427,10 +1427,14 @@ def _incomplete_banner(run: RunResult) -> str:
     """A walk that max_flows / max_states cut finished as a run, and looks like one: say at the top that
     what it does not show was not looked for."""
     stops = run.budget_stops()
+    nothing = ""
+    if run.sections_left_out:
+        nothing = (f'<div class="run-stopped" role="alert"><b>Sections of the sitemap that got nothing:</b> '
+                   f'{_esc(", ".join(run.sections_left_out))}. Raise max_flows to reach them.</div>')
     if not stops:
-        return ""
+        return nothing
     return (f'<div class="run-stopped" role="alert"><b>{_esc(INCOMPLETE_RUN.capitalize())}.</b> '
-            f'The walk stopped at {_esc(" and ".join(stops))}; raise it to check everything.</div>')
+            f'The walk stopped at {_esc(" and ".join(stops))}; raise it to check everything.</div>') + nothing
 
 
 def _settle_note(run: RunResult) -> str:

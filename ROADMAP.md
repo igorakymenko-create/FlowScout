@@ -13488,3 +13488,15 @@ The commit of item 8 was refused once: 1 failed, 2976 passed
 test asked "is anything pending" before the request had been tagged, and the wait ended at once. The test now waits
 until the request has left the page. Item 8 does not touch this wait. The same gap exists in the product for a request
 that starts after the wait's first check; it is older and not changed here.
+
+## Part 2, item 9: the start pages of a sitemap share the walk (2026-12-29)
+
+One stack held the start page and every address of the sitemap, so the last address was walked first and could use up
+the limit: on the operator's site all 50 paths began at one blog article. Now the start page is walked first, then the
+sections in listed order (`sections.py`: the first part of the path after the language and after what all addresses
+share), the pages of a section in theirs. Each gets an equal share of the paths and pages left, at least one path; what
+is not used goes on, and set-aside pages are taken up again. The report names the sections that got no turn. Without a
+sitemap or seed addresses the walk is as before. On the test site with default limits: 10 paths each for the start
+page, audit, academy, tools and blog (the blog's 10 spread over its 11 pages; the last article got none).
+
+Mutation check: 13 branches, one survived at first ("only one round") and got a test.

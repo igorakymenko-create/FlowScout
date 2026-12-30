@@ -425,6 +425,8 @@ class RunResult:
     # "state_fp": where it was tried, "label", "detail"}. A replay can fail a step of a path's prefix, and the second
     # pass can fail a route without leaving a flow, so the flows alone do not tell.
     failed_steps: list = field(default_factory=list)
+    # Sections of a sitemap (sections.py) that the limit of paths left without one turn.
+    sections_left_out: list = field(default_factory=list)
     timing_on: bool = field(default=False, repr=False, compare=False)          # runtime only: crawl() is running
     # Runtime only: {state_fp: fields of its first read}, put on the states when the run is written or finished.
     seen_fields: dict = field(default_factory=dict, repr=False, compare=False)
@@ -554,6 +556,7 @@ class RunResult:
             **({"plain_loads": self.plain_loads} if self.plain_loads else {}),
             **({"noise_keys": sorted(self.noise_keys)} if self.noise_keys else {}),
             **({"failed_steps": self.failed_steps} if self.failed_steps else {}),
+            **({"sections_left_out": self.sections_left_out} if self.sections_left_out else {}),
             **({"second_pass": self.second_pass} if self.second_pass else {}),
             **({"mutating": self.mutating} if self.mutating else {}),
             **({"timing": self.timing} if self.timing else {}),
@@ -589,6 +592,7 @@ class RunResult:
         run.plain_loads = d.get("plain_loads") or {}
         run.noise_keys = set(d.get("noise_keys") or [])
         run.failed_steps = d.get("failed_steps") or []
+        run.sections_left_out = d.get("sections_left_out") or []
         run.second_pass = d.get("second_pass") or {}
         run.mutating = d.get("mutating") or {}
         run.timing = d.get("timing") or {}
