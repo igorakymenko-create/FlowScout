@@ -704,6 +704,43 @@
           "flows": 52
         }
       }
+    },
+    {
+      "crawl_hash": "c28496d9088a7777cb17166c84ad359cdb58c3bada9221497ac10a12a572e830",
+      "commit": "ba190db",
+      "date": "2026-12-29",
+      "mode": "--state-readonly, clean worktree at the merge commit, projects/ byte-copied first and byte-identical after",
+      "site_health": "all four exit 0, usual counts, no failed step; demo shop order accepted (/api/checkout 200); the private site's locale check 17 pages, 4 switcher clicks, one click_ms each (273, 301, 297, 331), no second press. Run times 349, 877, 310, 636 s.",
+      "projects": {
+        "the-internet": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 76,
+          "flows": 92
+        },
+        "saucedemo": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 21,
+          "flows": 115
+        },
+        "private-site": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 33,
+          "flows": 101
+        },
+        "otel-demo-shop-regions": {
+          "new": 0,
+          "changed": 0,
+          "missing": 0,
+          "states": 12,
+          "flows": 52
+        }
+      }
     }
   ]
 }

@@ -13458,3 +13458,10 @@ golden file now differs in that label alone.
 
 Accepted by the operator after a repeat run on this branch: 54 states, 187 of at most 250 paths, ended by itself, no
 baseline saved.
+
+## Verification after PR #71 (web part b): baselines checked, no rebase, at merge commit ba190db (2026-12-29)
+
+One `--state-readonly` run per project from a clean worktree, `projects/` byte-copied first and identical after.
+the-internet 76 states / 92 flows, saucedemo 21 / 115, private site 33 / 101, demo shop 12 / 52 (order accepted):
+0 new / 0 changed / 0 missing on each, as written down before the runs. Private site locale check: 17 pages, 4 switcher
+clicks (273, 301, 297, 331 ms), no second press.
