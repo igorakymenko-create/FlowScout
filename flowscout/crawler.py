@@ -36,6 +36,7 @@ from urllib.parse import urljoin, urlsplit
 from . import embeddings, redaction
 from .api_calls import ApiCallRecorder
 from . import otel
+from .identity import flow_identity
 from .link_clusters import cluster_options, cluster_tail, fingerprint_signatures
 from .regions import Regions
 from . import locales as locales_module
@@ -53,7 +54,7 @@ from .defaults import (ACTION_TIMEOUT_MS, EXCURSION_MAX_BREADTH, EXCURSION_MAX_D
                        mutating_text, record_mutating)
 from .network_guard import blocking, parse_allow, guard_of, new_context as guarded_context, run_guard_for, key_of as _blocked_key
 from .models import (
-    MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, SAME_DIALOG, SHORTER_ROUTE_NOTE, Checkpoint, ElementCandidate, Flow, FlowStatus,
+    MAX_FLOWS_SKIP, MAX_FLOWS_STOP, MAX_STATES_SKIP, SAME_DIALOG, SAME_OPENING, SHORTER_ROUTE_NOTE, Checkpoint, ElementCandidate, Flow, FlowStatus,
     Risk, RunResult, StateNode, Transition,
 )
 from .risk import _MUTATING_KEYWORDS, domain_allowed
@@ -263,6 +264,45 @@ def _dialog_key(persona: str, trial: Transition, el_meta: dict, before: dict, af
     if not el_meta.get("frame") or not after.get("dialog") or before.get("dialog"):
         return None
     return persona, trial.action_norm_signature, frozenset((c.norm_signature, c.label) for c in candidates)
+
+
+def _frame_control(c: ElementCandidate) -> dict | None:
+    """The description of a control of the page's frame that neither changes data nor chooses; None for any other."""
+    if c.is_choice or c.risk != Risk.SAFE:
+        return None
+    meta = json.loads(c.selector)
+    return meta if meta.get("frame") else None
+
+
+def _since(path: list) -> int | None:
+    """The last step of the path that changed data, as it was taken; None: none did. A choice counts only if it sent
+    something or was stored: a tab, or an answer that lives only on the page, does not."""
+    for t in reversed(path):
+        if t.risk == Risk.MUTATING or t.sent_data or (t.is_choice and t.storage_changed):
+            return id(t)
+    return None
+
+
+def _says_nothing(href: str) -> bool:
+    """A link whose address does not say where it goes: "#" or a script."""
+    return href.strip() == "#" or href.strip().lower().startswith("javascript:")
+
+
+def _same_address(one: str, other: str) -> bool:
+    return one.rstrip("#").rstrip("/") == other.rstrip("#").rstrip("/")
+
+
+def _settle_same(run: RunResult) -> None:
+    """Numbers the paths that only open what is walked elsewhere, now that the walks are over. One whose opening no
+    path went through (a limit stopped the walk first) is a path of its own."""
+    pending, run.pending_same = run.pending_same, []
+    for flow, opening, said in pending:
+        through = [f for f in run.flows if f is not flow and any(t is opening for t in f.transitions)]
+        first = next((f for f in through if f.status != FlowStatus.DUPLICATE), None) or next(iter(through), None)
+        if first is None:
+            flow.status, flow.dedup_reason = FlowStatus.UNIQUE, "New normalized action sequence"
+        else:
+            flow.duplicate_of, flow.dedup_reason = first.id, f"{said} as flow #{first.id}: walked there"
 
 
 def _password_shown(t: Transition, result: "PathResult", before: dict, node: StateNode) -> bool:
@@ -1396,6 +1436,11 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
         i in tail,
         node.candidates[i].norm_signature in nav_signatures,
     ))
+    # A control of the frame takes none of the page's places: it is pressed once for the site, not once per page.
+    framed = [] if node.external_domain else [i for i in idxs if _frame_control(node.candidates[i]) is not None]
+    in_order = list(idxs)
+    if framed:
+        idxs = [i for i in idxs if i not in framed]
     if len(idxs) > effective_breadth:
         if not node.external_domain:
             idxs = _promoted_first(node, idxs, effective_breadth, revisit_history,
@@ -1406,6 +1451,9 @@ def _order_for(node: StateNode, max_breadth: int, run: RunResult, revisit_histor
             c = node.candidates[i]
             run.skipped_candidates.append(_skip(c, node.fingerprint, BREADTH_SKIP, allow_mutating))
         idxs = idxs[:effective_breadth]
+    if framed:                                       # back in the order sorted above, the frame's among the page's
+        kept = set(idxs) | set(framed)
+        idxs = [i for i in in_order if i in kept]
     return idxs
 
 
@@ -1468,6 +1516,41 @@ def _shorter_routes(run: RunResult, persona_name: str, fp: str, max_depth: int,
             routes.append(route)
         queue.extend(route + [t] for t in onward.get(end, {}).values())
     return routes
+
+
+def _shorten(browser, config: dict, run: RunResult, credentials: dict, persona_name: str) -> None:
+    """The walk goes down one branch before the next, so a page can be walked first from a long way (through a panel
+    of the header) although a shorter one was recorded later. The path kept for each identity takes the shorter
+    recorded way, if it does the same data-changing and choosing steps, leaves no control that no path presses any
+    more, and a replay ends on the same page state."""
+    groups: dict = {}
+    for flow in run.testable_flows():
+        if flow.persona == persona_name:
+            groups.setdefault(flow_identity(flow, run.states, run.masker), []).append(flow)
+    done = lambda steps: [t.action_norm_signature for t in steps
+                          if t.risk == Risk.MUTATING or t.is_choice or t.sent_data]
+    for flows in groups.values():
+        flow = min(flows, key=lambda f: (len(f.transitions), f.id))
+        steps = flow.transitions
+        if _steps(steps) or any(getattr(t, "before_forward", False) for t in steps):
+            continue                                  # a wizard's length is not its number of presses
+        pressed = Counter((t.from_fp, t.action_norm_signature) for f in run.flows for t in f.transitions)
+        ways = []
+        for i in range(2, len(steps)):
+            for route in _shorter_routes(run, persona_name, steps[i].from_fp, i):
+                way = route + steps[i:]
+                gone = Counter((t.from_fp, t.action_norm_signature) for t in steps)
+                gone -= Counter((t.from_fp, t.action_norm_signature) for t in way)
+                if done(way) == done(steps) and all(pressed[key] > n for key, n in gone.items()):
+                    ways.append(way)
+        for way in sorted(ways, key=len)[:SHORTER_ROUTES]:
+            checkpoints, failed = len(run.checkpoints), len(run.failed_steps)
+            result = _run_path(browser, config, way, run, credentials)
+            del run.checkpoints[checkpoints:]          # a way that no longer works is not the run's failure
+            del run.failed_steps[failed:]
+            if result is not None and result.fp == flow.end_state_fp:
+                flow.transitions = list(way)
+                break
 
 
 def second_pass_from(config: dict) -> bool:
@@ -1698,25 +1781,25 @@ def _walk_by_sections(walk, run: RunResult, root: _Frame, seeded: list[tuple[str
     for name, (_, frame) in zip(sections.names([url for url, _ in seeded]), seeded):
         order.setdefault(name, []).append([frame])
     begun: set[str] = set()
-    while len(run.flows) - flows_before < max_flows:
+    while len(run.flows) - flows_before + len(run.waiting) < max_flows:
         live = [(name, [s for s in stacks if s]) for name, stacks in order.items()]
         live = [(name, stacks) for name, stacks in live if stacks]
         if not live:
             break
         for i, (name, stacks) in enumerate(live):
-            flows_left = max_flows - (len(run.flows) - flows_before)
+            flows_left = max_flows - (len(run.flows) - flows_before) - len(run.waiting)
             if flows_left <= 0:
                 break
             states_left = max_states - (len(run.states) - states_before)
-            flows_end = len(run.flows) + max(1, flows_left // (len(live) - i))
+            flows_end = len(run.flows) + len(run.waiting) + max(1, flows_left // (len(live) - i))
             # with no new page left to find, a walk goes on pressing what leads to known ones
             states_end = len(run.states) + max(1, states_left // (len(live) - i)) if states_left > 0 else 10 ** 9
             begun.add(name)
             for j, stack in enumerate(stacks):
-                room = flows_end - len(run.flows)
+                room = flows_end - len(run.flows) - len(run.waiting)
                 if room <= 0 or len(run.states) >= states_end:
                     break
-                walk(stack, (len(run.flows) + max(1, room // (len(stacks) - j)), states_end))
+                walk(stack, (len(run.flows) + len(run.waiting) + max(1, room // (len(stacks) - j)), states_end))
     left = [frame for stacks in order.values() for stack in stacks for frame in stack]
     if left:
         walk(left, None)                        # the budget is spent: this names what was never pressed
@@ -1824,10 +1907,42 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
     excursion_max_depth = config.get("excursion_max_depth", EXCURSION_MAX_DEPTH)
     excursion_max_breadth = config.get("excursion_max_breadth", EXCURSION_MAX_BREADTH)
 
+    def enter(child: _Frame, node: StateNode, trial: Transition) -> None:
+        node.discovered_by_flow = next_flow_id[0]             # the next path to end goes through this page
+        child.order = _order_for(node, max_breadth, run, revisit_history, excursion_max_breadth, allow_mutating,
+                                 closed=child.closed)
+        if getattr(trial, "wizard", False):            # the wizard's way forward is not cut by breadth
+            child.order += [i for i, c in enumerate(node.candidates)
+                            if c.norm_signature == trial.action_norm_signature and i not in child.order][:1]
+        # _order_for already recorded WHY each ineligible candidate was
+        # withheld in skipped_candidates; this only flags it on the
+        # frame itself so the dead-end message below (if every
+        # candidate got filtered out) names excursion scope instead of
+        # falling through to a generic "New normalized action sequence".
+        if node.external_domain and node.candidates and not child.order:
+            child.any_excursion_capped = True
+        stack.append(child)
+
+    def record_waiting(why: str) -> None:
+        """A limit or a stop: what a start page's presses led to was walked there and no further. Each is a path."""
+        while run.waiting:
+            child, node, _ = run.waiting.pop(0)
+            node.discovered_by_flow = next_flow_id[0]
+            order = _order_for(node, max_breadth, run, revisit_history, excursion_max_breadth, allow_mutating,
+                               closed=child.closed)
+            if not order:
+                emit_flow(child.path, child.fp)
+                continue
+            for i in order:
+                run.skipped_candidates.append(_skip(node.candidates[i], child.fp, MAX_FLOWS_SKIP, allow_mutating))
+            emit_flow(child.path, child.fp, forced_status=FlowStatus.BLOCKED,
+                      extra_reason=f"Truncated: {why} before this page was walked, with {len(order)} action(s) "
+                                   f"available from here, never tried", resumable=True)
+
     while stack:
-        if until is not None and (len(run.flows) >= until[0] or len(run.states) >= until[1]):
+        if until is not None and (len(run.flows) + len(run.waiting) >= until[0] or len(run.states) >= until[1]):
             return None                 # this start page's share is used: its stack is set aside, not cut
-        if len(run.flows) - flows_before >= max_flows:
+        if len(run.flows) - flows_before + len(run.waiting) >= max_flows:
             # Silent truncation, until Aug 2026: this used to just
             # `break`, abandoning every remaining stack frame with no
             # record anywhere -- no blocked flow, no skipped
@@ -1855,6 +1970,7 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                        f"continue past this point -- the flows reported here are a prefix of what "
                        f"this config would eventually find, not the complete picture.",
             ))
+            record_waiting("the max_flows limit was reached")
             break
         frame = stack[-1]
         node = run.states[frame.fp]
@@ -1862,6 +1978,9 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         too_deep = (_depth(frame.path) >= max_depth
                     or len(_steps(frame.path)) >= config.get("limits", {}).get("max_wizard_steps", wizard.MAX_STEPS))
         finished = frame.pos >= len(frame.order) and not frame.pairs
+        if finished and not frame.path and run.waiting:
+            enter(*run.waiting.pop(0))
+            continue
         if finished or too_deep or frame.excursion_depth >= excursion_max_depth:
             if not finished:                          # cut by a limit: another page may still walk the dialog whole
                 for key in frame.dialogs:
@@ -2039,10 +2158,27 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                 not_pressed(f"the way to this page failed {STEP_FAILURES} times at {broken(frame.path).action_label}")
                 continue
             arrive_at, way = frame.fp, others[0]
+        # A link of the frame is pressed once for the site and persona, and once more after each step that changed
+        # data; one that leads to the page it stands on is not pressed. From a shorter way it is pressed again.
+        once = None
+        framed = _frame_control(candidate) if choice_idx is None else None
+        href = (framed or {}).get("href") or ""
+        if href and not _says_nothing(href):              # "#" and a script's address name no page: pressed each time
+            address = urljoin(node.raw_url, href)
+            once = (persona_name, candidate.norm_signature, address, _since(frame.path))
+            if _same_address(address, node.raw_url) or run.frame_done.get(once, max_depth + 1) <= len(frame.path):
+                entry = {"state_fp": frame.fp, "label": trial.action_label}
+                if entry not in run.menu_seen:
+                    run.menu_seen.append(entry)
+                continue
         gaps: list = []
         failed_before = len(run.failed_steps)
-        result = _run_path(browser, config, way + lead + [trial], run, credentials, open_page=open_page,
-                           no_credentials=gaps, arrive_at=arrive_at)
+        try:
+            result = _run_path(browser, config, way + lead + [trial], run, credentials, open_page=open_page,
+                               no_credentials=gaps, arrive_at=arrive_at)
+        except (progress.Stopped, BrowserClosed):
+            record_waiting("the run ended")
+            raise
         if isinstance(result, _Elsewhere):
             not_pressed("another way to this page arrived at a different page state")
             continue
@@ -2067,6 +2203,8 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                 run.skipped_candidates.append(entry)
             continue
         run.tried_signatures.add(candidate.norm_signature)
+        if result is not None and once is not None:
+            run.frame_done[once] = min(len(frame.path), run.frame_done.get(once, len(frame.path)))
         if result is not None and _anchor_changed_nothing(trial, result, node.raw_url):
             # No flow: it would only repeat the page's own. The click was made, and is listed in the report.
             run.anchor_clicks.append({"state_fp": frame.fp, "label": trial.action_label})
@@ -2193,35 +2331,30 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
             return new_fp
         dialog = _dialog_key(persona_name, trial, el_meta, run.seen_facts.get(frame.fp, {}), result.facts or {},
                              new_candidates)
+        said = SAME_DIALOG
+        if dialog is None and not href and choice_idx is None and _frame_control(candidate) is not None:
+            said = SAME_OPENING                    # pressed on each page, walked once per set of controls it opens
+            dialog = (persona_name, trial.action_norm_signature, _since(frame.path),
+                      frozenset((c.norm_signature, c.label) for c in new_candidates))
         if dialog in run.walked_dialogs:
-            first = run.walked_dialogs[dialog]
-            emit_flow(new_path, end_fp=new_fp, forced_status=FlowStatus.DUPLICATE,
-                      extra_reason=f"{SAME_DIALOG} as flow #{first}: walked there").duplicate_of = first
+            flow = emit_flow(new_path, end_fp=new_fp, forced_status=FlowStatus.DUPLICATE, extra_reason=said)
+            run.pending_same.append((flow, run.walked_dialogs[dialog], said))
             continue
         child = _Frame(fp=new_fp, path=new_path)
         child.closed = frame.closed | _tabs_beside(node, candidate)
         child.dialogs = frame.dialogs
         if dialog is not None:
-            run.walked_dialogs[dialog] = next_flow_id[0]         # the path this frame will end as, or lead to
+            run.walked_dialogs[dialog] = trial                   # the paths through this step are what walks it
             child.dialogs += (dialog,)
         # Consecutive, not cumulative -- resets to 0 the moment a step
         # lands back in allowed_domains, so returning from a completed
         # integration resumes ordinary exploration with the ordinary
         # budget, exactly as if the excursion never happened.
         child.excursion_depth = frame.excursion_depth + 1 if external_domain else 0
-        child.order = _order_for(new_node, max_breadth, run, revisit_history, excursion_max_breadth, allow_mutating,
-                                 closed=child.closed)
-        if getattr(trial, "wizard", False):            # the wizard's way forward is not cut by breadth
-            child.order += [i for i, c in enumerate(new_node.candidates)
-                            if c.norm_signature == trial.action_norm_signature and i not in child.order][:1]
-        # _order_for already recorded WHY each ineligible candidate was
-        # withheld in skipped_candidates; this only flags it on the
-        # frame itself so the dead-end message below (if every
-        # candidate got filtered out) names excursion scope instead of
-        # falling through to a generic "New normalized action sequence".
-        if external_domain and new_candidates and not child.order:
-            child.any_excursion_capped = True
-        stack.append(child)
+        if frame.path or not new_candidates:
+            enter(child, new_node, trial)
+        else:                       # a start page: everything it offers is pressed before any of it is walked further
+            run.waiting.append((child, new_node, trial))
 
     if stop_when is not None:
         # The stack drained (or a budget truncated it) without ever
@@ -2655,6 +2788,8 @@ def crawl(config: dict) -> RunResult:
                     _second_pass(browser, config, run, credentials, persona_name, next_flow_id, seq_to_flow_id,
                                  max_depth, max_states, max_flows, max_action_repeat, allow_mutating,
                                  states_before, flows_before)
+                _settle_same(run)                       # an identity is known once every path's status is
+                _shorten(browser, config, run, credentials, persona_name)
 
         except progress.Stopped:
             run.run_status = progress.STOPPED
@@ -2685,6 +2820,7 @@ def crawl(config: dict) -> RunResult:
         except Exception:
             pass
 
+    _settle_same(run)
     _after_walk(run, config, "crawl")
     run.sign_in_pages = personas_module.sign_in_pages(run)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -2786,6 +2922,7 @@ def resume_flow(run: RunResult, flow: Flow, limit_overrides: dict, credentials: 
                      max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
                      states_before, flows_before, False, seq_to_flow_id, revisit_history,
                      origin_note=f"Resumed from flow #{flow.id}")
+            _settle_same(run)
         finally:
             _close_quietly(browser)
 
@@ -2990,6 +3127,7 @@ def _apply_one_combination(browser, run: RunResult, config: dict, credentials: d
              max_depth, max_breadth, max_states, max_flows, max_action_repeat, allow_mutating,
              states_before, flows_before, False, seq_to_flow_id, revisit_history,
              origin_note=origin_note)
+    _settle_same(run)
     return "new"
 
 
@@ -3728,6 +3866,7 @@ def run_handoff_scenario(config: dict) -> RunResult:
                 pass
 
     _after_walk(run, config, "scenario")
+    _settle_same(run)
     run.sign_in_pages = personas_module.sign_in_pages(run)
     run.finished_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     run.attach_fields()

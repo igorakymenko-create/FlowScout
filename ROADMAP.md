@@ -13646,3 +13646,66 @@ credential was a card number. With more than one user the same words stand on ev
   was given no name)". So does a name that equals one of the credential values.
 - Limits: a sign-up form filled with the user's values also counts as signing in; a site that signs in without a
   password field (a link sent by mail, another provider's page) is not seen as signed in.
+
+## Part 2, item 14: controls of the header, navigation and footer (2026-12-30)
+
+Built as approved (variant A) with its conditions.
+
+- A frame control (header, nav, footer, by structure) that neither changes data nor chooses takes none of the page's
+  places. A link with an address is pressed once per persona, and once more after each step that changed data; a link to
+  its own page is not pressed. A button is pressed on each page; the same opening (same controls and texts) is walked
+  once. Presses left out are recorded (`menu_seen`) and listed in the report.
+- Everything the start page offers is pressed before any of it is walked further. Those pages hold a place under
+  `max_flows` and become paths if the limit or Stop ends the run first.
+- A path kept for an identity takes a shorter recorded way if it does the same data-changing and choosing steps, leaves
+  no control unpressed, and a replay ends on the same page state.
+- **The rule for links to "#" was measured and left out.** On saucedemo it left out 3 presses and made 4 routes longer
+  than without it.
+
+### Measured (commit 31458aa plus this change; `--state-readonly`, `projects/` identical; demo answered, order accepted)
+
+Compared with the run made before item 14 (84b4b93). Test site, the-internet and the private site are measured with
+the whole of part 2.
+
+| | saucedemo before | now | demo shop before | now |
+|---|---|---|---|---|
+| states | 21 | 21 | 12 | 14 |
+| paths | 115 | 132 | 52 | 73 |
+| identities (lost / new) | 38 | 39 (0 / 1) | 30 | 35 (2 / 7) |
+| routes longer / shorter | | 1 / 26 | | 0 / 10 |
+| seconds | 862 | 1191 | 300 | 410 |
+
+- The 10 demo shop routes the prototype made longer by one press are as short as before. Five add a different product
+  (the Color Imager instead of the Telescope) for the same identity.
+- **One saucedemo route is longer, against the condition "no identity longer".** `Select "Name (A to Z)"` was pressed on
+  the product list by the second look, after the page's limit had cut it. It is now met first on the same page with the
+  menu open, and the second look does not press again what was pressed elsewhere. It is a different page state, so the
+  replacement by a shorter way does not apply. Open.
+- saucedemo: no control is lost; three controls are pressed that were not before. It is slower (862 s to 1191 s; one
+  measurement each).
+- Demo shop: the 2 lost identities are "add to cart, then open a product". 4 of the 7 new ones are of the same kind with
+  other products; the shop picks its recommendations itself, which is the likely reason, not verified. The other 3 are
+  currency choices. "Go Shopping" is still pressed; its step now reads "Click".
+- **"Once since a data step" does not hold as written.** The walk can meet a menu link first deep in a branch and again
+  nearer the start, and presses it again from the shorter way. On the demo shop: 2 menu links, 9 presses for 4
+  combinations of link and step, at most 4 for one.
+
+### Found on the way
+
+- My first version restored the page order after sorting, so pages with a menu lost the rule that leaves known repeats
+  to the end. On saucedemo 9 identities and three controls (`Back Home`, `Cancel`, `Generate PDF order`) were lost.
+  A test now pins the order.
+- The first version also gave no path to the pages the start page led to if a limit or Stop ended the run. Three tests
+  failed on it; they are now paths.
+- Tests changed with the design: `test_second_pass_shorter.py` got an entry page (its sites need a walk that goes down
+  one branch before the next), `test_regions.py` lists its links outside `<nav>`.
+- **Two tests failed once each and were not reproduced.** `test_a_control_clicked_elsewhere_is_not_tried_again...`
+  (message lost: I had cut the log; from then on it is written whole) and
+  `test_the_step_before_the_last_waits_for_its_requests...` (no second-pass replay happened; 8 runs of its file and 24
+  runs under load passed; it now prints the run's state when it fails). In a repeat another test of the same kind failed
+  with `net::ERR_NO_BUFFER_SPACE`, so the machine ran out of socket buffers at least once; whether that explains the two
+  is not known.
+- The commit hook then refused this change once: `test_a_named_other_site_is_followed` could not load its local test
+  site (`net::ERR_NO_BUFFER_SPACE`); 3 runs of its file passed. Windows on this machine logs Tcpip event 4231 (no free
+  ephemeral port) on each of the last seven days, the first of them before this work. A test run opens many
+  connections, so a test can meet it. Likely also what the two failures above were; their messages do not show it.

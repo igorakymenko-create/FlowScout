@@ -900,7 +900,12 @@ The web page gives every setting a short hint. These are the details behind some
   `data-testid` contains it, whatever the letter case. `user` matches `user-name`, but `user-name` does not match
   `username`. A field nothing matches gets a made-up value (not in a sign-in form, see "Who signs in").
 - **"breadth limit exceeded"** in a report: the page had more buttons and links than
-  `limits.max_breadth_per_state`. A header that repeats on every page can use the budget before the page's own content.
+  `limits.max_breadth_per_state`. Links and buttons of the header, navigation and footer that neither change data nor
+  choose a value are not counted against it.
+- **Header, navigation and footer**: a link there with an address is pressed once, and once more after a step that
+  changed data (again if the walk later meets it on a shorter way); a link to the page it stands on is not pressed. A
+  button there is pressed on each page, and what it opens is walked once per set of controls. Everything the start page
+  offers is pressed before any of it is walked further. The report lists the presses that were not repeated.
 - **Users**: each persona has the page and path budget to itself; one does not use up another's.
 - **Handoff steps**: a value captured from an address (`capture`, for example `/requests/(\d+)/done`) is written as
   `{name}` in a later step's address or search text; `storage_state: "{name}"` resumes the session an earlier step

@@ -61,7 +61,7 @@ def never_pressed(run) -> list[dict]:
         for c in state.candidates:
             meta = json.loads(c.selector)
             offered.setdefault((fp, describe_action(meta, None)), (c, meta))
-    clicked = {(a.get("state_fp"), a.get("label")) for a in run.anchor_clicks + run.password_reveals}
+    clicked = {(a.get("state_fp"), a.get("label")) for a in run.anchor_clicks + run.password_reveals + run.menu_seen}
     found: dict = {}
     for fp, label, limit in said:
         if not limit or (fp, label) not in offered or (fp, label) in clicked:

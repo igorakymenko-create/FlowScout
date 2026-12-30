@@ -17,7 +17,7 @@ from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
 from .identity import doing_sequence
 from .link_clusters import unstable_link_pages
-from .models import INCOMPLETE_RUN, SAME_DIALOG, STOPS_AT_DEPTH, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
+from .models import INCOMPLETE_RUN, SAME_DIALOG, SAME_OPENING, STOPS_AT_DEPTH, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
 from .otel import unfinished_calls
 from .unreached import never_pressed
 
@@ -358,6 +358,8 @@ def _same_result_reason(flow, run: RunResult, by_id: dict) -> str | None:
         return f"Takes the same steps as path #{other.id}, with other data."
     if flow.dedup_reason.startswith(SAME_DIALOG):
         return f"Opens the same dialog as path #{other.id}, from another page. The dialog is walked there."
+    if flow.dedup_reason.startswith(SAME_OPENING):
+        return f"Opens the same as path #{other.id}, from another page. It is walked there."
     return None
 
 
@@ -1132,6 +1134,14 @@ def _in_place_html(run: RunResult) -> str:
     return (f'<p class="subhead"><b>Page already in place:</b> {reused} step(s) of the walk started on the page '
             f'left open by the one before, {run.in_place.get("steps_not_replayed", 0)} step(s) not replayed; '
             f'{differed} time(s) the open page no longer matched and the path was replayed from the start.</p>')
+
+
+def _menu_seen_html(run: RunResult) -> str:
+    if not run.menu_seen:
+        return ""
+    labels = ", ".join(sorted({c["label"] for c in run.menu_seen}))
+    return (f'<p class="subhead"><b>Menu, header and footer:</b> {len(run.menu_seen)} press(es) were not repeated: the '
+            f'control was seen on the page and had been pressed elsewhere. {_esc(labels)}</p>')
 
 
 def _password_reveals_html(run: RunResult) -> str:
@@ -2234,6 +2244,7 @@ a {{ color: var(--accent); }}
   {_stopped_requests_html(run)}
   {_anchor_clicks_html(run)}
   {_password_reveals_html(run)}
+  {_menu_seen_html(run)}
   {_in_place_html(run)}
   {_left_untried_html(run)}
   {_timing_html(run)}

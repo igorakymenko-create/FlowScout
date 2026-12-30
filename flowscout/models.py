@@ -377,6 +377,7 @@ class Flow:
 MAX_FLOWS_STOP = "Crawl stopped early: max_flows limit"
 MAX_STATES_SKIP = "max_states limit reached"
 SAME_DIALOG = "Same dialog"          # a path that only opens a dialog already walked from another page
+SAME_OPENING = "Opens the same"      # the same, for a button of the page's frame that opens no dialog
 INCOMPLETE_RUN = "incomplete run — missing flows were not checked"
 MAX_FLOWS_SKIP = "max_flows limit reached"        # a control still queued when max_flows ended the walk
 DEPTH_STOP = "Truncated: max_depth limit reached"   # the start of the reason of a flow max_depth cut
@@ -419,6 +420,16 @@ class RunResult:
     # The states that show a password field: what tells a sign-in that worked from one that did not (personas.py).
     # None: the run did not record it, which is not "no such page".
     sign_in_pages: Optional[list] = None
+    # Presses of the page's frame left out because the same one had been made (crawler._frame_control):
+    # [{"state_fp", "label"}], each a control seen there and pressed elsewhere.
+    menu_seen: list[dict] = field(default_factory=list)
+    # Runtime only, of the walk: where each frame link was pressed and from how deep, and the paths that wait for the
+    # number of the one that walked what they open.
+    frame_done: dict = field(default_factory=dict, repr=False, compare=False)
+    pending_same: list = field(default_factory=list, repr=False, compare=False)
+    # Pages a start page's own presses led to, not yet walked: (frame, node, step). Each will be at least one path,
+    # so each holds a place under max_flows.
+    waiting: list = field(default_factory=list, repr=False, compare=False)
     # The walk's trials that started on the page already open: {"reused", "steps_not_replayed", "differed"}
     # ("differed": the open page no longer matched the fork, and the path was replayed).
     in_place: dict = field(default_factory=dict)
@@ -569,6 +580,7 @@ class RunResult:
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
             **({"password_reveals": self.password_reveals} if self.password_reveals else {}),
             **({"sign_in_pages": self.sign_in_pages} if self.sign_in_pages is not None else {}),
+            **({"menu_seen": self.menu_seen} if self.menu_seen else {}),
             **({"in_place": self.in_place} if self.in_place else {}),
             **({"plain_loads": self.plain_loads} if self.plain_loads else {}),
             **({"noise_keys": sorted(self.noise_keys)} if self.noise_keys else {}),
@@ -607,6 +619,7 @@ class RunResult:
         run.anchor_clicks = d.get("anchor_clicks", [])
         run.password_reveals = d.get("password_reveals", [])
         run.sign_in_pages = d.get("sign_in_pages")
+        run.menu_seen = d.get("menu_seen", [])
         run.in_place = d.get("in_place") or {}
         run.plain_loads = d.get("plain_loads") or {}
         run.noise_keys = set(d.get("noise_keys") or [])
