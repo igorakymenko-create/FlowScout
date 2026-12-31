@@ -3527,7 +3527,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         if effects is not None:
             effects.before(page, loc, el_meta)
         clicked_at = time.monotonic()
-        _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
+        _press_once(loc, timeout_ms)
         try:
             page.wait_for_load_state("load", timeout=timeout_ms)
         except Exception:
@@ -3722,6 +3722,14 @@ def _click_with_occlusion_retry(action_fn, timeout_ms: int) -> None:
             except PlaywrightTimeoutError as exc:
                 if "intercepts pointer events" not in str(exc) or remaining <= 0:
                     raise
+
+
+def _press_once(loc, timeout_ms: int) -> None:
+    """One press. What covers the element is waited out by trial clicks, which check everything a click checks and
+    press nothing; the press itself is never repeated. Until 2026-12-30 the press was retried when it took longer
+    than the first probe, and a slow answer was sent twice."""
+    _click_with_occlusion_retry(lambda t: loc.click(trial=True, timeout=t), timeout_ms)
+    loc.click(timeout=timeout_ms)
 
 
 def current_domain(url: str) -> str:
