@@ -73,7 +73,13 @@ verify quickly — it doesn't replace knowing what to point it at.
   every currently-resumable flow can be continued in one click
   ("Resume all blocked flows") — sequentially, since they share one
   state graph. A flow that's genuinely carried further this way
-  changes its own status instead of sitting there stale forever.
+  changes its own status instead of sitting there stale forever. A path keeps
+  the number it was shown under; the new ones get new numbers and the mark
+  "new", and the page says how far the run has got while it continues.
+- **Folds a path that is only the beginning of a longer one** under that
+  path ("Part of path #19"). The report only: the run's data, identities and
+  baselines are unchanged. A long address is shown as host and path, the
+  query as "?...", the whole of it on hover.
 - **Lets an operator hand over a specific parameter combination** the
   crawler can't find on its own: several checkboxes/radios/selects set
   *together* can gate content no single-action DFS pass will ever
@@ -914,7 +920,7 @@ The web page gives every setting a short hint. These are the details behind some
   such buttons; the fields beside it empty, no file chosen, no password or payment field, no open WebSocket. Nothing is
   typed, the guard stops whatever tries to send, and the report lists these buttons.
 - **Header, navigation and footer**: a link there with an address is pressed once, and once more after a step that
-  changed data (again if the walk later meets it on a shorter way); a link to the page it stands on is not pressed. A
+  sent data (an answer the app only keeps in the browser starts nothing again; again if the walk later meets it on a shorter way); a link to the page it stands on is not pressed. A
   button there is pressed on each page, and what it opens is walked once per set of controls. Everything the start page
   offers is pressed before any of it is walked further. The report lists the presses that were not repeated.
 - **Users**: each persona has the page and path budget to itself; one does not use up another's.

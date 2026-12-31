@@ -216,4 +216,4 @@ def test_every_part_of_the_report_names_a_path_by_the_same_number():
             run.production_heat["steps"][0]["flows"]) == (2, 5, 5, [5, 4])
     run.production_heat = None
     html = render_html(run, run_id="r1")
-    assert "flowscoutResume('r1', 2, this)" in html                  # the server knows the path by its data number
+    assert "flowscoutResume('r1', 2, this, " in html                  # the server knows the path by its data number

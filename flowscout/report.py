@@ -6,6 +6,7 @@ import html
 import json
 import re
 from collections import Counter
+from urllib.parse import urlsplit
 
 from . import scenarios as scenarios_module
 from . import embeddings, personas as personas_module, urlscrub
@@ -261,7 +262,7 @@ def _resume_box_html(flow, run_id: str, default_allow_mutating: bool) -> str:
           <div class="resume-box">
             <label>Max depth <input type="number" class="resume-depth" value="{suggested_depth}" min="{len(flow.transitions) + 1}" style="width:64px"></label>
             <label><input type="checkbox" class="resume-mutating" {mutating_checked}> Allow mutating</label>
-            <button type="button" onclick="flowscoutResume('{_esc(run_id)}', {getattr(flow, "data_id", flow.id)}, this)">Resume this flow</button>
+            <button type="button" onclick="flowscoutResume('{_esc(run_id)}', {getattr(flow, "data_id", flow.id)}, this, {flow.id})">Resume this flow</button>
             <span class="resume-status"></span>
           </div>"""
 
@@ -273,7 +274,8 @@ def _flow_card_html(flow, states: dict, who: dict | None = None,
     if flow.stopped_at_depth:
         status_label = f"{status_label}: {STOPS_AT_DEPTH}"
     end_state = states.get(flow.end_state_fp)
-    end_url = _esc(end_state.url_pattern) if end_state else "?"
+    end_url = _address(end_state.url_pattern, classes="flow-end mono") if end_state else '<span class="flow-end mono">?</span>'
+    new_html = ('\n            <span class="risk-chip risk-safe">new</span>') if getattr(flow, "added", False) else ""
     # Only where there is more than one user (_who_on_paths): with one, the header's line says it for every path.
     persona_html = (f'<span class="risk-chip risk-neutral">{_esc(who.get(flow.persona, flow.persona))}</span>'
                     if who else "")
@@ -301,11 +303,11 @@ def _flow_card_html(flow, states: dict, who: dict | None = None,
         <article class="flow-card">
           <header class="flow-head">
             <span class="flow-id"{_data_number(flow)}>#{flow.id}</span>
-            <span class="pill {status_class}">{status_label}</span>
+            <span class="pill {status_class}">{status_label}</span>{new_html}
             {persona_html}
             {origin_html}
             {excursion_html}
-            <span class="flow-end mono">{end_url}</span>
+            {end_url}
             <span class="flow-len">{len(flow.transitions)} step{'s' if len(flow.transitions) != 1 else ''}</span>
           </header>
           {_flow_steps_html(flow, states)}
@@ -400,16 +402,60 @@ def _roots(flows: list) -> dict:
     return found
 
 
+def _parts(flows: list) -> dict:
+    """Main path id -> the id of the longer main or blocked path it is only the beginning of: the same user, the same
+    presses on the same pages. Said by the page only; the data, identities and baselines do not know it."""
+    def steps(flow) -> tuple:
+        return tuple((t.from_fp, t.action_norm_signature, t.action_label) for t in flow.transitions)
+    hosts = sorted((f for f in flows if f.status in (FlowStatus.UNIQUE, FlowStatus.BLOCKED)),
+                   key=lambda f: (-len(f.transitions), f.id))             # longest first: it is no part of another
+    found: dict = {}
+    begins: dict = {}                                       # (persona, a beginning) -> the longest path with it
+    for flow in hosts:
+        mine = steps(flow)
+        if flow.status == FlowStatus.UNIQUE and mine and (flow.persona, mine) in begins:
+            found[flow.id] = begins[flow.persona, mine]
+            continue
+        for n in range(1, len(mine)):
+            begins.setdefault((flow.persona, mine[:n]), flow.id)
+    return found
+
+
 def _report_numbers(flows: list) -> dict:
     """Path id in the run's data -> its number in the report: the main paths 1 to N in the order they were walked,
-    then the blocked ones, then the other ways, those of one path together."""
+    then the blocked ones, then the other ways, those of one path together. A number that was fixed (Flow.number)
+    stays; the paths without one then follow the highest."""
     roots = _roots(flows)
     lead = [f.id for f in flows if f.status == FlowStatus.UNIQUE]
     lead += [f.id for f in flows if f.status == FlowStatus.BLOCKED]
     place = {old: i for i, old in enumerate(lead)}
     rest = sorted((f.id for f in flows if f.id not in place),
                   key=lambda old: (place.get(roots.get(old), len(lead)), old))
-    return {old: new for new, old in enumerate(lead + rest, 1)}
+    kept = {f.id: f.number for f in flows if f.number}
+    out, free = {}, max(kept.values(), default=0)
+    for old in lead + rest:
+        if old in kept:
+            out[old] = kept[old]
+        else:
+            free += 1
+            out[old] = free
+    return out
+
+
+def keep_numbers(run: RunResult) -> None:
+    """Fix the numbers the report shows now, before more paths are added to the run."""
+    numbers = _report_numbers(run.flows)
+    for flow in run.flows:
+        flow.number = numbers[flow.id]
+
+
+def _address(url: str, tag: str = "span", classes: str = "mono") -> str:
+    """An address as the page shows it: host and path, a query as "?...", the whole of it on hover."""
+    parts = urlsplit(url or "")
+    short = (parts.netloc + parts.path) if parts.netloc else parts.path
+    short += "?..." if parts.query else ""
+    short += f"#{parts.fragment}" if parts.fragment else ""
+    return f'<{tag} class="{classes} address" title="{_esc(url)}">{_esc(short or url)}</{tag}>'
 
 
 def _numbered(run: RunResult, gap: GapAnalysis | None, changes: ChangeReport | None):
@@ -428,6 +474,7 @@ def _numbered(run: RunResult, gap: GapAnalysis | None, changes: ChangeReport | N
     shown = renamed(
         run,
         flows=[renamed(f, id=number(f.id), data_id=f.id, duplicate_of=number(f.duplicate_of),
+                       added=not f.number and any(other.number for other in run.flows),
                        dedup_reason=said(f.dedup_reason), similar_note=said(f.similar_note),
                        origin_note=said(f.origin_note)) for f in run.flows],
         checkpoints=[renamed(c, flow_id=number(c.flow_id), message=said(c.message), detail=said(c.detail))
@@ -489,7 +536,26 @@ def _flows_html(run: RunResult, run_id: str | None = None) -> str:
         return (f'<details class="dup-details"><summary class="dup-summary">{title} ({len(flows)})</summary>'
                 f'<div class="dup-body">{cards}</div></details>')
 
-    parts = [card(f) + folded(others.pop(f.id, []), "Other ways to the same page") for f in lead]
+    beginnings = _parts(run.flows)
+    part_of: dict = {}
+    for flow in lead:
+        if flow.id in beginnings:
+            part_of.setdefault(beginnings[flow.id], []).append(flow)
+
+    def shorter(host) -> str:
+        flows = sorted(part_of.get(host.id, []), key=lambda f: f.id)
+        if not flows:
+            return ""
+        cards = "\n".join(card(f, f"Part of path #{host.id}: its first {len(f.transitions)} step(s).")
+                          + folded(others.pop(f.id, []), "Other ways to the same page") for f in flows)
+        return (f'<details class="dup-details"><summary class="dup-summary">Part of path #{host.id} ({len(flows)})'
+                f'</summary><div class="dup-body">{cards}</div></details>')
+
+    parts = [card(f) + shorter(f) + folded(others.pop(f.id, []), "Other ways to the same page")
+             for f in lead if f.id not in beginnings]
+    if beginnings:
+        parts.insert(0, f'<p class="subhead">{len(beginnings)} of the main paths are only the beginning of a longer '
+                        'one: each is folded under it.</p>')
     parts.append(folded([f for flows in others.values() for f in flows], "Other paths with the same result"))
     return "\n".join(p for p in parts if p)
 
@@ -876,7 +942,7 @@ def _states_html(run: RunResult) -> str:
         rows.append(f"""
         <tr>
           <td class="mono">{_esc(fp)}</td>
-          <td class="mono">{_esc(node.url_pattern)}</td>
+          {_address(node.url_pattern, tag="td")}
           <td>{_esc(node.title)}</td>
           <td class="num">{outdeg_cell}</td>
           <td>{_esc(risk_str)}</td>
@@ -1593,7 +1659,7 @@ def _unstable_pages_note(run: RunResult) -> str:
     if not pages:
         return ""
     items = "".join(
-        f'<li><span class="mono">{_esc(p["url_pattern"])}</span>: {p["states"]} states, differing only in links like '
+        f'<li>{_address(p["url_pattern"])}: {p["states"]} states, differing only in links like '
         f'<span class="mono">{_esc(", ".join(p["shapes"]))}</span></li>' for p in pages[:5])
     more = f" (and {len(pages) - 5} more)" if len(pages) > 5 else ""
     return (
@@ -1793,28 +1859,53 @@ function flowscoutSleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function flowscoutResume(runId, flowId, btn) {
+// What the run is doing now, from the same source as the live block of a new run (/api/active).
+async function flowscoutNow(runId) {
+  try {
+    const all = await (await fetch('/api/active')).json();
+    return all.find(o => o.run_id === runId) || null;
+  } catch (e) { return null; }
+}
+
+function flowscoutLive(runId, what, statusEl) {
+  const startedAt = Date.now();
+  let paths = null, last = '';
+  const tick = async () => {
+    const op = await flowscoutNow(runId);
+    if (op) {
+      if (paths === null) paths = op.paths;
+      last = ` · ${op.paths - paths} new path(s), ${op.pages} pages, ${op.pressed} buttons pressed`
+        + (op.now_button ? ` · now: ${op.now_button}` + (op.now_page ? ` on ${op.now_page}` : '') : '');
+    }
+    const secs = Math.round((Date.now() - startedAt) / 1000);
+    statusEl.textContent = `${what}… ${secs}s${last}`;
+  };
+  tick();
+  return setInterval(tick, 1000);
+}
+
+// Said again after the reload, which would otherwise take it away.
+function flowscoutSayAfterReload(text) {
+  try { sessionStorage.setItem('flowscoutDone', text); } catch (e) {}
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  let text = '';
+  try { text = sessionStorage.getItem('flowscoutDone'); sessionStorage.removeItem('flowscoutDone'); } catch (e) {}
+  if (!text) return;
+  const note = document.createElement('p');
+  note.className = 'flowscout-done';
+  note.textContent = text;
+  document.body.prepend(note);
+});
+
+async function flowscoutResume(runId, flowId, btn, shown) {
   const box = btn.closest('.resume-box');
   const depth = Number(box.querySelector('.resume-depth').value);
   const allowMutating = box.querySelector('.resume-mutating').checked;
   const statusEl = box.querySelector('.resume-status');
   btn.disabled = true;
-  // Elapsed-time ticker (Aug 2026): a resumed flow replays its entire
-  // path from a fresh browser for every candidate it tries, then keeps
-  // exploring from there -- on a real, slower production site (not a
-  // fast local fixture) this can genuinely take minutes, not seconds
-  // (measured live: one real resume took 168s). A static "Resuming…"
-  // with no elapsed time is indistinguishable from "stuck" well before
-  // that -- this is a client-side-only fix (nothing is actually wrong
-  // on the backend to fix) that just says so plainly instead of going
-  // quiet.
-  const startedAt = Date.now();
-  const tick = () => {
-    const secs = Math.round((Date.now() - startedAt) / 1000);
-    statusEl.textContent = `Resuming… (${secs}s elapsed — this can take several minutes on slower sites)`;
-  };
-  tick();
-  const timer = setInterval(tick, 1000);
+  const timer = flowscoutLive(runId, `Continuing path #${shown}`, statusEl);
   try {
     const res = await fetch(`/api/runs/${runId}/resume`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -1826,7 +1917,11 @@ async function flowscoutResume(runId, flowId, btn) {
       btn.disabled = false;
       return;
     }
-    statusEl.textContent = `Done — ${flowscoutDeltaText(data.delta)} — reloading…`;
+    clearInterval(timer);
+    const said = `Continued path #${shown}: ${data.delta ? data.delta.new_flows : 0} new paths`
+      + (data.delta && data.delta.stopped ? ' (stopped by you)' : '');
+    statusEl.textContent = said + ' — reloading…';
+    flowscoutSayAfterReload(said);
     await flowscoutSleep(2500);
     window.location.reload();
   } catch (e) {
@@ -1933,18 +2028,7 @@ async function flowscoutResumeAll(runId, btn) {
   const allowMutating = box.querySelector('.resume-all-mutating').checked;
   const statusEl = box.querySelector('.resume-all-status');
   btn.disabled = true;
-  // Same elapsed-time ticker as the single-flow versions above, more
-  // important here still: this resumes EVERY blocked flow one after
-  // another (has to be sequential -- see resume_all_blocked_in_run's
-  // own docstring), so the total wait is the sum of however many
-  // flows there are, not just one.
-  const startedAt = Date.now();
-  const tick = () => {
-    const secs = Math.round((Date.now() - startedAt) / 1000);
-    statusEl.textContent = `Resuming all blocked flows… (${secs}s elapsed — this processes them one at a time, so it can take a while)`;
-  };
-  tick();
-  const timer = setInterval(tick, 1000);
+  const timer = flowscoutLive(runId, 'Continuing all blocked paths, one at a time', statusEl);
   try {
     const res = await fetch(`/api/runs/${runId}/resume-all`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -1959,8 +2043,11 @@ async function flowscoutResumeAll(runId, btn) {
     const results = data.results || [];
     const okCount = results.filter(r => r.status === 'ok').length;
     const errCount = results.length - okCount;
-    statusEl.textContent = `Done — ${okCount} resumed${errCount ? `, ${errCount} failed` : ''}, `
-      + `${flowscoutDeltaText(data.delta)} — reloading…`;
+    clearInterval(timer);
+    const said = `Continued ${okCount} path(s)${errCount ? `, ${errCount} failed` : ''}: `
+      + `${data.delta ? data.delta.new_flows : 0} new paths`;
+    statusEl.textContent = said + ' — reloading…';
+    flowscoutSayAfterReload(said);
     await flowscoutSleep(2500);
     window.location.reload();
   } catch (e) {
@@ -2120,6 +2207,8 @@ h3 {{ font-size: 14.5px; font-weight: 600; margin: 1.5rem 0 .5rem; }}
 .risk-neutral {{ background: var(--surface-alt); color: var(--text-tertiary); }}
 
 .flow-card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 10px; }}
+.address {{ overflow-wrap: anywhere; min-width: 0; }}
+.flowscout-done {{ position: sticky; top: 0; z-index: 2; margin: 0; padding: 8px 14px; background: var(--surface); border-bottom: 1px solid var(--border); font-weight: 600; }}
 .flow-head {{ display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 10px; }}
 .flow-id {{ font-family: var(--font-mono); font-size: 12.5px; color: var(--text-tertiary); }}
 .flow-end {{ color: var(--text-secondary); font-size: 12px; margin-left: auto; }}
@@ -2216,7 +2305,7 @@ a {{ color: var(--accent); }}
 <div class="wrap">
   <div class="eyebrow">FlowScout · run report</div>
   <h1>{_esc(run.project)}</h1>
-  <p class="subhead">Crawled <span class="mono">{_esc(run.start_url)}</span> — {_esc(run.started_at)} to {_esc(run.finished_at)}</p>
+  <p class="subhead">Crawled {_address(run.start_url)} — {_esc(run.started_at)} to {_esc(run.finished_at)}</p>
   {_run_status_banner(run)}
   {_incomplete_banner(run)}
   {_never_pressed_banner(run)}

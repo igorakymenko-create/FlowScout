@@ -31,7 +31,7 @@ from ..gap_analysis import DEFAULT_THRESHOLD, analyze_gaps
 from ..models import ChangeReport, GapAnalysis, RunResult
 from ..redaction import MissingValues, shown
 from ..run_loading import load_run
-from ..report import render_html
+from ..report import keep_numbers, render_html
 from .. import scenarios as scenarios_module
 from ..semantic_dedup import DEFAULT_THRESHOLD as SEMANTIC_DEDUP_THRESHOLD, apply_semantic_dedup
 from ..tcms import TcmsItem, load_tcms_csv
@@ -340,7 +340,10 @@ def _load_run(run_id: str, require: str = "") -> RunResult:
     the server no longer has it: a replay then asks for a new run."""
     handle = _runs.get(run_id)
     try:
-        return load_run(get_run_dir(run_id), config=handle.config if handle else None, require=require)
+        run = load_run(get_run_dir(run_id), config=handle.config if handle else None, require=require)
+        if require == "resume":
+            keep_numbers(run)               # more paths may come: those shown so far keep their numbers
+        return run
     except MissingValues as exc:            # its own words name --config, which this page has no way to give
         raise MissingValues(f"{require}: this server no longer holds the credential values of this run (it was "
                             "restarted since): start a new run from the saved config") from exc

@@ -275,10 +275,10 @@ def _frame_control(c: ElementCandidate) -> dict | None:
 
 
 def _since(path: list) -> int | None:
-    """The last step of the path that changed data, as it was taken; None: none did. A choice counts only if it sent
-    something or was stored: a tab, or an answer that lives only on the page, does not."""
+    """The last step of the path that SENT data (or tried to), as it was taken; None: none did. What a step only keeps
+    in the browser (an answer in localStorage, a tab) resets nothing, whatever its label says."""
     for t in reversed(path):
-        if t.risk == Risk.MUTATING or t.sent_data or (t.is_choice and t.storage_changed):
+        if t.sent_data:
             return id(t)
     return None
 

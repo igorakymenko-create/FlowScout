@@ -13818,3 +13818,29 @@ pressed, and nothing looked at where the browser then was. The comment in `_disc
   still loaded, though not read.
 - "approved excursion" is written only for a host that matches `excursion_domains`.
 - Igor's run itself was not found on this machine's project folder; the cause above is from the code and the tests.
+
+## After Igor's run on part2, items 4 to 7 (2026-12-30)
+
+- **4, the menu and "Sign In" pressed again inside a questionnaire.** Two causes, from the code: (a) a choice stored in
+  the browser, or a button with a risky word, counted as "a step that changed data" and started the once-only rule
+  again; now only a step that SENT data does (the earlier condition was withdrawn by the reviewer). (b) a header button
+  with no address ("Sign In") is pressed on every page and only walked once; that is the item 14 rule and is left to
+  "press once" (2b). Not checked on Igor's run: its folder was not found. Consequence to measure: on saucedemo a step
+  that keeps the cart in the browser no longer starts the menu again.
+- **5.** A main path that is only the beginning of a longer one (same user, same presses on the same pages) is folded
+  under it in the report. A blocked path is not folded. The web page's "found" counts are not changed.
+- **6.** Numbers were worked out at every redraw, so new main paths moved all the later ones. They are now fixed in the
+  run's data (`Flow.number`) when a run is loaded to be continued. Checked by clicking the button in a browser.
+- **7.** Addresses as host and path, "?..." for a query, the whole on hover, and they wrap.
+
+## A press was sent twice when the answer was slow (found 2026-12-30 while checking item 6)
+
+A click was retried when it took longer than the first probe of 1.5 s, which was there to notice an element covering
+the button. A link whose answer takes longer ended as "element not found on replay"; a form button whose answer showed
+the same button again was pressed again: a probe server received two POSTs for one press. With change data off nothing
+left the browser; with it on, a slow site got the data twice. Older than part 2. Now covering is waited out by trial
+clicks, which press nothing, and the press is made once. Selects are unchanged. Every click has one more check before
+it, so crawl times and possibly baselines move; to be seen at the next measurement.
+- The commit hook refused the first of these commits: `test_heat_order::test_without_heat_the_gap_section_is_what_it_was`
+  compares a section byte for byte, and the "new" mark left an empty line in every card. The mark is now written only
+  where there is one. My runs before the commit had not included that file.

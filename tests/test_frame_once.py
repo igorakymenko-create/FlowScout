@@ -137,12 +137,12 @@ class _T:
 
 
 def test_what_starts_the_count_again():
+    """Only a step that sent data. A risky word, or an answer kept in the browser, resets nothing."""
     saved, sent, stored = _T(Risk.MUTATING), _T(sent=True), _T(choice=True, stored=["k"])
     assert _since([]) is None
-    assert _since([_T(), _T(choice=True), _T(stored=["k"])]) is None      # a tab, an answer on the page, no choice
-    for last in (saved, sent, stored):
-        assert _since([_T(), last, _T()]) == id(last)
-    assert _since([saved, sent]) == id(sent)
+    assert _since([_T(), saved, stored, _T(choice=True), _T(stored=["k"])]) is None
+    assert _since([_T(), sent, _T()]) == id(sent)
+    assert _since([sent, saved, stored]) == id(sent)
 
 
 def test_what_is_a_frame_control():

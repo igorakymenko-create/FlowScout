@@ -353,6 +353,9 @@ class Flow:
     # reader actually needs to find them again without re-deriving which
     # ids are new from a diff.
     origin_note: str = ""
+    # The number the report has shown this path under; 0: not fixed yet. Fixed before a run is continued, so that a
+    # number once seen keeps meaning the same path (report.keep_numbers).
+    number: int = 0
 
     def action_sequence(self) -> list[str]:
         return [t.action_norm_signature for t in self.transitions]
@@ -659,7 +662,7 @@ class RunResult:
                 id=f["id"], status=FlowStatus(f["status"]), duplicate_of=f.get("duplicate_of"),
                 dedup_reason=f.get("dedup_reason", ""), transitions=transitions,
                 end_state_fp=f.get("end_state_fp", ""), persona=f.get("persona", "default"),
-                resumable=f.get("resumable", False), origin_note=f.get("origin_note", ""),
+                resumable=f.get("resumable", False), origin_note=f.get("origin_note", ""), number=f.get("number", 0),
                 similar_to=f.get("similar_to"), similar_note=f.get("similar_note", ""),
             ))
         for c in d.get("checkpoints", []):
