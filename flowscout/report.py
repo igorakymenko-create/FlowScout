@@ -1,22 +1,26 @@
 """Render a RunResult into a single self-contained HTML report."""
 from __future__ import annotations
 
+import copy
 import html
 import json
+import re
 from collections import Counter
+from urllib.parse import urlsplit
 
 from . import scenarios as scenarios_module
-from . import embeddings, urlscrub
+from . import embeddings, personas as personas_module, urlscrub
 from . import heat as heat_mod
 from .timing import SLOWEST_SHOWN
 from .defaults import (MAX_ACTION_REPEAT, MAX_BREADTH_PER_STATE, MAX_DEPTH, MAX_FLOWS, MAX_STATES, allows_mutating,
                        mutating_of, mutating_text)
 from .combinatorics import generate_pairwise_combinations
 from .fingerprint import human_page_label
-from .identity import mutating_signature_set
+from .identity import doing_sequence
 from .link_clusters import unstable_link_pages
-from .models import INCOMPLETE_RUN, STOPS_AT_DEPTH, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
+from .models import INCOMPLETE_RUN, SAME_DIALOG, SAME_OPENING, STOPS_AT_DEPTH, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
 from .otel import unfinished_calls
+from .risk import _domain_matches_excursion
 from .unreached import never_pressed
 
 _STATUS_META = {
@@ -225,9 +229,9 @@ def _flow_steps_html(flow, states: dict) -> str:
         # not a problem. See StateNode.external_domain's own docstring.
         to_state = states.get(t.to_fp)
         if to_state and to_state.external_domain:
+            approved = " (approved excursion)" if getattr(to_state, "approved", False) else ""
             outcome_note += (
-                f' <span class="step-note">→ left the app for {_esc(to_state.external_domain)} '
-                f'(approved excursion)</span>'
+                f' <span class="step-note">→ left the app for {_esc(to_state.external_domain)}{approved}</span>'
             )
         api_note, api_block = _api_calls_step_html(t)
         outcome_note += api_note + _trace_step_note(t)
@@ -258,23 +262,23 @@ def _resume_box_html(flow, run_id: str, default_allow_mutating: bool) -> str:
           <div class="resume-box">
             <label>Max depth <input type="number" class="resume-depth" value="{suggested_depth}" min="{len(flow.transitions) + 1}" style="width:64px"></label>
             <label><input type="checkbox" class="resume-mutating" {mutating_checked}> Allow mutating</label>
-            <button type="button" onclick="flowscoutResume('{_esc(run_id)}', {flow.id}, this)">Resume this flow</button>
+            <button type="button" onclick="flowscoutResume('{_esc(run_id)}', {getattr(flow, "data_id", flow.id)}, this, {flow.id})">Resume this flow</button>
             <span class="resume-status"></span>
           </div>"""
 
 
-def _flow_card_html(flow, states: dict, show_persona: bool = False,
+def _flow_card_html(flow, states: dict, who: dict | None = None,
                      run_id: str | None = None, default_allow_mutating: bool = False,
                      reason: str | None = None) -> str:
     status_label, status_class = _STATUS_META[flow.status]
     if flow.stopped_at_depth:
         status_label = f"{status_label}: {STOPS_AT_DEPTH}"
     end_state = states.get(flow.end_state_fp)
-    end_url = _esc(end_state.url_pattern) if end_state else "?"
-    # Only shown when a run actually crawled more than one persona --
-    # a single-persona run's every card would otherwise say "default",
-    # noise with nothing to distinguish it from.
-    persona_html = f'<span class="risk-chip risk-neutral">{_esc(flow.persona)}</span>' if show_persona else ""
+    end_url = _address(end_state.url_pattern, classes="flow-end mono") if end_state else '<span class="flow-end mono">?</span>'
+    new_html = ('\n            <span class="risk-chip risk-safe">new</span>') if getattr(flow, "added", False) else ""
+    # Only where there is more than one user (_who_on_paths): with one, the header's line says it for every path.
+    persona_html = (f'<span class="risk-chip risk-neutral">{_esc(who.get(flow.persona, flow.persona))}</span>'
+                    if who else "")
     resume_html = (_resume_box_html(flow, run_id, default_allow_mutating)
                    if run_id and flow.resumable else "")
     # origin_note (Aug 2026): only ever set on a flow an operator action
@@ -292,24 +296,30 @@ def _flow_card_html(flow, states: dict, show_persona: bool = False,
     # app itself -- flagged directly on the card so it reads as "left
     # the app" at a glance, not just from the raw end_url.
     excursion_html = (f'<span class="risk-chip risk-mutating" '
-                       f'title="Reached on an approved excursion domain, not the app itself">'
+                       f'title="Reached outside the app, on another site">'
                        f'↗ {_esc(end_state.external_domain)}</span>'
                        if end_state and end_state.external_domain else "")
     return f"""
         <article class="flow-card">
           <header class="flow-head">
-            <span class="flow-id">#{flow.id}</span>
-            <span class="pill {status_class}">{status_label}</span>
+            <span class="flow-id"{_data_number(flow)}>#{flow.id}</span>
+            <span class="pill {status_class}">{status_label}</span>{new_html}
             {persona_html}
             {origin_html}
             {excursion_html}
-            <span class="flow-end mono">{end_url}</span>
+            {end_url}
             <span class="flow-len">{len(flow.transitions)} step{'s' if len(flow.transitions) != 1 else ''}</span>
           </header>
           {_flow_steps_html(flow, states)}
           <p class="flow-reason">{_esc(" ".join(x for x in (reason or flow.dedup_reason, flow.similar_note) if x))}</p>
           {resume_html}
         </article>"""
+
+
+def _data_number(flow) -> str:
+    """The path's number in the run's data (flows.json, the command line), where the report names it otherwise."""
+    old = getattr(flow, "data_id", flow.id)
+    return "" if old == flow.id else f' title="Path {old} in the run data"'
 
 
 def _resume_all_box_html(run: RunResult, run_id: str | None) -> str:
@@ -342,13 +352,17 @@ def _same_result_reason(flow, run: RunResult, by_id: dict) -> str | None:
     if other is None:
         return None
     if flow.dedup_reason.startswith("State convergence"):
-        changes = "makes the same data-changing steps" if mutating_signature_set(flow) else "changes nothing"
+        changes = "makes the same data-changing steps" if doing_sequence(flow) else "changes nothing"
         text = f"Ends on the same page as path #{other.id} and {changes} on the way."
         if len(other.transitions) < len(flow.transitions):
             text += f" Path #{other.id} is shorter."
         return text
     if flow.dedup_reason.startswith("Same normalized action sequence"):
         return f"Takes the same steps as path #{other.id}, with other data."
+    if flow.dedup_reason.startswith(SAME_DIALOG):
+        return f"Opens the same dialog as path #{other.id}, from another page. The dialog is walked there."
+    if flow.dedup_reason.startswith(SAME_OPENING):
+        return f"Opens the same as path #{other.id}, from another page. It is walked there."
     return None
 
 
@@ -370,19 +384,152 @@ def _first_seen(run: RunResult) -> dict:
     return found
 
 
+_PATH_NAMED = re.compile(r"\bflow #(\d+)")
+
+
+def _roots(flows: list) -> dict:
+    """Path id -> the id of the path it has the same result as, at the end of the chain; only for such paths."""
+    by_id = {f.id: f for f in flows}
+    found = {}
+    for flow in flows:
+        root, seen = flow, {flow.id}
+        while (root.status == FlowStatus.DUPLICATE and root.duplicate_of in by_id
+               and root.duplicate_of not in seen):
+            root = by_id[root.duplicate_of]
+            seen.add(root.id)
+        if root is not flow:
+            found[flow.id] = root.id
+    return found
+
+
+def _parts(flows: list) -> dict:
+    """Main path id -> (the longer path it is only the beginning of, the card it is shown under): the same user, the
+    same presses on the same pages. A main or blocked path is named where there is one, else a path with the same
+    result as another, and then it is shown under that other. A path is never shown under itself. Said by the page
+    only; the data, identities and baselines do not know it."""
+    def steps(flow) -> tuple:
+        return tuple((t.from_fp, t.action_norm_signature, t.action_label) for t in flow.transitions)
+    roots = _roots(flows)
+    longer: dict = {}                                       # (persona, a beginning) -> the paths that go on from it
+    for flow in sorted(flows, key=lambda f: (f.status == FlowStatus.DUPLICATE, -len(f.transitions), f.id)):
+        for n in range(1, len(flow.transitions)):
+            longer.setdefault((flow.persona, steps(flow)[:n]), []).append(flow.id)
+    host: dict = {}
+    for flow in flows:
+        if flow.status == FlowStatus.UNIQUE:
+            for other in longer.get((flow.persona, steps(flow)), []):
+                if roots.get(other, other) != flow.id:      # its own other way is shown under it, not it under that
+                    host[flow.id] = other
+                    break
+    found: dict = {}
+    for mine, other in host.items():
+        card, seen = roots.get(other, other), {mine}
+        while card in host and card not in seen:            # that card is itself a beginning of a longer path
+            seen.add(card)
+            card = roots.get(host[card], host[card])
+        if card not in seen:
+            found[mine] = (other, card)
+    return found
+
+
+def _report_numbers(flows: list) -> dict:
+    """Path id in the run's data -> its number in the report: the main paths 1 to N in the order they were walked,
+    then the blocked ones, then the other ways, those of one path together. A number that was fixed (Flow.number)
+    stays; the paths without one then follow the highest."""
+    roots = _roots(flows)
+    lead = [f.id for f in flows if f.status == FlowStatus.UNIQUE]
+    lead += [f.id for f in flows if f.status == FlowStatus.BLOCKED]
+    place = {old: i for i, old in enumerate(lead)}
+    rest = sorted((f.id for f in flows if f.id not in place),
+                  key=lambda old: (place.get(roots.get(old), len(lead)), old))
+    kept = {f.id: f.number for f in flows if f.number}
+    out, free = {}, max(kept.values(), default=0)
+    for old in lead + rest:
+        if old in kept:
+            out[old] = kept[old]
+        else:
+            free += 1
+            out[old] = free
+    return out
+
+
+def keep_numbers(run: RunResult) -> None:
+    """Fix the numbers the report shows now, before more paths are added to the run."""
+    numbers = _report_numbers(run.flows)
+    for flow in run.flows:
+        flow.number = numbers[flow.id]
+
+
+def _address(url: str, tag: str = "span", classes: str = "mono") -> str:
+    """An address as the page shows it: host and path, a query as "?...", the whole of it on hover."""
+    parts = urlsplit(url or "")
+    short = (parts.netloc + parts.path) if parts.netloc else parts.path
+    short += "?..." if parts.query else ""
+    short += f"#{parts.fragment}" if parts.fragment else ""
+    return f'<{tag} class="{classes} address" title="{_esc(url)}">{_esc(short or url)}</{tag}>'
+
+
+def _numbered(run: RunResult, gap: GapAnalysis | None, changes: ChangeReport | None):
+    """The run, the gap analysis and the change report as the page names their paths: copies with the report's numbers
+    wherever a path is referred to. The data is untouched; a flow keeps its number there as `data_id`."""
+    numbers = _report_numbers(run.flows)
+    number = lambda old: numbers.get(old, old)
+    said = lambda text: _PATH_NAMED.sub(lambda m: f"flow #{number(int(m.group(1)))}", text) if text else text
+
+    def renamed(thing, **more):
+        out = copy.copy(thing)
+        for name, value in more.items():
+            setattr(out, name, value)
+        return out
+
+    shown = renamed(
+        run,
+        flows=[renamed(f, id=number(f.id), data_id=f.id, duplicate_of=number(f.duplicate_of),
+                       added=not f.number and any(other.number for other in run.flows),
+                       dedup_reason=said(f.dedup_reason), similar_note=said(f.similar_note),
+                       origin_note=said(f.origin_note)) for f in run.flows],
+        checkpoints=[renamed(c, flow_id=number(c.flow_id), message=said(c.message), detail=said(c.detail))
+                     for c in run.checkpoints])
+    heat = run.production_heat
+    if heat:
+        shown.production_heat = {
+            **heat,
+            **({"flows": sorted(({**r, "flow_id": number(r["flow_id"])} for r in heat["flows"]),
+                                key=lambda r: (r.get("rank") is None, r.get("rank") or 0, r["flow_id"]))}
+               if heat.get("flows") else {}),
+            **({"steps": [{**s, "flows": sorted(number(i) for i in s.get("flows", []))} for s in heat["steps"]]}
+               if heat.get("steps") else {}),
+        }
+    if gap is not None:
+        gap = renamed(gap,
+                      flow_coverage=[renamed(c, flow_id=number(c.flow_id)) for c in gap.flow_coverage],
+                      tcms_coverage=[renamed(c, matched_flow_id=number(c.matched_flow_id)) for c in gap.tcms_coverage])
+    if changes is not None:
+        changes = renamed(changes, events=[renamed(e, flow_id=number(e.flow_id)) for e in changes.events])
+    return shown, gap, changes
+
+
+def _who_on_paths(run: RunResult) -> dict | None:
+    """Who walked, to be said on every path: None where one user walked them all."""
+    said = personas_module.who(run)
+    return said if len(said) > 1 else None
+
+
 def _flows_html(run: RunResult, run_id: str | None = None) -> str:
-    # Unique (and blocked -- these need a look too, they're not redundant,
-    # they're incomplete) lead the list, fully visible. Duplicates are real
-    # findings worth keeping -- each still carries its own reasoning -- but
-    # they're not what a reader scans first, so they're tucked into a
-    # closed-by-default <details>: no JS needed, and a collapsed summary
-    # is more honest than a huge wall of cards no one reads past #3.
-    lead = [f for f in run.flows if f.status in (FlowStatus.UNIQUE, FlowStatus.BLOCKED)]
-    duplicates = [f for f in run.flows if f.status == FlowStatus.DUPLICATE]
-    show_persona = len({f.persona for f in run.flows}) > 1
+    # The main paths first (and the blocked ones: they are incomplete, not redundant). A path with the same result as
+    # one of them is folded under it: kept, with its own reason, and read by whoever asks about that page.
+    lead = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
+    lead += [f for f in run.flows if f.status == FlowStatus.BLOCKED]
+    _mark_approved(run)
+    who = _who_on_paths(run)
     default_allow_mutating = allows_mutating(run.config)
     by_id = {f.id: f for f in run.flows}
     first_seen = _first_seen(run)
+    roots = _roots(run.flows)
+    others: dict = {}
+    for flow in run.flows:
+        if flow.status == FlowStatus.DUPLICATE:
+            others.setdefault(roots.get(flow.id), []).append(flow)
 
     def same_reason(flow) -> str | None:
         text = _same_result_reason(flow, run, by_id)
@@ -390,19 +537,38 @@ def _flows_html(run: RunResult, run_id: str | None = None) -> str:
             text = f"{text or flow.dedup_reason} First seen on this path: {', '.join(first_seen[flow.id])}."
         return text
 
-    lead_html = "\n".join(_flow_card_html(f, run.states, show_persona, run_id, default_allow_mutating)
-                           for f in lead)
-    if not duplicates:
-        return lead_html
+    def card(flow, reason=None) -> str:
+        return _flow_card_html(flow, run.states, who, run_id, default_allow_mutating, reason)
 
-    n = len(duplicates)
-    dup_cards = "\n".join(_flow_card_html(f, run.states, show_persona, run_id, default_allow_mutating,
-                                          same_reason(f)) for f in duplicates)
-    return f"""{lead_html}
-        <details class="dup-details">
-          <summary class="dup-summary">Show {n} path{'s' if n != 1 else ''} with the same result as another — each says why</summary>
-          <div class="dup-body">{dup_cards}</div>
-        </details>"""
+    def folded(flows: list, title: str) -> str:
+        if not flows:
+            return ""
+        cards = "\n".join(card(f, same_reason(f)) for f in sorted(flows, key=lambda f: f.id))
+        return (f'<details class="dup-details"><summary class="dup-summary">{title} ({len(flows)})</summary>'
+                f'<div class="dup-body">{cards}</div></details>')
+
+    beginnings = _parts(run.flows)
+    part_of: dict = {}
+    for flow in lead:
+        if flow.id in beginnings:
+            part_of.setdefault(beginnings[flow.id][1], []).append(flow)
+
+    def shorter(host) -> str:
+        flows = sorted(part_of.get(host.id, []), key=lambda f: f.id)
+        if not flows:
+            return ""
+        cards = "\n".join(card(f, f"Part of path #{beginnings[f.id][0]}: its first {len(f.transitions)} step(s).")
+                          + folded(others.pop(f.id, []), "Other ways to the same page") for f in flows)
+        return (f'<details class="dup-details"><summary class="dup-summary">Part of path #{host.id} ({len(flows)})'
+                f'</summary><div class="dup-body">{cards}</div></details>')
+
+    parts = [card(f) + shorter(f) + folded(others.pop(f.id, []), "Other ways to the same page")
+             for f in lead if f.id not in beginnings]
+    if beginnings:
+        parts.insert(0, f'<p class="subhead">{len(beginnings)} of the main paths are only the beginning of a longer '
+                        'one: each is folded under it.</p>')
+    parts.append(folded([f for flows in others.values() for f in flows], "Other paths with the same result"))
+    return "\n".join(p for p in parts if p)
 
 
 def _change_report_html(changes: ChangeReport | None) -> str:
@@ -590,7 +756,7 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
     nav_flows = [x for x in gap.flow_coverage if x.status == "navigation"]
     not_found = [x for x in gap.tcms_coverage if x.status == "not_found"]
     covered_tcms = [x for x in gap.tcms_coverage if x.status == "covered"]
-    show_persona = len({f.persona for f in run.flows}) > 1
+    who = _who_on_paths(run)
 
     # Production traffic (step 1): the gap and similar flows are SHOWN in the order of the calls their last step gets,
     # when the run has it and `order` is "heat"; nothing is decided by it (the analysis above is done). One legend, one
@@ -615,7 +781,7 @@ def _gap_section_html(gap: GapAnalysis | None, run: RunResult, order: str = "hea
 
     gap_flows_parts = []
     for x in gap_flows:
-        gap_flows_parts.append(_flow_card_html(flows_by_id[x.flow_id], run.states, show_persona))
+        gap_flows_parts.append(_flow_card_html(flows_by_id[x.flow_id], run.states, who))
         gap_flows_parts.append(production_html(x.flow_id))
         gap_flows_parts.append(
             f'<p class="flow-reason">Flow identity: <span class="mono">{_esc(x.identity)}</span> — '
@@ -787,7 +953,7 @@ def _states_html(run: RunResult) -> str:
         rows.append(f"""
         <tr>
           <td class="mono">{_esc(fp)}</td>
-          <td class="mono">{_esc(node.url_pattern)}</td>
+          {_address(node.url_pattern, tag="td")}
           <td>{_esc(node.title)}</td>
           <td class="num">{outdeg_cell}</td>
           <td>{_esc(risk_str)}</td>
@@ -1047,6 +1213,36 @@ def _in_place_html(run: RunResult) -> str:
     return (f'<p class="subhead"><b>Page already in place:</b> {reused} step(s) of the walk started on the page '
             f'left open by the one before, {run.in_place.get("steps_not_replayed", 0)} step(s) not replayed; '
             f'{differed} time(s) the open page no longer matched and the path was replayed from the start.</p>')
+
+
+def _menu_seen_html(run: RunResult) -> str:
+    if not run.menu_seen:
+        return ""
+    labels = ", ".join(sorted({c["label"] for c in run.menu_seen}))
+    return (f'<p class="subhead"><b>Menu, header and footer:</b> {len(run.menu_seen)} press(es) were not repeated: the '
+            f'control was seen on the page and had been pressed elsewhere. {_esc(labels)}</p>')
+
+
+def _released_html(run: RunResult) -> str:
+    found = sorted({(c.label, s.url_pattern) for s in run.states.values() for c in s.candidates
+                    if '"released": true' in c.selector})
+    if not found:
+        return ""
+    listed = ", ".join(f"{label} ({url})" for label, url in found)
+    sent = sorted({t.action_label for f in run.flows for t in f.transitions
+                   if t.blocked_requests and '"released": true' in (t.replay_meta or "")})
+    if sent:
+        listed += f". Tried to send, was stopped and was not pressed again: {', '.join(sent)}"
+    return (f'<p class="subhead"><b>Step-through pages:</b> {len(found)} button(s) were pressed although a script sends '
+            f'their form. Nothing was typed, and the guard stopped what tried to send. {_esc(listed)}</p>')
+
+
+def _password_reveals_html(run: RunResult) -> str:
+    if not run.password_reveals:
+        return ""
+    labels = ", ".join(sorted({c["label"] for c in run.password_reveals}))
+    return (f'<p class="subhead"><b>Showing a password:</b> {len(run.password_reveals)} click(s) only showed or hid '
+            f'what a password field holds, and make no path of their own: {_esc(labels)}.</p>')
 
 
 def _anchor_clicks_html(run: RunResult) -> str:
@@ -1427,10 +1623,14 @@ def _incomplete_banner(run: RunResult) -> str:
     """A walk that max_flows / max_states cut finished as a run, and looks like one: say at the top that
     what it does not show was not looked for."""
     stops = run.budget_stops()
+    nothing = ""
+    if run.sections_left_out:
+        nothing = (f'<div class="run-stopped" role="alert"><b>Sections of the sitemap that got nothing:</b> '
+                   f'{_esc(", ".join(run.sections_left_out))}. Raise max_flows to reach them.</div>')
     if not stops:
-        return ""
+        return nothing
     return (f'<div class="run-stopped" role="alert"><b>{_esc(INCOMPLETE_RUN.capitalize())}.</b> '
-            f'The walk stopped at {_esc(" and ".join(stops))}; raise it to check everything.</div>')
+            f'The walk stopped at {_esc(" and ".join(stops))}; raise it to check everything.</div>') + nothing
 
 
 def _settle_note(run: RunResult) -> str:
@@ -1470,7 +1670,7 @@ def _unstable_pages_note(run: RunResult) -> str:
     if not pages:
         return ""
     items = "".join(
-        f'<li><span class="mono">{_esc(p["url_pattern"])}</span>: {p["states"]} states, differing only in links like '
+        f'<li>{_address(p["url_pattern"])}: {p["states"]} states, differing only in links like '
         f'<span class="mono">{_esc(", ".join(p["shapes"]))}</span></li>' for p in pages[:5])
     more = f" (and {len(pages) - 5} more)" if len(pages) > 5 else ""
     return (
@@ -1562,17 +1762,8 @@ def _run_envelope_html(run: RunResult) -> str:
     if variant:
         items.append(f'<span class="meta-item"><b>configuration</b> {_esc(variant)}</span>')
 
-    personas = cfg.get("personas")
-    if personas:
-        names = ", ".join(str(p.get("name", "default")) for p in personas)
-        items.append(f'<span class="meta-item"><b>personas</b> {_esc(names)}</span>')
-    else:
-        creds = cfg.get("credentials") or {}
-        items.append(
-            '<span class="meta-item"><b>identity</b> '
-            + ("single persona, credentials supplied" if creds else "anonymous (no credentials)")
-            + "</span>"
-        )
+    said = " · ".join(personas_module.who(run).values())
+    items.append(f'<span class="meta-item"><b>run by</b> {_esc(said)}</span>')
 
     if cfg.get("storage_state"):
         items.append('<span class="meta-item"><b>session</b> pre-authenticated (storage_state)</span>')
@@ -1679,28 +1870,53 @@ function flowscoutSleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function flowscoutResume(runId, flowId, btn) {
+// What the run is doing now, from the same source as the live block of a new run (/api/active).
+async function flowscoutNow(runId) {
+  try {
+    const all = await (await fetch('/api/active')).json();
+    return all.find(o => o.run_id === runId) || null;
+  } catch (e) { return null; }
+}
+
+function flowscoutLive(runId, what, statusEl) {
+  const startedAt = Date.now();
+  let paths = null, last = '';
+  const tick = async () => {
+    const op = await flowscoutNow(runId);
+    if (op) {
+      if (paths === null) paths = op.paths;
+      last = ` · ${op.paths - paths} new path(s), ${op.pages} pages, ${op.pressed} buttons pressed`
+        + (op.now_button ? ` · now: ${op.now_button}` + (op.now_page ? ` on ${op.now_page}` : '') : '');
+    }
+    const secs = Math.round((Date.now() - startedAt) / 1000);
+    statusEl.textContent = `${what}… ${secs}s${last}`;
+  };
+  tick();
+  return setInterval(tick, 1000);
+}
+
+// Said again after the reload, which would otherwise take it away.
+function flowscoutSayAfterReload(text) {
+  try { sessionStorage.setItem('flowscoutDone', text); } catch (e) {}
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  let text = '';
+  try { text = sessionStorage.getItem('flowscoutDone'); sessionStorage.removeItem('flowscoutDone'); } catch (e) {}
+  if (!text) return;
+  const note = document.createElement('p');
+  note.className = 'flowscout-done';
+  note.textContent = text;
+  document.body.prepend(note);
+});
+
+async function flowscoutResume(runId, flowId, btn, shown) {
   const box = btn.closest('.resume-box');
   const depth = Number(box.querySelector('.resume-depth').value);
   const allowMutating = box.querySelector('.resume-mutating').checked;
   const statusEl = box.querySelector('.resume-status');
   btn.disabled = true;
-  // Elapsed-time ticker (Aug 2026): a resumed flow replays its entire
-  // path from a fresh browser for every candidate it tries, then keeps
-  // exploring from there -- on a real, slower production site (not a
-  // fast local fixture) this can genuinely take minutes, not seconds
-  // (measured live: one real resume took 168s). A static "Resuming…"
-  // with no elapsed time is indistinguishable from "stuck" well before
-  // that -- this is a client-side-only fix (nothing is actually wrong
-  // on the backend to fix) that just says so plainly instead of going
-  // quiet.
-  const startedAt = Date.now();
-  const tick = () => {
-    const secs = Math.round((Date.now() - startedAt) / 1000);
-    statusEl.textContent = `Resuming… (${secs}s elapsed — this can take several minutes on slower sites)`;
-  };
-  tick();
-  const timer = setInterval(tick, 1000);
+  const timer = flowscoutLive(runId, `Continuing path #${shown}`, statusEl);
   try {
     const res = await fetch(`/api/runs/${runId}/resume`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -1712,7 +1928,11 @@ async function flowscoutResume(runId, flowId, btn) {
       btn.disabled = false;
       return;
     }
-    statusEl.textContent = `Done — ${flowscoutDeltaText(data.delta)} — reloading…`;
+    clearInterval(timer);
+    const said = `Continued path #${shown}: ${data.delta ? data.delta.new_flows : 0} new paths`
+      + (data.delta && data.delta.stopped ? ' (stopped by you)' : '');
+    statusEl.textContent = said + ' — reloading…';
+    flowscoutSayAfterReload(said);
     await flowscoutSleep(2500);
     window.location.reload();
   } catch (e) {
@@ -1819,18 +2039,7 @@ async function flowscoutResumeAll(runId, btn) {
   const allowMutating = box.querySelector('.resume-all-mutating').checked;
   const statusEl = box.querySelector('.resume-all-status');
   btn.disabled = true;
-  // Same elapsed-time ticker as the single-flow versions above, more
-  // important here still: this resumes EVERY blocked flow one after
-  // another (has to be sequential -- see resume_all_blocked_in_run's
-  // own docstring), so the total wait is the sum of however many
-  // flows there are, not just one.
-  const startedAt = Date.now();
-  const tick = () => {
-    const secs = Math.round((Date.now() - startedAt) / 1000);
-    statusEl.textContent = `Resuming all blocked flows… (${secs}s elapsed — this processes them one at a time, so it can take a while)`;
-  };
-  tick();
-  const timer = setInterval(tick, 1000);
+  const timer = flowscoutLive(runId, 'Continuing all blocked paths, one at a time', statusEl);
   try {
     const res = await fetch(`/api/runs/${runId}/resume-all`, {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -1845,8 +2054,11 @@ async function flowscoutResumeAll(runId, btn) {
     const results = data.results || [];
     const okCount = results.filter(r => r.status === 'ok').length;
     const errCount = results.length - okCount;
-    statusEl.textContent = `Done — ${okCount} resumed${errCount ? `, ${errCount} failed` : ''}, `
-      + `${flowscoutDeltaText(data.delta)} — reloading…`;
+    clearInterval(timer);
+    const said = `Continued ${okCount} path(s)${errCount ? `, ${errCount} failed` : ''}: `
+      + `${data.delta ? data.delta.new_flows : 0} new paths`;
+    statusEl.textContent = said + ' — reloading…';
+    flowscoutSayAfterReload(said);
     await flowscoutSleep(2500);
     window.location.reload();
   } catch (e) {
@@ -1865,6 +2077,14 @@ def _without_credentials(cfg: dict) -> dict:
     if out.get("personas"):
         out["personas"] = [{k: v for k, v in p.items() if k != "credentials"} for p in out["personas"]]
     return out
+
+
+def _mark_approved(run: RunResult) -> None:
+    """Which outside pages the config approved (`excursion_domains`): only those are called excursions."""
+    patterns = (run.config or {}).get("excursion_domains") or []
+    for state in run.states.values():
+        if state.external_domain:
+            state.approved = _domain_matches_excursion(state.external_domain, patterns)
 
 
 def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,
@@ -1886,6 +2106,7 @@ def _render_html(run: RunResult, gap: GapAnalysis | None = None, changes: Change
         gap = gap and GapAnalysis.from_json(run.masked(gap.to_json()))
         changes = changes and ChangeReport.from_json(run.masked(changes.to_json()))
         run = RunResult.from_json(run.to_json())
+    run, gap, changes = _numbered(run, gap, changes)
     s = run.summary()
     scenarios_html = scenarios_module.section(run, scenarios)
     flows_html = _flows_html(run, run_id)
@@ -1997,6 +2218,8 @@ h3 {{ font-size: 14.5px; font-weight: 600; margin: 1.5rem 0 .5rem; }}
 .risk-neutral {{ background: var(--surface-alt); color: var(--text-tertiary); }}
 
 .flow-card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 10px; }}
+.address {{ overflow-wrap: anywhere; min-width: 0; }}
+.flowscout-done {{ position: sticky; top: 0; z-index: 2; margin: 0; padding: 8px 14px; background: var(--surface); border-bottom: 1px solid var(--border); font-weight: 600; }}
 .flow-head {{ display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 10px; }}
 .flow-id {{ font-family: var(--font-mono); font-size: 12.5px; color: var(--text-tertiary); }}
 .flow-end {{ color: var(--text-secondary); font-size: 12px; margin-left: auto; }}
@@ -2093,7 +2316,7 @@ a {{ color: var(--accent); }}
 <div class="wrap">
   <div class="eyebrow">FlowScout · run report</div>
   <h1>{_esc(run.project)}</h1>
-  <p class="subhead">Crawled <span class="mono">{_esc(run.start_url)}</span> — {_esc(run.started_at)} to {_esc(run.finished_at)}</p>
+  <p class="subhead">Crawled {_address(run.start_url)} — {_esc(run.started_at)} to {_esc(run.finished_at)}</p>
   {_run_status_banner(run)}
   {_incomplete_banner(run)}
   {_never_pressed_banner(run)}
@@ -2126,7 +2349,7 @@ a {{ color: var(--accent); }}
   {change_html}
 
   <h2>Flows</h2>
-  <p class="subhead">Every root-to-leaf path the crawler walked, in discovery order. <b style="color:var(--sem-safe)">Main path</b>: a flow that shows something no other does. <b style="color:var(--sem-mutating)">Same result</b>: it takes the same steps as another with other data, or ends on the same page as another (the note below each card says which; flows that only read alike, by embeddings, are marked as similar and stay main paths). <b style="color:var(--sem-destructive)">Blocked</b> flows dead-ended because the risk policy withheld the only remaining actions, or an error occurred.</p>
+  <p class="subhead">Every root-to-leaf path the crawler walked: the main paths first, numbered in the order they were walked, each with the other ways to the same page folded under it. <b style="color:var(--sem-safe)">Main path</b>: a flow that shows something no other does. <b style="color:var(--sem-mutating)">Same result</b>: it takes the same steps as another with other data, or ends on the same page as another (the note below each card says which; flows that only read alike, by embeddings, are marked as similar and stay main paths). <b style="color:var(--sem-destructive)">Blocked</b> flows dead-ended because the risk policy withheld the only remaining actions, or an error occurred.</p>
   <p class="subhead">Dedup beyond exact-sequence match: {_esc(run.semantic_dedup_status)}</p>
   {_settle_note(run)}
   {resume_all_html}
@@ -2144,6 +2367,9 @@ a {{ color: var(--accent); }}
   <div class="table-scroll">{skipped_html}</div>
   {_stopped_requests_html(run)}
   {_anchor_clicks_html(run)}
+  {_password_reveals_html(run)}
+  {_menu_seen_html(run)}
+  {_released_html(run)}
   {_in_place_html(run)}
   {_left_untried_html(run)}
   {_timing_html(run)}

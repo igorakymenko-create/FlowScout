@@ -73,7 +73,13 @@ verify quickly — it doesn't replace knowing what to point it at.
   every currently-resumable flow can be continued in one click
   ("Resume all blocked flows") — sequentially, since they share one
   state graph. A flow that's genuinely carried further this way
-  changes its own status instead of sitting there stale forever.
+  changes its own status instead of sitting there stale forever. A path keeps
+  the number it was shown under; the new ones get new numbers and the mark
+  "new", and the page says how far the run has got while it continues.
+- **Folds a path that is only the beginning of a longer one** under that
+  path ("Part of path #19"). The report only: the run's data, identities and
+  baselines are unchanged. A long address is shown as host and path, the
+  query as "?...", the whole of it on hover.
 - **Lets an operator hand over a specific parameter combination** the
   crawler can't find on its own: several checkboxes/radios/selects set
   *together* can gate content no single-action DFS pass will ever
@@ -96,6 +102,13 @@ verify quickly — it doesn't replace knowing what to point it at.
   storage-state file from a manual login, or the state inline) — every
   context, including seed URLs, begins logged in, so auth-walled pages
   never redirect to a login screen instead of the real content.
+- **Does not leave the app.** After every press it checks where the browser went. A host that is neither in
+  `allowed_domains` nor in `excursion_domains` is recorded as "Leads to <host>": one path, nothing of that page is
+  read or pressed, and the same control is not pressed again. With change data off the navigation is aborted, so the
+  outside page is not loaded; a server's redirect is followed by the browser and only then left unread. A run that
+  changes data intercepts no requests, so there the page is loaded and left unread. A sign-in that passes through
+  another host by redirects works; one that goes there by a script, a link or a form needs that host in
+  `excursion_domains`.
 - **Walks a bounded excursion into an approved third-party integration**
   (a payment gateway, an OAuth/SSO provider) via `"excursion_domains"` —
   ordinary external links stay destructive and are never followed, but
@@ -900,7 +913,16 @@ The web page gives every setting a short hint. These are the details behind some
   `data-testid` contains it, whatever the letter case. `user` matches `user-name`, but `user-name` does not match
   `username`. A field nothing matches gets a made-up value (not in a sign-in form, see "Who signs in").
 - **"breadth limit exceeded"** in a report: the page had more buttons and links than
-  `limits.max_breadth_per_state`. A header that repeats on every page can use the budget before the page's own content.
+  `limits.max_breadth_per_state`. Links and buttons of the header, navigation and footer that neither change data nor
+  choose a value are not counted against it.
+- **Questionnaires without a form** (`allow_mutating` off): a button whose form is sent by a script is normally held.
+  It is pressed on a step-through page: two buttons that move between parts (next, previous), or a progress mark and two
+  such buttons; the fields beside it empty, no file chosen, no password or payment field, no open WebSocket. Nothing is
+  typed, the guard stops whatever tries to send, and the report lists these buttons.
+- **Header, navigation and footer**: a link there with an address is pressed once, and once more after a step that
+  sent data (an answer the app only keeps in the browser starts nothing again; again if the walk later meets it on a shorter way); a link to the page it stands on is not pressed. A
+  button there is pressed on each page, and what it opens is walked once per set of controls. Everything the start page
+  offers is pressed before any of it is walked further. The report lists the presses that were not repeated.
 - **Users**: each persona has the page and path budget to itself; one does not use up another's.
 - **Handoff steps**: a value captured from an address (`capture`, for example `/requests/(\d+)/done`) is written as
   `{name}` in a later step's address or search text; `storage_state: "{name}"` resumes the session an earlier step

@@ -117,7 +117,7 @@ def test_without_data_regions_the_recommendations_reject_the_same_path(shop):
 def test_a_path_that_did_not_carry_the_item_is_rejected(shop, broken, why):
     where, good = shop
     seen = _replay(where, **broken)
-    assert seen["error"] == ""
+    assert seen["error"] == "", [(s.get("label"), s.get("after")) for s in seen["steps"]]
     assert paths.item_missing(BUY, seen["steps"]) == ("Lamp", why)
     assert "differs" in _differs(seen, good)
 

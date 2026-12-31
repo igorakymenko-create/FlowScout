@@ -8,6 +8,7 @@ delete/cancel actions destroy state) without being told to.
 """
 from __future__ import annotations
 
+import re
 from fnmatch import fnmatch
 from urllib.parse import urlsplit
 
@@ -56,6 +57,32 @@ def _split_netloc(netloc: str) -> tuple[str, str]:
     return hostport, ""
 
 
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def _address_words(href: str) -> tuple[list[list[str]], bool]:
+    """(the words of each segment of an address: its page extension off, split at "-", "_" and where camelCase
+    turns; whether the address has a query)."""
+    try:
+        parts = urlsplit(href)
+    except ValueError:
+        return [], False
+    if parts.scheme.lower() not in ("", "http", "https"):
+        return [], False
+    segments = []
+    for segment in f"{parts.path}/{parts.fragment}".split("/"):
+        words = [w.lower() for w in re.split(r"[-_+\s]+", _CAMEL.sub(" ", segment.rsplit(".", 1)[0])) if w]
+        if words:
+            segments.append(words)
+    return segments, bool(parts.query)
+
+
+def _begins(segments: list[list[str]], keyword: str) -> bool:
+    """Some segment begins with the word (or words) of `keyword`, however they are written together."""
+    wanted = keyword.replace(" ", "")
+    return any("".join(words[:n]) == wanted for words in segments for n in range(1, len(words) + 1))
+
+
 def domain_allowed(netloc: str, allowed_domains: list[str]) -> bool:
     """Whether `netloc` (a URL's host[:port]) falls inside
     `allowed_domains`. An entry WITHOUT a port ("localhost",
@@ -84,7 +111,8 @@ def _domain_matches_excursion(domain: str, patterns: list[str]) -> bool:
 
 def classify(label: str, href: str | None, current_domain: str,
              allowed_domains: list[str], exclude_patterns: list[str] | None = None,
-             excursion_domains: list[str] | None = None, plain_link: bool = False, one_of_group: bool = False) -> tuple[Risk, str]:
+             excursion_domains: list[str] | None = None, plain_link: bool = False,
+             word_alone: bool = False) -> tuple[Risk, str]:
     """`excursion_domains` (Sep 2026): an explicit, operator-named
     allowlist for third-party integrations worth actually walking
     through -- a payment processor, an OAuth/SSO provider -- as
@@ -104,9 +132,19 @@ def classify(label: str, href: str | None, current_domain: str,
     "checkout"/"pay" already are unless allow_mutating=true) --
     matched below, not returned immediately here, since a genuinely
     destructive-looking label on the excursion domain itself (a
-    logout-like keyword, an exclude_pattern) must still win."""
+    logout-like keyword, an exclude_pattern) must still win.
+
+    A link's address holds by itself, whatever the link says ("X", an icon): a segment of it that begins with a
+    held word (/delete_item, /deleteItem, /remove-user, /logout). A GET link is not stopped by the network guard.
+    A word of acting on data in the label does not hold by itself
+    - a plain link, unless its address carries the act too: a query, or such a segment (the words for getting
+      something, _OPENS_A_PAGE, never hold a link);
+    - what `word_alone` marks: a choice, an option among several buttons, a question that opens its answer.
+    The destructive words hold all of these, and are read from a link's address as well. The network guard
+    (network_guard.py) judges what is sent, whatever was pressed."""
     text = (label or "").strip().lower()
     excursion_match = ""
+    segments, query = _address_words(href) if href else ([], False)
 
     if href:
         try:
@@ -155,8 +193,17 @@ def classify(label: str, href: str | None, current_domain: str,
         if kw in text:
             return Risk.DESTRUCTIVE, f"matches destructive keyword '{kw}'"
 
+    for kw in _DESTRUCTIVE_KEYWORDS:
+        if _begins(segments, kw):
+            return Risk.DESTRUCTIVE, f"its address says '{kw}'"
     for kw in _MUTATING_KEYWORDS:
-        if kw in text and not (plain_link and kw in _OPENS_A_PAGE) and not one_of_group:
+        if kw not in _OPENS_A_PAGE and _begins(segments, kw):
+            return Risk.MUTATING, f"its address says '{kw}'"
+
+    acting_address = query or any(_begins(segments, kw) for kw in _MUTATING_KEYWORDS)
+    for kw in _MUTATING_KEYWORDS:
+        follows = plain_link and (kw in _OPENS_A_PAGE or not acting_address)
+        if kw in text and not follows and not word_alone:
             reason = f"matches mutating keyword '{kw}'"
             if excursion_match:
                 reason += f" (approved external excursion to {excursion_match})"

@@ -13458,3 +13458,413 @@ golden file now differs in that label alone.
 
 Accepted by the operator after a repeat run on this branch: 54 states, 187 of at most 250 paths, ended by itself, no
 baseline saved.
+
+## Verification after PR #71 (web part b): baselines checked, no rebase, at merge commit ba190db (2026-12-29)
+
+One `--state-readonly` run per project from a clean worktree, `projects/` byte-copied first and identical after.
+the-internet 76 states / 92 flows, saucedemo 21 / 115, private site 33 / 101, demo shop 12 / 52 (order accepted):
+0 new / 0 changed / 0 missing on each, as written down before the runs. Private site locale check: 17 pages, 4 switcher
+clicks (273, 301, 297, 331 ms), no second press.
+
+## Part 2, item 8: the buttons of a dialog (2026-12-29)
+
+A control is "behind the overlay" only if it is outside the overlay AND not on top at its own point. Component
+libraries put the backdrop beside the dialog, so the dialog's own buttons were outside it and read as obstructed by
+themselves. A part of a fixed window or `role=dialog` scrolled out of sight is brought into view first; a styled
+checkbox drawn by its `<label>` counts as on top. An SVG element's class is shown as text.
+
+One step beyond the approved design, found by its own test (two dialogs, one over the other): selects, radios,
+checkboxes and tabs were never checked against an overlay, so the lower dialog's tabs stayed offered. They are now
+left out and listed as hidden. The count made before coding did not measure this; the private site has overlays, so a
+difference there is possible and the run after the merge will show it. Still open: a tab is read both as a button
+and as a tab choice (older; item 10).
+
+Test site like a modern product page: `tests/modern_site.py`. Mutation check: 8 branches, 2 survived at first and got
+a test.
+
+The commit of item 8 was refused once: 1 failed, 2976 passed
+(`test_a_redirect_that_answers_after_the_click_returned_is_still_caught`; log kept at
+`FlowScout-review/b/part2-item8-hook-red.log`). Cause, reproduced by starting the request 100 ms after the click: the
+test asked "is anything pending" before the request had been tagged, and the wait ended at once. The test now waits
+until the request has left the page. Item 8 does not touch this wait. The same gap exists in the product for a request
+that starts after the wait's first check; it is older and not changed here.
+
+## Part 2, item 9: the start pages of a sitemap share the walk (2026-12-29)
+
+One stack held the start page and every address of the sitemap, so the last address was walked first and could use up
+the limit: on the operator's site all 50 paths began at one blog article. Now the start page is walked first, then the
+sections in listed order (`sections.py`: the first part of the path after the language and after what all addresses
+share), the pages of a section in theirs. Each gets an equal share of the paths and pages left, at least one path; what
+is not used goes on, and set-aside pages are taken up again. The report names the sections that got no turn. Without a
+sitemap or seed addresses the walk is as before. On the test site with default limits: 10 paths each for the start
+page, audit, academy, tools and blog (the blog's 10 spread over its 11 pages; the last article got none).
+
+Mutation check: 13 branches, one survived at first ("only one round") and got a test.
+
+## Part 2, item 10: a dialog of the header once, a password shown is no branch, tabs once each (2026-12-29)
+
+- A press on a control of the page's frame (header, nav, footer, told by structure) that opens, over a page without a
+  dialog, a dialog with the same controls as one already walked is not walked again: that path is "same result" and
+  names the path where the dialog is walked. Per persona. A walk that a limit cut gives the dialog up, so another way
+  may walk it whole (10a). A dialog opened by the page's own control is walked on every page, as before.
+- A press after which only the number of password fields shown differs (same address, same fields, at most one control
+  renamed, nothing sent or answered) makes no path; the report names these presses (10b).
+- A tab is read once, as a choice of its tab list, not as a button too (a tab that is a link stays a link). After one
+  tab is opened, its neighbours are not opened on the same way: each is opened from where the list first stood (10c).
+
+On the test site, with "change data" off, the paths that only press "Sign In" from the other pages are now "same
+result" and the dialog is walked from the start page. Not measured on the four projects before coding beyond the
+count of item 10a (no frame press opens a dialog on any of them; none has tabs).
+
+Mutation check: 28 branches. Four survived at first and one pattern matched twice; all are caught now. My own mistake on
+the way: the tests gave `max_depth` at the top of the config, where it is not read (it belongs under `limits`), so the
+test "a walk a limit cut gives the dialog up" passed without any cut. The mutation check showed it.
+
+The commit of item 10 was refused once: 1 failed, 3009 passed
+(`test_a_value_safety_withholds_is_not_chosen_and_a_step_back_gets_no_passes`). Cause: the test stands in for
+`_order_for` with a function that passed on positional arguments only, and `_order_for` now gets `closed` by name. The
+stand-in was widened; the product was not at fault. I had run only the new tests and the mutations before committing.
+
+## Part 2, item 11: "same result" compares what was done, in order (2026-12-29)
+
+Two paths to one page were "same result" when the SET of their data-changing and choosing steps was equal. Now the
+sequence is compared, in order and with repeats, and a step that sent data or tried to (blocked too) counts whatever
+its name says. Background requests are left out; so are requests to other hosts, which in my reading are the page's
+analytics rather than the application's data. A step that only reads by POST (GraphQL) counts as sending. The identity
+stays on the set.
+
+One point of the brief could not be met as worded: "two main paths with one identity are both kept in the baseline".
+The baseline holds one record per identity (`project_state.representatives`), and the identity did not change. Both
+paths stay main paths of the run, the baseline records their identity once, and two equal runs give 0/0/0. Left for
+the reviewer to decide whether that is enough.
+
+The count on a scratch copy before coding found no converged pair whose sequences differ (36 pairs on saucedemo, 47 on
+the private site); that count did not include steps marked only by what they sent. Mutation check: 10 branches, all
+caught.
+
+The commit of item 11 was refused once: 1 failed, 3022 passed
+(`test_the_report_puts_flowscouts_own_id_first_and_observations_carry_it`). Cause: the test stands in for a step's
+result with an object that lists every field by hand, and `_record_observations` now copies `sent_data` too. The
+stand-in got the field; the product was not at fault. The same slip as with item 10, twice in a row: I changed an
+internal signature and ran only my own tests before committing. From here I search the tests for stand-ins of what I
+change first.
+
+## Part 2, item 15: a word alone does not hold (2026-12-30)
+
+A word of acting on data in a label no longer withholds by itself:
+- a plain link, unless its address carries the act too: a query, or a segment equal to one of the words (the words for
+  getting something never held a link);
+- a question ("?") that opens a text of its own (aria-expanded, a summary, a heading);
+- one of three or more buttons side by side, with an ARIA state, or with a label of five words or more.
+A control that submits a form stays held. Destructive words still hold everything, and are now read from a link's
+address as well: a link to /logout was NOT held before when its label said something else. The network guard is as it
+was. One older test said the opposite of the approved design (a "Delete" or "Save" link is held whatever its address)
+and now states the new rule. One thing the design lets through: a link to /delete_item with no query is released,
+because the segment is not the word itself.
+
+Mutation check: 20 branches, one survived at first (two buttons counted as a group) and got a case. Released controls
+on the four projects: listed below after the runs.
+
+The commit of item 15 was refused once: 1 failed, 3055 passed (`test_a_single_submit_link_is_not_followed`). This one
+is a real conflict, not a stand-in: the approved design releases a plain link named "Submit Claim" (its address does
+not carry the act), and an earlier decision (the OrangeHRM fixes) keeps a single such link unpressed. I kept the earlier
+behaviour for "submit" only; the other words follow the design. For the reviewer to decide: release "submit" too, or
+leave it. Again I had not searched the existing tests for the rule I was changing before committing.
+
+## Part 2, item 17: main paths first, numbered 1 to N (2026-12-30)
+
+The report numbers the main paths 1 to N in the order they were walked, then the blocked ones, then the other ways.
+Under each path a closed block holds "Other ways to the same page (n)", with their reasons. Every part of the report
+(coverage, traffic, API, changes, checkpoints) uses the same numbers; the run's data (`flows.json`, the command line,
+the map) keeps the old ones, shown on the card's number as a tooltip, and "Resume" still sends the data's number.
+Mutation check: 15 branches, all caught. Two tests that named cards by the old numbers were updated.
+
+## Part 2, runs of the four projects after items 8-11 and 15 (2026-12-30, 84b4b93 with a logging line, `--state-readonly`)
+
+All exit 0, no failed step, `projects/` byte-identical after. The demo had been restarted the same morning (Tempo store
+checked); the shop's order was accepted by the server (3 calls with 200). Private site: locale check 17 pages, 4 clicks
+310/298/254/264 ms, no second press, one blocked step (the guard, as before).
+
+| project | states / paths (before part 2) | against the baseline | seconds | released by item 15 |
+|---|---|---|---|---|
+| the-internet | 79 / 95 (76 / 92) | 2 new, 0 changed, 0 missing | 348 | links "Add/Remove Elements", "Live Updates" |
+| saucedemo | 21 / 115 (21 / 115) | 0 / 0 / 0 | 862 | none |
+| demo shop | 12 / 52 (12 / 52) | 0 new, 0 changed, 1 missing | 300 | link "Continue Shopping" |
+| private site | 33 / 101 (33 / 101) | 0 / 0 / 0 | 629 | none |
+
+The demo shop's missing identity is the one of "Cart icon > Go to Shopping Cart > Continue Shopping": the link no
+longer counts as changing data, so the path now has the identity of the start page with nothing changed, which the
+baseline already holds. The control is still pressed. Expected was "one identity changes"; it changes into one that
+exists. Nothing is rebased here: one rebase comes after items 14 and 16.
+
+## Part 2, item 14: prototype measured, not merged (2026-12-30, 694323f plus a throwaway patch)
+
+Variant A is the approved design; variant B is A without "a control of the frame takes none of the page's places".
+"Before" is the runs of items 8-11 and 15. `--state-readonly`; the prototype never entered a commit.
+
+| site | paths before / A / B | same result before / A / B | seconds before / A / B |
+|---|---|---|---|
+| test site with sitemap | 183 / 80 / not run | - | 574 / 311 / - |
+| saucedemo | 115 / 132 / not run | 64 / 79 / - | 862 / 987 / - |
+| demo shop | 52 / 63 / 55 | 3 / 5 / 3 | 300 / 377 / 302 |
+| private site | 101 / 121 / 81 | 48 / 67 / 29 | 629 / 709 / 508 |
+| the-internet | 95 / 95 / not run | 4 / 4 / - | 348 / 343 / - |
+
+- A: no control stopped being pressed anywhere (by name) on the four projects. Identities: saucedemo 1 new; demo shop
+  4 new and 1 gone ("Eclipsmart > Add To Cart > Eclipsmart": Add To Cart is no longer pressed on that product, it is on
+  another one); private site and the-internet the same set. Routes: private site 16 shorter; demo shop 10 LONGER,
+  against "routes stay shortest".
+- B: on the private site a page and its 10 question buttons were not reached at all: a stop.
+- saucedemo's menu is links to "#", that is buttons: they are pressed on every page, so the once-only rule left out
+  nothing there. All of saucedemo's difference comes from the places rule.
+- Times of A on the private site and the test site were taken with both crawls running at once.
+
+## Part 2, items 15 and 11 after the decisions (2026-12-30)
+
+Item 15. A single "Submit ..." link with a real address is released like the others; a "#" link stays held (the
+earlier test was split in two). A link's address now holds by itself, whatever the label: a segment that begins with a
+held word, split at "-", "_" and camelCase (/delete_item, /deleteItem, /remove-user, /logout; a GET link is not stopped
+by the guard). /blog/how-to-delete-an-account and /deleted-files are free; checkout, buy and the other words for getting
+something still hold no link.
+
+Item 11, accepted: one record per identity. The consequence: when two main paths of a run have one identity and one of
+them disappears, the comparison does not notice. To propose later: the record keeps the number of its main paths and
+the comparison says "one of 2 ways is gone".
+
+## Part 2: the report says who made the run (2026-12-30)
+
+The header says "run by" for each user: "Signed in as: <the name the user gave>" or "Guest (not signed in)", never a
+login or a password. It replaces "single persona, credentials supplied", which was also printed for a run whose only
+credential was a card number. With more than one user the same words stand on every path.
+
+- "Signed in" is said only if a sign-in form (on a page with a password field) was sent with the user's own values and
+  led to a page without one. Otherwise: "signing in failed", "no sign-in form was sent", or, if the form came back on a
+  later step, the path on which it did ("signed out, or the session was lost": the run cannot tell which).
+- The run records the states that show a password field (`sign_in_pages`). A run saved before this reads
+  "Credentials given; signing in was not recorded".
+- A user with no name (the web form asks for a name only when there is more than one user) reads "Signed in (the user
+  was given no name)". So does a name that equals one of the credential values.
+- Limits: a sign-up form filled with the user's values also counts as signing in; a site that signs in without a
+  password field (a link sent by mail, another provider's page) is not seen as signed in.
+
+## Part 2, item 14: controls of the header, navigation and footer (2026-12-30)
+
+Built as approved (variant A) with its conditions.
+
+- A frame control (header, nav, footer, by structure) that neither changes data nor chooses takes none of the page's
+  places. A link with an address is pressed once per persona, and once more after each step that changed data; a link to
+  its own page is not pressed. A button is pressed on each page; the same opening (same controls and texts) is walked
+  once. Presses left out are recorded (`menu_seen`) and listed in the report.
+- Everything the start page offers is pressed before any of it is walked further. Those pages hold a place under
+  `max_flows` and become paths if the limit or Stop ends the run first.
+- A path kept for an identity takes a shorter recorded way if it does the same data-changing and choosing steps, leaves
+  no control unpressed, and a replay ends on the same page state.
+- **The rule for links to "#" was measured and left out.** On saucedemo it left out 3 presses and made 4 routes longer
+  than without it.
+
+### Measured (commit 31458aa plus this change; `--state-readonly`, `projects/` identical; demo answered, order accepted)
+
+Compared with the run made before item 14 (84b4b93). Test site, the-internet and the private site are measured with
+the whole of part 2.
+
+| | saucedemo before | now | demo shop before | now |
+|---|---|---|---|---|
+| states | 21 | 21 | 12 | 14 |
+| paths | 115 | 132 | 52 | 73 |
+| identities (lost / new) | 38 | 39 (0 / 1) | 30 | 35 (2 / 7) |
+| routes longer / shorter | | 1 / 26 | | 0 / 10 |
+| seconds | 862 | 1191 | 300 | 410 |
+
+- The 10 demo shop routes the prototype made longer by one press are as short as before. Five add a different product
+  (the Color Imager instead of the Telescope) for the same identity.
+- **One saucedemo route is longer, against the condition "no identity longer".** `Select "Name (A to Z)"` was pressed on
+  the product list by the second look, after the page's limit had cut it. It is now met first on the same page with the
+  menu open, and the second look does not press again what was pressed elsewhere. It is a different page state, so the
+  replacement by a shorter way does not apply. Open.
+- saucedemo: no control is lost; three controls are pressed that were not before. It is slower (862 s to 1191 s; one
+  measurement each).
+- Demo shop: the 2 lost identities are "add to cart, then open a product". 4 of the 7 new ones are of the same kind with
+  other products; the shop picks its recommendations itself, which is the likely reason, not verified. The other 3 are
+  currency choices. "Go Shopping" is still pressed; its step now reads "Click".
+- **"Once since a data step" does not hold as written.** The walk can meet a menu link first deep in a branch and again
+  nearer the start, and presses it again from the shorter way. On the demo shop: 2 menu links, 9 presses for 4
+  combinations of link and step, at most 4 for one.
+
+### Found on the way
+
+- My first version restored the page order after sorting, so pages with a menu lost the rule that leaves known repeats
+  to the end. On saucedemo 9 identities and three controls (`Back Home`, `Cancel`, `Generate PDF order`) were lost.
+  A test now pins the order.
+- The first version also gave no path to the pages the start page led to if a limit or Stop ended the run. Three tests
+  failed on it; they are now paths.
+- Tests changed with the design: `test_second_pass_shorter.py` got an entry page (its sites need a walk that goes down
+  one branch before the next), `test_regions.py` lists its links outside `<nav>`.
+- **Two tests failed once each and were not reproduced.** `test_a_control_clicked_elsewhere_is_not_tried_again...`
+  (message lost: I had cut the log; from then on it is written whole) and
+  `test_the_step_before_the_last_waits_for_its_requests...` (no second-pass replay happened; 8 runs of its file and 24
+  runs under load passed; it now prints the run's state when it fails). In a repeat another test of the same kind failed
+  with `net::ERR_NO_BUFFER_SPACE`, so the machine ran out of socket buffers at least once; whether that explains the two
+  is not known.
+- The commit hook then refused this change once: `test_a_named_other_site_is_followed` could not load its local test
+  site (`net::ERR_NO_BUFFER_SPACE`); 3 runs of its file passed. Windows on this machine logs Tcpip event 4231 (no free
+  ephemeral port) on each of the last seven days, the first of them before this work. A test run opens many
+  connections, so a test can meet it. Likely also what the two failures above were; their messages do not show it.
+
+## Part 2, item 16: the buttons of a step-through page (2026-12-30)
+
+With `allow_mutating` off, a button of a form that a script sends was held. It is now pressed where all of this holds:
+the guard is on; it is not the submit of a real `<form>`; the fields beside it are empty, with no file, password or
+payment field; no word holds it; the page has no open WebSocket (a page that was not watched is taken to have one); the
+page is a step-through (two buttons named next / previous / back, or a progress mark and at least two such buttons; one
+button beside text fields stays held). Nothing is typed. A press that tried to send is aborted by the guard, listed, and
+not made again. A questionnaire is left after `max_wizard_steps` (12), and the path says so.
+
+**Released controls, listed before the commit:**
+
+- the-internet: none (16 buttons stay held on 8 pages; no page is a step-through).
+- The private site: none, as expected.
+- saucedemo and the demo shop: the rule does not apply (`allow_mutating` is on).
+- The repository's test site: 5, all on its Audit page (three section buttons, Next Question, Previous Section). No
+  request was attempted.
+
+Limits: "next / previous / back" are English words, so a questionnaire in another language is released only with a
+progress mark. A button beside an editable block with no input at all was never held, before or now. Igor's own audit
+page was not walked here.
+
+### the-internet and the private site with items 14 and 16 (`--state-readonly`, `projects/` identical, no failed step)
+
+| | the-internet before | now | private before | now |
+|---|---|---|---|---|
+| states / paths | 79 / 95 | 79 / 95 | 33 / 101 | 47 / 175 |
+| identities (lost / new) | 80 | 80 (0 / 0) | 32 | 33 (0 / 1) |
+| blocked paths | 2 | 2 | 14 | 10 |
+| seconds | 348 | 420 | 629 | 1113 |
+
+The commit hook refused this change once: 3 tests failed. One was real (`test_repeats` lists the facts of a page, which
+now include the progress mark). `test_step3c ...[add-did-nothing]` (an element was not found on replay) and
+`test_a_redirect_to_the_www_form_allows_both` (a page counted as external) passed 3 runs of their files; their messages
+name no network error and the cause is not known. Both now print more when they fail.
+It refused it a second time on another: `test_web_run_page::test_silence_long_waits...` (the project list did not show
+within 30 s of a reload; 3 runs of the file passed; this change does not touch the web page). Ports were sampled during
+that run: at most 742 of 16384 in use, so **port exhaustion does not explain it**, and my note above that it likely
+explains the earlier two is not supported. A game (Cyberpunk 2077, 4.5 GB) has been running on this machine since 09:08
+on 2026-12-30, through all of that day's test runs and measurements: a likely reason for single timeouts, not proven.
+**The seconds measured that day are not to be compared with earlier ones.**
+A third refusal: `test_second_pass::test_a_page_that_cannot_be_reached_again...`, a test that counts loads of the start
+page. 48 runs under load, with and without this change, passed; it now prints the load counts when it fails. Whether
+the game was still running during that hook run is not known.
+
+The private site: no control lost, one newly pressed, 17 pages in the other-language check, no second press. It is
+**77 % slower**, with the same 19 addresses in 47 states instead of 33. The prototype (without "start page first") took
+709 s for 121 paths. The likely cause is that every page of the menu is now first reached one press from the start and
+walked with the whole depth, instead of deep in a branch where it was cut; checked separately below.
+
+## Part 2 measured whole (2026-12-30, commit 7f0baa8, `--state-readonly`, `projects/` identical)
+
+The game was closed. "Before" is 84b4b93, run on the same day before the game was started. No step failed on any of the
+five sites, the demo shop answered and accepted the order, and no button was released on the four projects. Nothing
+was recorded into a state.
+
+| | states | paths | identities (lost / new) | routes longer / shorter | seconds |
+|---|---|---|---|---|---|
+| test site | 42 | 183 -> 84 | 25 main paths, all 21 pages | | 574 -> 317 |
+| the-internet | 79 | 95 -> 95 | 80 -> 80 (0 / 0) | | 348 -> 372 |
+| saucedemo | 21 | 115 -> 132 | 38 -> 39 (0 / 1) | 1 / 26 | 862 -> 1178 |
+| private site | 33 -> 47 | 101 -> 175 | 32 -> 33 (0 / 1) | 0 / 25 | 629 -> 1090 |
+| demo shop | 12 -> 14 | 52 -> 73 | 30 -> 35 (2 / 7) | 0 / 10 | 300 -> 442 |
+
+- saucedemo: no control lost, 3 newly pressed. The one longer route, `Select "Name (A to Z)"`, now goes through Open
+  Menu. This breaks the condition "no identity may get a longer route".
+- Demo shop: the 2 lost identities are "add to cart, then open a product". Of the 7 new, 3 are currency choices and 4
+  are the same steps on other products, probably because the recommendations are random (not verified). The 10 routes
+  the prototype had made longer are back to their length; 5 of them now add the Color Imager instead of the Telescope.
+- The released controls of the test site are the 5 listed under item 16.
+- Against the state: the-internet 2 new; saucedemo 27 changed, 1 new; private site 27 changed, 1 new; demo shop 7 new,
+  16 changed, 2 missing, 1 not reached. The dry run of the rebase names each one (kept outside the repository).
+
+### What "the start page is pressed whole first" costs
+
+Control runs with that condition switched off in a copy of the code, the rest unchanged (`--no-state`):
+
+| | states | paths | identities | seconds |
+|---|---|---|---|---|
+| private site, without / with | 33 / 47 | 121 / 175 | 32 / 33 | 720 / 1090 |
+| demo shop, without / with | 13 / 14 | 63 / 73 | 33 / 35 | 482 / 442 |
+| test site, without / with | 42 / 42 | 85 / 84 | 25 / 25 main paths | 329 / 317 |
+
+saucedemo was not measured without it.
+
+- The private site: the condition is the cause of the growth from 121 paths on. It buys 14 states, one identity, one
+  newly pressed control ("Payment Issue"), 4 fewer blocked paths and 17 shorter routes, for 370 seconds. Without it no
+  route is longer than before either.
+- The demo shop: its longer run time is **not** caused by the condition (482 s without it, 442 s with it). Single runs
+  of a live shop differ by that much; the cause of 300 -> 442 s is not established.
+- The test site: no difference. Its gain comes from pressing a frame control once.
+
+## A press that leaves the app (2026-12-30, after Igor's run on part2)
+
+Igor's run had 11 paths on an outside sign-in page, with its language list, while `excursion_domains` was empty.
+Cause: only a LINK to another host was held (`risk.classify` reads its address); a BUTTON whose script leaves was
+pressed, and nothing looked at where the browser then was. The comment in `_discover_state` claimed otherwise.
+
+- After the last step of every replay the address, a new window's address and the guard's note are checked. Outside:
+  the path ends blocked, "Leads to <host>", no page is read, the control is not pressed again for that persona.
+- The guard aborts a top-level navigation after a press to an outside host. Probed with Playwright first: a script's
+  navigation, a form and a new window can be aborted and the page stays; a server's 302 is not shown to a route
+  handler at all, so the check after the press is needed too.
+- What this breaks: a way through another host that goes there by script, link or form (not by redirects) now needs
+  the host in `excursion_domains`. Said in the README.
+- Not done: a run that changes data has no route (routing turns the HTTP cache off), so there the outside page is
+  still loaded, though not read.
+- "approved excursion" is written only for a host that matches `excursion_domains`.
+- Igor's run itself was not found on this machine's project folder; the cause above is from the code and the tests.
+
+## After Igor's run on part2, items 4 to 7 (2026-12-30)
+
+- **4, the menu and "Sign In" pressed again inside a questionnaire.** Two causes, from the code: (a) a choice stored in
+  the browser, or a button with a risky word, counted as "a step that changed data" and started the once-only rule
+  again; now only a step that SENT data does (the earlier condition was withdrawn by the reviewer). (b) a header button
+  with no address ("Sign In") is pressed on every page and only walked once; that is the item 14 rule and is left to
+  "press once" (2b). Not checked on Igor's run: its folder was not found. Consequence to measure: on saucedemo a step
+  that keeps the cart in the browser no longer starts the menu again.
+- **5.** A main path that is only the beginning of a longer one (same user, same presses on the same pages) is folded
+  under it in the report. A blocked path is not folded. The web page's "found" counts are not changed.
+- **6.** Numbers were worked out at every redraw, so new main paths moved all the later ones. They are now fixed in the
+  run's data (`Flow.number`) when a run is loaded to be continued. Checked by clicking the button in a browser.
+- **7.** Addresses as host and path, "?..." for a query, the whole on hover, and they wrap.
+
+## A press was sent twice when the answer was slow (found 2026-12-30 while checking item 6)
+
+A click was retried when it took longer than the first probe of 1.5 s, which was there to notice an element covering
+the button. A link whose answer takes longer ended as "element not found on replay"; a form button whose answer showed
+the same button again was pressed again: a probe server received two POSTs for one press. With change data off nothing
+left the browser; with it on, a slow site got the data twice. Older than part 2. Now covering is waited out by trial
+clicks, which press nothing, and the press is made once. Selects are unchanged. Every click has one more check before
+it, so crawl times and possibly baselines move; to be seen at the next measurement.
+- The commit hook refused the first of these commits: `test_heat_order::test_without_heat_the_gap_section_is_what_it_was`
+  compares a section byte for byte, and the "new" mark left an empty line in every card. The mark is now written only
+  where there is one. My runs before the commit had not included that file.
+
+## Measured after items 1 and 4 to 7 and the single press (2026-12-30, 33b554a, `--state-readonly`, `projects/` identical)
+
+Against 7f0baa8 on the same day: the test site and the four projects gave the same states, paths, statuses,
+identities (none lost, none new), pressed controls and route lengths. The private site: 17 pages in the other-language
+check, 0 second presses, switcher click_ms 319/305/259/317 (before 309/332/324/309). Seconds: test site 325 (317),
+the-internet 388 (372), saucedemo 1212 (1178), private 1122 (1090), demo shop 416 (442). saucedemo lost nothing from
+a cart kept in the browser no longer starting the menu again.
+
+Igor's run on part2 (270 paths, read from the web server): 11 paths on the outside sign-in page; 40 main paths were
+folded by the first version of item 5 and 46 are now. The six were beginnings of paths that are themselves folded as
+"same result". 32 presses of header links went to 5 addresses (item 4). 24 paths end in the header's sign-in button,
+pressed on 23 pages: not changed by any of this, it waits for "press once". 202 paths choose an answer (item 3).
+
+- The first try at those six failed its own test (folded paths were looked up too late), and as written it could have
+  folded a path under its own other way, which would have dropped it from the page. Both caught before the commit.
+
+## Decisions after Igor's run (2026-12-30)
+
+part2 is merged as it is, with the two safety fixes; no rebase until after part 3, then one. Accepted: a frame control
+pressed again from a shorter way (9 presses on the demo shop), "the start page pressed whole first", the one longer
+saucedemo route; all three are measured again after "press once". "Leads to <host>" now says where to name a sign-in
+or payment service. Part 3, new branch: test-site additions, then the questionnaire (item 3), then press once (with a
+prototype first), then limits left empty (2a-2e).

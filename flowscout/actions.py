@@ -92,6 +92,27 @@ _CLOSEST_FORM_LIKE_FN_JS = r"""
         }
         return false;
     }
+    // Whether every field beside a formless sender is empty: nothing written, no file chosen, and no password or
+    // payment field at all. A block too large to look through is not called empty.
+    function quietBeside(el) {
+        const f = closestFormLike(el);
+        if (!f || f.querySelectorAll('*').length > 200) return false;
+        for (let n = f; n && n !== document.body && !isPageChrome(n) && n.querySelectorAll('*').length <= 200;
+             n = n.parentElement) {
+            for (const x of n.querySelectorAll('input, textarea, select, [contenteditable=""], [contenteditable=true]')) {
+                const type = (x.getAttribute('type') || '').toLowerCase();
+                const named = [x.name, x.id, x.getAttribute('aria-label'), x.getAttribute('placeholder')].join(' ');
+                if (type === 'password' || /^cc-/.test(x.getAttribute('autocomplete') || '')
+                        || /card|cvv|cvc|iban|payment/i.test(named)) return false;
+                if (type === 'file') { if (x.files.length) return false; continue; }
+                if (['checkbox', 'radio', 'button', 'submit', 'reset', 'hidden', 'image', 'range', 'color'].includes(type)
+                        || x.tagName === 'SELECT') continue;
+                const written = x.tagName === 'INPUT' || x.tagName === 'TEXTAREA' ? x.value : x.textContent;
+                if ((written || '').trim()) return false;
+            }
+        }
+        return true;
+    }
     function formKindOf(el) {
         const f = closestFormLike(el);
         if (!f) return '';
@@ -480,11 +501,57 @@ _DISCOVER_JS = r"""
         return found;
     }
 
+    // Outside the overlay is not the same as behind it: component libraries put the backdrop BESIDE the dialog, so the
+    // dialog's own buttons are outside it and above it. Behind is what is not on top at its own point. A part of a
+    // fixed window (or of a role=dialog) that is scrolled out of sight is brought into view first; anything else off
+    // screen stays behind. With one dialog over another only the upper one is on top.
+    function isBehindOverlay(n) {
+        if (!blockingOverlay || blockingOverlay.contains(n)) return false;
+        let cover = coverAt(n);
+        if ((!cover || cover.covered) && (n.closest('[role=dialog],[role=alertdialog],dialog') || isFixedPositioned(n))) {
+            cover = coverAtCentre(n) || cover;
+        }
+        // a styled radio or checkbox is drawn by its own <label>, which is what is on top
+        if (cover && cover.covered && n.labels && [...n.labels].some(l => l.contains(cover.atPoint))) return false;
+        return !cover || cover.covered;
+    }
+    // an SVG element's className is an object, not text
+    const classOf = e => (e.getAttribute('class') || e.tagName || '').slice(0, 60);
+
+    // The frame of the page, the part every page repeats: told by structure, never by words.
+    const FRAME = 'header, nav, footer, [role=banner], [role=navigation], [role=contentinfo]';
+    const inFrame = n => n.closest(FRAME) ? {frame: true} : {};
+    // What can take the hold of a word off a control (risk.classify, `word_alone`): it opens a text of its own, or it
+    // is one of three or more buttons side by side; and whether ARIA says which of those is picked.
+    const BUTTONS = 'button, [role=button], input[type=button]';
+    function wordMarks(n) {
+        const marks = {};
+        if (n.hasAttribute('aria-expanded') || n.closest('summary, h1, h2, h3, h4, h5, h6, [role=heading]'))
+            marks.opensText = true;
+        let box = n.parentElement;
+        if (box && box.tagName === 'LI') box = box.parentElement;
+        if (!box) return marks;
+        const beside = Array.from(box.children).map(c => c.tagName === 'LI' ? c.firstElementChild : c).filter(Boolean);
+        const alike = n.matches(BUTTONS) ? beside.filter(c => c.matches(BUTTONS))
+            : beside.filter(c => c.tagName === n.tagName && c.getAttribute('class') === n.getAttribute('class'));
+        if (alike.length >= 3) {
+            marks.optionOf = alike.length;
+            if (['aria-pressed', 'aria-checked', 'aria-selected'].some(a => n.hasAttribute(a))) marks.picks = true;
+        }
+        return marks;
+    }
+    // A tab is read once, as one choice of its tab list (below), not as a button as well. A tab that is a link to
+    // an address stays a link.
+    const isTabLink = n => n.tagName === 'A' && !(n.getAttribute('href') || '#').startsWith('#');
+    const readAsTab = n => n.getAttribute('role') === 'tab' && n.tagName !== 'INPUT' && !isTabLink(n)
+        && isUsableInput(n) && !!(firstBlockText(n.innerText || '') || n.getAttribute('aria-label')
+                                  || n.getAttribute('title') || n.id || n.getAttribute('data-testid'));
+
     const candidates = nodes.filter(n => {
         const r = n.getBoundingClientRect();
         const style = getComputedStyle(n);
         if (r.width <= 0 || r.height <= 0 || style.visibility === 'hidden'
-            || style.display === 'none' || n.disabled) {
+            || style.display === 'none' || n.disabled || readAsTab(n)) {
             return false;
         }
         // Only a fixed-positioned element being outside the current
@@ -512,7 +579,7 @@ _DISCOVER_JS = r"""
         // to the middle (a sticky header over it, or a part of a scrolling
         // box out of view, is no obstacle to a click) -- so the answer does
         // not follow where the page happens to be scrolled.
-        const behindOverlay = !!(blockingOverlay && !blockingOverlay.contains(n));
+        const behindOverlay = isBehindOverlay(n);
         let cover = coverAt(n);
         if (!behindOverlay && (!cover || cover.covered)) cover = coverAtCentre(n) || cover;
         const atPoint = cover ? cover.atPoint : null;
@@ -547,6 +614,8 @@ _DISCOVER_JS = r"""
         ].find(([, v]) => v) || ['text', ''];
         return {
             ...regionFlags(n),
+            ...inFrame(n),
+            ...wordMarks(n),
             preselected: pickedOnRead(n),
             tag: n.tagName.toLowerCase(),
             dataTest: n.getAttribute('data-test') || n.getAttribute('data-testid') || '',
@@ -571,11 +640,12 @@ _DISCOVER_JS = r"""
             type: (n.getAttribute('type') || '').toLowerCase(),
             ...submitFlag(n),
             inForm: !!closestFormLike(n), formKind: formKindOf(n), formTarget: formTargetOf(n),
+            ...(formKindOf(n) === 'loose' ? {quiet: quietBeside(n)} : {}),
             ...(linkGroup ? {linkGroup: true} : {}),
             occluded: occluded,
             behindOverlay: behindOverlay,
             occludedBy: occluded
-                ? (atPoint ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60)
+                ? (atPoint ? classOf(atPoint)
                             : (blockingOverlay ? 'a full-page overlay/modal (' + blockingOverlay.tagName + ')' : ''))
                 : '',
             className: (n.className || '').toString().slice(0, 120),
@@ -668,6 +738,8 @@ _DISCOVER_JS = r"""
             || DISABLED_RE.test(cls) || style.pointerEvents === 'none';
         return {
             ...regionFlags(el),
+            ...inFrame(el),
+            ...wordMarks(el),
             preselected: pickedOnRead(el),
             role: replayRole(el),
             textIndex: textIndex(el, fullFirstBlockText(el.innerText || '') || firstBlockText(el.innerText || '')),
@@ -686,12 +758,13 @@ _DISCOVER_JS = r"""
             type: (el.getAttribute('type') || '').toLowerCase(),
             ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
+            ...(formKindOf(el) === 'loose' ? {quiet: quietBeside(el)} : {}),
             // Same full-page-overlay reasoning as the main candidates
             // above -- a div-as-button element behind an open modal is
             // just as unreachable as an <a>/<button> would be.
-            occluded: !!(blockingOverlay && !blockingOverlay.contains(el)),
-            behindOverlay: !!(blockingOverlay && !blockingOverlay.contains(el)),
-            occludedBy: (blockingOverlay && !blockingOverlay.contains(el))
+            occluded: isBehindOverlay(el),
+            behindOverlay: isBehindOverlay(el),
+            occludedBy: isBehindOverlay(el)
                 ? ('a full-page overlay/modal (' + blockingOverlay.tagName + ')') : '',
             className: cls.slice(0, 120),
             ariaLabel: el.getAttribute('aria-label') || '',
@@ -763,7 +836,7 @@ _DISCOVER_JS = r"""
                 type: 'select-option',
                 ...submitFlag(s),
                 inForm: !!closestFormLike(s), formKind: formKindOf(s), formTarget: formTargetOf(s),
-                occluded: false, occludedBy: '',
+                occluded: false, occludedBy: '', behindOverlay: isBehindOverlay(s),
                 ...regionFlags(s),
                 preselected: opt.defaultSelected || (opt.index === 0 && ![...s.options].some(o => o.defaultSelected)),
                 className: (s.className || '').toString().slice(0, 120),
@@ -856,7 +929,7 @@ _DISCOVER_JS = r"""
             type: 'radio-choice',
             ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
-            occluded: false, occludedBy: '',
+            occluded: false, occludedBy: '', behindOverlay: isBehindOverlay(el),
             ...regionFlags(el),
             preselected: el.defaultChecked,
             className: (el.className || '').toString().slice(0, 120),
@@ -887,7 +960,7 @@ _DISCOVER_JS = r"""
             type: 'checkbox-toggle',
             ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
-            occluded: false, occludedBy: '',
+            occluded: false, occludedBy: '', behindOverlay: isBehindOverlay(el),
             ...regionFlags(el),
             preselected: el.defaultChecked,
             className: (el.className || '').toString().slice(0, 120),
@@ -945,7 +1018,7 @@ _DISCOVER_JS = r"""
             type: role === 'radio' ? 'role-radio-choice' : 'role-checkbox-toggle',
             ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
-            occluded: false, occludedBy: '',
+            occluded: false, occludedBy: '', behindOverlay: isBehindOverlay(el),
             ...regionFlags(el),
             preselected: checked,
             className: (el.className || '').toString().slice(0, 120),
@@ -966,8 +1039,7 @@ _DISCOVER_JS = r"""
     // distinct alternative the way a radio/select pick already is (see
     // identity.py's own anchor-widening for is_choice actions).
     for (const el of queryAllDeep(document, '[role="tab"]')) {
-        if (el.tagName === 'INPUT') continue;
-        if (!isUsableInput(el)) continue;
+        if (!readAsTab(el)) continue;
         const selected = el.getAttribute('aria-selected') === 'true';
         // NOT inputLabelText() -- that's built for a form control whose
         // own text is typically empty and whose real label lives on a
@@ -992,7 +1064,7 @@ _DISCOVER_JS = r"""
             type: 'role-tab-choice',
             ...submitFlag(el),
             inForm: !!closestFormLike(el), formKind: formKindOf(el), formTarget: formTargetOf(el),
-            occluded: false, occludedBy: '',
+            occluded: false, occludedBy: '', behindOverlay: isBehindOverlay(el),
             ...regionFlags(el),
             preselected: selected,
             className: (el.className || '').toString().slice(0, 120),
@@ -1155,8 +1227,21 @@ _DISCOVER_JS = r"""
         fields.push(out);
     }
 
+    // What tells one reading of a page from another, beyond its controls: a dialog open over it, and how many of
+    // its fields hide what is typed (a "show password" control changes that and nothing else).
+    const shown = e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+    const facts = {
+        dialog: !!blockingOverlay
+            || queryAllDeep(document, '[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open]').some(shown),
+        passwords: queryAllDeep(document, 'input[type=password]').filter(shown).length,
+        inputs: queryAllDeep(document, 'input:not([type=hidden])').filter(shown).length,
+        // a mark of how far one is: a progress bar, or "Question 3 of 40"
+        progress: queryAllDeep(document, 'progress, [role=progressbar]').filter(shown).length
+            + (/\b(question|step|page|section|part)\s+\d+\s*(of|\/)\s*\d+/i.test(document.body.innerText) ? 1 : 0),
+    };
+
     return {
-        candidates, pool, legacyUnclassified, selects, radios, checkboxes, roleControls, fields,
+        candidates, pool, legacyUnclassified, selects, radios, checkboxes, roleControls, fields, facts,
         validationSignals, captchaSignals: Array.from(captchaSignals),
         regionStats: {data: dataSel.map(regionStat), noClick: noClickSel.map(regionStat)},
     };
@@ -1449,7 +1534,7 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         # one without the same live check.
         norm_signature = normalize_signature(f"choice-{base}-{el['radioValue']}")
         risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
-                                one_of_group=True)      # choosing it submits nothing: its words name a value
+                                word_alone=True)         # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1532,7 +1617,7 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         label = name or el["dataTest"] or el["id"] or "option"
         norm_signature = normalize_signature(f"choice-{base}-{value_key}")
         risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
-                                one_of_group=True)      # choosing it submits nothing: its words name a value
+                                word_alone=True)         # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1568,7 +1653,7 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         label = name or el["dataTest"] or el["id"] or "tab"
         norm_signature = normalize_signature(f"choice-{group}-{value_key}")
         risk, reason = classify(label, None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
-                                one_of_group=True)      # choosing it submits nothing: its words name a value
+                                word_alone=True)         # choosing it submits nothing: its words name a value
         return ElementCandidate(
             signature=signature, norm_signature=norm_signature, label=label,
             selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
@@ -1621,12 +1706,25 @@ def _build_candidate(el: dict, via: str, current_domain: str, allowed_domains: l
         }
     norm_signature = normalize_signature(el["dataTest"] or stable_id or el["text"] or el["tag"])
     risk, reason = classify(label, el["href"] or None, current_domain, allowed_domains, exclude_patterns, excursion_domains,
-                            plain_link=_is_plain_link(el))
+                            plain_link=_is_plain_link(el), word_alone=_word_is_not_enough(el, label))
     return ElementCandidate(
         signature=signature, norm_signature=norm_signature, label=label,
         selector=json.dumps(el), risk=risk, risk_reason=reason, discovered_via=via,
         is_choice=is_choice, anchor_target_missing=bool(el.get("anchorTargetMissing", False)),
     ), None
+
+
+OPTION_WORDS = 5          # an option among buttons with no ARIA state is a sentence, not a command
+
+
+def _word_is_not_enough(el: dict, label: str) -> bool:
+    """The control's shape says its words name a thing, not an act: a question that opens its answer, or one option of
+    a group. A control that submits a form is neither."""
+    if el.get("submits"):
+        return False
+    if el.get("opensText") and label.rstrip().endswith("?"):
+        return True
+    return bool(el.get("optionOf")) and (bool(el.get("picks")) or len(label.split()) >= OPTION_WORDS)
 
 
 def _is_plain_link(el: dict) -> bool:
@@ -1672,6 +1770,26 @@ def structural_form_risk(el: dict, allowed=None) -> str:
 # The languages of the keyword rules (risk.py): English.
 _OPENS_A_FORM = re.compile(r"\b(add|new|create)\b", re.I)
 _NEVER_AN_OPENER = re.compile(r"\b(delete|pay|send|confirm|remove)", re.I)
+
+
+_MOVES_BETWEEN_PARTS = re.compile(r"^\W*(next|previous|prev|back)\b", re.I)
+
+
+def release_step_through(held: list, progress: int, open_socket: bool) -> None:
+    """Presses the buttons of a step-through page although a script sends their form (a questionnaire that stays in
+    the browser until its end). `held`: [(candidate, element)] withheld for that and nothing else.
+
+    A page is a step-through when two of them move between parts (next, previous), or it shows how far one is and has
+    two of them. One button beside text fields stays held: it is most likely a contact form without <form>. Each must
+    stand beside empty fields only, with no password or payment field, and the page must have no open WebSocket: what
+    goes through one is not stopped by the guard. The guard stays on and nothing is typed."""
+    movers = {name for _c, el in held if _MOVES_BETWEEN_PARTS.match(name := (el.get("text") or "").strip().lower())}
+    if open_socket or not (len(movers) >= 2 or (progress and len(held) >= 2)):
+        return
+    for cand, el in held:
+        if el.get("quiet"):
+            cand.risk, cand.risk_reason = Risk.SAFE, ""
+            cand.selector = json.dumps({**el, "released": True})
 
 
 def opens_a_form(el: dict) -> bool:
@@ -1775,7 +1893,7 @@ def _mark_after_choices(page, candidates: list[ElementCandidate]) -> None:
 def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                          exclude_patterns: list[str] | None = None,
                          excursion_domains: list[str] | None = None, block_forms: bool = False, form_allowed=None,
-                         regions=None, locales=None, fields: list | None = None
+                         regions=None, locales=None, fields: list | None = None, facts: dict | None = None
                          ) -> tuple[list[ElementCandidate], list[dict], list[dict], list[dict], list[str], list[str]]:
     """Returns (candidates, occluded, unclassified, disabled, validation_signals,
     captcha_signals). `excursion_domains` is passed straight through to
@@ -1838,6 +1956,7 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     this existed.
     """
     formal: list[tuple[dict, str, bool]] = []
+    under: list[dict] = []
     pool: list[dict] = []
     legacy_unclassified_raw: list[dict] = []
     validation_signals: list[str] = []
@@ -1848,6 +1967,8 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
             scrolled_to = page.evaluate("() => [window.scrollX, window.scrollY]")
         except Exception:
             pass
+    held: list = []             # withheld only because a script sends their form
+    progress = 0
     for frame in page.frames:
         try:
             frame.evaluate(_ALERTS_APPEARED_JS, ALERT_APPEAR_MS)
@@ -1865,10 +1986,17 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
             regions.note_matches(payload.get("regionStats"))
         if fields is not None:
             fields.extend(payload.get("fields", []))
+        if facts is not None:
+            for key, value in payload.get("facts", {}).items():
+                facts[key] = facts.get(key, 0) + value         # a dialog in any frame, the fields of all of them
+        progress += payload.get("facts", {}).get("progress", 0)
         for key in ("candidates", "selects", "radios", "checkboxes", "roleControls"):
             for el in payload.get(key, []):
                 if frame_url:
                     el["frameUrl"] = frame_url
+                if key != "candidates" and el.get("behindOverlay"):
+                    under.append(el)                # a choice behind a dialog is as unreachable as a button there
+                    continue
                 formal.append((el, "markup", False))
         # Gathered from every frame, not just main -- an error banner or
         # invalid field inside an iframe (a payment widget, say) is a
@@ -1961,9 +2089,15 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
                     cand.selector = json.dumps({**el, "opensForm": True})
                 elif why:
                     cand.risk, cand.risk_reason = Risk.MUTATING, f"{why} (structure, allow_mutating is false)"
+                    if el.get("formKind") == "loose":
+                        held.append((cand, el))
             candidates.append(cand)
         elif occ is not None:
             occluded.append({**occ, **where})
+    if held:
+        opened = getattr(page, "_flowscout_sockets", None)
+        # a page nobody watched for sockets is taken to have one
+        release_step_through(held, progress, opened is None or any(not ws.is_closed() for ws in opened))
     # priority order for exploration: safe, then mutating, then destructive.
     # Within a tier, handler-discovered candidates sort before markup ones --
     # found necessary on a real crawl: Site B's wizard cards, positioned
@@ -1978,6 +2112,9 @@ def discover_candidates(page, current_domain: str, allowed_domains: list[str],
     candidates.sort(key=lambda c: (order[c.risk], via_order.get(c.discovered_via, 1)))
     disabled = _aggregate_unclassified(disabled_raw)
     _mark_after_choices(page, candidates)
+    for el in under:
+        occluded.append({"label": describe_action(el, None),
+                         "reason": "obstructed by another element (a full-page overlay/modal) at click point"})
     return candidates, occluded, unclassified, disabled, validation_signals, captcha_signals
 
 
@@ -2512,6 +2649,8 @@ def fill_enclosing_form(page, el_meta: dict, credentials: dict, kept: dict | Non
     container = _closest_form_like_handle(page, el_meta)
     if container is None:
         return {}
+    if el_meta.get("released"):
+        return None                        # pressed as it stands: nothing is typed (release_step_through)
     if _is_non_submit_control_in_loose_container(container, el_meta) or _is_beside_the_send_control(container, el_meta):
         return None
     if el_meta.get("type") == "button":
@@ -3388,7 +3527,7 @@ def perform_action(page, el_meta: dict, credentials: dict, timeout_ms: int = 800
         if effects is not None:
             effects.before(page, loc, el_meta)
         clicked_at = time.monotonic()
-        _click_with_occlusion_retry(lambda t: loc.click(timeout=t), timeout_ms)
+        _press_once(loc, timeout_ms)
         try:
             page.wait_for_load_state("load", timeout=timeout_ms)
         except Exception:
@@ -3454,7 +3593,7 @@ _OCCLUSION_CHECK_JS = """(el) => {
         const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, vh);
         const atPoint = deepElementFromPoint((left + right) / 2, (top + bottom) / 2);
         const occluded = !atPoint || !(el.contains(atPoint) || atPoint.contains(el));
-        return {occluded, blocker: (occluded && atPoint) ? (atPoint.className || atPoint.tagName || '').toString().slice(0, 60) : ''};
+        return {occluded, blocker: (occluded && atPoint) ? (atPoint.getAttribute('class') || atPoint.tagName || '').slice(0, 60) : ''};
     }
     const first = look();
     if (!first.occluded) return first;
@@ -3583,6 +3722,14 @@ def _click_with_occlusion_retry(action_fn, timeout_ms: int) -> None:
             except PlaywrightTimeoutError as exc:
                 if "intercepts pointer events" not in str(exc) or remaining <= 0:
                     raise
+
+
+def _press_once(loc, timeout_ms: int) -> None:
+    """One press. What covers the element is waited out by trial clicks, which check everything a click checks and
+    press nothing; the press itself is never repeated. Until 2026-12-30 the press was retried when it took longer
+    than the first probe, and a slow answer was sent twice."""
+    _click_with_occlusion_retry(lambda t: loc.click(trial=True, timeout=t), timeout_ms)
+    loc.click(timeout=timeout_ms)
 
 
 def current_domain(url: str) -> str:

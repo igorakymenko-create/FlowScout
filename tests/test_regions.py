@@ -110,7 +110,7 @@ class _Site(BaseHTTPRequestHandler):
         if not path:
             n = next(self.counter)
             body = (f"<section id='feed'><a href='/post'>Feed {n}a</a> <a href='/post'>Feed {n}b</a></section>"
-                    "<nav><a href='/about'>About</a> <a href='/help'>Help</a> <a href='/contact'>Contact</a></nav>")
+                    "<div><a href='/about'>About</a> <a href='/help'>Help</a> <a href='/contact'>Contact</a></div>")
         else:
             body = f"<h1>{path}</h1>"
         data = f"<!doctype html><title>{path}</title>{body}".encode()

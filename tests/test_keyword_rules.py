@@ -25,8 +25,54 @@ def test_a_word_for_getting_something_does_not_withhold_a_plain_link(label):
 
 @pytest.mark.parametrize("label", ["Delete", "Remove", "Add to cart", "Confirm", "Reset", "Save", "Update", "Submit",
                                    "Continue", "Finish", "Place order", "Buy and delete"])
-def test_a_word_of_acting_on_data_withholds_a_link_too(label):
-    assert risk_of(label) == Risk.MUTATING
+def test_a_word_of_acting_on_data_withholds_a_link_whose_address_carries_the_act(label):
+    assert risk_of(label, href="/items/5/delete") == Risk.MUTATING
+    assert risk_of(label, href="/page?item=5") == Risk.MUTATING
+    assert risk_of(label, plain_link=False) == Risk.MUTATING
+
+
+@pytest.mark.parametrize("label,href", [
+    ("Continue Learning", "/academy/track"), ("Add/Remove Elements", "/add_remove_elements/"),
+    ("Live Updates", "/updates"), ("Continue Shopping", "/"), ("Delete", "/guides/deleted-files"),
+    ("Save", "/savers.html"),
+])
+def test_a_word_alone_does_not_withhold_a_plain_link(label, href):
+    assert risk_of(label, href=href) == Risk.SAFE
+
+
+@pytest.mark.parametrize("href", ["/items/5/delete", "/cart/Remove.php", "/order/place-order", "/add_to_cart/7",
+                                  "#/items/delete"])
+def test_the_act_in_the_address_is_read_by_segment(href):
+    assert risk_of("Remove item", href=href) == Risk.MUTATING
+
+
+@pytest.mark.parametrize("href", ["/logout", "/users/sign_out", "/session/log-out?next=/", "/account/deactivate.php",
+                                  "#/logout"])
+@pytest.mark.parametrize("plain", [True, False])
+def test_a_destructive_address_holds_whatever_the_link_says(href, plain):
+    assert risk_of("Leave", href=href, plain_link=plain) == Risk.DESTRUCTIVE
+
+
+def test_word_alone_takes_off_the_word_and_nothing_else():
+    said = lambda label: classify(label, None, "shop.test", HERE, word_alone=True)[0]
+    assert said("Strategy is living, regularly updated") == Risk.SAFE
+    assert said("Log out of everything") == Risk.DESTRUCTIVE
+
+
+@pytest.mark.parametrize("el,label,released", [
+    ({"opensText": True}, "Can I change my answers after finishing?", True),
+    ({"opensText": True}, "Save", False),
+    ({}, "Can I change my answers after finishing?", False),
+    ({"optionOf": 3}, "Strategy is living, regularly updated", True),
+    ({"optionOf": 3}, "Save changes to cloud", False),
+    ({"optionOf": 3}, "Save", False),
+    ({"optionOf": 3, "picks": True}, "Updated", True),
+    ({}, "Strategy is living, regularly updated", False),
+    ({"optionOf": 3, "submits": True}, "Strategy is living, regularly updated", False),
+    ({"opensText": True, "submits": True}, "Submit?", False),
+])
+def test_when_the_shape_of_a_control_says_its_words_name_a_thing(el, label, released):
+    assert actions._word_is_not_enough(el, label) is released
 
 
 def test_the_other_limits_still_hold_for_a_plain_link():
@@ -154,3 +200,45 @@ def test_a_crawl_with_the_guard_on_follows_the_link_and_presses_the_tiles_as_cho
     for label in ("Buy now", "Delete item", "Upgrade", "Send"):
         assert any(label in w for w in withheld), (label, withheld)
     assert not [e for e in SEEN if e[0] != "GET"] and ("GET", "/items/1/delete") not in SEEN
+
+
+SHAPES = """<!doctype html><h3><button id="faq">Can I update this later?</button></h3>
+<button aria-expanded="false">Do you save my data?</button>
+<ul><li><button>Our plan is reviewed and updated monthly</button></li><li><button>Our plan is never looked at again</button>
+</li><li><button>There is no plan written down anywhere</button></li></ul>
+<div><button>Save</button><button>Cancel</button><button>Close</button></div>
+<div><button aria-pressed="false">Buy</button><button aria-pressed="true">Reset</button><button aria-pressed="false">Keep</button></div>
+<div><button>Reset All Progress</button><button>Save Changes to Cloud</button></div>
+<button>Upgrade to Pro</button>
+<div><button>Please remove every item from this list</button><button>Keep them</button></div>
+<a href="/academy/track">Continue Learning</a> <a href="/items/5/delete">Remove item</a> <a href="/logout">Leave</a>"""
+
+
+def test_the_shapes_are_read_from_the_page(page):
+    page.set_content(SHAPES)
+    found = actions.discover_candidates(page, "shop.test", HERE)[0]
+    risk = {c.label: c.risk for c in found}
+    safe = {label for label, r in risk.items() if r == Risk.SAFE}
+    assert {"Can I update this later?", "Do you save my data?", "Our plan is reviewed and updated monthly",
+            "Reset"} <= safe, risk
+    for held in ("Save", "Reset All Progress", "Save Changes to Cloud", "Upgrade to Pro",
+                 "Please remove every item from this list"):               # two buttons are no group
+        assert risk[held] == Risk.MUTATING, (held, risk)
+
+
+def test_a_single_submit_link_follows_the_rule_of_the_others():
+    assert risk_of("Submit Claim", href="/new") == Risk.SAFE
+    assert risk_of("Submit Claim", href="/submit-claim") == Risk.MUTATING
+    assert risk_of("Submit Claim", href="#", plain_link=False) == Risk.MUTATING
+
+
+@pytest.mark.parametrize("label", ["X", "", "a", "Open"])
+@pytest.mark.parametrize("href,risk", [
+    ("/delete_item", Risk.MUTATING), ("/deleteItem", Risk.MUTATING), ("/remove-user", Risk.MUTATING),
+    ("/items/DeleteAll.php", Risk.MUTATING), ("/logout", Risk.DESTRUCTIVE), ("/logOut", Risk.DESTRUCTIVE),
+    ("/user/sign-out", Risk.DESTRUCTIVE), ("/deleteAccount", Risk.DESTRUCTIVE),
+    ("/blog/how-to-delete-an-account", Risk.SAFE), ("/add_remove_elements/", Risk.SAFE), ("/live_updates", Risk.SAFE),
+    ("/guides/deleted-files", Risk.SAFE), ("/checkout", Risk.SAFE), ("/buy-now", Risk.SAFE), ("/", Risk.SAFE),
+])
+def test_an_address_holds_by_itself_when_a_segment_begins_with_a_held_word(label, href, risk):
+    assert risk_of(label, href=href) == risk

@@ -306,6 +306,8 @@ class Transition:
     # (normalized), "count"}. Never a query string, header or body. None = not recorded (an older flows.json, a
     # step that was not the observed one); [] = observed, nothing was blocked.
     blocked_requests: Optional[list] = None
+    # The step sent data to the application, or tried to, whatever its name says (background requests left out).
+    sent_data: bool = False
 
 
 @dataclass
@@ -351,6 +353,9 @@ class Flow:
     # reader actually needs to find them again without re-deriving which
     # ids are new from a diff.
     origin_note: str = ""
+    # The number the report has shown this path under; 0: not fixed yet. Fixed before a run is continued, so that a
+    # number once seen keeps meaning the same path (report.keep_numbers).
+    number: int = 0
 
     def action_sequence(self) -> list[str]:
         return [t.action_norm_signature for t in self.transitions]
@@ -374,6 +379,8 @@ class Flow:
 # back, also from a run saved before the two were named here.
 MAX_FLOWS_STOP = "Crawl stopped early: max_flows limit"
 MAX_STATES_SKIP = "max_states limit reached"
+SAME_DIALOG = "Same dialog"          # a path that only opens a dialog already walked from another page
+SAME_OPENING = "Opens the same"      # the same, for a button of the page's frame that opens no dialog
 INCOMPLETE_RUN = "incomplete run — missing flows were not checked"
 MAX_FLOWS_SKIP = "max_flows limit reached"        # a control still queued when max_flows ended the walk
 DEPTH_STOP = "Truncated: max_depth limit reached"   # the start of the reason of a flow max_depth cut
@@ -395,6 +402,8 @@ def _written(flow: dict) -> dict:
     """A flow as run.json holds it: without the marks a wizard's steps carry during the walk."""
     for transition in flow["transitions"]:
         del transition["wizard"], transition["block_before"], transition["before_forward"]
+        if not transition["sent_data"]:
+            del transition["sent_data"]
     return flow
 
 
@@ -409,6 +418,23 @@ class RunResult:
     skipped_candidates: list[dict] = field(default_factory=list)
     # Clicks on same-page anchors that changed nothing: no flow of their own ({"state_fp", "label"}).
     anchor_clicks: list[dict] = field(default_factory=list)
+    # Clicks that only showed or hid a password: no path of their own ({"state_fp", "label"}).
+    password_reveals: list[dict] = field(default_factory=list)
+    # The states that show a password field: what tells a sign-in that worked from one that did not (personas.py).
+    # None: the run did not record it, which is not "no such page".
+    sign_in_pages: Optional[list] = None
+    # Presses of the page's frame left out because the same one had been made (crawler._frame_control):
+    # [{"state_fp", "label"}], each a control seen there and pressed elsewhere.
+    menu_seen: list[dict] = field(default_factory=list)
+    # Runtime only, of the walk: where each frame link was pressed and from how deep, and the paths that wait for the
+    # number of the one that walked what they open.
+    frame_done: dict = field(default_factory=dict, repr=False, compare=False)
+    pending_same: list = field(default_factory=list, repr=False, compare=False)
+    tried_to_send: set = field(default_factory=set, repr=False, compare=False)  # released buttons that did
+    left_by: dict = field(default_factory=dict, repr=False, compare=False)      # a control that leads outside -> where
+    # Pages a start page's own presses led to, not yet walked: (frame, node, step). Each will be at least one path,
+    # so each holds a place under max_flows.
+    waiting: list = field(default_factory=list, repr=False, compare=False)
     # The walk's trials that started on the page already open: {"reused", "steps_not_replayed", "differed"}
     # ("differed": the open page no longer matched the fork, and the path was replayed).
     in_place: dict = field(default_factory=dict)
@@ -425,6 +451,8 @@ class RunResult:
     # "state_fp": where it was tried, "label", "detail"}. A replay can fail a step of a path's prefix, and the second
     # pass can fail a route without leaving a flow, so the flows alone do not tell.
     failed_steps: list = field(default_factory=list)
+    # Sections of a sitemap (sections.py) that the limit of paths left without one turn.
+    sections_left_out: list = field(default_factory=list)
     timing_on: bool = field(default=False, repr=False, compare=False)          # runtime only: crawl() is running
     # Runtime only: {state_fp: fields of its first read}, put on the states when the run is written or finished.
     seen_fields: dict = field(default_factory=dict, repr=False, compare=False)
@@ -439,6 +467,11 @@ class RunResult:
     # The names of the keys a plain load changed, anywhere in the run: no evidence of any step.
     noise_keys: set = field(default_factory=set)
     depth_controls: dict = field(default_factory=dict)      # state -> controls max_depth kept the walk from
+    # Runtime only: what each state's first reading said beyond its controls, what the latest reading said, and the
+    # dialogs already walked ({(persona, control, their controls): path number}).
+    seen_facts: dict = field(default_factory=dict, repr=False, compare=False)
+    last_facts: dict = field(default_factory=dict, repr=False, compare=False)
+    walked_dialogs: dict = field(default_factory=dict, repr=False, compare=False)
     started_at: str = ""
     finished_at: str = ""
     semantic_dedup_status: str = "not run"
@@ -550,10 +583,14 @@ class RunResult:
             "checkpoints": [asdict(c) for c in self.checkpoints],
             "skipped_candidates": self.skipped_candidates,
             **({"anchor_clicks": self.anchor_clicks} if self.anchor_clicks else {}),
+            **({"password_reveals": self.password_reveals} if self.password_reveals else {}),
+            **({"sign_in_pages": self.sign_in_pages} if self.sign_in_pages is not None else {}),
+            **({"menu_seen": self.menu_seen} if self.menu_seen else {}),
             **({"in_place": self.in_place} if self.in_place else {}),
             **({"plain_loads": self.plain_loads} if self.plain_loads else {}),
             **({"noise_keys": sorted(self.noise_keys)} if self.noise_keys else {}),
             **({"failed_steps": self.failed_steps} if self.failed_steps else {}),
+            **({"sections_left_out": self.sections_left_out} if self.sections_left_out else {}),
             **({"second_pass": self.second_pass} if self.second_pass else {}),
             **({"mutating": self.mutating} if self.mutating else {}),
             **({"timing": self.timing} if self.timing else {}),
@@ -585,10 +622,14 @@ class RunResult:
         run.browser_version = d.get("browser_version") or ""
         run.skipped_candidates = d.get("skipped_candidates", [])
         run.anchor_clicks = d.get("anchor_clicks", [])
+        run.password_reveals = d.get("password_reveals", [])
+        run.sign_in_pages = d.get("sign_in_pages")
+        run.menu_seen = d.get("menu_seen", [])
         run.in_place = d.get("in_place") or {}
         run.plain_loads = d.get("plain_loads") or {}
         run.noise_keys = set(d.get("noise_keys") or [])
         run.failed_steps = d.get("failed_steps") or []
+        run.sections_left_out = d.get("sections_left_out") or []
         run.second_pass = d.get("second_pass") or {}
         run.mutating = d.get("mutating") or {}
         run.timing = d.get("timing") or {}
@@ -621,7 +662,7 @@ class RunResult:
                 id=f["id"], status=FlowStatus(f["status"]), duplicate_of=f.get("duplicate_of"),
                 dedup_reason=f.get("dedup_reason", ""), transitions=transitions,
                 end_state_fp=f.get("end_state_fp", ""), persona=f.get("persona", "default"),
-                resumable=f.get("resumable", False), origin_note=f.get("origin_note", ""),
+                resumable=f.get("resumable", False), origin_note=f.get("origin_note", ""), number=f.get("number", 0),
                 similar_to=f.get("similar_to"), similar_note=f.get("similar_note", ""),
             ))
         for c in d.get("checkpoints", []):

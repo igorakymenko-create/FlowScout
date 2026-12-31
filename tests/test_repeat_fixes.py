@@ -277,10 +277,15 @@ def test_add_is_not_pressed_after_a_field_of_that_page_was_filled(server):
     assert any("was filled on the way" in r for r in left(run, "Add")), run.skipped_candidates
 
 
-def test_a_single_submit_link_is_not_followed(server):
-    PAGES["/"] = '<p><a href="/new">Submit Claim</a></p>'
+def test_a_single_submit_link_to_nowhere_is_not_followed(server):
+    PAGES["/"] = '<p><a href="#">Submit Claim</a></p>'
     run = walked(server, depth=1)
     assert not steps(run, "Submit Claim") and left(run, "Submit Claim")
+
+
+def test_a_single_submit_link_with_an_address_is_followed(server):
+    PAGES["/"] = '<p><a href="/new">Submit Claim</a></p>'
+    assert steps(walked(server, depth=1), "Submit Claim")
 
 
 def test_a_role_button_opens_a_form_too():

@@ -75,6 +75,14 @@ def mutating_signature_set(flow: Flow) -> frozenset[str]:
                       if t.risk == Risk.MUTATING or t.is_choice)
 
 
+def doing_sequence(flow: Flow) -> tuple[str, ...]:
+    """What the path did on its way, in order and with repeats: the steps that change data or choose, and every step
+    that sent data or tried to, whatever its name says. Two paths to one page are the same result only when they did
+    the same. Not the identity, which stays on the set above."""
+    return tuple(t.action_norm_signature for t in flow.transitions
+                 if t.risk == Risk.MUTATING or t.is_choice or t.sent_data)
+
+
 def content_hash(flow: Flow, masker=None) -> str:
     """Hash of the flow's full normalized action sequence -- the thing
     that IS allowed to change under a stable identity. Two records with

@@ -65,6 +65,8 @@ class Effect:
     requests: int = 0                                       # the step's own requests, of any method
     sent: list = field(default_factory=list)                # own non-GET: {method, path, status, failed}
     blocked: list = field(default_factory=list)             # aborted by the guard: {method, path, own}
+    # Own requests that carried data, or tried to (the guard aborted them), background ones left out: their keys.
+    data: list = field(default_factory=list)
     invalid: list = field(default_factory=list)             # names of fields the browser refused
     navigated: bool = False
     changed: bool = False                                   # the page's text or field values
@@ -109,6 +111,9 @@ class SubmitWatch:
             if request.resource_type == "document":
                 self.effect.navigated = True
             if method not in SAFE_METHODS and request.resource_type in _SENT_TYPES:
+                if not (self.background and self.background(method, url, operation_of(request))):
+                    self.effect.data.append((method, urlsplit(url).netloc.lower(), normalize_api_path(url),
+                                             operation_of(request)))
                 entry = {"method": method, "path": normalize_api_path(url), "status": None, "failed": False}
                 self.effect.sent.append(entry)
                 self._open[request] = entry

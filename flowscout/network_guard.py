@@ -18,6 +18,13 @@ NORMALIZED path of each blocked request, how often, and the step; per allow-list
 through; the WebSocket connections that were opened (host + path). Never a query string, a header or a body: a
 WebSocket is not governed by the method, so it is a known limitation that is reported, not blocked.
 
+Leaving the app. After a press (`ContextGuard.armed`), a top-level navigation to a host that is neither in
+`allowed_domains` nor in `excursion_domains` is aborted, so the outside page is never loaded; its host is kept in
+`ContextGuard.left`. A server's redirect is not seen by a route handler: the crawler also reads the address after
+the press. A sign-in that leaves and comes back by redirects is therefore not broken; one that leaves by a script,
+a link or a form needs its host in `excursion_domains`. A run that changes data has no route (see above), so it
+only learns where it landed.
+
 Nothing here imports Playwright: a context is any object with `route`, `unroute`, `on` and `new_page` events, so
 the decisions are testable with fake requests.
 """
@@ -29,6 +36,7 @@ from collections import Counter
 from urllib.parse import parse_qsl, urlsplit
 
 from .defaults import allows_mutating
+from .risk import _domain_matches_excursion, domain_allowed
 
 from .api_calls import normalize_api_path
 
@@ -114,6 +122,7 @@ class RunGuard:
     def __init__(self, config: dict):
         self.modes: set = set()                           # the `blocking` flag of every context the run opened
         self.allow = parse_allow(config)
+        self.config = config                              # read live: the start page's "www." form is added to it
         self.let_through: Counter = Counter()             # allow-list index -> requests let through
         self.blocked: Counter = Counter()                 # (method, host, path template) -> requests aborted
         self.first_step: dict = {}                        # the same key -> the step it was first blocked in
@@ -122,6 +131,20 @@ class RunGuard:
         self.background: set = set()                      # (method, host, path template, operation)
         self.judged: set = set()                          # the keys a load without a press was already made for
         self.shared_paths: list = list(config.get("graphql_paths") or [])
+
+    def outside(self, url: str) -> str:
+        """The host of `url` when it is one nobody named, "" otherwise (and for an address that is not a page's)."""
+        try:
+            parts = urlsplit(url or "")
+        except ValueError:
+            return ""
+        allowed = self.config.get("allowed_domains") or []
+        if parts.scheme not in ("http", "https") or not allowed:
+            return ""
+        host = parts.netloc.rpartition("@")[2].lower()
+        if domain_allowed(host, allowed) or _domain_matches_excursion(host, self.config.get("excursion_domains") or []):
+            return ""
+        return host
 
     def nameable(self, key: tuple) -> bool:
         """Whether a key says which action a request is: a shared address needs an operation name for that."""
@@ -191,11 +214,16 @@ class ContextGuard:
         self.step = "(page load)"          # the step the requests belong to, set by the crawler before each action
         self.delegate = None               # a callable(route) for requests the guard lets through, or None
         self.step_blocked: list[dict] = []  # blocked since the last `take_blocked()`
+        self.armed = False                 # set by the crawler before a press: from then on the page may not leave
+        self.left = ""                     # the outside host a press tried to open
         self._routed = False
 
     # -- the one handler ---------------------------------------------------
     def handle(self, route) -> None:
         request = route.request
+        away = self._leaving(request)
+        if away:
+            self.left = self.left or away
         block, method, host, path, used = self.run.decide(self.blocking, request.method, request.url)
         if block:
             key = (method, host, path)
@@ -210,8 +238,14 @@ class ContextGuard:
                 self.step_blocked.append({"method": method, "host": host, "path": path, "count": 1,
                                           **({"operation": operation} if operation else {})})
             try:
-                route.abort("blockedbyclient")
+                route.abort("aborted" if away else "blockedbyclient")     # "aborted" keeps the page that was open
             except Exception:              # the page is gone: nothing was sent either way
+                pass
+            return
+        if away:
+            try:
+                route.abort("aborted")
+            except Exception:
                 pass
             return
         if used is not None:
@@ -220,6 +254,22 @@ class ContextGuard:
             self.delegate(route)
         else:
             route.continue_()
+
+    def _leaving(self, request) -> str:
+        """The outside host a top-level navigation after a press goes to; "" for every other request."""
+        if not self.armed:
+            return ""
+        try:
+            if not request.is_navigation_request():
+                return ""
+        except Exception:
+            return ""
+        try:
+            if request.frame.parent_frame is not None:     # a frame inside the page is not the page leaving
+                return ""
+        except Exception:
+            pass                                           # a new window's first request has no frame yet
+        return self.run.outside(request.url)
 
     def take_blocked(self) -> list[dict]:
         """What was blocked since the last call (the step's own `blocked_requests`)."""
@@ -256,7 +306,8 @@ class ContextGuard:
     # -- WebSockets --------------------------------------------------------
     def watch_page(self, page) -> None:
         try:
-            page.on("websocket", self._on_websocket)
+            opened = page._flowscout_sockets = []            # the page's own, for actions.release_step_through
+            page.on("websocket", lambda ws: (opened.append(ws), self._on_websocket(ws)))
         except Exception:
             pass
 

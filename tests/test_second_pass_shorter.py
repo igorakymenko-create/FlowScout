@@ -43,7 +43,8 @@ class _Shop(BaseHTTPRequestHandler):
             self.end_headers()
             return
         filled = "item=1" in (self.headers.get("Cookie") or "")
-        self._page({"/": type(self).home,
+        self._page({"/": '<a href="/home">Enter</a>',
+                    "/home": type(self).home,
                     "/shop": '<a href="/add">Add item</a>',
                     "/product": '<a href="/basket">View basket</a>',
                     "/basket": ('<form method="post" action="/done"><button>Place order</button></form>' if filled
@@ -81,12 +82,14 @@ def shop():
 
 def _config(url, second_pass=True):
     return {"project": "shorter", "start_url": url, "allowed_domains": ["127.0.0.1"], "allow_mutating": True,
-            "limits": {"max_depth": 3, "max_breadth_per_state": 6, "max_states": 40, "max_flows": 80,
+            "limits": {"max_depth": 4, "max_breadth_per_state": 6, "max_states": 40, "max_flows": 80,
                        "action_timeout_ms": 2000, "second_pass": second_pass}}
 
 
 def _names(flow):
-    return [t.action_label.split('"')[1] for t in flow.transitions]
+    # "Enter" is the start page: what a start page offers is all pressed before any of it is walked further, and these
+    # sites are about a walk that goes down one branch before the next.
+    return [t.action_label.split('"')[1] for t in flow.transitions if t.action_label != 'Open "Enter"']
 
 
 def _orders(run):
@@ -381,7 +384,7 @@ def test_a_graph_full_of_loops_does_not_blow_up_the_route_search():
 def test_a_second_persona_is_not_handed_the_pages_the_first_stopped_at(shop):
     _Shop.home = '<a href="/shop">Shop</a>'
     config = {**_config(shop), "personas": [{"name": "one", "guest": True}, {"name": "two", "guest": True}]}
-    config["limits"] = {**config["limits"], "max_depth": 1}
+    config["limits"] = {**config["limits"], "max_depth": 2}
     run = crawl(config)
     assert [s["label"] for s in run.second_pass["left"]] == ['Open "Add item"']
 
@@ -405,8 +408,10 @@ def test_the_step_before_the_last_waits_for_its_requests_as_a_final_step_does(sh
 
     monkeypatch.setattr(crawler, "perform_action", act)
     monkeypatch.setattr(crawler, "_run_path", replay)
-    crawl(_config(shop))
-    assert recorded[-3:] == [("Quick add", False), ("View basket", True), ("Place order", True)]
+    run = crawl(_config(shop))
+    assert recorded[-3:] == [("Quick add", False), ("View basket", True), ("Place order", True)], (
+        run.run_status, run.second_pass, [(c.message, c.detail) for c in run.checkpoints], run.failed_steps,
+        [(f.status.value, _names(f)) for f in run.flows])
 
 
 # ------------------------------------------------------------------- a flow found by a shorter path stands for nothing
