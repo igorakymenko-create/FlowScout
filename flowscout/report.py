@@ -19,6 +19,7 @@ from .identity import doing_sequence
 from .link_clusters import unstable_link_pages
 from .models import INCOMPLETE_RUN, SAME_DIALOG, SAME_OPENING, STOPS_AT_DEPTH, ChangeReport, FlowStatus, GapAnalysis, Risk, RunResult
 from .otel import unfinished_calls
+from .risk import _domain_matches_excursion
 from .unreached import never_pressed
 
 _STATUS_META = {
@@ -227,9 +228,9 @@ def _flow_steps_html(flow, states: dict) -> str:
         # not a problem. See StateNode.external_domain's own docstring.
         to_state = states.get(t.to_fp)
         if to_state and to_state.external_domain:
+            approved = " (approved excursion)" if getattr(to_state, "approved", False) else ""
             outcome_note += (
-                f' <span class="step-note">→ left the app for {_esc(to_state.external_domain)} '
-                f'(approved excursion)</span>'
+                f' <span class="step-note">→ left the app for {_esc(to_state.external_domain)}{approved}</span>'
             )
         api_note, api_block = _api_calls_step_html(t)
         outcome_note += api_note + _trace_step_note(t)
@@ -293,7 +294,7 @@ def _flow_card_html(flow, states: dict, who: dict | None = None,
     # app itself -- flagged directly on the card so it reads as "left
     # the app" at a glance, not just from the raw end_url.
     excursion_html = (f'<span class="risk-chip risk-mutating" '
-                       f'title="Reached on an approved excursion domain, not the app itself">'
+                       f'title="Reached outside the app, on another site">'
                        f'↗ {_esc(end_state.external_domain)}</span>'
                        if end_state and end_state.external_domain else "")
     return f"""
@@ -461,6 +462,7 @@ def _flows_html(run: RunResult, run_id: str | None = None) -> str:
     # one of them is folded under it: kept, with its own reason, and read by whoever asks about that page.
     lead = [f for f in run.flows if f.status == FlowStatus.UNIQUE]
     lead += [f for f in run.flows if f.status == FlowStatus.BLOCKED]
+    _mark_approved(run)
     who = _who_on_paths(run)
     default_allow_mutating = allows_mutating(run.config)
     by_id = {f.id: f for f in run.flows}
@@ -1977,6 +1979,14 @@ def _without_credentials(cfg: dict) -> dict:
     if out.get("personas"):
         out["personas"] = [{k: v for k, v in p.items() if k != "credentials"} for p in out["personas"]]
     return out
+
+
+def _mark_approved(run: RunResult) -> None:
+    """Which outside pages the config approved (`excursion_domains`): only those are called excursions."""
+    patterns = (run.config or {}).get("excursion_domains") or []
+    for state in run.states.values():
+        if state.external_domain:
+            state.approved = _domain_matches_excursion(state.external_domain, patterns)
 
 
 def render_html(run: RunResult, gap: GapAnalysis | None = None, changes: ChangeReport | None = None,

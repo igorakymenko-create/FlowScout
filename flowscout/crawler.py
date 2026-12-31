@@ -508,6 +508,7 @@ class PathResult(NamedTuple):
     made_up: list | None = None        # of the final step (ActionOutcome.made_up)
     facts: dict | None = None          # of the page reached (actions: a dialog over it, its password fields)
     sent_data: bool = False            # the final step sent data or tried to (step_effect.Effect.data)
+    left: str = ""                     # the outside host the final step led to: that page was not read
 
 
 @dataclass
@@ -972,6 +973,9 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                         guard.run.seen_without_a_press(earlier)              # sent by the page load: nothing was pressed
                     guard.step = t.action_label
                 progress.press(run, t)
+                if guard is not None:
+                    guard.left = ""
+                    guard.armed = not t.action_norm_signature.startswith("direct-nav:")
                 if watch_step is not None:
                     watch_step("before", page, i, t)
                 looking = wizard.Watch(page, el_meta) if is_final else None
@@ -998,6 +1002,7 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                 if watch_step is not None:
                     watch_step("after", page, i, t, outcome._replace(left=effects))
                 if step_log is not None:
+                    away = guard.run.outside(page.url)
                     seen = StepObservation(
                         label=t.action_label, signature=t.action_norm_signature, from_fp=t.from_fp,
                         api_calls=outcome.api_calls, api_calls_truncated=outcome.api_calls_truncated,
@@ -1005,6 +1010,8 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                         own_trace_id=outcome.own_trace_id, response_status=outcome.response_status,
                         located=outcome.located, place=outcome.place)
                     try:                # on a throwaway run: a discovery checkpoint must not land in the caller's
+                        if away:
+                            raise RuntimeError(f"it led to {run.masked(away)}: that page is not read")
                         scratch = RunResult(project=run.project, start_url=run.start_url, config=run.config)
                         found = _discover_state(page, config["allowed_domains"], scratch)
                         seen.state_fp, seen.url_pattern = found[0], found[1]
@@ -1048,6 +1055,21 @@ def _run_path(browser, config, path: list[Transition], run: RunResult, credentia
                                          "label": t.action_label,
                                          "detail": (_not_found_on_replay_note(exc) + str(exc))[:300]})
                 return None
+        away = ""
+        if path and not path[-1].action_norm_signature.startswith("direct-nav:"):
+            popup = last_outcome.opened_new_page if last_outcome is not None else None
+            away = guard.left or guard.run.outside(page.url) or guard.run.outside(popup or "")
+        if away:                              # a site nobody named: nothing of it is read and nothing is pressed
+            return PathResult(
+                fp="", url_pattern="", raw_url="", title="", candidates=[], fill_summary=last_fill_summary,
+                unclassified=[], disabled=[], choice_state=last_choice_state, response_status=last_response_status,
+                dialog_message=last_dialog_message, opened_new_page=None, validation_errors="", captcha_detected="",
+                external_domain=away, api_calls=last_api_calls, api_calls_truncated=last_api_calls_truncated,
+                trace_ids=last_trace_ids, trace_note=last_trace_note, injected_trace_id=last_own_trace_id,
+                blocked_requests=last_blocked, left=away,
+                click_ms=last_outcome.click_ms if last_outcome is not None else None,
+                place=last_outcome.place if last_outcome is not None else None,
+                sent_data=bool(last_outcome is not None and last_outcome.effect is not None and last_outcome.effect.data))
         try:
             read_began = time.monotonic()
             (fp, url_pattern, raw_url, title, candidates, unclassified, disabled, validation_signals,
@@ -1480,6 +1502,17 @@ def _apply_result(trial: Transition, el_meta: dict, result: "PathResult", run: R
     trial.captcha_detected = result.captcha_detected
 
 
+def _leads_to(run: RunResult, host: str) -> str:
+    return f"Leads to {run.masked(host)}: not opened (a site the config does not name)"
+
+
+def _went_outside(trial: Transition, result: "PathResult", run: RunResult) -> None:
+    """The press left the app: the step is recorded, and no page is."""
+    trial.outcome, trial.detail = "blocked", ""
+    trial.response_status = result.response_status
+    _record_observations(trial, result)
+
+
 BREADTH_SKIP = "breadth limit exceeded"
 SECOND_PASS_NOTE = "second pass: cut by the breadth limit, tried once"
 SHORTER_ROUTES = 3                       # routes tried before a control is left
@@ -1708,6 +1741,10 @@ def _second_pass(browser, config: dict, run: RunResult, credentials: dict, perso
                      f"Terminated: action '{label}' raised an error", note)
             return
         clicked()
+        if result.left:
+            _went_outside(trial, result, run)
+            emit(path + [trial], fp, FlowStatus.BLOCKED, _leads_to(run, result.left), note)
+            return
         if _anchor_changed_nothing(trial, result, node.raw_url):
             run.anchor_clicks.append({"state_fp": fp, "label": label})
             return
@@ -2178,6 +2215,10 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
         if el_meta.get("released") and candidate.norm_signature in run.tried_to_send:
             not_pressed("tried to send when it was pressed: not pressed again")
             continue
+        away = run.left_by.get((persona_name, candidate.norm_signature, trial.action_label))
+        if away:
+            not_pressed(f"it leads to {run.masked(away)}: pressed once, not again")
+            continue
         gaps: list = []
         failed_before = len(run.failed_steps)
         try:
@@ -2210,6 +2251,13 @@ def _walk_stack(browser, config: dict, run: RunResult, credentials: dict, person
                 run.skipped_candidates.append(entry)
             continue
         run.tried_signatures.add(candidate.norm_signature)
+        if result is not None and result.left:
+            run.left_by[(persona_name, candidate.norm_signature, trial.action_label)] = result.left
+            _went_outside(trial, result, run)
+            frame.any_followed = True
+            emit_flow(frame.path + lead + [trial], end_fp=frame.fp, forced_status=FlowStatus.BLOCKED,
+                      extra_reason=_leads_to(run, result.left))
+            continue
         if result is not None and el_meta.get("released") and result.blocked_requests:
             run.tried_to_send.add(candidate.norm_signature)              # the guard stopped it
         if result is not None and once is not None:

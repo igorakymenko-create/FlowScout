@@ -13800,3 +13800,21 @@ saucedemo was not measured without it.
 - The demo shop: its longer run time is **not** caused by the condition (482 s without it, 442 s with it). Single runs
   of a live shop differ by that much; the cause of 300 -> 442 s is not established.
 - The test site: no difference. Its gain comes from pressing a frame control once.
+
+## A press that leaves the app (2026-12-30, after Igor's run on part2)
+
+Igor's run had 11 paths on an outside sign-in page, with its language list, while `excursion_domains` was empty.
+Cause: only a LINK to another host was held (`risk.classify` reads its address); a BUTTON whose script leaves was
+pressed, and nothing looked at where the browser then was. The comment in `_discover_state` claimed otherwise.
+
+- After the last step of every replay the address, a new window's address and the guard's note are checked. Outside:
+  the path ends blocked, "Leads to <host>", no page is read, the control is not pressed again for that persona.
+- The guard aborts a top-level navigation after a press to an outside host. Probed with Playwright first: a script's
+  navigation, a form and a new window can be aborted and the page stays; a server's 302 is not shown to a route
+  handler at all, so the check after the press is needed too.
+- What this breaks: a way through another host that goes there by script, link or form (not by redirects) now needs
+  the host in `excursion_domains`. Said in the README.
+- Not done: a run that changes data has no route (routing turns the HTTP cache off), so there the outside page is
+  still loaded, though not read.
+- "approved excursion" is written only for a host that matches `excursion_domains`.
+- Igor's run itself was not found on this machine's project folder; the cause above is from the code and the tests.

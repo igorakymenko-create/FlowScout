@@ -428,6 +428,7 @@ class RunResult:
     frame_done: dict = field(default_factory=dict, repr=False, compare=False)
     pending_same: list = field(default_factory=list, repr=False, compare=False)
     tried_to_send: set = field(default_factory=set, repr=False, compare=False)  # released buttons that did
+    left_by: dict = field(default_factory=dict, repr=False, compare=False)      # a control that leads outside -> where
     # Pages a start page's own presses led to, not yet walked: (frame, node, step). Each will be at least one path,
     # so each holds a place under max_flows.
     waiting: list = field(default_factory=list, repr=False, compare=False)

@@ -96,6 +96,13 @@ verify quickly — it doesn't replace knowing what to point it at.
   storage-state file from a manual login, or the state inline) — every
   context, including seed URLs, begins logged in, so auth-walled pages
   never redirect to a login screen instead of the real content.
+- **Does not leave the app.** After every press it checks where the browser went. A host that is neither in
+  `allowed_domains` nor in `excursion_domains` is recorded as "Leads to <host>": one path, nothing of that page is
+  read or pressed, and the same control is not pressed again. With change data off the navigation is aborted, so the
+  outside page is not loaded; a server's redirect is followed by the browser and only then left unread. A run that
+  changes data intercepts no requests, so there the page is loaded and left unread. A sign-in that passes through
+  another host by redirects works; one that goes there by a script, a link or a form needs that host in
+  `excursion_domains`.
 - **Walks a bounded excursion into an approved third-party integration**
   (a payment gateway, an OAuth/SSO provider) via `"excursion_domains"` —
   ordinary external links stay destructive and are never followed, but
