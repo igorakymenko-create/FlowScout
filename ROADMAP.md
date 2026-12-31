@@ -13844,3 +13844,19 @@ it, so crawl times and possibly baselines move; to be seen at the next measureme
 - The commit hook refused the first of these commits: `test_heat_order::test_without_heat_the_gap_section_is_what_it_was`
   compares a section byte for byte, and the "new" mark left an empty line in every card. The mark is now written only
   where there is one. My runs before the commit had not included that file.
+
+## Measured after items 1 and 4 to 7 and the single press (2026-12-30, 33b554a, `--state-readonly`, `projects/` identical)
+
+Against 7f0baa8 on the same day: the test site and the four projects gave the same states, paths, statuses,
+identities (none lost, none new), pressed controls and route lengths. The private site: 17 pages in the other-language
+check, 0 second presses, switcher click_ms 319/305/259/317 (before 309/332/324/309). Seconds: test site 325 (317),
+the-internet 388 (372), saucedemo 1212 (1178), private 1122 (1090), demo shop 416 (442). saucedemo lost nothing from
+a cart kept in the browser no longer starting the menu again.
+
+Igor's run on part2 (270 paths, read from the web server): 11 paths on the outside sign-in page; 40 main paths were
+folded by the first version of item 5 and 46 are now. The six were beginnings of paths that are themselves folded as
+"same result". 32 presses of header links went to 5 addresses (item 4). 24 paths end in the header's sign-in button,
+pressed on 23 pages: not changed by any of this, it waits for "press once". 202 paths choose an answer (item 3).
+
+- The first try at those six failed its own test (folded paths were looked up too late), and as written it could have
+  folded a path under its own other way, which would have dropped it from the page. Both caught before the commit.

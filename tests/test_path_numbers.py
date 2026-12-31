@@ -70,7 +70,7 @@ def test_which_paths_are_only_a_beginning():
              _path(6, U, "ab", persona="admin"), _path(7, B, "xyz"), _path(8, U, "xy"), _path(9, D, "xyzw"),
              _path(10, U, "xyzw"[:3])]
     # 1 and 3 begin 2; a blocked path is never folded; another user's path is its own; the same steps are not a part
-    assert _parts(flows) == {1: 2, 3: 2, 8: 7}
+    assert _parts(flows) == {1: (2, 2), 3: (2, 2), 8: (7, 7), 10: (9, 9)}
 
 
 def test_a_beginning_is_folded_under_the_longer_path():
@@ -85,3 +85,25 @@ def test_a_beginning_is_folded_under_the_longer_path():
     assert page.index('#2</span>') < page.index("Part of path #2 (1)") < page.index('#1</span>')
     assert "Other ways to the same page (1)" in page[page.index("Part of path #2 (1)"):]     # its own went with it
     assert run.to_json() == before
+
+
+def test_a_beginning_of_a_folded_path_is_part_of_it_too():
+    U, D = FlowStatus.UNIQUE, FlowStatus.DUPLICATE
+    run = _run()
+    run.flows = [_path(1, U, "pq"), _path(2, U, "ab"), _path(3, D, "abc"), _path(4, U, "a")]
+    run.flows[2].duplicate_of = 1                        # the longer path is itself shown under another card
+    # a main path is preferred as the longer one; here only a folded path goes on from #4 once #2 is set aside
+    assert _parts(run.flows) == {4: (2, 1), 2: (3, 1)}
+    page = render_html(run)
+    assert "2 of the main paths are only the beginning" in page
+    first = page[page.index('#1</span>'):]
+    assert "Part of path #1 (2)" in first                # both are read under the card that shows the longer path
+    assert "Part of path #4: its first" in page and "Part of path #2: its first" in page
+
+
+def test_a_path_is_not_folded_under_its_own_other_way():
+    run = _run()
+    run.flows = [_path(1, FlowStatus.UNIQUE, "ab"), _path(2, FlowStatus.DUPLICATE, "abc")]
+    run.flows[1].duplicate_of = 1
+    assert _parts(run.flows) == {}
+    assert "only the beginning" not in render_html(run)

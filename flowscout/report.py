@@ -403,21 +403,32 @@ def _roots(flows: list) -> dict:
 
 
 def _parts(flows: list) -> dict:
-    """Main path id -> the id of the longer main or blocked path it is only the beginning of: the same user, the same
-    presses on the same pages. Said by the page only; the data, identities and baselines do not know it."""
+    """Main path id -> (the longer path it is only the beginning of, the card it is shown under): the same user, the
+    same presses on the same pages. A main or blocked path is named where there is one, else a path with the same
+    result as another, and then it is shown under that other. A path is never shown under itself. Said by the page
+    only; the data, identities and baselines do not know it."""
     def steps(flow) -> tuple:
         return tuple((t.from_fp, t.action_norm_signature, t.action_label) for t in flow.transitions)
-    hosts = sorted((f for f in flows if f.status in (FlowStatus.UNIQUE, FlowStatus.BLOCKED)),
-                   key=lambda f: (-len(f.transitions), f.id))             # longest first: it is no part of another
+    roots = _roots(flows)
+    longer: dict = {}                                       # (persona, a beginning) -> the paths that go on from it
+    for flow in sorted(flows, key=lambda f: (f.status == FlowStatus.DUPLICATE, -len(f.transitions), f.id)):
+        for n in range(1, len(flow.transitions)):
+            longer.setdefault((flow.persona, steps(flow)[:n]), []).append(flow.id)
+    host: dict = {}
+    for flow in flows:
+        if flow.status == FlowStatus.UNIQUE:
+            for other in longer.get((flow.persona, steps(flow)), []):
+                if roots.get(other, other) != flow.id:      # its own other way is shown under it, not it under that
+                    host[flow.id] = other
+                    break
     found: dict = {}
-    begins: dict = {}                                       # (persona, a beginning) -> the longest path with it
-    for flow in hosts:
-        mine = steps(flow)
-        if flow.status == FlowStatus.UNIQUE and mine and (flow.persona, mine) in begins:
-            found[flow.id] = begins[flow.persona, mine]
-            continue
-        for n in range(1, len(mine)):
-            begins.setdefault((flow.persona, mine[:n]), flow.id)
+    for mine, other in host.items():
+        card, seen = roots.get(other, other), {mine}
+        while card in host and card not in seen:            # that card is itself a beginning of a longer path
+            seen.add(card)
+            card = roots.get(host[card], host[card])
+        if card not in seen:
+            found[mine] = (other, card)
     return found
 
 
@@ -540,13 +551,13 @@ def _flows_html(run: RunResult, run_id: str | None = None) -> str:
     part_of: dict = {}
     for flow in lead:
         if flow.id in beginnings:
-            part_of.setdefault(beginnings[flow.id], []).append(flow)
+            part_of.setdefault(beginnings[flow.id][1], []).append(flow)
 
     def shorter(host) -> str:
         flows = sorted(part_of.get(host.id, []), key=lambda f: f.id)
         if not flows:
             return ""
-        cards = "\n".join(card(f, f"Part of path #{host.id}: its first {len(f.transitions)} step(s).")
+        cards = "\n".join(card(f, f"Part of path #{beginnings[f.id][0]}: its first {len(f.transitions)} step(s).")
                           + folded(others.pop(f.id, []), "Other ways to the same page") for f in flows)
         return (f'<details class="dup-details"><summary class="dup-summary">Part of path #{host.id} ({len(flows)})'
                 f'</summary><div class="dup-body">{cards}</div></details>')
