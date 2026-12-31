@@ -1503,7 +1503,8 @@ def _apply_result(trial: Transition, el_meta: dict, result: "PathResult", run: R
 
 
 def _leads_to(run: RunResult, host: str) -> str:
-    return f"Leads to {run.masked(host)}: not opened (a site the config does not name)"
+    return (f"Leads to {run.masked(host)}: not opened (a site the config does not name). If this is your sign-in or "
+            "payment service, add it under Outside services to walk through")
 
 
 def _went_outside(trial: Transition, result: "PathResult", run: RunResult) -> None:

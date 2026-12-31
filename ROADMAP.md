@@ -13860,3 +13860,11 @@ pressed on 23 pages: not changed by any of this, it waits for "press once". 202 
 
 - The first try at those six failed its own test (folded paths were looked up too late), and as written it could have
   folded a path under its own other way, which would have dropped it from the page. Both caught before the commit.
+
+## Decisions after Igor's run (2026-12-30)
+
+part2 is merged as it is, with the two safety fixes; no rebase until after part 3, then one. Accepted: a frame control
+pressed again from a shorter way (9 presses on the demo shop), "the start page pressed whole first", the one longer
+saucedemo route; all three are measured again after "press once". "Leads to <host>" now says where to name a sign-in
+or payment service. Part 3, new branch: test-site additions, then the questionnaire (item 3), then press once (with a
+prototype first), then limits left empty (2a-2e).

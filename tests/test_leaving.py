@@ -75,7 +75,8 @@ def test_a_press_that_leaves_is_recorded_and_stops_there():
         for name in ('Click "Google"', 'Click "Help window"', 'Click "Partner"'):
             flow = _labels(run)[name]
             assert flow.status.value == "blocked" and len(flow.transitions) == 1
-            assert flow.dedup_reason == f"Leads to {site['out']}: not opened (a site the config does not name)"
+            assert flow.dedup_reason.startswith(f"Leads to {site['out']}: not opened (a site the config does not name). ")
+            assert flow.dedup_reason.endswith("add it under Outside services to walk through")
         # nothing of the outside site was pressed
         assert not any("/script" in label or "/redirected" in label for label in _labels(run))
         # a script's navigation and a window are stopped before the outside server is asked
